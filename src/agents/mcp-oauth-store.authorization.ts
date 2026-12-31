@@ -6,6 +6,7 @@ import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-iden
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
+  retirement?: AbortController;
   revision: object;
   fact: McpOAuthAuthorizationFact;
   pending: number;
@@ -16,6 +17,12 @@ type AuthorizationState = {
 const databases = new Map<string, Map<string, AuthorizationState>>();
 let observingLifecycle = false;
 
+function retireAuthorization(state: AuthorizationState) {
+  const controller = state.retirement;
+  delete state.retirement;
+  controller?.abort();
+}
+
 export function retainMcpOAuthAuthorizationState(
   admission: OpenClawStateDatabaseReadAdmission,
   storeKey: string,
@@ -24,7 +31,11 @@ export function retainMcpOAuthAuthorizationState(
     observingLifecycle = true;
     registerOpenClawStateDatabaseLifecycleListener((event) => {
       if (event.kind !== "opened" && event.identity) {
+        const retiring = databases.get(event.identity.key);
         databases.delete(event.identity.key);
+        for (const state of retiring?.values() ?? []) {
+          retireAuthorization(state);
+        }
       }
     });
   }
@@ -47,6 +58,13 @@ export function retainMcpOAuthAuthorizationState(
     stores.set(storeKey, state);
   }
   const owner = state;
+  const publishFact = (fact: McpOAuthAuthorizationFact) => {
+    const changed = owner.fact.authorizationId !== fact.authorizationId;
+    owner.fact = fact;
+    if (changed) {
+      retireAuthorization(owner);
+    }
+  };
   owner.references++;
   let released = false;
   const assertCurrent = () => {
@@ -67,6 +85,10 @@ export function retainMcpOAuthAuthorizationState(
   };
   return {
     assertSettled,
+    retirementSignal() {
+      assertSettled();
+      return (owner.retirement ??= new AbortController()).signal;
+    },
     captureRevision() {
       const revision = owner.revision;
       return () => {
@@ -100,7 +122,7 @@ export function retainMcpOAuthAuthorizationState(
           owner.fact.expiresAt !== fact.expiresAt
         ) {
           owner.revision = {};
-          owner.fact = fact;
+          publishFact(fact);
         }
       };
     },
@@ -116,8 +138,9 @@ export function retainMcpOAuthAuthorizationState(
         settled = true;
         if (!known) {
           owner.uncertain = true;
+          retireAuthorization(owner);
         } else if (fact) {
-          owner.fact = fact;
+          publishFact(fact);
         }
         owner.revision = {};
         owner.pending--;

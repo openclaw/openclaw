@@ -241,7 +241,9 @@ when the thread started, even after an MCP reload. Until Codex supports resolvin
 credentials before each request, OpenClaw uses an authenticated loopback adapter
 for that server and sign-in only. It does not follow redirects or retry rejected
 tool calls. Configure the final MCP URL directly. Signing out, replacing the
-grant, or disconnecting the app-server invalidates the old connection.
+grant, removing the server from the session, or disconnecting the app-server
+closes the old connection, including open event streams. Each JSON-RPC request
+can contain up to 10 MiB, including any encoded attachments.
 
 ## Related
 

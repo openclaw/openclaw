@@ -84,6 +84,7 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     });
     await original.revalidate();
     expect(original.assertCurrent).not.toThrow();
+    expect(original.retirementSignal.aborted).toBe(false);
     const readFailure = vi
       .spyOn(oauthStore, "readMcpOAuthStoreReadOnly")
       .mockRejectedValueOnce(new Error("fixture diagnostic must stay private"));
@@ -118,6 +119,7 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
       },
     );
     expect(reconnected.assertCurrent).toThrow(retired);
+    expect(reconnected.retirementSignal.aborted).toBe(true);
     const replaced = await retain(resources);
     expect(replaced.authorizationId).not.toBe(reconnected.authorizationId);
     await clear();
@@ -134,6 +136,7 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     await closeOpenClawStateDatabaseAsync();
     sql.clear();
     expect(afterLogout.assertCurrent).toThrow(retired);
+    expect(afterLogout.retirementSignal.aborted).toBe(true);
     const reopened = await retain(resources);
     expect(reopened.authorizationId).toBe(afterLogout.authorizationId);
     expect(afterLogout.assertCurrent).toThrow(retired);

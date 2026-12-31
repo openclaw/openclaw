@@ -13,7 +13,7 @@ import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-stor
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
-}): Promise<McpConnectionAuthority> {
+}): Promise<McpConnectionAuthority & { retirementSignal: AbortSignal }> {
   const storeKey = params.identity.storeKey;
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
@@ -75,8 +75,10 @@ export async function captureMcpOAuthAuthorization(params: {
       }
     };
     assertCurrent();
+    const disposed = new AbortController();
     return {
       authorizationId,
+      retirementSignal: AbortSignal.any([disposed.signal, owner.retirementSignal()]),
       assertCurrent,
       async revalidate() {
         assertSource();
@@ -95,7 +97,10 @@ export async function captureMcpOAuthAuthorization(params: {
           throw error;
         }
       },
-      dispose: owner.release,
+      dispose() {
+        owner.release();
+        disposed.abort();
+      },
     };
   } catch (error) {
     owner.release();

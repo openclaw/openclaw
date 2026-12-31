@@ -2,14 +2,14 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import { pipeline } from "node:stream/promises";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/client";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { readRequestBodyWithLimit } from "../infra/http-body.js";
+import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
 import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
-import type { McpConnectionAuthority } from "./mcp-connection-authority.types.js";
 import {
   buildMcpOAuthAuthorizationFetch,
   buildMcpOAuthHttpFetch,
@@ -24,7 +24,7 @@ type Binding = {
   sessionId: string;
   identity: McpOAuthIdentity;
   config: ResolvedHttpMcpTransportConfig;
-  grant: McpConnectionAuthority;
+  grant: Awaited<ReturnType<typeof captureMcpOAuthAuthorization>>;
   fingerprint: string;
   token: string;
 };
@@ -40,7 +40,7 @@ async function forward(
   const { identity, config, grant } = binding;
   const closed = new AbortController();
   res.once("close", () => closed.abort());
-  const signal = AbortSignal.any([closed.signal, client]);
+  const signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
   let body: string | undefined;
   if (req.method === "POST") {
     if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -48,7 +48,8 @@ async function forward(
       return;
     }
     body = await readRequestBodyWithLimit(req, {
-      maxBytes: 1_048_576,
+      maxBytes: STDIO_DEFAULT_MAX_BUFFER_SIZE,
+      destroyOnLimit: false,
       timeoutMs: config.requestTimeoutMs,
     });
     if (!JSONRPCMessageSchema.safeParse(JSON.parse(body)).success) {
@@ -72,7 +73,10 @@ async function forward(
     }
   }
   for (const [name, value] of Object.entries(withoutMcpAuthorizationHeader(config.headers) ?? {})) {
-    const resolved = decodeHeaderEnvPlaceholder(value) ? req.headers[name.toLowerCase()] : value;
+    const header = name.toLowerCase();
+    const resolved = decodeHeaderEnvPlaceholder(value)
+      ? req.headers[header === "origin" ? "x-openclaw-mcp-origin" : header]
+      : value;
     if (typeof resolved === "string") {
       headers.set(name, resolved);
     }
@@ -125,11 +129,11 @@ async function listen(signal: AbortSignal) {
       res.writeHead(403).end();
       return;
     }
-    void forward(req, res, route, signal).catch(() => {
+    void forward(req, res, route, signal).catch((error: unknown) => {
       if (res.headersSent) {
         res.destroy();
       } else {
-        res.writeHead(502).end();
+        res.writeHead(isRequestBodyLimitError(error) ? error.statusCode : 502).end();
       }
     });
   });
@@ -197,7 +201,7 @@ export async function bindCodexMcpOAuth(
       .update(JSON.stringify([config, grant.authorizationId]))
       .digest("hex");
     const previous = routes.get(path);
-    if (previous?.fingerprint === fingerprint) {
+    if (previous?.fingerprint === fingerprint && !previous.grant.retirementSignal.aborted) {
       return { url: origin + path, token: previous.token };
     }
     const token = randomBytes(32).toString("base64url");

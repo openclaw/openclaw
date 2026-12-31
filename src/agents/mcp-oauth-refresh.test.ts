@@ -49,6 +49,12 @@ describe("MCP OAuth provider", () => {
         offsets: [0],
         createListener: () =>
           http.createServer((req, res) => {
+            expect(req.headers.origin).toBe("https://app.example.test");
+            if (req.method === "GET") {
+              res.writeHead(200, { "Content-Type": "text/event-stream" });
+              res.write("data: ready\n\n");
+              return;
+            }
             expect(req.headers["mcp-param-tenant"]).toBe("fixture-tenant");
             calls.push([req.url, req.headers.authorization, req.headers.cookie]);
             req.resume();
@@ -67,7 +73,18 @@ describe("MCP OAuth provider", () => {
         const identity = operatorMcpOAuthIdentity("docs", url);
         const project = async (sessionId = "fixture") => {
           const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-            { mcp: { servers: { docs: { url, auth: "oauth", sslVerify: false } } } },
+            {
+              mcp: {
+                servers: {
+                  docs: {
+                    url,
+                    auth: "oauth",
+                    sslVerify: false,
+                    headers: { oRiGiN: "https://app.example.test" },
+                  },
+                },
+              },
+            },
             { localCodex: { signal: client.signal, sessionId } },
           );
           const entry = patch?.mcp_servers.docs;
@@ -75,13 +92,23 @@ describe("MCP OAuth provider", () => {
           const headers = entry.http_headers;
           assert(headers && typeof headers === "object" && !Array.isArray(headers));
           assert(typeof entry.url === "string" && typeof headers.Authorization === "string");
+          expect(Object.keys(headers)).toEqual(["Authorization"]);
           return { endpoint: entry.url, authorization: headers.Authorization };
+        };
+        const openStream = async (route: Awaited<ReturnType<typeof project>>) => {
+          const response = await fetch(route.endpoint, {
+            headers: { authorization: route.authorization, accept: "text/event-stream" },
+          });
+          assert(response.body);
+          const reader = response.body.getReader();
+          expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready");
+          return reader;
         };
         await saveMcpOAuthAccessTokenForTest(identity, "first");
         const { endpoint, authorization } = await project();
         expect(endpoint).not.toBe(url);
         expect(authorization).not.toBe("Bearer first");
-        const send = (target = endpoint, credential = authorization) =>
+        const send = (target = endpoint, credential = authorization, size = 0) =>
           fetch(target, {
             method: "POST",
             headers: {
@@ -94,10 +121,13 @@ describe("MCP OAuth provider", () => {
               jsonrpc: "2.0",
               id: 1,
               method: "tools/call",
-              params: { name: "read" },
+              params: { name: "read", arguments: { document: "x".repeat(size) } },
             }),
           });
-        expect((await send()).headers.get("mcp-session-id")).toBe("fixture");
+        expect(
+          (await send(endpoint, authorization, 1024 * 1024)).headers.get("mcp-session-id"),
+        ).toBe("fixture");
+        expect((await send(endpoint, authorization, 10 * 1024 * 1024)).status).toBe(413);
         expect(httpFetch).toHaveBeenCalledWith(
           expect.objectContaining({ maxRedirects: 0, sslVerify: false, resourceUrl: url }),
         );
@@ -134,7 +164,9 @@ describe("MCP OAuth provider", () => {
           405,
         );
         expect((await send(endpoint, "Bearer wrong")).ok).toBe(false);
+        const signedOut = await openStream({ endpoint, authorization });
         await clearMcpOAuthCredentials(identity);
+        await expect(signedOut.read()).rejects.toThrow();
         expect((await send()).ok).toBe(false);
         await saveMcpOAuthAccessTokenForTest(identity, "replacement");
         expect((await send()).ok).toBe(false);
@@ -145,10 +177,12 @@ describe("MCP OAuth provider", () => {
         status = 200;
         expect((await send(next.endpoint, next.authorization)).status).toBe(200);
         expect(calls.at(-1)?.[1]).toBe("Bearer replacement");
+        const removed = await openStream(next);
         await reconcileCodexMcpOAuthProjection(
           { signal: client.signal, sessionId: "fixture" },
           { mcp_servers: {} },
         );
+        await expect(removed.read()).rejects.toThrow();
         expect((await send(next.endpoint, next.authorization)).ok).toBe(false);
         const restored = await project();
         expect(restored.authorization).not.toBe(next.authorization);

@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
+import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
 import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
 import {
   buildMcpOAuthAuthorizationFetch,
@@ -171,6 +172,16 @@ export async function resolveMcpBearerBundleConfig(
       authorization = `Bearer \${${envVar}}`;
     }
     const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
+    if (typeof resolved !== "string" && headers) {
+      for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() === "origin") {
+          delete headers[name];
+          if (decodeHeaderEnvPlaceholder(value)) {
+            headers["x-openclaw-mcp-origin"] = value;
+          }
+        }
+      }
+    }
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
     Object.defineProperty(nextServers, serverName, {
