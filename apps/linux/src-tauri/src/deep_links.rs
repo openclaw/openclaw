@@ -1371,7 +1371,7 @@ fn saved_registration(
                 check_association = !removed && !added;
             }
             if removed && selected.is_some() {
-                if check_package && cached_package {
+                if collect_local || (check_package && cached_package) {
                     continue;
                 }
                 break 'preferences;
@@ -1948,6 +1948,10 @@ fn register_handler(
             let binary = glib::find_program_in_path(name);
             if binary.is_none() {
                 PackageLauncher::Offline(path)
+            } else if exec == Some(name) && needs_quotes {
+                // Generic XDG appends the URL to the bare command but
+                // cannot run our quoted replacement. Keep that route.
+                PackageLauncher::Separate(path)
             } else if exec == Some(name) {
                 PackageLauncher::DropsUrl(path)
             } else if local_declaration.is_none()
@@ -2050,8 +2054,8 @@ fn register_handler(
         }
         false
     };
-    // Both withdrawals can expose a deleted cache leader. Stop at
-    // the first surviving launcher even if its command is offline.
+    // A withdrawal can expose a deleted or opted-out cache leader.
+    // Keep offline launchers unless the user also withdrew them.
     let stale_prefix = |update_generated: bool| {
         let len = prior_order
             .iter()
@@ -2063,7 +2067,9 @@ fn register_handler(
                             && matches!(action, Registration::Keep | Registration::RepairCommand)
                             && missing_launcher(id));
                 }
-                (evict_package && *id == &launcher) || missing_launcher(id)
+                (evict_package && *id == &launcher)
+                    || (*id != &launcher && local_opt_out(id))
+                    || missing_launcher(id)
             })
             .count();
         &prior_order[..len]
@@ -2109,9 +2115,7 @@ fn register_handler(
         if removed && cached {
             update(&generated, None, clear)?;
         }
-        if evict_package {
-            finish()?;
-        }
+        finish()?;
         return commands.map(|_| ()).map_err(Into::into);
     }
     let (command, registered) = commands?;

@@ -611,9 +611,22 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("A stale index undid an opt-out in GIO")
         cache.unlink()
         preferences.unlink()
+        # An occupied generated ID must not block indexing the package.
+        system_index.unlink()
+        unindexed = launcher.rename(applications / launcher.name)
+        generated.symlink_to(installed / "unavailable.desktop")
+        app = restart_for_registration()
+        expect_handler(launcher.name)
+        if generated.readlink() != installed / "unavailable.desktop":
+            raise RuntimeError("Package indexing changed the unrelated symlink")
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The unindexed package did not receive the URL")
+        generated.unlink()
+        cache.unlink()
+        unindexed.rename(launcher)
         package_binary.unlink()
         package_binary.symlink_to(binary)
-        system_index.unlink()
         app = restart_for_registration()
         expect_current_handler()
         if preferences.exists():
@@ -1184,6 +1197,22 @@ class GatewaySwitchFixture(GatewayFixture):
             # through the system index or through its cacheless scan.
             spaced_image = outer.rename(outer.with_name("Selected image.AppImage"))
             os.environ["APPIMAGE"] = str(spaced_image)
+            # Legacy packages without %u still receive URLs in generic
+            # XDG. A quoted image must not take the package's working slot.
+            preferences.unlink()
+            local_package.write_bytes(package_bytes)
+            package_binary.unlink()
+            package_binary.symlink_to("/usr/bin/echo")
+            original = f"[MIME Cache]\n{mime}={launcher.name};{router.name};\n"
+            cache.write_text(original)
+            app = restart_for_registration(inner)
+            if cache.read_text() != original or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("A quoted image displaced a working legacy package")
+            cache.unlink()
+            local_package.unlink()
+            package_binary.unlink()
+            package_binary.symlink_to(binary)
+            preferences.write_bytes(single_default)
             for indexed in (True, False):
                 if not indexed:
                     system_cache.unlink()
@@ -1573,6 +1602,14 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("An unchanged quoted command displaced the router")
                 if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The unchanged command blocked generic URL delivery")
+            # XDG follows the index even for a removed association.
+            alternate_router.write_text(direct.replace("echo router", "echo withdrawn"))
+            preferences.write_text(f"[Removed Associations]\n{mime}={launcher.name};{alternate_router.name};\n")
+            cache.write_text(package_first.replace(router.name, f"{alternate_router.name};{router.name}"))
+            app = restart_for_registration(inner)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("Package cleanup sent a link to an opted-out router")
+            alternate_router.unlink()
             # GIO still selects the added image. Generic XDG cannot use
             # its quoted path in the former bare package's first slot.
             added = package_removal + f"[Added Associations]\n{mime}={generated.name};\n".encode()
