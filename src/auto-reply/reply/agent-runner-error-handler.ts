@@ -5,6 +5,7 @@ import {
   classifyOAuthRefreshFailure,
   classifyOAuthRefreshFailureError,
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { isCliSlotOnlyFailure } from "../../agents/cli-runner/cli-live-session-policy.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
@@ -95,12 +96,20 @@ export function isNativeWorkExecutionPhase(phase: EmbeddedAgentExecutionPhase): 
   );
 }
 
-function resolveThreadBusyRetryDelayMs(state: ThreadBusyRetryState, nowMs: number) {
+function resolveThreadBusyRetryDelayMs(
+  state: ThreadBusyRetryState,
+  nowMs: number,
+  slotWaitMs?: number,
+) {
   const firstRefusedAtMs = (state.firstRefusedAtMs ??= nowMs);
   const delayMs = Math.min(
     THREAD_BUSY_RETRY_BASE_DELAY_MS * 2 ** state.attempts,
     THREAD_BUSY_RETRY_MAX_DELAY_MS,
   );
+  if (slotWaitMs !== undefined) {
+    const remaining = firstRefusedAtMs + slotWaitMs - nowMs;
+    return remaining > 0 ? Math.min(remaining, delayMs) : undefined;
+  }
   return nowMs + delayMs - firstRefusedAtMs <= THREAD_BUSY_RETRY_BUDGET_MS ? delayMs : undefined;
 }
 
@@ -328,11 +337,25 @@ export async function handleAgentExecutionError(params: {
     isFailoverError(err) &&
     (err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE ||
       err.attempts?.some((attempt) => attempt.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) === true);
-  if (!params.nativeWorkStarted && (execSlotRefused || isAgentHarnessThreadBusyRefusal(err))) {
+  const slotWaitMs =
+    params.state.userCliSlotWaitMs !== undefined &&
+    isFailoverError(err) &&
+    (err.attempts?.length
+      ? isCliSlotOnlyFailure(err.attempts)
+      : err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE)
+      ? params.state.userCliSlotWaitMs
+      : undefined;
+  if (
+    !params.nativeWorkStarted &&
+    (execSlotRefused || slotWaitMs !== undefined || isAgentHarnessThreadBusyRefusal(err))
+  ) {
     const exhausted = execSlotRefused
       ? "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result."
-      : THREAD_BUSY_EXHAUSTED_TEXT;
-    const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now());
+      : slotWaitMs !== undefined
+        ? (renderFailoverCodeUserCopy(CLI_LIVE_SESSION_LIMIT_ERROR_CODE) ??
+          THREAD_BUSY_EXHAUSTED_TEXT)
+        : THREAD_BUSY_EXHAUSTED_TEXT;
+    const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now(), slotWaitMs);
     if (delayMs === undefined) {
       defaultRuntime.error(
         `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
@@ -349,6 +372,12 @@ export async function handleAgentExecutionError(params: {
       return (
         resolveReplyOperationAbortAction(abortError) ?? (await settleFailure({ text: exhausted }))
       );
+    }
+    if (
+      slotWaitMs !== undefined &&
+      Date.now() >= params.threadBusyRetry.firstRefusedAtMs! + slotWaitMs
+    ) {
+      return await settleFailure({ text: exhausted });
     }
     params.state.pendingLifecycleTerminal = undefined;
     return { kind: "retry" };

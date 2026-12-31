@@ -27,6 +27,7 @@ import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
+import { shouldWaitForCliSlot } from "./cli-runner/cli-live-session-policy.js";
 import {
   acceptsCliLiveSession,
   assertCliLiveSessionCapacity,
@@ -872,7 +873,11 @@ async function runPreparedCliAgentOwned(
       });
     };
 
-    if (params.execCompletion && isBundledClaudeCliBackend(context.backendResolved)) {
+    if (
+      (params.execCompletion ||
+        (!params.onSuccessfulAuthBinding && shouldWaitForCliSlot(params))) &&
+      isBundledClaudeCliBackend(context.backendResolved)
+    ) {
       assertCliLiveSessionCapacity(context);
     }
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {

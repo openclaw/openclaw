@@ -1701,7 +1701,7 @@ describe("runCliAgent reliability", () => {
     expect(onUserMessagePersisted).not.toHaveBeenCalled();
   });
 
-  it("waits for a Claude slot before prompt hooks see a command result", async ({
+  it("checks Claude slots before prompt hooks see command results or opted-in user turns", async ({
     onTestFinished,
   }) => {
     for (let index = 0; index < 16; index += 1) {
@@ -1736,6 +1736,14 @@ describe("runCliAgent reliability", () => {
         withParams(context, {
           execCompletion: true,
           inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "cli_live_session_limit" });
+    await expect(
+      runPreparedCliAgentCore(
+        withParams(context, {
+          trigger: "user",
+          config: { agents: { defaults: { cliLiveSessionWait: true } } },
         }),
       ),
     ).rejects.toMatchObject({ code: "cli_live_session_limit" });

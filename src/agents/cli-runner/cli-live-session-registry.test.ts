@@ -32,6 +32,7 @@ async function createOwner(
     authProfileId?: string;
     generation?: string;
     idle?: boolean;
+    cliLiveSessionMax?: number;
     deferExit?: boolean;
     cleanup?: () => Promise<void>;
     systemPrompt?: string;
@@ -63,6 +64,11 @@ async function createOwner(
     "registry-test",
   );
   context.params.skillsSnapshot = options.skillsSnapshot;
+  if (options.cliLiveSessionMax !== undefined) {
+    context.params.config = {
+      agents: { defaults: { cliLiveSessionMax: options.cliLiveSessionMax } },
+    };
+  }
   context.params.agentAccountId = options.agentAccountId;
   context.effectiveAuthProfileId = options.authProfileId;
   context.preparedBackend.mcpConfigHash = options.mcpConfigHash;
@@ -646,18 +652,37 @@ describe("generic plugin-owned live session registry", () => {
     expect(original.close).toHaveBeenCalledOnce();
   });
 
-  it("evicts an idle owner at capacity and fails closed when every owner is active", async () => {
-    const owners = [];
-    for (let index = 0; index < 16; index += 1) {
-      owners.push(await registeredOwner({ idle: index === 0 }));
-    }
+  it.each([
+    { cliLiveSessionMax: undefined, capacity: 16 },
+    { cliLiveSessionMax: 2, capacity: 2 },
+  ])(
+    "evicts only idle owners at a capacity of $capacity",
+    async ({ cliLiveSessionMax, capacity }) => {
+      const owners = [];
+      for (let index = 0; index < capacity; index += 1) {
+        owners.push(await registeredOwner({ cliLiveSessionMax, idle: index === 0 }));
+      }
 
-    const replacement = await createOwner();
-    expect(() => replacement.register()).not.toThrow();
-    expect(owners[0]?.close).toHaveBeenCalledWith("idle");
+      expect(owners[0]?.close).not.toHaveBeenCalled();
+      const replacement = await createOwner({ cliLiveSessionMax });
+      expect(() => replacement.register()).not.toThrow();
+      expect(owners[0]?.close).toHaveBeenCalledWith("idle");
 
-    const overflow = await createOwner();
-    expect(() => overflow.register()).toThrow("Too many CLI live sessions are active.");
+      const overflow = await createOwner({ cliLiveSessionMax });
+      expect(() => overflow.register()).toThrow("Too many CLI live sessions are active.");
+    },
+  );
+
+  it("honors a lower cap without evicting active sessions", async () => {
+    const active = await registeredOwner();
+    const idle = await registeredOwner({ idle: true });
+    const waiting = await createOwner({ cliLiveSessionMax: 1 });
+    expect(() => waiting.register()).toThrow("Too many CLI live sessions are active.");
+    expect(active.close).not.toHaveBeenCalled();
+    vi.spyOn(active.session, "isIdle").mockReturnValue(true);
+    waiting.register();
+    expect(active.close).toHaveBeenCalledWith("idle");
+    expect(idle.close).toHaveBeenCalledWith("idle");
   });
 
   it("admits only local plugin-owned structured execution to reusable sessions", () => {

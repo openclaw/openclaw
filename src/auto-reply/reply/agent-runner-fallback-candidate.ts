@@ -182,11 +182,12 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
-        onCliSlotSuspension: eventExecution?.execCompletion
-          ? (suspension) => {
-              params.state.cliSlotSuspension = suspension;
-            }
-          : undefined,
+        onCliSlotSuspension:
+          eventExecution?.execCompletion || params.state.userCliSlotWaitMs !== undefined
+            ? (suspension) => {
+                params.state.cliSlotSuspension = suspension;
+              }
+            : undefined,
       },
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),

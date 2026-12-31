@@ -9,6 +9,7 @@ import { findAgentRunTerminalOutcome } from "./agent-run-terminal-error.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import { externalCliDiscoveryForProviders } from "./auth-profiles/external-cli-discovery.js";
+import { isCliSlotOnlyFailure } from "./cli-runner/cli-live-session-policy.js";
 import { isOpenClawAbortableWrapper } from "./embedded-agent-runner/run/abortable.js";
 import {
   FailoverError,
@@ -22,10 +23,7 @@ import {
 } from "./failover-error.js";
 import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
-import {
-  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-} from "./failover/error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
@@ -679,14 +677,7 @@ export function throwFallbackFailureSummary(params: {
       failedProvider: params.attempts.at(-1)?.provider ?? "unknown",
       failedModel: params.attempts.at(-1)?.model ?? "unknown",
     };
-    if (
-      params.onCliSlotSuspension &&
-      params.attempts.some(({ code }) => code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) &&
-      params.attempts.every(
-        ({ code }) =>
-          code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE || code === MODEL_FALLBACK_SKIPPED_CODE,
-      )
-    ) {
+    if (params.onCliSlotSuspension && isCliSlotOnlyFailure(params.attempts)) {
       params.onCliSlotSuspension(suspension);
     } else {
       void suspendSession(suspension);

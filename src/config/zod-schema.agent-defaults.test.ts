@@ -27,6 +27,21 @@ describe("agent defaults schema", () => {
     );
   });
 
+  it("accepts a positive CLI session cap and an explicit wait switch", () => {
+    const settings = { cliLiveSessionMax: 2, cliLiveSessionWait: true };
+    expect(AgentDefaultsSchema.parse(settings)).toMatchObject(settings);
+    for (const cliLiveSessionMax of [0, -1, 0.5, "2"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMax }),
+        "cliLiveSessionMax",
+      );
+    }
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ cliLiveSessionWait: "true" }),
+      "cliLiveSessionWait",
+    );
+  });
+
   it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
     for (const cliLiveSessionMinFreeMiB of [0, 512]) {
       expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({

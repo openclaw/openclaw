@@ -16,7 +16,7 @@ import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-const MAX_LIVE_SESSIONS = 16;
+const DEFAULT_MAX_LIVE_SESSIONS = 16;
 const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
@@ -152,15 +152,19 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-function findCliLiveSessionToEvict(
-  context: PreparedCliRunContext,
-): CliBackendLiveSessionHandle | undefined {
-  if (liveSessions.size < MAX_LIVE_SESSIONS) {
-    return undefined;
+function findCliLiveSessionsToEvict(context: PreparedCliRunContext): CliBackendLiveSessionHandle[] {
+  const limit =
+    context.params.config?.agents?.defaults?.cliLiveSessionMax ?? DEFAULT_MAX_LIVE_SESSIONS;
+  if (liveSessions.size < limit) {
+    return [];
   }
+  const idle: CliBackendLiveSessionHandle[] = [];
   for (const { handle } of liveSessions.values()) {
     if (handle.isIdle()) {
-      return handle;
+      idle.push(handle);
+      if (liveSessions.size - idle.length < limit) {
+        return idle;
+      }
     }
   }
   throw createCapacityError(
@@ -172,7 +176,7 @@ function findCliLiveSessionToEvict(
 
 export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
   if (acceptsCliLiveSession(context) && !liveSessions.has(buildCliLiveSessionKey(context))) {
-    findCliLiveSessionToEvict(context);
+    findCliLiveSessionsToEvict(context);
   }
 }
 
@@ -402,7 +406,9 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      findCliLiveSessionToEvict(params.context)?.close("idle");
+      for (const idle of findCliLiveSessionsToEvict(context)) {
+        idle.close("idle");
+      }
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
