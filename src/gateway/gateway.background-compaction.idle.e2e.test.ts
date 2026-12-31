@@ -5,6 +5,7 @@ import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cach
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import {
@@ -523,5 +524,63 @@ describe("shared non-memory idle gateway (400k)", () => {
     await idle;
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
     await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+  }, 180_000);
+});
+
+describe("late return with a utility model (400k)", () => {
+  useSharedGateway({ plugins: "memory", contextWindow: 400_000, utility: true });
+
+  const leaveForTwoHours = async (key: string) => {
+    fx.contextWindow = 400_000;
+    fx.utility = true;
+    await start("memory");
+    await fill(key, 250_000);
+    await waitForSessionMaintenance(key);
+    await chat.reconnectClient();
+    vi.spyOn(GatewayScheduler.prototype, "now").mockImplementation(() => vi.getRealSystemTime());
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60 * 60_000 });
+    requests.length = 0;
+    answers.length = 0;
+    summaryBodies.length = 0;
+  };
+  const summaryModels = () =>
+    summaryBodies.map((body) => (JSON.parse(body) as { model: string }).model);
+
+  it("answers from a summary that the utility model wrote", async () => {
+    const key = "agent:main:late-return";
+    await leaveForTwoHours(key);
+    fx.summaries = "write";
+    await send(key, "Asked two hours later", 20_000);
+    expect(requests.slice(0, 2)).toEqual(["summary", "answer"]);
+    expect(summaryModels()).toEqual([OTHER_MODEL]);
+    expect(summaryBodies[0]).toContain("Second question");
+    expect(answers[0]).toContain("carried-by-checkpoint");
+    expect(answers[0]).toContain("Asked two hours later");
+    expect(compactions(key)).toBe(1);
+
+    await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
+    await waitForSessionMaintenance(key);
+    expect(stored(key)?.idleSummary).toBeUndefined();
+    requests.length = 0;
+    await send(key, "Asked right after", 21_000);
+    await waitForSessionMaintenance(key);
+    expect(requests).toEqual(["answer"]);
+  }, 180_000);
+
+  it("answers from an excerpt when the utility model fails", async () => {
+    const key = "agent:main:late-return-failed";
+    await leaveForTwoHours(key);
+    fx.summaries = "fail";
+    await send(key, "Asked two hours later", 20_000);
+    expect(new Set(summaryModels())).toEqual(new Set([OTHER_MODEL]));
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).not.toContain("carried-by-checkpoint");
+    expect(answers[0]).toContain("Asked two hours later");
+    expect(compactions(key)).toBe(0);
+
+    fx.summaries = "write";
+    requests.length = 0;
+    await send(key, "Asked right after", 21_000);
+    expect(requests).toEqual(["answer"]);
   }, 180_000);
 });

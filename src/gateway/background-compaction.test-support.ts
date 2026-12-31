@@ -55,6 +55,7 @@ type GatewayConfig = {
   contextWindow?: number;
   otherWindow?: number;
   usesFallback?: boolean;
+  utility?: boolean;
   price?: typeof FREE;
 };
 
@@ -65,6 +66,7 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  utility: false,
   fastModeDefault: undefined as "auto" | undefined,
   automatic: true,
   primaryDown: false,
@@ -185,6 +187,7 @@ export function createBackgroundCompactionHarness() {
             ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
+            ...(fx.utility ? { utilityModel: `${model.providerId}/${OTHER_MODEL}` } : {}),
             ...(fx.usesFallback
               ? {
                   model: {
@@ -315,6 +318,10 @@ export function createBackgroundCompactionHarness() {
         }
         return undefined;
       }
+      if (fx.utility && (JSON.parse(body) as { model: string }).model === OTHER_MODEL) {
+        write(response, "Short title.", 100);
+        return undefined;
+      }
       if (body.includes(NOTES_REQUEST)) {
         requests.push("notes");
         notesBodies.push(body);
@@ -432,7 +439,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
@@ -459,6 +466,7 @@ export function createBackgroundCompactionHarness() {
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,
         usesFallback: config.usesFallback ?? false,
+        utility: config.utility ?? false,
         price: config.price ?? FREE,
       });
       await stop();

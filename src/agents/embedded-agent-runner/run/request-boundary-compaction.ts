@@ -6,6 +6,7 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -70,6 +71,7 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
+import type { UtilityCheckpointWriter } from "../../utility-checkpoint.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
@@ -168,6 +170,8 @@ export function createRequestBoundaryCompaction(params: {
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
   timeoutMs: number;
+  /** Summarizes a cold return that has no prepared summary, without this model. */
+  createLateSummaryWriter?: () => Promise<UtilityCheckpointWriter | undefined>;
   authProfileId?: string;
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
@@ -364,12 +368,25 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    const readLastReplyAnchor = async () => {
+      const target = params.session.sessionManager.getSessionTarget();
+      const reply = params.session.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
+        (entry) => entry.type === "message" && entry.message.role === "assistant",
+      );
+      return target?.storePath && reply
+        ? await readActiveTranscriptEntryAnchorAsync(
+            { ...target, entryId: reply.id },
+            requestOptions.signal,
+          )
+        : undefined;
+    };
     let startAnnounced = false;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
         precomputed?: PromptCacheIdleCompaction;
+        writer?: UtilityCheckpointWriter;
         tokensBefore?: number;
         announced?: AnnouncedCompaction;
         transport?: CompactionTransportBudget;
@@ -395,6 +412,8 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
+      const replaced = source.writer ? await readLastReplyAnchor() : undefined;
+      assertActive();
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
@@ -413,6 +432,18 @@ export function createRequestBoundaryCompaction(params: {
       assertActive();
       if (!compacted) {
         return compactionError;
+      }
+      if (replaced) {
+        await persistAppliedIdleSummary({
+          source: replaced,
+          route: { provider: model.provider, model: model.id },
+          expiresAt: Date.now(),
+          endedAt: Date.now(),
+          result: compacted.result,
+          notesDue: "return",
+          row: replaced,
+        });
+        assertActive();
       }
       await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
@@ -721,6 +752,18 @@ export function createRequestBoundaryCompaction(params: {
     // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
     // that is still valid stays held for a later compaction.
     if (endHeldSummaryWait(params.runId)) {
+      const writer =
+        params.session.agent.state.pendingToolCalls.size === 0 &&
+        params.isToolBoundarySafe?.() === true
+          ? await params.createLateSummaryWriter?.()
+          : undefined;
+      assertActive();
+      if (writer) {
+        const failure = await compact(undefined, { writer, transport: transportBudget });
+        log.warn(
+          `The utility model did not summarize a cold return for ${redactIdentifier(sessionKey)}: ${failure?.message ?? "nothing was committed"}`,
+        );
+      }
       log.info(
         `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
       );

@@ -3,6 +3,8 @@ import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
+import { serializeConversation } from "../../../packages/agent-core/src/harness/compaction/utils.js";
+import { createCompactionSummaryMessage } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
@@ -35,6 +37,7 @@ import {
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
+import type { UtilityCheckpointWriter } from "../utility-checkpoint.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
@@ -160,6 +163,8 @@ type CompactionWorkOptions = {
   onCheckpointFits?: () => void;
   onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
+  /** Replaces this model as the writer; the history is never sent to this model then. */
+  writer?: UtilityCheckpointWriter;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
   /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
@@ -592,6 +597,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    const { writer } = options;
     const recoveryTools = () =>
       this.callableToolNames ?? new Set(this.agent.state.tools.map((tool) => tool.name));
     compactionResult ??= options.precomputed?.result;
@@ -716,10 +722,36 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           preparation.latestUnresolvedUserRequest,
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
-        cold: bound(cold),
+        cold: bound(
+          writer
+            ? writer.createRequest(async (toolResultMaxChars) =>
+                serializeConversation(
+                  await this.agent.convertToLlm([
+                    ...(preparation.previousSummary
+                      ? [
+                          createCompactionSummaryMessage(
+                            preparation.previousSummary,
+                            0,
+                            new Date().toISOString(),
+                          ),
+                        ]
+                      : []),
+                    ...preparation.messagesToSummarize,
+                    ...preparation.turnPrefixMessages,
+                  ]),
+                  toolResultMaxChars,
+                ),
+              )
+            : cold,
+        ),
         signal: options.signal,
         recordUsage: (usage) =>
-          billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
+          billed.push({
+            usage,
+            provider: writer?.route.provider ?? model.provider,
+            model: writer?.route.model ?? model.id,
+            timestamp: Date.now(),
+          }),
       });
     }
     options.onSummaryReady?.();
@@ -966,6 +998,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
+      writer?: UtilityCheckpointWriter;
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
@@ -1024,6 +1057,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         summaryTimeoutMs: options.timeoutMs,
         onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
+        ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }
           : {}),
