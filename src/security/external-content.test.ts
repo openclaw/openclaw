@@ -223,7 +223,9 @@ describe("a frame rebuilt from stored facts", () => {
     assert(frame);
     expect(frame.start).toBe(0);
     expect(frame.end).toBe(framed.length);
-    expect(framed.slice(frame.bodyStart, frame.bodyEnd)).toContain("then more");
+    const inside = framed.slice(frame.bodyStart, frame.bodyEnd);
+    expect(inside).toContain("printed [[END_MARKER_SANITIZED]] then more");
+    expect(framed).not.toContain('id="0000000000000000"');
     expect(framed).toContain("Source: Automation run");
   });
 

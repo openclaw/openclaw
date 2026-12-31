@@ -312,7 +312,6 @@ export function wrapExternalContent(content: string, options: WrapExternalConten
   return formatExternalContent(content, options, randomBytes(8).toString("hex"));
 }
 
-/** Same frame with an id derived from its bytes, for text rebuilt from stored facts each turn. */
 export function wrapStoredExternalContent(
   content: string,
   options: StoredExternalContentOptions,
