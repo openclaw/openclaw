@@ -103,6 +103,35 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
+    @Test func `reviewed system env retains the saved child check`() throws {
+        let child = "/usr/sbin/sysctl"
+        let command = ["/usr/bin/env", child, "-n", "kern.ostype"]
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: "/", env: nil)
+        let matches = ExecAllowlistMatcher.matchAll(
+            entries: [ExecAllowlistEntry(pattern: child)],
+            resolutions: positions)
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: positions))
+        let context = Self.makeContext(
+            security: .allowlist,
+            ask: .always,
+            allowlistSatisfied: matches.count == positions.count,
+            boundCommand: bound,
+            resolutions: positions)
+        let local = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: nil)
+        let forwarded = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce)
+        guard case let .requiresPrompt(promptCheck) = local, case let .allow(forwardedCheck) = forwarded else {
+            Issue.record("Expected one local prompt or a forwarded approval")
+            return
+        }
+        for check in [promptCheck, forwardedCheck] {
+            #expect(check == .allowlistedEnv)
+            let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: check)
+            #expect(snapshots.map(\.path) == ["/usr/bin/env", child])
+        }
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,
@@ -652,6 +681,7 @@ struct ExecHostRequestEvaluatorTests {
         allowAlways: Bool = true,
         allowlistSatisfied: Bool,
         boundCommand: [String]? = nil,
+        resolutions: [ExecCommandResolution] = [],
         allowAlwaysPatterns: [ExecAllowAlwaysPattern] = []) -> ExecApprovalEvaluation
     {
         ExecApprovalEvaluation(
@@ -662,7 +692,7 @@ struct ExecHostRequestEvaluatorTests {
             askFallback: askFallback,
             env: [:],
             resolution: nil,
-            allowlistResolutions: [],
+            allowlistResolutions: resolutions,
             boundCommand: boundCommand,
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: [],

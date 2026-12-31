@@ -54,10 +54,8 @@ enum ExecHostExecutor {
         switch policy {
         case let .deny(error):
             return self.errorResponse(error)
-        case .allow where approvalSource == nil && !explicitlyApproved:
-            check = self.currentPolicyCheck(context)
-        case .allow, .requiresPrompt:
-            check = .content
+        case let .allow(required), let .requiresPrompt(required):
+            check = required
         }
         let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
             context.allowlistResolutions + [ExecCommandResolution.resolve(
@@ -169,14 +167,6 @@ enum ExecHostExecutor {
                 profiles: profiles)
         }
         return await self.commandResponse(execution: execution)
-    }
-
-    private static func currentPolicyCheck(_ context: ExecApprovalEvaluation) -> ExecApprovalExecutableSnapshot.Check {
-        if context.security == .full { return .identity }
-        guard context.allowlistAuthorizationSatisfied, context.allowlistResolutions.count == 1,
-              context.allowlistResolutions.first?.transparentLaunchers.isEmpty == false
-        else { return .content }
-        return .allowlistedEnv
     }
 
     nonisolated static func runApprovedCommand(

@@ -24,8 +24,8 @@ struct ExecHostValidatedRequest {
 
 enum ExecHostPolicyDecision {
     case deny(ExecHostError)
-    case requiresPrompt
-    case allow
+    case requiresPrompt(ExecApprovalExecutableSnapshot.Check)
+    case allow(ExecApprovalExecutableSnapshot.Check)
 }
 
 enum ExecHostRequestEvaluator {
@@ -140,8 +140,13 @@ enum ExecHostRequestEvaluator {
             security: security,
             allowlistMatch: context.allowlistMatch,
             skillAllow: context.skillAllow) && approvalDecision == nil
+        let allowlistedEnv = security == .allowlist && context.allowlistAuthorizationSatisfied &&
+            context.allowlistResolutions.count == 1 &&
+            context.allowlistResolutions.first?.transparentLaunchers.isEmpty == false
+        let check: ExecApprovalExecutableSnapshot.Check =
+            allowlistedEnv && approvalSource == nil && approvalDecision != .allowAlways ? .allowlistedEnv : .content
         if requiresPrompt {
-            return .requiresPrompt
+            return .requiresPrompt(check)
         }
 
         if security == .allowlist,
@@ -156,7 +161,10 @@ enum ExecHostRequestEvaluator {
                 reason: "allowlist-miss"))
         }
 
-        return .allow
+        if security == .full, approvalSource == nil, approvalDecision == nil {
+            return .allow(.identity)
+        }
+        return .allow(check)
     }
 
     static func effectiveSecurity(
