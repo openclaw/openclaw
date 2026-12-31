@@ -1065,6 +1065,55 @@ describe("session event target custody", () => {
     });
   });
 
+  it("keeps a new dashboard chat's exec final private without granting a report route", async ({
+    state: { env },
+    onTestFinished,
+  }) => {
+    const key = "agent:main:dashboard:new-chat";
+    const scope = { agentId: "main", sessionKey: key };
+    await replaceSessionEntry(
+      { ...scope, env },
+      {
+        sessionId: "new-chat",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+      },
+    );
+    const runId = "dashboard-private-parent";
+    registerAgentRunContext(runId, {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const target = await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => captureTarget("main", key, { env }),
+    );
+    expect(target.deliver).toBe(false);
+    expect(target.privateParentCompletion).toBeUndefined();
+    for (const mark of [false, true]) {
+      const execDelivery = captureExecExitDelivery(target, target.deliveryContext, mark, false);
+      expect(execDelivery).toEqual({ visibility: "private" });
+      expect(
+        resolveExecExitDelivery(
+          { ...scope, source: "exec", execResultStored: true, execDelivery },
+          target,
+          target.deliveryContext,
+        ),
+      ).toMatchObject({
+        restricted: true,
+        parent: false,
+        report: false,
+        privateExecWake: "unmarked",
+      });
+    }
+  });
+
   it.for(["subagent", "acp", "dashboard"])(
     "keeps a spawned %s worker's exec wake internal even when it has children",
     async (kind, { state: { env }, onTestFinished }) => {

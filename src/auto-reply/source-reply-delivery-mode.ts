@@ -43,9 +43,22 @@ export function buildMessageToolFinalityGuidance(
     : undefined;
 }
 
+export function buildPrivateExecReplyGuidance(
+  params: Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
+): string {
+  if (!hasMessageToolSourceConversation(params.currentConversation)) {
+    return params.messageToolAvailable
+      ? `Final text stays private. For a permitted user update, use the message tool. ${buildRoutelessMessageToolTargetGuidance(params)}`
+      : "Final text stays private. No message tool is available for a visible update.";
+  }
+  return buildHarnessVisibleReplyGuidance({
+    ...params,
+    sourceReplyDeliveryMode: "message_tool_only",
+  });
+}
+
 export function buildHarnessVisibleReplyGuidance(params: {
   sourceReplyDeliveryMode?: string;
-  privateFinal?: boolean;
   messageToolAvailable: boolean;
   currentConversation: NonNullable<Parameters<typeof hasMessageToolSourceConversation>[0]>;
   requireExplicitMessageTarget?: boolean;
@@ -53,11 +66,6 @@ export function buildHarnessVisibleReplyGuidance(params: {
   uiPresentation?: Parameters<typeof buildUiPresentationPrompt>[0];
 }): string {
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
-    if (params.privateFinal) {
-      return params.messageToolAvailable
-        ? `Final text stays private. For a permitted user update, use the message tool. ${buildRoutelessMessageToolTargetGuidance(params)}`
-        : "Final text stays private. No message tool is available for a visible update.";
-    }
     return [
       messageToolOwnsVisibleReply(params)
         ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
@@ -70,8 +78,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
       .join("\n\n");
   }
   const omittedFinalCompletes = params.messageToolFinalByDefault !== false;
-  const explicitReply = params.privateFinal || messageToolOwnsVisibleReply(params);
-  const deliveryGuidance = explicitReply
+  const deliveryGuidance = messageToolOwnsVisibleReply(params)
     ? params.messageToolAvailable
       ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
       : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
@@ -84,7 +91,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
       : undefined;
   const pendingReplyGuidance = params.messageToolAvailable
     ? "Commentary is optional progress and may be hidden. Answer user questions or status requests received during ongoing work with `message(action=send, final=false)`, then continue the task. Before finishing, deliver every still-pending answer through this turn's visible-reply route. Do not repeat answers already delivered."
-    : !explicitReply
+    : !messageToolOwnsVisibleReply(params)
       ? "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
       : undefined;
   return [

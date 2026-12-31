@@ -2,7 +2,10 @@ import {
   ensureSystemPromptCacheBoundary,
   splitSystemPromptRelocatableBoundary,
 } from "@openclaw/ai/internal/shared";
-import { buildHarnessVisibleReplyGuidance } from "../../auto-reply/source-reply-delivery-mode.js";
+import {
+  buildHarnessVisibleReplyGuidance,
+  buildPrivateExecReplyGuidance,
+} from "../../auto-reply/source-reply-delivery-mode.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import {
   buildActiveNodeContextText,
@@ -123,10 +126,13 @@ export function buildCliVisibleReplyGuidance(
   if (params.execCompletion && params.finalAnswerOnly) {
     return "Give the result in your final answer. OpenClaw sends it only if the original conversation and account are still eligible. Otherwise it stays private. Do not send it separately.";
   }
-  return buildHarnessVisibleReplyGuidance({
+  const guidance =
+    params.privateExecWake === "unmarked"
+      ? buildPrivateExecReplyGuidance
+      : buildHarnessVisibleReplyGuidance;
+  return guidance({
     ...options,
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-    privateFinal: params.privateExecWake === "unmarked",
     currentConversation: {
       agentSessionKey: params.sessionKey,
       currentChannelProvider: params.messageChannel ?? params.messageProvider,

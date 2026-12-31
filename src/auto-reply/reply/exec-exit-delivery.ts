@@ -101,12 +101,16 @@ export function resolveExecExitDelivery(
     destination !== undefined &&
     reportRouteKey(destination) === saved?.reportRoute &&
     reportRouteKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
+  // A private final need not be eligible for a report (for example, a Control UI chat).
+  const restricted = target.deliver === false || saved !== undefined;
+  const privateExit =
+    options.source === "exec" && options.execResultStored !== undefined && restricted;
   const privateExecWake: "withheld" | "unmarked" | undefined =
-    marked && !report ? "withheld" : parent && !marked ? "unmarked" : undefined;
+    marked && !report ? "withheld" : privateExit && !marked ? "unmarked" : undefined;
   return {
     privateExecWake,
     parent,
-    restricted: target.deliver === false || saved !== undefined,
+    restricted,
     marked,
     report,
     destination: report ? destination : undefined,
