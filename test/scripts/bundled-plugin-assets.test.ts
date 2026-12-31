@@ -64,6 +64,8 @@ it.each([
   ["extensions/discord/assets/embedded-app-sdk.mjs", false],
   ["extensions/discord/src/activities/http.ts", true],
   ["packages/llm-core/src/types.ts", true],
+  ["docs/gateway/sandboxing/docker-backend.md", true],
+  ["docs/gateway/doctor.md", false],
 ])("classifies the default watcher path %s", (source, relevant) => {
   expect(watch.isBuildRelevantRunNodePath(source)).toBe(relevant);
   expect(watch.isRestartRelevantRunNodePath(source)).toBe(relevant);
