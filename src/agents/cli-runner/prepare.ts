@@ -1585,7 +1585,6 @@ async function prepareCliRunContextWithinReadFence(
       (params.controlOperation !== "fork" ||
         (params.enforceKnownForkAccount &&
           isKnownCliHistoryBoundary(forkSource.cliHistoryBoundary) &&
-          forkSource.cliHistoryBoundary.sessionId === forkSource.sessionId &&
           cliHistoryAdmission?.accountFingerprint))
     ) {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
