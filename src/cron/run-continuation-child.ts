@@ -1,4 +1,5 @@
-import { captureRuntimeConfigAsyncReader, getRuntimeConfigSnapshot } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
 import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
