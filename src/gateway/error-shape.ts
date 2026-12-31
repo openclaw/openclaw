@@ -3,6 +3,7 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import { isFailoverError } from "../agents/failover/error.js";
 import {
+  formatSandboxProvisioningMessage,
   isSandboxProvisioningError,
   SandboxWorkspaceRecoveryError,
 } from "../agents/sandbox/provisioning-error.js";
@@ -109,7 +110,7 @@ export function errorShapeFromError(
                 : error instanceof SandboxWorkspaceRecoveryError
                   ? error.notice
                   : isSandboxProvisioningError(error)
-                    ? formatErrorMessageWithCode(error)
+                    ? formatSandboxProvisioningMessage(error, { includeCode: true })
                     : (message ??
                       readProviderAuthoredDisplayMessage(candidates) ??
                       formatErrorMessageWithCode(error)),

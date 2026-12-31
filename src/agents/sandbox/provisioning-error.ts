@@ -1,4 +1,7 @@
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import {
+  collectNestedErrorCandidates,
+  formatErrorMessage as formatSharedErrorMessage,
+} from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { POSTGRES_QUERY_CANCELED_ERROR_NAME } from "../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -6,6 +9,7 @@ import {
   hasSqliteWorkerErrorCode,
   retainSqliteWorkerErrorCode,
 } from "../../infra/sqlite-worker-error.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   isTrustedSecretSurfaceUnavailableError,
@@ -65,11 +69,24 @@ class SandboxProvisioningError extends Error {
   }
 }
 
+export function formatSandboxProvisioningMessage(
+  error: unknown,
+  options?: { includeCode?: boolean },
+) {
+  return formatSharedErrorMessage(error, {
+    ...options,
+    omitCode: SANDBOX_PROVISIONING_ERROR_CODE,
+    redact: redactSensitiveText,
+  });
+}
+
 export function toSandboxProvisioningError(error: unknown, backendId: string) {
   if (error instanceof SandboxProvisioningError) {
     return error;
   }
-  const detail = formatErrorMessage(error) || `Sandbox backend "${backendId}" provisioning failed.`;
+  const detail =
+    formatSandboxProvisioningMessage(error) ||
+    `Sandbox backend "${backendId}" provisioning failed.`;
   const message = isTrustedSecretSurfaceUnavailableError(error)
     ? `${detail} Fix the referenced secret, run \`${SECRET_DEGRADATION_RETRY_HINT}\`, then retry.`
     : detail;

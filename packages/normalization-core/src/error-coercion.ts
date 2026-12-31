@@ -2,6 +2,7 @@ export { toStringifiedError } from "./stringified-error.js";
 
 export type FormatErrorMessageOptions = {
   includeCode?: boolean;
+  omitCode?: string;
   redact?: (text: string) => string;
 };
 
@@ -153,7 +154,7 @@ export function formatErrorMessage(
     };
     if (options.includeCode) {
       const code = readProperty(value, "code");
-      if (typeof code === "string" || typeof code === "number") {
+      if (code !== options.omitCode && (typeof code === "string" || typeof code === "number")) {
         appendCauseMessage(String(code));
       }
     }
@@ -167,7 +168,7 @@ export function formatErrorMessage(
           appendCauseMessage(message);
         }
         const code = readProperty(cause, "code");
-        if (typeof code === "string" || typeof code === "number") {
+        if (code !== options.omitCode && (typeof code === "string" || typeof code === "number")) {
           appendCauseMessage(String(code));
         }
       } else if (typeof cause === "string") {

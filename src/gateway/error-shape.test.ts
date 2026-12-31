@@ -21,11 +21,26 @@ it("preserves actionable sandbox recovery instead of its log summary", () => {
     errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: "shortened log summary" }),
   );
   const wire: unknown = JSON.parse(packet);
-  expect(wire).toMatchObject({ message: expect.stringContaining(message) });
-  expect(wire).toMatchObject({
-    message: expect.stringContaining("Existing sandboxes keep running"),
-  });
+  expect(wire).toMatchObject({ message });
+  expect(error.code).toBe("sandbox_provisioning");
   expect(wire).not.toHaveProperty("cause");
+});
+
+it("omits the sandbox classification from wrapped recovery text while retaining other codes", () => {
+  const cause = Object.assign(new Error("Engine unavailable"), { code: "EACCES" });
+  const provisioning = toSandboxProvisioningError(cause, "docker");
+  const wrapped = Object.assign(new Error("Workspace setup failed", { cause: provisioning }), {
+    code: "WORKSPACE_FAILED",
+  });
+  const shape = errorShapeFromError(ErrorCodes.UNAVAILABLE, wrapped);
+  expect(shape.message).toBe(
+    "Workspace setup failed | WORKSPACE_FAILED | Engine unavailable | EACCES",
+  );
+  expect(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, toSandboxProvisioningError(wrapped, "docker"))
+      .message,
+  ).not.toContain("sandbox_provisioning");
+  expect(provisioning.code).toBe("sandbox_provisioning");
 });
 
 it("shows members the workspace recovery notice without the internal error name", () => {
