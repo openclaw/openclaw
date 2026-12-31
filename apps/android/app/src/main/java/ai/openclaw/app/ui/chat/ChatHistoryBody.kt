@@ -56,7 +56,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,6 +98,7 @@ internal fun ChatMessageList(
   historyPaging: ChatHistoryPaging,
   onRefresh: () -> Unit,
   onLoadHistoryPage: (ChatHistoryPart) -> Unit,
+  onReviewChanges: ((path: String?) -> Unit)?,
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
@@ -152,12 +152,9 @@ internal fun ChatMessageList(
   val subagentRunning = session?.hasActiveSubagentRun == true
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
-  var expandedWorkKeys by rememberSaveable(
-    fullMessageOwner,
-    stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
-  ) { mutableStateOf(emptySet()) }
+  var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val timeline =
-    remember(history, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -166,7 +163,6 @@ internal fun ChatMessageList(
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
-          expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
         )
@@ -194,6 +190,7 @@ internal fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  ChatActivityHost(openActivity, timeline.items, waitingForApproval, onReviewChanges) { openActivity = null }
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -334,7 +331,7 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval, activeRunThinking) }
+                      ChatToolActivityLine(item, waitingForApproval, activeRunThinking) { openActivity = it }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
@@ -342,9 +339,7 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
-                      ChatWorkedSummary(item) {
-                        expandedWorkKeys = if (item.expanded) expandedWorkKeys - item.key else expandedWorkKeys + item.key
-                      }
+                      ChatWorkedSummary(item) { openActivity = it }
                     }
 
                     is ChatTimelineItem.CatalogLimit -> {

@@ -931,6 +931,7 @@ internal fun ChatScreen(
     onLoadHistoryPage = { part ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
+    onReviewChanges = if (sessionDiffAvailable) ({ reviewDiff.open(composerOwner, sessionKey) }) else null,
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,

@@ -343,14 +343,14 @@ internal fun workedSummaryLabel(durationMs: Long?): String {
 @Composable
 internal fun ChatWorkedSummary(
   item: ChatTimelineItem.WorkedSummary,
-  onToggle: () -> Unit,
+  onOpen: (String) -> Unit,
 ) {
   // Failed attempts are read inside Activity; a screen reader also hears them here.
   val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
   ChatActivityLine(
     label = item.summary ?: workedSummaryLabel(item.durationMs),
-    expanded = item.expanded,
-    onClick = onToggle,
+    expanded = null,
+    onClick = { item.activitySteps().firstOrNull()?.let { onOpen(it.key) } },
     spokenDetail = outcomes.joinToString(". "),
   )
 }

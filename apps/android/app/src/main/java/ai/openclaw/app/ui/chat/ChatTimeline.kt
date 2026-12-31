@@ -71,10 +71,11 @@ internal sealed class ChatTimelineItem {
   data class WorkedSummary(
     val key: String,
     val durationMs: Long?,
-    val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
     /** Null when notes sit between the steps; the time worked describes that stretch better. */
     val summary: String? = null,
+    /** Tool calls and notes, oldest first. They open in Activity. */
+    val work: List<ChatTimelineItem> = emptyList(),
   ) : ChatTimelineItem()
 
   /** The source keeps only part of a long reply. This is not a message the app can expand. */
@@ -191,7 +192,6 @@ internal fun PreparedChatHistory.buildTimeline(
   outboxItems: List<ChatOutboxItem> = emptyList(),
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
-  expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
 ): ChatTimeline {
@@ -220,10 +220,9 @@ internal fun PreparedChatHistory.buildTimeline(
             for (index in rowIndex downTo span.start) add(rows[index])
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
-            if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
             val work = span.workRowIndexes.map { rows[it] }
             val summary = if (work.all { it is ChatTimelineItem.ToolActivity }) toolGroupSummary(work.flatMap { (it as ChatTimelineItem.ToolActivity).tools }.map { it.activity }) else null
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes, summary))
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, summary, work))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -745,6 +744,9 @@ private fun mergeToolActivity(
     result = next.result ?: previous.result,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
+    exitCode = next.exitCode ?: previous.exitCode,
+    durationMs = next.durationMs ?: previous.durationMs,
+    catalogTruncated = next.catalogTruncated || previous.catalogTruncated,
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )

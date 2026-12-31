@@ -46,6 +46,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -208,6 +209,7 @@ class ChatQuestionDraftLayoutTest {
     val worked = hasText("Worked", substring = true) and hasClickAction()
     history.performScrollToNode(worked)
     composeRule.onNode(worked).performClick()
+    composeRule.onNodeWithContentDescription("Close").performClick()
     history.performScrollToIndex(0)
     repeat(3) { history.performTouchInput { swipeUp(durationMillis = 500) } }
     answer.assertIsDisplayed().assertTextContains("Mention the keyboard fix")
