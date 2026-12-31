@@ -450,44 +450,63 @@ it.each([
   },
 );
 
-it("excludes recovered commentary from the next model turn", async () => {
-  const { runParams, target, persist } = await transcriptFixture("restart-note");
-  const collector = collectCliNativeReplies(runParams, "fixture-model");
-  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
-  finishCliFrames(
-    parser,
-    claudeMessageStart("note"),
-    claudeTextDelta("Reading the file."),
-    claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
-    claudeMessageStart("answer"),
-    claudeTextDelta("Done."),
-  );
-  const output = parser.getOutput();
-  if (!output) {
-    throw new Error("Expected restart snapshot");
-  }
-  const rows = resolveCliRestartRows(output, collector.replies);
-  await persist({ ...rows, stopReason: "aborted" });
-  await persist({ ...rows, stopReason: "aborted" });
-  const context = await loadCliSessionContextEngineMessages({ sessionTarget: target });
-  expect(context.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
-    "Done.",
-  ]);
-  expect(await transcriptMessages(target)).toMatchObject([
-    {
-      endTurn: false,
-      excludeFromContext: true,
-      idempotencyKey: expect.stringContaining(":restart:"),
-      content: [
-        {
-          text: "Reading the file.",
-          textSignature: expect.stringContaining('"phase":"commentary"'),
-        },
-      ],
-    },
-    { content: [{ text: "Done." }] },
-  ]);
-});
+it.each([false, true])(
+  "excludes recovered commentary from the next model turn (native: %s)",
+  async (native) => {
+    const { runParams, target, persist } = await transcriptFixture("restart-note");
+    const collector = collectCliNativeReplies(runParams, "fixture-model");
+    const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+    finishCliFrames(
+      parser,
+      claudeMessageStart("note"),
+      claudeTextDelta("Reading the file."),
+      ...(native
+        ? [
+            {
+              type: "assistant",
+              session_id: "native",
+              uuid: "native-note",
+              message: {
+                id: "note",
+                role: "assistant",
+                content: [{ type: "text", text: "Reading the file." }],
+              },
+            },
+          ]
+        : []),
+      claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+      claudeMessageStart("answer"),
+      claudeTextDelta("Done."),
+    );
+    const output = parser.getOutput();
+    if (!output) {
+      throw new Error("Expected restart snapshot");
+    }
+    const rows = resolveCliRestartRows(output, collector.replies);
+    await persist({ ...rows, stopReason: "aborted" });
+    await persist({ ...rows, stopReason: "aborted" });
+    const context = await loadCliSessionContextEngineMessages({ sessionTarget: target });
+    expect(context.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+      "Done.",
+    ]);
+    expect(await transcriptMessages(target)).toMatchObject([
+      {
+        endTurn: false,
+        excludeFromContext: true,
+        ...(native
+          ? { __openclaw: { externalId: "native-note", cliSessionId: "native" } }
+          : { idempotencyKey: expect.stringContaining(":restart:") }),
+        content: [
+          {
+            text: "Reading the file.",
+            textSignature: expect.stringContaining('"phase":"commentary"'),
+          },
+        ],
+      },
+      { content: [{ text: "Done." }] },
+    ]);
+  },
+);
 
 it("keeps a post-tool answer visible after restart with commentary off", async () => {
   const { runParams, target, persist } = await transcriptFixture("post-tool-answer");

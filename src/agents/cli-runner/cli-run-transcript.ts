@@ -276,6 +276,7 @@ export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
   narrationOffset?: number;
+  restart?: true;
   restartPosition?: string;
   modelId: string;
   usage?: Usage;
@@ -342,6 +343,7 @@ export async function persistCliAssistantTranscript(params: {
         runParams,
         text: reply.text,
         modelId: params.modelId,
+        restart: params.restart,
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
           : "position" in reply
@@ -388,8 +390,7 @@ export async function persistCliAssistantTranscript(params: {
           ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
           : cliAssistantItemId(runParams.runId);
   const narration =
-    params.narrationOffset !== undefined ||
-    (params.restartPosition !== undefined && params.phase === "commentary")
+    params.narrationOffset !== undefined || (params.restart && params.phase === "commentary")
       ? { endTurn: false, excludeFromContext: true }
       : undefined;
   const receipt = usageOnly

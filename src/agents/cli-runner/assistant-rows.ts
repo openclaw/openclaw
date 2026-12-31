@@ -103,62 +103,44 @@ export function resolveCliRestartRows(
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
-  const heldAnswers = new Map<number, { text: string; ids: string[] }>();
+  const heldAnswers = new Map<number, CliReplySegment>();
   if (receipts.size) {
     for (const { heldIndex, text, ranges } of output.restartSegments) {
-      if (heldIndex === undefined) {
-        continue;
+      if (heldIndex !== undefined) {
+        const answer = heldAnswers.get(heldIndex) ?? { text, ranges: [] };
+        answer.ranges.push(...ranges);
+        heldAnswers.set(heldIndex, answer);
       }
-      const answer = heldAnswers.get(heldIndex) ?? { text, ids: [] };
-      for (const range of ranges) {
-        if (range.kind === "native" && range.externalId) {
-          answer.ids.push(range.externalId);
-        } else if (range.coveredExternalIds) {
-          answer.ids.push(...range.coveredExternalIds);
-        }
-      }
-      heldAnswers.set(heldIndex, answer);
     }
   }
-  const receiptEnd = (segment: CliReplySegment, i: number, start: number) => {
-    for (let j = i; j < segment.ranges.length; j++) {
-      const range = segment.ranges[j]!;
-      if (range.kind === "commentary") {
-        break;
-      }
-      for (const end of cliReplyReceiptEnds(range)) {
-        if (end <= start) {
-          continue;
-        }
-        const raw = segment.text.slice(start, end);
-        if (raw.trim().length > maxLength) {
-          return start;
-        }
-        if (consume(applyPluginTextReplacements(raw.trimEnd(), replacements))) {
-          return end;
-        }
-      }
+  const matchReceipt = (segment: CliReplySegment, start = 0, end = segment.text.length) => {
+    if (!receipts.size) {
+      return false;
     }
-    return start;
-  };
-  let deliveredHeld: number | undefined;
-  for (const [index, segment] of output.restartSegments.entries()) {
-    const answer = heldAnswers.get(index);
-    const receipt = answer && consume(applyPluginTextReplacements(answer.text, replacements));
-    if (receipt) {
-      deliveredHeld = index;
-      const lastId = answer.ids.at(-1);
+    const raw = segment.text.slice(start, end).trimEnd();
+    const receipt = consume(applyPluginTextReplacements(raw, replacements));
+    if (!receipt) {
+      return false;
+    }
+    if (receipt.transcriptOwner && receipt.idempotencyKey) {
+      const ids = segment.ranges.flatMap((range) => {
+        if (range.start < start || range.end > end) {
+          return [];
+        }
+        return range.coveredExternalIds ?? (range.externalId ? [range.externalId] : []);
+      });
+      const lastId = ids.at(-1);
       const last = lastId && replies.get(lastId);
-      if (last && receipt.transcriptOwner && receipt.idempotencyKey) {
+      if (last) {
         const checkpoint = output.sourceReplyCheckpoint;
         rows.push({
-          position: String(index),
+          position: String(start),
           text: "",
           timestamp: last.timestamp,
           sourceReplyCheckpointKey: receipt.idempotencyKey,
           nativeIdentity: {
             cliSessionId: last.cliSessionId,
-            cliCoveredExternalIds: answer.ids.filter(
+            cliCoveredExternalIds: ids.filter(
               (id) => replies.get(id)?.cliSessionId === last.cliSessionId,
             ),
             externalId:
@@ -169,14 +151,38 @@ export function resolveCliRestartRows(
         });
       }
     }
-    if (segment.heldIndex !== undefined && segment.heldIndex === deliveredHeld) {
-      continue;
+    return true;
+  };
+  const receiptEnd = (segment: CliReplySegment, i: number, start: number) => {
+    for (let j = i; j < segment.ranges.length; j++) {
+      const range = segment.ranges[j]!;
+      if (range.kind === "commentary") {
+        break;
+      }
+      for (const end of cliReplyReceiptEnds(range)) {
+        if (end <= start) {
+          continue;
+        }
+        if (segment.text.slice(start, end).trim().length > maxLength) {
+          return start;
+        }
+        if (matchReceipt(segment, start, end)) {
+          return end;
+        }
+      }
+    }
+    return start;
+  };
+  let deliveredHeld: number | undefined;
+  for (const [index, segment] of output.restartSegments.entries()) {
+    const answer = heldAnswers.get(index);
+    if (answer && matchReceipt(answer)) {
+      deliveredHeld = index;
     }
     if (
-      receipts.size &&
-      segment.heldIndex === undefined &&
-      segment.ranges.some((range) => range.kind !== "commentary") &&
-      consume(applyPluginTextReplacements(segment.text, replacements))
+      segment.heldIndex !== undefined
+        ? segment.heldIndex === deliveredHeld
+        : segment.ranges.some((range) => range.kind !== "commentary") && matchReceipt(segment)
     ) {
       continue;
     }
@@ -227,6 +233,7 @@ export function resolveCliRestartRows(
   }
   return {
     text: "",
+    restart: true as const,
     nativeReplies: rows.filter((row) => row.phase !== "commentary" || !consume(row.text)),
   };
 }

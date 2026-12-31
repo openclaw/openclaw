@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as transcript from "../../config/sessions/transcript.js";
+import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
@@ -187,6 +188,94 @@ describe("CLI execution cancellation", () => {
   });
 
   afterEach(restoreTimersAndMocks);
+
+  it("does not save output suppressed by a final source send on restart", async () => {
+    const reason = createAgentRunRestartAbortError();
+    const target = {
+      agentId: "main",
+      sessionId: context.params.sessionId,
+      sessionKey: "agent:main:main",
+      storePath: "store",
+    };
+    context.mcpDeliveryCapture = true;
+    context.params.messageChannel = "webchat";
+    context.params.terminalReplyExpectation = "result-required";
+    context.params.persistAssistantTranscript = true;
+    context.params.sessionTarget = target;
+    context.params.assertCurrent = () => controller.signal.throwIfAborted();
+    const append = vi
+      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+      .mockResolvedValue({ ok: true, target, messageId: "saved" });
+    const interrupt = vi.fn(async () => {});
+    configurePlugin(
+      context,
+      async function* (execution) {
+        execution.registerTurnInterrupt?.({ interrupt });
+        yield { type: "system", subtype: "init", session_id: "sdk-session" };
+        const args = { action: "send", message: "Delivered.", final: true };
+        yield {
+          type: "assistant",
+          uuid: "send",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args },
+            ],
+          },
+        };
+        const request = mcp.markMcpLoopbackRequestStarted(
+          execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY,
+        );
+        const tool = { toolName: "message", args };
+        const call = mcp.markMcpLoopbackToolCallStarted({ requestCaptureHandle: request, ...tool });
+        if (!call) {
+          throw new Error("Missing message capture");
+        }
+        const result = {
+          content: [{ type: "text", text: "sent" }],
+          details: {
+            deliveryStatus: "sent",
+            sourceReplySink: "internal-ui",
+            sourceReplyTranscriptOwner: true,
+            idempotencyKey: "sent",
+            sourceReply: { text: args.message },
+            messageDelivery: {
+              status: "settled",
+              partialDelivery: false,
+              createdThreadIds: [],
+              sourceReplyDelivered: true,
+            },
+          },
+        };
+        mcp.recordMcpLoopbackToolCallResult({
+          captureHandle: call,
+          ...tool,
+          outcome: "completed",
+          result,
+        });
+        mcp.markMcpLoopbackToolCallFinished(call);
+        mcp.markMcpLoopbackRequestFinished(request);
+        yield {
+          type: "user",
+          uuid: "receipt",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "send-1", ...result }],
+          },
+        };
+        yield claudeMessageStart("extra");
+        yield claudeTextDelta("Unwanted extra output.");
+        controller.abort(reason);
+        throw new Error("Interrupted fixture");
+      },
+      process.execPath,
+    );
+    await expect(wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context)).rejects.toBe(
+      reason,
+    );
+    expect(interrupt).toHaveBeenCalledWith("source_reply");
+    expect(append).not.toHaveBeenCalled();
+  });
 
   it.each(["restart", "stop"] as const)(
     "handles note-only plugin interruption on %s",

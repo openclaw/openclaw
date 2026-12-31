@@ -441,6 +441,7 @@ export async function executeCliProcess(params: {
     signalSpawn();
   }
   const interruptedOutput = () => {
+    params.options?.onInterruptionPolicy?.(params.toolTracking.shouldSuppressAssistantOutput);
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
     if (output?.partialOutputRejected && output.errorText) {

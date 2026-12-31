@@ -6,7 +6,12 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
-import { createClaudeParser, finishCliFrames } from "../agents/cli-output.test-helpers.js";
+import {
+  claudeMessageStart,
+  claudeTextDelta,
+  createClaudeParser,
+  finishCliFrames,
+} from "../agents/cli-output.test-helpers.js";
 import { resolveCliRestartRows } from "../agents/cli-runner/assistant-rows.js";
 import {
   collectCliNativeReplies,
@@ -257,21 +262,22 @@ it("keeps clipped native markup out of reopened history", async () => {
   });
 });
 
-it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
+it.each([1, 2, "mirror", "mixed", "plain tail", "unheld", "unheld tail"] as const)(
   "does not reimport native labels after a formatted restart: %s",
   async (count) => {
     await withPagingHistory("cli-format-restart", async (fixture) => {
+      const unheld = count === "unheld" || count === "unheld tail";
       const mirrored = typeof count === "string";
       const tail = "Build passed.\n\nTests passed.";
-      const labels = ["Details", count === "plain tail" ? tail : "Schedule"].slice(
-        0,
-        mirrored ? 2 : count,
-      );
+      const labels = unheld
+        ? ["First.", " More."]
+        : ["Details", count === "plain tail" ? tail : "Schedule"].slice(0, mirrored ? 2 : count);
       if (count === "mixed") {
         labels.push("Build passed.");
       }
-      const result =
-        count === "mixed"
+      const result = unheld
+        ? "First. More."
+        : count === "mixed"
           ? "Earlier.\n\nChecks passed.\n\n**Details** and [Schedule](https://example.test/time)\n\n**Build** passed."
           : count === "plain tail"
             ? "[Details](https://example.test/info)\n\n" + tail
@@ -283,7 +289,7 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
         timestamp: new Date(1000 + i).toISOString(),
         message: {
           role: "assistant",
-          id: `response-${i}`,
+          id: unheld ? "answer" : `response-${i}`,
           stop_reason: null,
           content: [{ type: "text", text }],
         },
@@ -309,7 +315,20 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
       };
       const collector = collectCliNativeReplies(runParams, "fixture-model");
       const parser = createClaudeParser(collector.callbacks);
-      finishCliFrames(parser, ...frames, { type: "result", result, openclaw_interim_result: true });
+      if (unheld) {
+        finishCliFrames(
+          parser,
+          claudeMessageStart("answer"),
+          ...frames.flatMap((frame, i) => [claudeTextDelta(labels[i]!), frame]),
+          ...(count === "unheld tail" ? [claudeTextDelta(" Tail.")] : []),
+        );
+      } else {
+        finishCliFrames(parser, ...frames, {
+          type: "result",
+          result,
+          openclaw_interim_result: true,
+        });
+      }
       const output = expectDefined(parser.getOutput(), "interrupted Claude output");
       if (mirrored) {
         const saved = await appendAssistantMessageToSessionTranscript({
@@ -347,7 +366,12 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
         );
       }
       expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
-        [...(mirrored ? ["Earlier."] : []), result, "Details"],
+        [
+          ...(mirrored ? ["Earlier."] : []),
+          result,
+          ...(count === "unheld tail" ? [" Tail."] : []),
+          "Details",
+        ],
       );
       expect(page.messages.map(readChatHistoryMessageId).at(-1)).toBe("later");
     });
