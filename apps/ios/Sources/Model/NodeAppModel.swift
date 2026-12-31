@@ -2487,7 +2487,9 @@ final class NodeAppModel {
                     gatewayStableID: config.effectiveStableID))
         }
         let data = await loader.profileWallpaper(assetId: assetId, ifCurrentRoute: route)
-        if data == nil {
+        if let data {
+            GatewayDiagnostics.log("wallpaper image read \(data.count) bytes")
+        } else {
             GatewayDiagnostics.log("wallpaper image fetch returned no readable bytes")
         }
         return data
