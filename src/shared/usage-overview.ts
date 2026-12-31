@@ -3,7 +3,7 @@ import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
 } from "../infra/session-cost-usage-totals.js";
-import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
+import type { SessionModelUsage, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
 import { countCreatorModelTokens } from "./usage-creator-model.js";
@@ -90,11 +90,14 @@ const normalizeQueryValues = (items: Array<string | undefined>): string[] =>
     .filter((item): item is string => Boolean(item))
     .map((item) => normalizeLowercaseStringOrEmpty(item));
 
+function recordedName(session: SessionUsageEntry, entry: SessionModelUsage, axis: UsageSearchAxis) {
+  return entry[axis] === "unknown" && session.usage?.uncertainModels?.has(entry)
+    ? undefined
+    : entry[axis];
+}
+
 function recordedNames(session: SessionUsageEntry, axis: UsageSearchAxis) {
-  const usage = session.usage;
-  return (usage?.modelUsage ?? []).map((entry) =>
-    entry[axis] === "unknown" && usage?.uncertainModels?.has(entry) ? undefined : entry[axis],
-  );
+  return (session.usage?.modelUsage ?? []).map((entry) => recordedName(session, entry, axis));
 }
 
 const getSessionProviders = (session: SessionUsageEntry): string[] =>
@@ -284,12 +287,16 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], options: UsageOver
   }
 
   const warnings: string[] = [];
+  const searchAxes = new Set<UsageSearchAxis>();
   const categoricalTerms = new Map<string, UsageQueryPredicate[]>();
   const predicates: UsageQueryPredicate[] = [];
   for (const term of terms) {
     const key = normalizeLowercaseStringOrEmpty(term.key ?? "");
     const matchesQuery = prepareUsageQuery(term, key, warnings);
     const axis = usageSearchAxis(term);
+    if (axis) {
+      searchAxes.add(axis);
+    }
     const verified = axis && options.verifiedNames?.[axis];
     const predicate: UsageQueryPredicate = verified
       ? (session) => matchesQuery(session) || verified.has(usageOverviewRowKey(session))
@@ -312,7 +319,7 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], options: UsageOver
   }
 
   const filtered = sessions.filter((session) => predicates.every((match) => match(session)));
-  return { sessions: filtered, warnings };
+  return { sessions: filtered, warnings, searchAxes };
 };
 
 function visitHours(
@@ -604,6 +611,11 @@ export function buildUsageOverview(params: {
 }): UsageOverviewSlice {
   const { options, rows: sessions } = params;
   const calendar = createUsageCalendar(params.dayBucket);
+  const { days, queried, matched, selected, scoped, roster } = selectUsageOverviewSessions(
+    sessions,
+    options,
+    calendar,
+  );
   const filters = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -637,19 +649,16 @@ export function buildUsageOverview(params: {
     if (session.model) {
       values.model.add(session.model);
     }
-    if (options.verifiedNames) {
-      for (const axis of ["model", "provider"] as const) {
-        if (options.verifiedNames[axis]?.has(usageOverviewRowKey(session))) {
-          values[axis].add("unknown");
+    for (const axis of ["model", "provider"] as const) {
+      if (options.verifiedNames?.[axis]?.has(usageOverviewRowKey(session))) {
+        values[axis].add("unknown");
+      }
+      const check = queried.searchAxes?.has(axis);
+      for (const entry of session.usage?.modelUsage ?? []) {
+        const name = check ? recordedName(session, entry, axis) : entry[axis];
+        if (name) {
+          values[axis].add(name);
         }
-      }
-    }
-    for (const model of session.usage?.modelUsage ?? []) {
-      if (model.provider) {
-        values.provider.add(model.provider);
-      }
-      if (model.model) {
-        values.model.add(model.model);
       }
     }
     for (const tool of session.usage?.toolUsage?.tools ?? []) {
@@ -661,11 +670,7 @@ export function buildUsageOverview(params: {
       }
     }
   }
-  const { days, queried, matched, selected, scoped, roster } = selectUsageOverviewSessions(
-    sessions,
-    options,
-    calendar,
-  );
+
   const selectedSources = new Map(
     sessions
       .filter((session) => selected.has(session.key))

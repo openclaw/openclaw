@@ -196,6 +196,8 @@ it.each([
     );
     expect(result.sessions.map((row) => row.key)).toEqual(literalFirst ? [] : [key]);
     expect(result.totals.totalTokens).toBe(literalFirst ? 0 : 80);
+    expect(result.overview?.filterOptions[axis]).toEqual(literalFirst ? [] : ["unknown"]);
+    expect(result.overview?.filterOptionCounts?.[axis]).toEqual(literalFirst ? {} : { unknown: 1 });
     expect(result.overview?.creatorModelUsage?.rows).toEqual(
       literalFirst ? [] : [{ key: '["unknown"]', tokens: 80 }],
     );

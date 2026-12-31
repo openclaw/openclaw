@@ -187,7 +187,7 @@ function trackUsageSessionChanges(): number {
       revision: changes.revision,
       ...("all" in change
         ? { agentId: typeof change.scope === "object" ? change.scope.agentId : undefined }
-        : { key: change.sessionKey }),
+        : { key: change.sessionKey, agentId: change.agentId }),
     });
     if (changes.log.length > USAGE_CHANGE_LOG_MAX) {
       changes.floor = changes.log.shift()!.revision;
@@ -212,13 +212,11 @@ function currentUsageRevision(
   const { floor, log } = usageSessionChanges;
   const keys = result.changeKeys;
   const latest =
-    keys === "any"
-      ? usageSessionChanges.revision
-      : (log.findLast(({ key, agentId }) =>
-          key === undefined
-            ? !agentId || !source.agentId || agentId === source.agentId
-            : keys.has(key),
-        )?.revision ?? floor);
+    log.findLast(({ key, agentId }) =>
+      key !== undefined && keys !== "any"
+        ? keys.has(key)
+        : !agentId || !source.agentId || agentId === source.agentId,
+    )?.revision ?? floor;
   return latest > source.changeRevision ? undefined : latest;
 }
 
