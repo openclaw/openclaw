@@ -22,7 +22,7 @@ export const SESSIONS_SPAWN_SESSION_SCHEMA = {
   visible: Type.Optional(
     Type.Boolean({
       description:
-        "Persistent sidebar child for requested sub-threads or work the user needs to revisit or steer. Omit group and thread for a nested child. Home children appear at the top level. Internal helpers: omit visible or set false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
+        "Unavailable to restricted senders or for tasks in one-shot CLI runs. Otherwise, a persistent sidebar child for requested sub-threads or work the user needs to revisit or steer. Omit group and thread for a nested child. Home children appear at the top level. Internal helpers: omit visible or set false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
     }),
   ),
   group: Type.Optional(

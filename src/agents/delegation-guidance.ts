@@ -114,7 +114,7 @@ export function buildDelegationGuidanceSection(params: {
           params.hasVisibleSessionSpawn
             ? params.workerPlacement
               ? `Delegated helpers: visible ${spawnTool} children.`
-              : `Sidebar child: ${spawnTool} visible, no group.`
+              : `Sidebar if allowed: ${spawnTool} visible, no group.`
             : "",
           params.suggestTaskToolName
             ? `For confirmed work outside the current task, proactively use \`${params.suggestTaskToolName}\` for follow-up proposals only when available this turn. Get consent.`
@@ -138,7 +138,7 @@ export function buildDelegationGuidanceSection(params: {
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
         ? `- Only delegate via ${spawnTool} when asked, for independent parallel work, or if you lack the tool; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in \`task\`. Reply with the link. Otherwise run your own builds, tests, and sequential work; collect long ones in the parent.`
-        : `- For deliberately supervised child work the user needs to revisit or steer, spawn ${spawnTool} with \`visible=true\` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions.`
+        : `- If visible tasks are allowed and the user needs to revisit or steer a supervised child, spawn ${spawnTool} with \`visible=true\` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions.`
       : "",
     params.inTurnCollectionGuidance
       ? ""

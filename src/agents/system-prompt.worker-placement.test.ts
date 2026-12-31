@@ -32,8 +32,8 @@ describe("buildAgentSystemPrompt with worker-placed session tools", () => {
     });
     expect(local).toContain("hidden `sessions_spawn` children");
     expect(local).toContain("independent session or task");
-    expect(local).toContain("Sidebar child: `sessions_spawn` visible, no group.");
-    expect(worker).not.toContain("Sidebar child:");
+    expect(local).toContain("Sidebar if allowed: `sessions_spawn` visible, no group.");
+    expect(worker).not.toContain("Sidebar if allowed:");
     expect(worker).toContain("## Session routing");
     expect(worker).toContain("visible `sessions_spawn` children");
     expect(worker).not.toContain("hidden `sessions_spawn` children");

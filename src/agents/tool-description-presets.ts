@@ -127,6 +127,8 @@ export const SESSIONS_SPAWN_COLLECTOR_GUIDANCE =
 
 export function describeSessionsSpawnTool(options?: {
   independent?: boolean;
+  oneShotCliRun?: boolean;
+  senderRestricted?: boolean;
   delegateToolAllowlist?: boolean;
   acpAvailable?: boolean;
   threadAvailable?: boolean;
@@ -154,33 +156,53 @@ export function describeSessionsSpawnTool(options?: {
   const visibilityLine = options?.sessionToolsVisibility
     ? `Session listing/addressing obeys \`tools.sessions.visibility\` (${options.sessionToolsVisibility}: ${describeSessionVisibilityScope(options.sessionToolsVisibility, { spawnRestricted: options.spawnRestricted })}).`
     : `Session listing/addressing obeys \`tools.sessions.visibility\` (\`all\` default: ${describeSessionVisibilityScope("all")}).`;
+  const oneShot = options?.oneShotCliRun;
+  const hiddenTasksOnly = oneShot || options?.senderRestricted;
   const runtimeDescription =
-    options?.acpAvailable === false
+    oneShot || options?.acpAvailable === false
       ? 'Spawn child session; default `runtime="subagent"`.'
       : 'Spawn child session; default `runtime="subagent"`; ACP needs explicit `runtime="acp"`.';
   const agentIdTargets = options?.agentIdGuidance
     ? ` \`agentId\` targets: ${options.agentIdGuidance}`
     : "";
   return [
-    "Sidebar sub-thread: `visible=true`, `label` for title; omit `group` and `thread`. Home children appear at the top level. In Custom groups, `group` puts a child at group root.",
+    ...(hiddenTasksOnly
+      ? [
+          "Visible tasks unavailable. Use hidden helpers only; omit `visible`.",
+          ...(oneShot
+            ? ['One-shot CLI: use native `mode="run"` helpers that report back before exit.']
+            : []),
+          ...(options?.senderRestricted
+            ? ["This sender can only delegate to the same agent."]
+            : []),
+        ]
+      : [
+          "Sidebar sub-thread: `visible=true`, `label` for title; omit `group` and `thread`. Home children appear at the top level. In Custom groups, `group` puts a child at group root.",
+        ]),
     runtimeDescription,
-    options?.threadAvailable
+    !oneShot && options?.threadAvailable
       ? '`mode="run"` one-shot; `mode="session"` persistent/thread-bound only on supporting requester channel.'
       : '`mode="run"` one-shot background.',
     `\`agentId\` targets a configured agent; \`model\` overrides its model; \`cleanup\` delete|keep hidden child session; \`sandbox\` inherit|require.${agentIdTargets}`,
     ...(delegation ? [grant] : []),
     "Execute work directly by default. Delegate a bounded task only when you lack the tool or when parallel execution or an independent review clearly helps. Keep dependent steps you can run yourself. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent.",
-    "Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`.",
-    '`visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. Set `group` only for explicit top-level placement; a new name creates the group. Subagent only; omit `mode` (`mode="run"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; ' +
-      (delegation
-        ? "uses the native worker limits above"
-        : "inherits the caller tool-policy ceiling except for configured deny-only `delegateToolsTo` grants (not tool arguments)") +
-      "; select a registered project with `projectId` or a managed GitHub clone with `projectGitUrl` (mutually exclusive with each other and `cwd`); may check out a git worktree via `worktree`/`worktreeName`/`worktreeBaseRef`. When its accepted result includes `sessionUrl`, channel acknowledgements put the session URL on the first line and `Owner: <label>` on the second line.",
-    'Omit `placement` or use `{kind:"local"}` for local execution. `{kind:"profile",profileId,os?,machineClass?}` selects a configured cloud profile; `{kind:"device",deviceId}` selects one paired device by node ID. Both require `visible=true` and `worktree=true`. Placement creates first, dispatches, then starts the task; an unavailable or incompatible target fails, retains the child for inspection, and never falls back locally.',
+    ...(hiddenTasksOnly
+      ? [
+          "Native hidden helpers support `worktree=true`; `projectId`, `worktreeName` and `worktreeBaseRef` require it. `cleanup=delete` removes the managed worktree; `keep` retains it.",
+        ]
+      : [
+          "Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`.",
+          '`visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. Set `group` only for explicit top-level placement; a new name creates the group. Subagent only; omit `mode` (`mode="run"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; ' +
+            (delegation
+              ? "uses the native worker limits above"
+              : "inherits the caller tool-policy ceiling except for configured deny-only `delegateToolsTo` grants (not tool arguments)") +
+            "; select a registered project with `projectId` or a managed GitHub clone with `projectGitUrl` (mutually exclusive with each other and `cwd`); may check out a git worktree via `worktree`/`worktreeName`/`worktreeBaseRef`. When its accepted result includes `sessionUrl`, channel acknowledgements put the session URL on the first line and `Owner: <label>` on the second line.",
+          'Omit `placement` or use `{kind:"local"}` for local execution. `{kind:"profile",profileId,os?,machineClass?}` selects a configured cloud profile; `{kind:"device",deviceId}` selects one paired device by node ID. Both require `visible=true` and `worktree=true`. Placement creates first, dispatches, then starts the task; an unavailable or incompatible target fails, retains the child for inspection, and never falls back locally.',
+        ]),
     visibilityLine,
     ...(options?.swarmEnabled ? [SESSIONS_SPAWN_COLLECTOR_GUIDANCE] : []),
     "Inherits parent workspace. Native task arrives in the child's initial `[Subagent Task]` message.",
-    ...(options?.acpAvailable === false || options?.agentIdGuidance
+    ...(oneShot || options?.acpAvailable === false || options?.agentIdGuidance
       ? []
       : ['`runtime="acp"` ids: codex, claude, gemini, opencode, or configured ACP.']),
     describeSubagentSpawnContext(options?.subagentThreadAvailable === true),

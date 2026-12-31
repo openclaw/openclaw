@@ -212,6 +212,8 @@ export function createSessionsSpawnTool(
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
           independent: opts?.independent,
+          oneShotCliRun: opts?.oneShotCliRun,
+          senderRestricted: opts?.inheritedToolPolicySource === "sender",
           delegateToolAllowlist: canDelegateToolAllowlist(
             requesterAgentId
               ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents

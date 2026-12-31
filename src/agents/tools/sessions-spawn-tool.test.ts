@@ -159,12 +159,22 @@ describe("sessions_spawn tool", () => {
       ...options,
     });
 
-  it.each(["dispatch_action", "Code Mode"])(
-    "advertises and creates a nested visible child through %s",
-    async (route) => {
+  describe.each(["dispatch_action", "Code Mode"])("%s sidebar discovery", (route) => {
+    it.each([
+      { caller: "ordinary", options: {}, allowed: true },
+      { caller: "one-shot CLI", options: { oneShotCliRun: true }, allowed: false },
+      {
+        caller: "sender-restricted",
+        options: {
+          inheritedToolPolicySource: "sender" as const,
+          inheritedToolAllowlist: ["read", "sessions_spawn"],
+        },
+        allowed: false,
+      },
+    ])("matches visible task admission for $caller", async ({ options, allowed }) => {
       const callGateway = mockGateway(visibleCreated);
       const agentSessionKey = "agent:main:dashboard:parent";
-      const tool = makeVisibleTool({ callGateway, agentSessionKey });
+      const tool = makeVisibleTool({ ...options, callGateway, agentSessionKey });
       const args = { task: "Inspect the build", label: "Review", visible: true };
       const { clearToolSearchCatalog, createToolSearchTools } = await import("../tool-search.js");
       const {
@@ -172,9 +182,13 @@ describe("sessions_spawn tool", () => {
         createHeadlessCodeModeHarness,
         resetCodeModeTestState,
       } = await import("../code-mode.test-support.js");
-      const description = expect.stringMatching(
-        /omit `group`.*Home children appear at the top level/,
-      );
+      const description = allowed
+        ? expect.stringMatching(/omit `group`.*Home children appear at the top level/)
+        : expect.stringContaining("Visible tasks unavailable");
+      const status = allowed ? "accepted" : "forbidden";
+      if (!allowed) {
+        expect(tool.description).not.toContain("`visible=true`");
+      }
       if (route === "dispatch_action") {
         const ctx = createHeadlessCodeModeHarness([tool]);
         onTestFinished(() => clearToolSearchCatalog(ctx));
@@ -185,7 +199,8 @@ describe("sessions_spawn tool", () => {
         expect(discovery.details).toMatchObject({
           results: [{ candidates: [{ description }] }],
         });
-        await dispatch.execute("review", { id: tool.name, args });
+        const result = await dispatch.execute("review", { id: tool.name, args });
+        expect(result.details).toMatchObject({ result: { details: { status } } });
       } else {
         const harness = createCatalogCodeModeHarness([tool], { codeMode: { executor: "quickjs" } });
         onTestFinished(() => clearToolSearchCatalog(harness.ctx));
@@ -198,15 +213,19 @@ describe("sessions_spawn tool", () => {
           status: "completed",
           value: {
             description,
-            child: { status: "accepted" },
+            child: { status },
           },
         });
+      }
+      if (!allowed) {
+        expect(callGateway).not.toHaveBeenCalled();
+        return;
       }
       const created = mockCallArg(callGateway, 0, 1, "sessions.create");
       expect(created).toMatchObject({ parentSessionKey: agentSessionKey, label: "Review" });
       expect(created).not.toHaveProperty("category");
-    },
-  );
+    });
+  });
 
   registerSessionsSpawnCompletionTests({
     createTool,

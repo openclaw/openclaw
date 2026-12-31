@@ -91,10 +91,10 @@ it("uses the inherited spawn contract only for the placed parent", async () => {
     );
   const placed = await render(parentKey);
   expect(placed).toContain("visible `sessions_spawn` children");
-  expect(placed).not.toContain("Sidebar child:");
+  expect(placed).not.toContain("Sidebar if allowed:");
   expect(placed).not.toContain("hidden `sessions_spawn` children");
   expect(await render("agent:main:other")).toContain(
-    "Sidebar child: `sessions_spawn` visible, no group.",
+    "Sidebar if allowed: `sessions_spawn` visible, no group.",
   );
 });
 

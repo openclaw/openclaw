@@ -383,7 +383,9 @@ describe("buildDeveloperInstructions delegation guidance", () => {
         { sessionKey: "agent:main:dashboard:task" },
         { dynamicTools: [namespace([{ ...spawnTool, deferLoading }, tool("sessions_create")])] },
       );
-      expect(qualified).toContain("Sidebar child: `openclaw.sessions_spawn` visible, no group.");
+      expect(qualified).toContain(
+        "Sidebar if allowed: `openclaw.sessions_spawn` visible, no group.",
+      );
       expect(qualified).not.toContain("`sessions_spawn`");
     },
   );
@@ -423,7 +425,7 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
         { dynamicTools: createCodexDynamicToolSpecs({ entries, loading }) },
       );
       expect(instructions).toContain("visible `sessions_spawn` children");
-      expect(instructions).not.toContain("Sidebar child:");
+      expect(instructions).not.toContain("Sidebar if allowed:");
       expect(instructions).not.toContain("Helpers: hidden");
       expect(instructions).not.toContain("visible=true");
     },

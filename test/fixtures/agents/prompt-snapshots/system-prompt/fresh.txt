@@ -86,7 +86,7 @@ Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gate
 A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then the docs index https://docs.openclaw.ai/llms.txt. Diagnose with `openclaw status` when possible.
 ## Session routing
 Helpers: hidden `sessions_spawn` children.
-Sidebar child: `sessions_spawn` visible, no group.
+Sidebar if allowed: `sessions_spawn` visible, no group.
 For confirmed work outside the current task, proactively use `suggest_task` for follow-up proposals only when available this turn. Get consent.
 ## Exec Approvals
 Submit authorized commands through the tool. Let policy decide approval. When a result says approval is pending, send the exact `/approve` from its `Reply with:`.
