@@ -151,7 +151,10 @@ export function applyModelOverrideToSessionEntry(params: {
       }) || updated;
   }
 
-  if (selectionUpdated || entry.authProfileOverride !== previousProfile) {
+  if (
+    selectionSource === "user" &&
+    (selectionUpdated || entry.authProfileOverride !== previousProfile)
+  ) {
     delete entry.modelFallback;
   }
   if (updated) {
