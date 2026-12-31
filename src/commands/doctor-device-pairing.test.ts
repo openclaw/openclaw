@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runClientCredentialOperationAsync } from "../infra/client-credential-async.js";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -357,7 +359,7 @@ describe("collectDevicePairingHealthFindings", () => {
   });
 
   it.each(["local", "local:0123abcd", "wss://other.example"])(
-    "skips Gateway-scoped device auth owned by %s and still checks plain roles",
+    "skips device auth owned by another Gateway (%s) and still checks plain roles",
     async (gateway) => {
       await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
         for (const role of ["operator", "node"]) {
@@ -379,6 +381,87 @@ describe("collectDevicePairingHealthFindings", () => {
         expect(await collect("local")).toEqual([
           expect.objectContaining({
             requirement: "local-scopes-mismatch",
+            target: `${deviceId}:operator`,
+          }),
+        ]);
+      });
+    },
+  );
+
+  it.each(["home", "state-only"] as const)(
+    "checks native scoped auth for the selected local Gateway (%s)",
+    async (layout) => {
+      await withOpenClawTestState({ layout, env: { OPENCLAW_TEST_FAST: "1" } }, async (state) => {
+        const { deviceId, publicKeyPem } = loadOrCreateDeviceIdentity();
+        const pairing = await requestDevicePairing({
+          deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(publicKeyPem),
+          role: "operator",
+          scopes: ["operator.read"],
+        });
+        await approveDevicePairing(pairing.request.requestId, { callerScopes: ["operator.read"] });
+        const gateway =
+          layout === "home"
+            ? "local"
+            : `local:${createHash("sha256")
+                .update(await fs.realpath(state.stateDir))
+                .digest("hex")}`;
+        const store = async (scopes: string[]) => {
+          await runClientCredentialOperationAsync(state.env, {
+            kind: "native.tokens.clear",
+            device_id: deviceId,
+            selector: { kind: "gateway", gateway },
+          });
+          await seedDeviceAuthToken({ deviceId, role: "operator", token: "cached-token", scopes });
+          await runClientCredentialOperationAsync(state.env, {
+            kind: "native.token.claim",
+            device_id: deviceId,
+            role: "operator",
+            gateway,
+          });
+        };
+
+        await store(["operator.read"]);
+        expect(await collect("local")).toEqual([]);
+        await store(["operator.admin"]);
+        expect(await collect("local")).toEqual([
+          expect.objectContaining({
+            requirement: "local-scopes-mismatch",
+            target: `${deviceId}:operator`,
+          }),
+        ]);
+        await withEnvAsync({ OPENCLAW_GATEWAY_URL: "wss://other.example.test" }, async () => {
+          callGatewayMock.mockResolvedValueOnce({
+            pending: [],
+            paired: [
+              pairedDevice({
+                deviceId,
+                tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
+              }),
+            ],
+          });
+          expect(await collect("local", true)).toEqual([]);
+          callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
+          expect(await collect("local", true)).toEqual([
+            expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+          ]);
+        });
+        expect(
+          await collectDevicePairingHealthFindings({
+            cfg: { gateway: { mode: "local" } },
+            env: { ...state.env, OPENCLAW_STATE_DIR: state.path("another-gateway") },
+          }),
+        ).toEqual([]);
+
+        await store(["operator.read"]);
+        expect(await collect("local")).toEqual([]);
+        {
+          using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+          expect((await rotateDeviceToken({ deviceId, role: "operator" })).ok).toBe(true);
+        }
+        expect(await collect("local")).toEqual([
+          expect.objectContaining({
+            requirement: "local-token-stale",
             target: `${deviceId}:operator`,
           }),
         ]);

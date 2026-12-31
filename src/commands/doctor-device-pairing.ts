@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
@@ -6,10 +8,12 @@ import {
   formatRecoveryCommand,
 } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
-import { resolveStateDir } from "../config/paths.js";
+import { normalizePathForComparison, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
+import { resolveGatewayUrlOverride } from "../gateway/client-bootstrap.js";
 import { loadDeviceAuthTokens } from "../infra/device-auth-store.js";
+import { decodeClientNativeTokenRole } from "../infra/device-auth-store.kernel.js";
 import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../infra/device-identity-store.js";
 import {
@@ -23,12 +27,12 @@ import {
   type PairedDevice,
 } from "../infra/device-pairing.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveRequiredOsHomeDir } from "../infra/home-dir.js";
 import { normalizeDeviceAuthScopes, type DeviceAuthEntry } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { shortenHomeInString } from "../utils.js";
 
 const DEVICE_PAIRING_CHECK_ID = "core/doctor/device-pairing";
-const GATEWAY_SCOPED_ROLE_KEY = /^v2\.[\w-]+\.[\w-]+$/;
 
 type GatewayListedPairedDevice = Omit<PairedDevice, "tokens" | "approvedScopes"> & {
   tokens?: DeviceAuthTokenSummary[];
@@ -46,6 +50,7 @@ type DoctorPairedDevice = Omit<PairedDevice, "tokens"> & {
 type DoctorPairingSnapshot = {
   pending: DevicePairingPendingRequest[];
   paired: DoctorPairedDevice[];
+  isLocalGateway: boolean;
 };
 
 function normalizeGatewayPairedDevice(device: GatewayListedPairedDevice): DoctorPairedDevice {
@@ -70,6 +75,8 @@ async function loadDoctorPairingSnapshot(params: {
     try {
       const { bindAgentToolGatewayRequest } = await import("../agents/tools/in-process-gateway.js");
       const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
+      const isLocalGateway =
+        params.cfg.gateway?.mode !== "remote" && !resolveGatewayUrlOverride({}).url;
       const payload = await requestGateway<GatewayDevicePairingPayload>({
         method: "device.pair.list",
         timeoutMs: 5_000,
@@ -79,6 +86,7 @@ async function loadDoctorPairingSnapshot(params: {
       return {
         pending: payload.pending,
         paired: payload.paired.map(normalizeGatewayPairedDevice),
+        isLocalGateway,
       };
     } catch {}
   }
@@ -89,6 +97,7 @@ async function loadDoctorPairingSnapshot(params: {
   return {
     pending: local.pending,
     paired: local.paired.map(normalizeLocalPairedDevice),
+    isLocalGateway: true,
   };
 }
 
@@ -278,6 +287,7 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
 
 async function collectLocalDeviceAuthFindings(
   snapshot: DoctorPairingSnapshot,
+  env?: NodeJS.ProcessEnv,
 ): Promise<HealthFinding[]> {
   let identity: DeviceIdentity | null;
   try {
@@ -304,9 +314,19 @@ async function collectLocalDeviceAuthFindings(
   const deviceLabel = describeDevice(paired);
   const findings: HealthFinding[] = [];
   const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
+  const stateDir = normalizePathForComparison(resolveStateDir(env));
+  const defaultStateDir = normalizePathForComparison(
+    path.join(resolveRequiredOsHomeDir(env), ".openclaw"),
+  );
+  const gateway = !snapshot.isLocalGateway
+    ? null
+    : stateDir === defaultStateDir
+      ? "local"
+      : `local:${createHash("sha256").update(stateDir.trim()).digest("hex")}`;
   for (const entry of localTokens) {
-    const role = entry.role.trim();
-    if (!role || GATEWAY_SCOPED_ROLE_KEY.test(role)) {
+    const decoded = decodeClientNativeTokenRole(entry.role);
+    const role = decoded.role.trim();
+    if (!role || (decoded.gateway !== null && decoded.gateway !== gateway)) {
       continue;
     }
     const finding = {
@@ -414,6 +434,6 @@ export async function collectDevicePairingHealthFindings(params: {
     ...legacyStoreFindings,
     ...collectPendingPairingFindings(snapshot),
     ...collectPairedRecordFindings(snapshot),
-    ...(await collectLocalDeviceAuthFindings(snapshot)),
+    ...(await collectLocalDeviceAuthFindings(snapshot, params.env)),
   ];
 }
