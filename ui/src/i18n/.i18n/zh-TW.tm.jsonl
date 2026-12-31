@@ -13857,7 +13857,6 @@
 ["updates.history.errorOutput","Error output","錯誤輸出","2026-12-04T22:49:04.750Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","還原至較早版本","2026-12-07T10:16:32.208Z"]
 ["updates.history.facts.installedAs","Installed as","安裝類型","2026-12-07T10:16:32.208Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{branch} 分支上的 {kind}","2026-12-07T10:16:32.208Z"]
 ["updates.history.facts.typical","Typical update","一般更新耗時","2026-12-07T10:16:32.208Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","閘道離線約 {downtime}","2026-12-07T14:38:02.001Z"]
 ["updates.history.facts.typicalValue","About {total}","約 {total}","2026-12-07T10:16:32.208Z"]
