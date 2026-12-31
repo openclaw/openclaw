@@ -50,19 +50,19 @@ enum ExecHostExecutor {
             approvalDecision: request.approvalDecision,
             approvalSource: approvalSource,
             wrapperRequest: wrapperRequest)
-        let checkContent: Bool
+        let check: ExecApprovalExecutableSnapshot.Check
         switch policy {
         case let .deny(error):
             return self.errorResponse(error)
-        case .allow:
-            checkContent = security != .full || approvalSource != nil || explicitlyApproved
-        case .requiresPrompt:
-            checkContent = true
+        case .allow where approvalSource == nil && !explicitlyApproved:
+            check = self.currentPolicyCheck(context)
+        case .allow, .requiresPrompt:
+            check = .content
         }
         let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self),
-            checkContent: checkContent)
+            check: check)
         if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
@@ -169,6 +169,14 @@ enum ExecHostExecutor {
                 profiles: profiles)
         }
         return await self.commandResponse(execution: execution)
+    }
+
+    private static func currentPolicyCheck(_ context: ExecApprovalEvaluation) -> ExecApprovalExecutableSnapshot.Check {
+        if context.security == .full { return .identity }
+        guard context.allowlistAuthorizationSatisfied, context.allowlistResolutions.count == 1,
+              context.allowlistResolutions.first?.transparentLaunchers.isEmpty == false
+        else { return .content }
+        return .allowlistedEnv
     }
 
     nonisolated static func runApprovedCommand(

@@ -762,13 +762,34 @@ struct ExecAllowlistTests {
         try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: child.path)
         let positions = ExecCommandResolution.resolveForAllowlist(
             command: ["/usr/bin/env", child.path], rawCommand: nil, cwd: nil, env: nil)
-        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, checkContent: false)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .identity)
         #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", child.path])
         #expect(ExecCommandResolution.captureApprovalExecutables(positions).isEmpty)
+        #expect(ExecCommandResolution.captureApprovalExecutables(positions, check: .allowlistedEnv).isEmpty)
         let selected = try #require(snapshots.last)
         #expect(ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: child.path)
         #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
+    }
+
+    @Test func `system env rechecks the selected child and rejects a changed lookup`() throws {
+        let tool = "/usr/sbin/sysctl"
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: ["/usr/bin/env", "sysctl", "-n", "kern.ostype"],
+            rawCommand: nil,
+            cwd: "/",
+            env: ["PATH": "/usr/sbin"])
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .allowlistedEnv)
+        #expect(snapshots.map(\.path) == ["/usr/bin/env", tool])
+        let child = try #require(snapshots.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(child, cwd: "/", env: ["PATH": "/usr/sbin"]))
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(atPath: root.appendingPathComponent("sysctl").path, withDestinationPath: tool)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(
+            child, cwd: "/", env: ["PATH": "\(root.path):/usr/sbin"]))
     }
 
     @Test func `private launchers require both grants and retain the selected invocation`() throws {

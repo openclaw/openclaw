@@ -50,11 +50,10 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 The macOS app handles approvals and execution for its built-in node. Headless nodes
 run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
 
-You can upgrade separately. For delegated wrappers, update the app first when practical.
-**Update both components.** Older nodes can ignore `nice` even with the new app,
-leaving priority unchanged. Older apps can return `allowlist miss` for approved wrappers
-from updated nodes. Unattended jobs may miss runs. Keep grants, update the app,
-and verify the wrapper's effect before resuming.
+**Update both components.** You can upgrade separately, preferably app first.
+Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
+approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
+Keep grants, update the app and verify the wrapper's effect before resuming.
 
 While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
 cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
@@ -360,14 +359,15 @@ In allowlist mode:
   `NO_COLOR` and `FORCE_COLOR` overrides.
 
 Approve wrappers separately, even around safe bins.
-Unmodified verified system `env` needs only child approval.
+Verified, unmodified system `env` needs only child approval. On macOS it can run
+allowlisted execute-only programs you can't modify or replace.
 Approve absolute paths and arguments for wrapped Windows shells.
 Unattended private wrappers and interpreters need exact paths, arguments and directories.
-If `env`, `nice` or POSIX paths containing `..` cannot be verified, update nodes
-or specify authorized absolute paths without `..`. Older Gateways may miss node-only paths.
+For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use
+authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
-macOS wrapper approvals require read access. For `sandbox-exec -f`, review
-the command again after changing the profile's path or contents.
+Other macOS wrapper approvals require read access. Review `sandbox-exec -f`
+again after changing the profile's path or contents.
 Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 
 After `-` or `--`, only the selected script counts.

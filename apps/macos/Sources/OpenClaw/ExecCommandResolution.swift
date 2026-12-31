@@ -19,8 +19,13 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
 }
 
 struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
+    enum Check: Sendable {
+        case identity, content, allowlistedEnv
+    }
+
     let rawExecutable: String
     let invocation: String?
+    let check: Check
     let content: SHA256.Digest?
     let path: String
     let device: UInt64
@@ -64,15 +69,12 @@ struct ExecCommandResolution {
 
     static func captureApprovalExecutables(
         _ resolutions: [ExecCommandResolution],
-        checkContent: Bool = true) -> [ExecApprovalExecutableSnapshot]
+        check: ExecApprovalExecutableSnapshot.Check = .content) -> [ExecApprovalExecutableSnapshot]
     {
         var snapshots: [ExecApprovalExecutableSnapshot] = []
         for position in resolutions.flatMap({ $0.transparentLaunchers + [$0] }) {
             if let profile = position.sandboxProfile, profile.binding == nil { return [] }
-            if let snapshot = self.approvalExecutable(
-                position,
-                checkContent: checkContent && position.retainsInvocation)
-            {
+            if let snapshot = self.approvalExecutable(position, check: position.retainsInvocation ? check : .identity) {
                 snapshots.append(snapshot)
             } else if position.retainsInvocation {
                 return []
@@ -118,8 +120,22 @@ struct ExecCommandResolution {
         }
     }
 
+    private static func isProtectedPath(_ path: String) -> Bool {
+        var current = path
+        while current.hasPrefix("/") {
+            var info = stat()
+            guard lstat(current, &info) == 0, info.st_uid != geteuid(),
+                  access(current, W_OK) != 0, errno == EACCES || errno == EPERM || errno == EROFS
+            else { return false }
+            if current == "/" { return true }
+            current = (current as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
     private static func approvalExecutable(
-        _ resolution: ExecCommandResolution, checkContent: Bool) -> ExecApprovalExecutableSnapshot?
+        _ resolution: ExecCommandResolution,
+        check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
     {
         guard let path = resolution.resolvedRealPath,
               FileManager.default.isExecutableFile(atPath: path),
@@ -129,13 +145,21 @@ struct ExecCommandResolution {
               let inode = attributes[.systemFileNumber] as? NSNumber
         else { return nil }
         var content: SHA256.Digest?
-        if checkContent, !path.hasPrefix("/usr/bin/"), !path.hasPrefix("/bin/") {
-            guard let digest = self.fileDigest(path) else { return nil }
-            content = digest
+        if check != .identity, !path.hasPrefix("/usr/bin/"), !path.hasPrefix("/bin/") {
+            content = self.fileDigest(path)
+            if content == nil {
+                guard check == .allowlistedEnv,
+                      access(path, R_OK) != 0, errno == EACCES || errno == EPERM,
+                      let invocation = resolution.resolvedPath,
+                      self.isProtectedPath(path),
+                      invocation.utf8.elementsEqual(path.utf8) || self.isProtectedPath(invocation)
+                else { return nil }
+            }
         }
         return ExecApprovalExecutableSnapshot(
             rawExecutable: resolution.rawExecutable,
             invocation: resolution.resolvedPath,
+            check: check,
             content: content,
             path: path,
             device: device.uint64Value,
@@ -151,7 +175,7 @@ struct ExecCommandResolution {
         // protect against a retargeted symlink or an earlier executable on PATH.
         guard let resolution = self.resolveInvocation([snapshot.rawExecutable], cwd: cwd, env: env)
         else { return false }
-        return self.approvalExecutable(resolution, checkContent: snapshot.content != nil) == snapshot
+        return self.approvalExecutable(resolution, check: snapshot.check) == snapshot
     }
 
     let rawExecutable: String
