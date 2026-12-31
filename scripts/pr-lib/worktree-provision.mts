@@ -44,11 +44,79 @@ function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
   env.GIT_CONFIG_PARAMETERS = [...entries, env.GIT_CONFIG_PARAMETERS].filter(Boolean).join(" ");
 }
 
+const WORKTREE_ADD_HOOKS = ["post-checkout", "post-index-change", "reference-transaction"] as const;
+
+async function hasExecutableCheckoutHook(hooksDir: string): Promise<boolean> {
+  for (const name of WORKTREE_ADD_HOOKS) {
+    const entry = path.join(hooksDir, name);
+    let linkStat;
+    try {
+      linkStat = await lstatIfExists(entry);
+    } catch {
+      return true;
+    }
+    if (!linkStat) {
+      continue;
+    }
+    let stat;
+    try {
+      stat = await fs.stat(entry);
+    } catch {
+      return true;
+    }
+    if (!stat.isFile()) {
+      continue;
+    }
+    try {
+      await fs.access(entry, constants.X_OK);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EACCES") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function seedTreeHasCheckoutHook(
+  git: GitPolicyReader,
+  seed: string,
+  relativeDir: string,
+): Promise<boolean> {
+  const normalized = relativeDir.split(path.sep).filter(Boolean);
+  if (normalized.length > 0) {
+    const prefixes = normalized.map((_, index) => normalized.slice(0, index + 1).join("/"));
+    const ancestors = await git(["ls-tree", "-z", seed, "--", ...prefixes]);
+    if (
+      ancestors.termination !== "exit" ||
+      ancestors.code !== 0 ||
+      ancestors.stdoutTruncatedBytes
+    ) {
+      return true;
+    }
+    for (const entry of ancestors.stdout.split("\0").filter(Boolean)) {
+      if (!entry.startsWith("040000 tree ")) {
+        return true;
+      }
+    }
+  }
+  const prefix = normalized.length > 0 ? `${normalized.join("/")}/` : "";
+  const candidates = WORKTREE_ADD_HOOKS.map((name) => `${prefix}${name}`);
+  const listed = await git(["ls-tree", "-z", seed, "--", ...candidates]);
+  if (listed.termination !== "exit" || listed.code !== 0 || listed.stdoutTruncatedBytes) {
+    return true;
+  }
+  return listed.stdout.length > 0;
+}
+
 /** Preserve native PR hooks without enabling them in Gateway-owned Git. */
 async function needsNativeGit(
   git: GitPolicyReader,
   env: NodeJS.ProcessEnv,
   commonDir: string,
+  destination: string,
+  seed: string,
 ): Promise<boolean> {
   if (
     Object.entries(env).some(
@@ -80,16 +148,25 @@ async function needsNativeGit(
   if (configuredHooks.termination !== "exit") {
     return true;
   }
+  let configuredHooksPath: string | undefined;
   if (configuredHooks.code === 0) {
-    const hooks = configuredHooks.stdout.split("\0").filter(Boolean);
-    return (
-      (configuredHooks.stdoutTruncatedBytes !== undefined &&
-        configuredHooks.stdoutTruncatedBytes > 0) ||
-      hooks.length !== 1 ||
-      hooks[0] !== os.devNull
-    );
-  }
-  if (configuredHooks.code !== 1) {
+    if (configuredHooks.stdoutTruncatedBytes) {
+      return true;
+    }
+    const hooks = configuredHooks.stdout.endsWith("\0")
+      ? configuredHooks.stdout.slice(0, -1).split("\0")
+      : configuredHooks.stdout.split("\0");
+    if (hooks.length === 0) {
+      return true;
+    }
+    configuredHooksPath = hooks.at(-1);
+    if (configuredHooksPath === os.devNull) {
+      return false;
+    }
+    if (!configuredHooksPath) {
+      return true;
+    }
+  } else if (configuredHooks.code !== 1) {
     return true;
   }
   const hooksResult = await git(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
@@ -103,35 +180,25 @@ async function needsNativeGit(
   const hooksPath = normalizeGitPathForFilesystem(
     requireGitCommandOutput("git rev-parse --git-path hooks", hooksResult).trim(),
   );
-  let hookNames: string[];
-  try {
-    hookNames = await fs.readdir(hooksPath);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ENOENT";
-  }
-  try {
-    for (const name of hookNames) {
-      if (name.endsWith(".sample")) {
-        continue;
-      }
-      const entry = path.join(hooksPath, name);
-      const stat = await fs.stat(entry);
-      if (stat.isFile()) {
-        try {
-          await fs.access(entry, constants.X_OK);
-          return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EACCES") {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  } catch {
-    // A dangling/unreadable hook is indeterminate, not proof of an empty directory.
+  if (await hasExecutableCheckoutHook(hooksPath)) {
     return true;
   }
+  if (
+    configuredHooksPath &&
+    !path.isAbsolute(configuredHooksPath) &&
+    !configuredHooksPath.startsWith("~")
+  ) {
+    const destHooksPath = path.resolve(destination, configuredHooksPath);
+    const relToDest = path.relative(destination, destHooksPath);
+    if (relToDest === "" || (!relToDest.startsWith("..") && !path.isAbsolute(relToDest))) {
+      if (await seedTreeHasCheckoutHook(git, seed, relToDest)) {
+        return true;
+      }
+    } else if (await hasExecutableCheckoutHook(destHooksPath)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 let advertisedCleanupGrace = false;
@@ -322,7 +389,8 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       // Native PR tooling supports a symlinked parent. Keep that path on Git
       // rather than registering managed templates under an aliased namespace.
       const native =
-        resolvedWorktreeRoot !== worktreeRoot || (await needsNativeGit(rawGit, env, commonDir));
+        resolvedWorktreeRoot !== worktreeRoot ||
+        (await needsNativeGit(rawGit, env, commonDir, destination, params.seed));
       const gitBytes = await estimateWorktreeGitBytes(root, params.seed, {
         signal: guard.signal,
         assertCurrent,

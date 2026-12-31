@@ -521,4 +521,56 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
       }
     },
   );
+
+  it("keeps managed provisioning when core.hooksPath only has non-checkout hooks, and falls back for post-checkout in seed", () => {
+    const f = coldFixture(false);
+    const managedReceipt = join(f.root, "managed-checkout-loaded.txt");
+    const preload = join(f.root, "observe-managed-load.mjs");
+    writeFileSync(
+      preload,
+      `import { appendFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
+  registerHooks({ load(url, context, nextLoad) {
+    if (url.endsWith("/src/agents/worktrees/checkout.ts")) {
+      appendFileSync(${JSON.stringify(managedReceipt)}, "loaded\\n");
+    }
+    return nextLoad(url, context);
+  } });
+}
+`,
+    );
+    f.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href} ${f.env.NODE_OPTIONS}`;
+    mkdirSync(join(f.canonical, "git-hooks"), { recursive: true });
+    writeFileSync(join(f.canonical, "git-hooks", "pre-commit"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(f.canonical, "git-hooks", "pre-commit"), 0o755);
+    f.git(f.canonical, "add", "git-hooks/pre-commit");
+    f.git(f.canonical, "commit", "-qm", "test: add pre-commit hook");
+    f.git(f.canonical, "push", "-f", "origin", "HEAD:main");
+    const withPreCommit = f.git(f.canonical, "rev-parse", "HEAD");
+    f.git(f.canonical, "config", "core.hooksPath", "git-hooks");
+    const first = f.run("review-init");
+    expect(first.status, first.stderr).toBe(0);
+    expect(readFileSync(managedReceipt, "utf8")).toContain("loaded");
+    if (process.platform === "darwin") {
+      expect(first.stderr).toContain("PR source checkout: filesystem template clone.");
+    }
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(withPreCommit);
+
+    const hookReceipt = join(f.root, "seed-post-checkout.txt");
+    writeFileSync(
+      join(f.canonical, "git-hooks", "post-checkout"),
+      `#!/bin/sh\nprintf '%s\\n' "$PWD" >> "${hookReceipt}"\n`,
+    );
+    chmodSync(join(f.canonical, "git-hooks", "post-checkout"), 0o755);
+    f.git(f.canonical, "add", "git-hooks/post-checkout");
+    f.git(f.canonical, "commit", "-qm", "test: add post-checkout hook");
+    f.git(f.canonical, "push", "-f", "origin", "HEAD:main");
+    f.git(f.canonical, "checkout", "--detach", withPreCommit);
+    writeFileSync(managedReceipt, "");
+    const second = nextPr(f, 43);
+    expect(second.stderr).toContain("PR source checkout: Git checkout.");
+    expect(readFileSync(managedReceipt, "utf8")).toBe("");
+    expect(readFileSync(hookReceipt, "utf8")).toBe(`${second.worktree}\n`);
+  });
 });
