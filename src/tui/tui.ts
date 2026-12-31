@@ -900,7 +900,7 @@ async function runConfiguredTui(
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
-  const cancelDraftWork = (target: CustomEditor): PendingSubmission[] => {
+  const cancelDraftWork = (target: CustomEditor, restore = false): PendingSubmission[] => {
     const pending = pendingDraftWork.get(target);
     editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
     pendingDraftWork.delete(target);
@@ -910,7 +910,23 @@ async function runConfiguredTui(
     const submissions = pending?.submissions ?? [];
     for (const source of pending?.sources ?? []) {
       if (pendingDraftWork.get(source)?.recoveryTarget === target) {
-        submissions.push(...cancelDraftWork(source));
+        const returned = cancelDraftWork(source, restore);
+        // Esc cancels the deferred transfer too. Keep completed images with
+        // their submissions when the restored editor has a different set.
+        if (restore && getPendingImages(source).length) {
+          if (getPendingImages(target).length) {
+            for (const { draft } of returned) {
+              rememberSubmission(source, target, draft.submittedText ?? "", draft.recalledMessage);
+            }
+            if (getPendingImages(source).length) {
+              rememberSubmission(source, target, "");
+            }
+            continue;
+          }
+          appendPendingImages(target, getPendingImages(source));
+          setPendingImages(source, []);
+        }
+        submissions.push(...returned);
       }
     }
     return submissions;
@@ -951,10 +967,10 @@ async function runConfiguredTui(
   const attachmentsText = new Text("", 1, 0);
   const getPendingImages = (target: CustomEditor): TuiPendingImageAttachment[] =>
     pendingImagesByEditor.get(target) ?? [];
-  const hasEditorDraft = () =>
-    editor.getText().length > 0 ||
-    getPendingImages(editor).length > 0 ||
-    pendingDraftWork.has(editor);
+  const hasEditorDraft = (target = editor) =>
+    target.getText().length > 0 ||
+    getPendingImages(target).length > 0 ||
+    pendingDraftWork.has(target);
   const setPendingImages = (target: CustomEditor, items: readonly TuiPendingImageAttachment[]) => {
     if (items.length === 0) {
       pendingImagesByEditor.delete(target);
@@ -1905,12 +1921,9 @@ async function runConfiguredTui(
 
   const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
     const targetEditor = draftEditorFor(entry);
-    // A reset can return a full queue entry to an editor with newer images.
-    // Keep the two messages separate when combining them would drop images.
-    if (
-      entry.attachments?.length &&
-      entry.attachments.length + getPendingImages(targetEditor).length > TUI_MAX_PENDING_IMAGES
-    ) {
+    // Pending submissions take the editor's images when their read settles.
+    // Never give a second draft ownership of the queued attachments.
+    if (entry.attachments?.length && hasEditorDraft(targetEditor)) {
       rememberDraft(targetEditor, {
         action: "message",
         text: entry.text,
@@ -2447,6 +2460,19 @@ async function runConfiguredTui(
     action === "command"
       ? commandTakesImages(text.trim())
       : action === "message" && !isAbortRequestText(text) && !isTuiBtwCommand(text);
+  const rememberSubmission = (
+    source: CustomEditor,
+    target: CustomEditor,
+    text: string,
+    recalledMessage?: string,
+  ) => {
+    const action = resolveEditorSubmitAction(text, recalledMessage);
+    const images = takesDraftImages(text, action) ? getPendingImages(source) : [];
+    if (images.length) {
+      setPendingImages(source, []);
+    }
+    rememberDraft(target, { action, text, images, status: "Message not sent" });
+  };
   const shouldAwaitPendingDraftIngestion = (value: string, recalledMessage?: string) =>
     value.includes("\n") ||
     resolveEditorSubmitAction(value, recalledMessage) === "message" ||
@@ -2487,17 +2513,12 @@ async function runConfiguredTui(
           target.getExpandedText() ||
           (editor === target && submitBurst.hasPending())
         ) {
-          const action = resolveEditorSubmitAction(text, draft?.recalledMessage);
-          const images = takesDraftImages(text, action) ? getPendingImages(target) : [];
-          if (images.length) {
-            setPendingImages(target, []);
-          }
-          rememberDraft(pending?.recoveryTarget ?? target, {
-            action,
+          rememberSubmission(
+            target,
+            pending?.recoveryTarget ?? target,
             text,
-            images,
-            status: "Message not sent",
-          });
+            draft?.recalledMessage,
+          );
           return;
         }
         restoreDraftText(target, text);
@@ -2654,7 +2675,7 @@ async function runConfiguredTui(
       if (pendingDraftWork.has(boundEditor)) {
         const currentDraft = editorDrafts.get(boundEditor);
         // Submissions may straddle a failed /new. Restore them in Enter order.
-        const submissions = cancelDraftWork(boundEditor)
+        const submissions = cancelDraftWork(boundEditor, true)
           .toSorted((a, b) => a.order - b.order)
           .map(({ draft }) => draft);
         const text = submissions

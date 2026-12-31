@@ -424,7 +424,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
       if (sameOccurrence) {
-        if (state.historyLoaded || !context.hasPendingHistory?.()) {
+        if (!context.hasPendingHistory?.()) {
           void runCoordinator.queueHistoryReload();
         }
         return;

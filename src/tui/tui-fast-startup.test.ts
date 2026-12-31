@@ -2252,50 +2252,66 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it("retires the previous chat error when a reset acknowledgement arrives first", async () => {
-    const key = "agent:main:main";
-    const entry = { key, sessionId: "replacement", lifecycleRevision: "next", updatedAt: 2 };
-    const ctrl = createControlledBackend();
-    const { term, close } = await startGatewayTui(ctrl, { session: key });
-    try {
-      ctrl.resolveAgents();
-      ctrl.backend.onConnected?.();
-      ctrl.resolveMainHistory();
-      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
-      ctrl.backend.onEvent?.({
-        event: "chat",
-        payload: {
-          sessionKey: key,
-          runId: "old-run",
-          seq: 1,
-          state: "error",
-          errorMessage: "previous provider failed",
-        },
-      });
-      await vi.waitFor(() => expect(term.renderedText()).toContain("previous provider failed"));
-      vi.mocked(ctrl.backend.resetSession).mockResolvedValueOnce({ ok: true, key, entry });
-      vi.mocked(ctrl.backend.describeSession).mockResolvedValue({ session: entry });
-      term.emitInput("/reset");
-      term.emitInput("\r");
-      await vi.waitFor(() =>
-        expect(term.renderedText()).toContain("session agent:main:main reset"),
-      );
-      vi.mocked(ctrl.backend.loadHistory).mockResolvedValue({
-        sessionInfo: entry,
-        messages: [{ role: "assistant", content: "replacement snapshot" }],
-      });
-      const offset = term.writes.length;
-      ctrl.backend.onEvent?.({
-        event: "sessions.changed",
-        payload: { sessionKey: key, sessionId: entry.sessionId, reason: "reset", session: entry },
-      });
-      const current = () => stripVTControlCharacters(term.writes.slice(offset).join(""));
-      await vi.waitFor(() => expect(current()).toContain("replacement snapshot"));
-      expect(current()).not.toContain("previous provider failed");
-    } finally {
-      await close();
-    }
-  });
+  it.each(["idle", "refreshing"])(
+    "retires the previous chat error when a reset acknowledgement arrives first (%s)",
+    async (phase) => {
+      const key = "agent:main:main";
+      const entry = { key, sessionId: "replacement", lifecycleRevision: "next", updatedAt: 2 };
+      const ctrl = createControlledBackend();
+      const { term, close } = await startGatewayTui(ctrl, { session: key });
+      try {
+        ctrl.resolveAgents();
+        ctrl.backend.onConnected?.();
+        ctrl.resolveMainHistory();
+        await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+        ctrl.backend.onEvent?.({
+          event: "chat",
+          payload: {
+            sessionKey: key,
+            runId: "old-run",
+            seq: 1,
+            state: "error",
+            errorMessage: "previous provider failed",
+          },
+        });
+        await vi.waitFor(() => expect(term.renderedText()).toContain("previous provider failed"));
+        vi.mocked(ctrl.backend.resetSession).mockResolvedValueOnce({ ok: true, key, entry });
+        vi.mocked(ctrl.backend.describeSession).mockResolvedValue({ session: entry });
+        term.emitInput("/reset");
+        term.emitInput("\r");
+        await vi.waitFor(() =>
+          expect(term.renderedText()).toContain("session agent:main:main reset"),
+        );
+        const replacement = {
+          sessionInfo: entry,
+          messages: [{ role: "assistant", content: "replacement snapshot" }],
+        };
+        const read = vi.mocked(ctrl.backend.loadHistory);
+        const refresh = createDeferredCore<unknown>();
+        read.mockResolvedValue(replacement);
+        if (phase === "refreshing") {
+          read.mockReturnValueOnce(refresh.promise);
+          term.emitInput("\x14");
+          await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        }
+        const offset = term.writes.length;
+        ctrl.backend.onEvent?.({
+          event: "sessions.changed",
+          payload: { sessionKey: key, sessionId: entry.sessionId, reason: "reset", session: entry },
+        });
+        if (phase === "refreshing") {
+          refresh.resolve(replacement);
+        }
+        const current = () => stripVTControlCharacters(term.writes.slice(offset).join(""));
+        await vi.waitFor(() => expect(current()).toContain("replacement snapshot"));
+        expect(current()).not.toContain("previous provider failed");
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(read.mock.calls[1]![0].signal?.aborted).toBe(false);
+      } finally {
+        await close();
+      }
+    },
+  );
 
   const pendingImageSubmissionCases = [
     "enter",
@@ -2984,97 +3000,163 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it.each(["Esc", "Ctrl+C"])(
-    "honors %s while a submitted paste is still pending after /new rolls back",
-    async (key) => {
-      const { image, pending, read } = await deferClipboardImage();
-      const creating = createDeferredCore<{ ok: true; key: string }>();
+  const secondImage =
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGMwSJiAFTEMLQkACmxIAasRElQAAAAASUVORK5CYII=";
+
+  it.each([
+    "Esc",
+    "Ctrl+C",
+    "Esc with an image",
+    "Ctrl+C with an image",
+    "Esc with both editors holding an image",
+  ])("honors %s while a submitted paste is still pending after /new rolls back", async (key) => {
+    const { image, content, pending, read } = await deferClipboardImage();
+    const split = key.includes("both editors");
+    const attached = key.endsWith("an image");
+    const escape = key.startsWith("Esc");
+    const creating = createDeferredCore<{ ok: true; key: string }>();
+    const ctrl = createControlledBackend();
+    vi.mocked(ctrl.backend.createSession).mockReturnValueOnce(creating.promise);
+    const { term, close } = await startGatewayTui(ctrl, { session: "agent:main:main" });
+    try {
+      ctrl.backend.onConnected?.();
+      ctrl.resolveAgents();
+      ctrl.resolveMainHistory();
+      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+      if (split) {
+        read.mockResolvedValueOnce({ ...image, bytes: Buffer.from(secondImage, "base64") });
+        term.emitInput("\x16");
+        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      }
+      term.emitInput("/new");
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(ctrl.backend.createSession).toHaveBeenCalledOnce());
+      if (attached) {
+        read.mockResolvedValueOnce(image);
+        term.emitInput("\x16");
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(split ? 2 : 1));
+      }
+      term.emitInput("\x16");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(split ? 3 : attached ? 2 : 1));
+      if (split) {
+        term.emitInput("\u001b[200~/stop\nplease stop\u001b[201~");
+        term.emitInput("\r");
+      }
+      term.emitInput("before rollback");
+      term.emitInput("\r");
+      creating.reject(new Error("creation failed"));
+      await vi.waitFor(() => expect(term.renderedText()).toContain("new session failed"));
+      term.emitInput("after rollback");
+      term.emitInput("\r");
+      term.emitInput(escape ? "\u001b" : "\u0003");
+      const notice = escape ? "canceled pending image attachment" : "cleared input";
+      await vi.waitFor(() => expect(term.renderedText()).toContain(notice));
+      pending.resolve({ ...image, bytes: Buffer.from(secondImage, "base64") });
+      if (!escape) {
+        term.emitInput("after clear");
+      }
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
+      expect(ctrl.sendChat.mock.calls[0]![0].message).toBe(
+        split ? "after rollback" : escape ? "before rollback\nafter rollback" : "after clear",
+      );
+      const images = ctrl.sendChat.mock.calls[0]![0].attachments;
+      if (split) {
+        expect(images).toMatchObject([{ content: secondImage }]);
+        const offset = term.writes.length;
+        term.emitInput("\u001b[A");
+        await vi.waitFor(() =>
+          expect(stripVTControlCharacters(term.writes.slice(offset).join(""))).toContain(
+            "please stop",
+          ),
+        );
+        term.emitInput("\u0003");
+        term.emitInput("\u001b[A");
+        term.emitInput("\r");
+        await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledTimes(2));
+        expect(ctrl.sendChat.mock.calls[1]![0]).toMatchObject({
+          message: "before rollback",
+          attachments: [{ content }],
+        });
+      } else if (escape && attached) {
+        expect(images).toMatchObject([{ content }]);
+      } else {
+        expect(images).toBeUndefined();
+      }
+      if (!split) {
+        expect(term.renderedText()).not.toContain("Message not sent. Press ↑");
+      }
+    } finally {
+      creating.resolve({ ok: true, key: "agent:main:child" });
+      pending.resolve({ ok: false, reason: "no-image" });
+      await close();
+    }
+  });
+
+  it.each(["a full queued image set", "a queued image during submission"])(
+    "keeps %s separate from a newer image on startup reset",
+    async (kind) => {
+      const { content, image, pending, read } = await deferClipboardImage();
+      pending.resolve(image);
+      const submitted = kind === "a queued image during submission";
+      const count = submitted ? 1 : TUI_MAX_PENDING_IMAGES;
+      const later = createDeferredCore<Awaited<typeof pending.promise>>();
+      const key = "agent:main:main";
       const ctrl = createControlledBackend();
-      vi.mocked(ctrl.backend.createSession).mockReturnValueOnce(creating.promise);
-      const { term, close } = await startGatewayTui(ctrl, { session: "agent:main:main" });
+      const { term, close } = await startGatewayTui(ctrl, { session: key });
       try {
+        for (let i = 1; i <= count; i += 1) {
+          term.emitInput("\x16");
+          await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(i));
+        }
+        term.emitInput("queued images");
+        term.emitInput("\r");
+        await vi.waitFor(() => expect(term.renderedText()).toContain("queued — will send"));
+        const next = { ...image, bytes: Buffer.from(secondImage, "base64") };
+        if (submitted) {
+          read.mockReturnValueOnce(later.promise);
+        } else {
+          read.mockResolvedValueOnce(next);
+        }
+        term.emitInput("\x16");
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(count + 1));
+        term.emitInput("new image");
+        if (submitted) {
+          term.emitInput("\r");
+        }
         ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(ctrl.backend.subscribeSessionEvents).toHaveBeenCalledOnce());
+        ctrl.backend.onEvent?.({
+          event: "sessions.changed",
+          payload: { sessionKey: key, sessionId: "sess-1", reason: "reset" },
+        });
         ctrl.resolveAgents();
         ctrl.resolveMainHistory();
         await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
-        term.emitInput("/new");
-        term.emitInput("\r");
-        await vi.waitFor(() => expect(ctrl.backend.createSession).toHaveBeenCalledOnce());
-        term.emitInput("\x16");
-        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-        term.emitInput("before rollback");
-        term.emitInput("\r");
-        creating.reject(new Error("creation failed"));
-        await vi.waitFor(() => expect(term.renderedText()).toContain("new session failed"));
-        term.emitInput("after rollback");
-        term.emitInput("\r");
-        term.emitInput(key === "Esc" ? "\u001b" : "\u0003");
-        const notice = key === "Esc" ? "canceled pending image attachment" : "cleared input";
-        await vi.waitFor(() => expect(term.renderedText()).toContain(notice));
-        pending.resolve(image);
-        if (key === "Ctrl+C") {
-          term.emitInput("after clear");
+        if (submitted) {
+          later.resolve(next);
+          await vi.waitFor(() => expect(term.renderedText()).toContain("review the draft"));
         }
+        expect(ctrl.sendChat).not.toHaveBeenCalled();
         term.emitInput("\r");
         await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
-        expect(ctrl.sendChat.mock.calls[0]![0].message).toBe(
-          key === "Esc" ? "before rollback\nafter rollback" : "after clear",
+        expect(ctrl.sendChat.mock.calls[0]![0].message).toBe("new image");
+        expect(ctrl.sendChat.mock.calls[0]![0].attachments).toMatchObject([
+          { content: secondImage },
+        ]);
+        term.emitInput("\u001b[A");
+        term.emitInput("\r");
+        await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledTimes(2));
+        expect(ctrl.sendChat.mock.calls[1]![0].message).toBe("queued images");
+        expect(ctrl.sendChat.mock.calls[1]![0].attachments).toMatchObject(
+          Array.from({ length: count }, () => ({ content })),
         );
-        expect(ctrl.sendChat.mock.calls[0]![0].attachments).toBeUndefined();
-        expect(term.renderedText()).not.toContain("Message not sent. Press ↑");
       } finally {
-        creating.resolve({ ok: true, key: "agent:main:child" });
-        pending.resolve({ ok: false, reason: "no-image" });
+        later.resolve({ ok: false, reason: "no-image" });
         await close();
       }
     },
   );
-
-  it("keeps a full queued image set separate from a newer image on startup reset", async () => {
-    const { content, image, pending, read } = await deferClipboardImage();
-    pending.resolve(image);
-    const newer =
-      "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGMwSJiAFTEMLQkACmxIAasRElQAAAAASUVORK5CYII=";
-    const key = "agent:main:main";
-    const ctrl = createControlledBackend();
-    const { term, close } = await startGatewayTui(ctrl, { session: key });
-    try {
-      for (let i = 1; i <= TUI_MAX_PENDING_IMAGES; i += 1) {
-        term.emitInput("\x16");
-        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(i));
-      }
-      term.emitInput("queued images");
-      term.emitInput("\r");
-      await vi.waitFor(() => expect(term.renderedText()).toContain("queued — will send"));
-      read.mockResolvedValueOnce({ ...image, bytes: Buffer.from(newer, "base64") });
-      term.emitInput("\x16");
-      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(TUI_MAX_PENDING_IMAGES + 1));
-      term.emitInput("new image");
-      ctrl.backend.onConnected?.();
-      await vi.waitFor(() => expect(ctrl.backend.subscribeSessionEvents).toHaveBeenCalledOnce());
-      ctrl.backend.onEvent?.({
-        event: "sessions.changed",
-        payload: { sessionKey: key, sessionId: "sess-1", reason: "reset" },
-      });
-      ctrl.resolveAgents();
-      ctrl.resolveMainHistory();
-      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
-      expect(ctrl.sendChat).not.toHaveBeenCalled();
-      term.emitInput("\r");
-      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
-      expect(ctrl.sendChat.mock.calls[0]![0].message).toBe("new image");
-      expect(ctrl.sendChat.mock.calls[0]![0].attachments).toMatchObject([{ content: newer }]);
-      term.emitInput("\u001b[A");
-      term.emitInput("\r");
-      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledTimes(2));
-      expect(ctrl.sendChat.mock.calls[1]![0].message).toBe("queued images");
-      expect(ctrl.sendChat.mock.calls[1]![0].attachments).toMatchObject(
-        Array.from({ length: TUI_MAX_PENDING_IMAGES }, () => ({ content })),
-      );
-    } finally {
-      await close();
-    }
-  });
 
   it("preserves canonical multiline /stop admission while a send is pending", () => {
     expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
