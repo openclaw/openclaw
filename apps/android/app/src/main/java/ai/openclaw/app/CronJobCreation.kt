@@ -10,6 +10,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.UUID
 
 internal const val NEW_CRON_JOB_ID = "new-automation"
 private const val GENERATED_NAME_LENGTH = 60
@@ -31,6 +32,7 @@ data class CronNewJob(
   val time: LocalTime = LocalTime.of(9, 0),
   val weekday: DayOfWeek = DayOfWeek.FRIDAY,
   val sessionTarget: String = "isolated",
+  val draftId: String = UUID.randomUUID().toString(),
 ) {
   val expression: String?
     get() {
@@ -80,10 +82,12 @@ internal fun buildCronAddParams(
   val instructions = job.instructions.trim()
   val message = listOfNotNull(instructions, job.address?.trim()).joinToString("\n")
   return buildJsonObject {
+    put("declarationKey", JsonPrimitive("android:${job.draftId}"))
     put("name", JsonPrimitive(job.name.trim().ifEmpty { generatedCronName(instructions) }))
     agentId?.let { put("agentId", JsonPrimitive(it)) }
     put("enabled", JsonPrimitive(true))
     put("schedule", cronAddSchedule(job, zone))
+    if (job.repeat == CronRepeat.Once) put("deleteAfterRun", JsonPrimitive(true))
     put("sessionTarget", JsonPrimitive(job.sessionTarget))
     put("wakeMode", JsonPrimitive("now"))
     put(

@@ -36,7 +36,7 @@ import java.util.Locale
 private val newJobSaver =
   listSaver<CronNewJob, String>(
     save = { job ->
-      listOf(job.instructions, job.name, job.address ?: "", (job.address != null).toString(), job.repeat.name, job.date.toString(), job.time.toString(), job.weekday.name, job.sessionTarget)
+      listOf(job.instructions, job.name, job.address ?: "", (job.address != null).toString(), job.repeat.name, job.date.toString(), job.time.toString(), job.weekday.name, job.sessionTarget, job.draftId)
     },
     restore = { saved ->
       CronNewJob(
@@ -48,6 +48,7 @@ private val newJobSaver =
         time = LocalTime.parse(saved[6]),
         weekday = DayOfWeek.valueOf(saved[7]),
         sessionTarget = saved[8],
+        draftId = saved[9],
       )
     },
   )
@@ -58,6 +59,7 @@ internal fun CronCreateScreen(
   agentName: String,
   actionState: GatewayCronActionState,
   connected: Boolean,
+  canCreate: Boolean,
   onCreate: (CronNewJob) -> Unit,
   onReconnect: () -> Unit,
   onBack: () -> Unit,
@@ -96,17 +98,18 @@ internal fun CronCreateScreen(
     footer = {
       CronEditorActions(
         label = nativeString("Create"),
-        enabled = connected && invalid.isEmpty() && actionState !is GatewayCronActionState.Running,
+        enabled = connected && canCreate && invalid.isEmpty() && actionState !is GatewayCronActionState.Running,
         loading = creating,
         onCommit = { onCreate(job) },
       )
     },
   ) {
     if (!connected) item { CronEditorStrip(nativeString("Offline"), R.drawable.ic_symbol_cloud_off, nativeString("Retry"), onReconnect) }
-    if (notice != null) {
+    val problem = if (connected && !canCreate) nativeString("Creating automations needs admin access to this Gateway.") else notice?.message?.resolveNativeText()
+    if (problem != null) {
       item {
         ClawStatusStrip(
-          text = notice.message.resolveNativeText(),
+          text = problem,
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_error_outline),
           status = ClawStatus.Danger,
