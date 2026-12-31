@@ -82,6 +82,10 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
     [params.expected.runId],
     (rows) => {
       const entry = rows.get(params.expected.runId);
+      const joinsUnannouncedRun =
+        entry?.expectsCompletionMessage === false &&
+        entry.delivery?.status === "not_required" &&
+        typeof entry.execution.endedAt !== "number";
       if (
         !entry ||
         !(
@@ -90,7 +94,7 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
           entry.requesterSessionKey === params.requesterSessionKey &&
           resolveRecordedRequester(entry) === params.requesterAgentId &&
           (!hasPendingRequesterTurnResult(entry) || hasRequesterTurn(entry, requesterTurnRunId)) &&
-          entry.expectsCompletionMessage === true &&
+          (entry.expectsCompletionMessage === true || joinsUnannouncedRun) &&
           entry.collect !== true &&
           !isSubagentCompletionCancelled(entry) &&
           entry.cleanupCompletedAt === undefined &&
@@ -100,7 +104,9 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
             : hasSingleRunWakeBatch(entry)) &&
           (entry.requesterSettleWake?.requesterYieldBatch !== true ||
             entry.requesterSettleWake.rearmGeneration !== undefined) &&
-          (entry.delivery?.status === "pending" || entry.delivery?.status === "failed")
+          (joinsUnannouncedRun ||
+            entry.delivery?.status === "pending" ||
+            entry.delivery?.status === "failed")
         )
       ) {
         return { value: undefined };
@@ -117,6 +123,11 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
       const next = structuredClone(entry);
       next.requesterTurnRunId = requesterTurnRunId;
       next.requesterTurnYielded = undefined;
+      if (joinsUnannouncedRun) {
+        next.expectsCompletionMessage = true;
+        next.completion = { ...next.completion, required: true };
+        next.delivery = { status: "pending" };
+      }
       if (next.requesterSettleWake?.requesterYieldBatch === true) {
         delete next.requesterSettleWake.requesterYieldBatch;
         delete next.requesterSettleWake.batchRunIds;

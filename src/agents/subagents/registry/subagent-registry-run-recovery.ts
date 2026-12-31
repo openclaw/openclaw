@@ -577,6 +577,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,
+            ...(preserveCompletedRun ? { expectsCompletionMessage: false } : {}),
             task: nextTask,
             generation,
             createdAt: now,
@@ -610,7 +611,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             },
             swarmLaunchPending: false,
             completion: {
-              required: source.expectsCompletionMessage === true,
+              required: !preserveCompletedRun && source.expectsCompletionMessage === true,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
               ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
                 ? {
