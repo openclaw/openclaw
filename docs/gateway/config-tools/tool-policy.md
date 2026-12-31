@@ -258,7 +258,7 @@ The reviewer uses `tools.exec.reviewer.model`, or the agent's primary model. Nat
 
 Limits tools by who sent the message. Use it together with channel access control. It checks the sender only, not quoted or forwarded text in the prompt. See [Requester-scoped controls](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
 
-> **Note:** `toolsBySender` is checked for the sender who *starts* a turn. With the default `messages.queue.allowCollaborativeSteering: true`, a message from another person that arrives while that turn is running is merged into it and runs with the turn owner's tools. If you use `toolsBySender` to limit some members of a shared conversation, set `messages.queue.allowCollaborativeSteering: false` (optionally `collaborativeSteeringFallback: "reject"`). See [Steering scope](/concepts/queue-steering#scope).
+> **Note:** `toolsBySender` is checked for the sender who *starts* a turn. With the default `messages.queue.allowCollaborativeSteering: true`, a message from another person that is accepted as a collaborative steer joins that turn and runs with the turn owner's tools. If you use `toolsBySender` to limit some members of a shared conversation, set `messages.queue.allowCollaborativeSteering: false` (optionally `collaborativeSteeringFallback: "reject"`). See [Steering scope](/concepts/queue-steering#scope).
 
 ```json5
 {

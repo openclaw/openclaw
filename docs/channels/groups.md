@@ -362,7 +362,7 @@ Some channels can restrict tools **inside a specific group/room/channel**, on to
 - `tools`: `allow`, `alsoAllow`, and `deny` for the whole group.
 - `toolsBySender`: per-sender overrides. Keys use `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, or `"*"`. Use primary channel ids (`msteams`, not `teams`). Run `openclaw doctor --fix` to migrate retired unprefixed keys.
 
-> **Note:** `toolsBySender` is checked for the sender who *starts* a turn. With the default `messages.queue.allowCollaborativeSteering: true`, a message from another person that arrives while that turn is running is merged into it and runs with the turn owner's tools. If you use `toolsBySender` to limit some members of a shared conversation, set `messages.queue.allowCollaborativeSteering: false` (optionally `collaborativeSteeringFallback: "reject"`). See [Steering scope](/concepts/queue-steering#scope).
+> **Note:** `toolsBySender` is checked for the sender who *starts* a turn. With the default `messages.queue.allowCollaborativeSteering: true`, a message from another person that is accepted as a collaborative steer joins that turn and runs with the turn owner's tools. If you use `toolsBySender` to limit some members of a shared conversation, set `messages.queue.allowCollaborativeSteering: false` (optionally `collaborativeSteeringFallback: "reject"`). See [Steering scope](/concepts/queue-steering#scope).
 
 QQBot uses `toolPolicy` instead of these keys. See [QQBot](/channels/qqbot).
 
