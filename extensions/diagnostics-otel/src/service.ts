@@ -723,9 +723,9 @@ export function createDiagnosticsOtelService(
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
             postgresTraceComment: otel.postgresTraceComment === true,
-            recordCronFailure(context, startedAtMs, durationMs) {
+            recordCronFailure(context, startedAtMs, durationMs, kind) {
               const span = diagnosticsTrace.spanWithDuration(
-                "openclaw.cron.run",
+                kind === "check" ? "openclaw.cron.check" : "openclaw.cron.run",
                 { "error.type": "_OTHER" },
                 undefined,
                 { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },

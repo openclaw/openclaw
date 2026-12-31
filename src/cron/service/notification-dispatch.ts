@@ -23,7 +23,7 @@ export async function dispatchCronNotification(
   state: CronServiceState,
   notification: CronNotificationIntent,
 ): Promise<void> {
-  const runNotice = captureCronNoticeTrace(notification.job.id, notification.job.state);
+  const runNotice = captureCronNoticeTrace(notification.job.id, notification.job.failureOccurrence);
   if (notification.kind === "failure-repair") {
     await runNotice(() => requestFailureRepair(state, notification));
     return;

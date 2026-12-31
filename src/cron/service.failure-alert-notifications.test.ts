@@ -17,7 +17,10 @@ import {
   createDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import {
+  noteCronAttemptTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -50,6 +53,7 @@ it.for([
   ["targeted next-heartbeat", "isolated", target, "next-heartbeat", true, false, "off"],
   ["default owner", "isolated", undefined, "now", false, false, "harness"],
   ["failed trigger", "isolated", undefined, "now", false, false, "trigger"],
+  ["unresolved pre-start exec", "isolated", undefined, "now", false, false, "unresolved"],
   ["deferred default owner", "isolated", undefined, "next-heartbeat", false, false, "off"],
   ["owner-targeted session", "isolated", target, "now", true, true, "harness"],
 ] as const)(
@@ -80,7 +84,7 @@ it.for([
         );
         const receipts: SessionEventReceipt[] = [];
         const notification = createDeferred();
-        const triggerFailure = traceMode === "trigger";
+        const triggerFailure = traceMode === "trigger" || traceMode === "unresolved";
         const failedRun = createDiagnosticTraceContext();
         const recordCronFailure =
           vi.fn<(trace: DiagnosticTraceContext, startedAtMs: number) => void>();
@@ -90,7 +94,8 @@ it.for([
             registerDiagnosticTracePropagationBridge({
               recordCronFailure,
               prepareEvent: () => {},
-              resolveTraceContext: (trace) => trace,
+              resolveTraceContext: (trace) =>
+                traceMode === "unresolved" && trace.spanId === failedRun.spanId ? undefined : trace,
             }),
           );
         }
@@ -139,6 +144,10 @@ it.for([
           cronEnabled: false,
           cronConfig: { triggers: { enabled: true }, failureAlert: { enabled: true, after: 1 } },
           evaluateCronTrigger: async () => {
+            if (traceMode === "unresolved") {
+              noteCronAttemptTrace(failedRun);
+              throw new Error("exec preparation failed");
+            }
             throw new CronAgentSelectionRequiredError();
           },
           defaultAgentId: "main",

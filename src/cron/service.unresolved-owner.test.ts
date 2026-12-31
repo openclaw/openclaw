@@ -103,7 +103,7 @@ it.each(["startup", "reload", "trigger reload"] as const)(
       );
 
       if (phase === "trigger reload") {
-        expect(record).toHaveBeenCalledExactlyOnceWith(expect.anything(), dueAt, 0);
+        expect(record).toHaveBeenCalledExactlyOnceWith(expect.anything(), dueAt, 0, "run");
         const parent = record.mock.calls[0]![0];
         expect(enqueue).toHaveReturnedWith(
           expect.objectContaining({

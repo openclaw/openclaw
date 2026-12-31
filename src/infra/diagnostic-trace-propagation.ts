@@ -63,6 +63,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     trace: DiagnosticTraceContext,
     startedAtMs: number,
     durationMs: number,
+    kind: "run" | "check",
   ) => void;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -102,6 +103,12 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
+export type CronFailureOccurrence = {
+  startedAt: number;
+  endedAt: number;
+  kind: "run" | "check";
+};
+
 type CronAttempt = {
   jobId: string;
   startedAtMs: number;
@@ -124,25 +131,34 @@ export function noteCronAttemptTrace(trace: DiagnosticTraceContext | undefined, 
 
 export function captureCronNoticeTrace(
   jobId: string,
-  { lastRunAtMs, lastDurationMs }: { lastRunAtMs?: number; lastDurationMs?: number },
+  occurrence: CronFailureOccurrence | undefined,
 ) {
   const active = cronAttempt.getStore();
   const attempt =
-    active?.jobId === jobId && active.startedAtMs === lastRunAtMs ? active : undefined;
-  let parent = attempt?.trace;
+    active?.jobId === jobId && active.startedAtMs === occurrence?.startedAt ? active : undefined;
+  const parent = attempt?.trace;
   return <T>(run: () => T): T => {
-    const record = tracePropagationState.activeBridge?.recordCronFailure;
-    if (!parent && record && lastRunAtMs !== undefined && lastDurationMs !== undefined) {
-      try {
-        const trace = createDiagnosticTraceContext();
-        record(trace, lastRunAtMs, lastDurationMs);
-        parent = trace;
-        if (attempt) {
-          attempt.trace = trace;
-        }
-      } catch {}
+    const bridge = tracePropagationState.activeBridge;
+    if (!bridge || !occurrence) {
+      return run();
     }
-    return parent ? runWithChildDiagnosticTraceContext(parent, run) : run();
+    if (parent && resolveExportedTraceContext(bridge, parent)?.spanId) {
+      return runWithChildDiagnosticTraceContext(parent, run);
+    }
+    if (!bridge.recordCronFailure) {
+      return run();
+    }
+    const { startedAt, endedAt, kind } = occurrence;
+    const trace = createDiagnosticTraceContext();
+    try {
+      bridge.recordCronFailure(trace, startedAt, Math.max(0, endedAt - startedAt), kind);
+    } catch {
+      return run();
+    }
+    if (attempt) {
+      attempt.trace = trace;
+    }
+    return runWithChildDiagnosticTraceContext(trace, run);
   };
 }
 

@@ -62,7 +62,7 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
 
-When a failed automation starts a notice or repair turn, follow its `openclaw.message.processed` span back to the failed attempt. If the attempt failed before a tool, message or harness span was available, look for `openclaw.cron.run`. The connection lasts for the current Gateway process.
+When a failed automation starts a notice or repair turn, follow its `openclaw.message.processed` span back to the failed attempt. If no tool, message or harness span is available, look for `openclaw.cron.run` for a failed attempt or `openclaw.cron.check` for a check requesting repair. A schedule warning does not mark a previous run as failed. The connection lasts for the current Gateway process.
 
 - `openclaw.session_observer.run`
   - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
