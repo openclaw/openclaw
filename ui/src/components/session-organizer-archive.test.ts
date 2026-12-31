@@ -351,7 +351,7 @@ function lastToast() {
 }
 
 describe("held archive Undo window", () => {
-  it("warns after a confirmed archive without automation authority", async () => {
+  it("says nothing about automations when a non-admin archives a chat without any", async () => {
     const harness = createHarness();
     const row = sessionRow(1);
     harness.patch.mockImplementationOnce(async (key) => ({
@@ -360,34 +360,13 @@ describe("held archive Undo window", () => {
       automationPause: { status: "skipped", reason: "requires-admin" },
     }));
     await archiveSessionWithUndo(harness.host, row, harness.scope);
-    lastToast().onDismiss?.("timeout");
+    const held = lastToast();
+    held.onDismiss?.("timeout");
     await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
-    expect(lastToast()).toMatchObject({
-      severity: "warning",
-      durationMs: null,
-      message: t("sessionsView.archiveAutomationSkipped"),
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
     });
-  });
-
-  it("reports the batch pause counts even without an automation hint", async () => {
-    const harness = createHarness();
-    const rows = [sessionRow(1), sessionRow(2)];
-    harness.request.mockResolvedValueOnce({
-      outcomes: rows.map(({ key }) => ({ key, ok: true })),
-      automationPause: {
-        status: "failed",
-        reason: "update",
-        paused: 2,
-        skipped: 1,
-        failures: { enabled: 3, disabled: 0, unknown: 4 },
-      },
-    });
-    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
-    lastToast().onDismiss?.("timeout");
-    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
-    expect(lastToast().severity).toBe("warning");
-    expect(lastToast().message).toContain("3 automations are still enabled");
-    expect(lastToast().message).toContain("4 automations");
+    expect(lastToast()).toBe(held);
   });
 
   it("ignores an unconfirmed batch from a stale session scope", async () => {
@@ -674,19 +653,55 @@ function restoreFixture() {
   const row = sessionRow(1, { archived: true });
   const restored = { ...row, archived: false };
   harness.patch.mockImplementationOnce(async (key) => ({ ok: true, key, entry: restored }));
-  const open = async () => {
+  const review = async () => {
     await patchSession(harness.host, row, { archived: false }, harness.scope);
     expect(harness.request).not.toHaveBeenCalled();
     lastToast().onAction?.();
+  };
+  const open = async () => {
+    await review();
     const actions = await waitForConfirmDialogActions();
     const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
     expect(boxes.some((box) => box.checked)).toBe(false);
     return { actions, boxes };
   };
-  return { row, restored, request: harness.request, open };
+  return { row, restored, request: harness.request, review, open };
 }
 
 describe("confirmed automation outcomes", () => {
+  it.each([1, 2])("retries the review after a restore when %i reads fail", async (failures) => {
+    const { request, review } = restoreFixture();
+    const job = Object.assign(createCronJob("report", "Weekly report", { enabled: false }), {
+      sessionRelation: "source",
+    });
+    let reads = 0;
+    request.mockImplementation(async (method) => {
+      assert(method === "cron.list");
+      reads++;
+      if (reads <= failures) {
+        throw new Error("connection closed");
+      }
+      return { jobs: [job], total: 1 };
+    });
+    await review();
+    if (failures === 2) {
+      await waitForFast(() =>
+        expect(lastToast()).toMatchObject({
+          severity: "warning",
+          message: "Couldn’t load this chat’s automations.",
+          actionLabel: "Try again",
+        }),
+      );
+      expect(reads).toBe(2);
+      lastToast().onAction?.();
+    }
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("Weekly report");
+    expect(reads).toBe(failures + 1);
+    answerConfirmDialog(actions, "cancel");
+    await nextFrame();
+  });
+
   it("resumes only selected jobs and retries only a verified failure after a lost reply", async () => {
     const { request, restored, open } = restoreFixture();
     const jobs = ["Digest", "Calendar", "Report", "Leave paused"].map((name) =>

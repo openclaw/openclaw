@@ -98,7 +98,7 @@ export async function deleteSessionsBatch(
     },
     () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
-  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+  if (confirmed !== undefined && !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
       message: t("sessionsView.deleteSessionsStale", { count: String(rows.length) }),
@@ -572,7 +572,7 @@ export async function deleteSession(
     },
     () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
-  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+  if (confirmed !== undefined && !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
       message: t("sessionsView.deleteSessionStale", { session: session.label }),
