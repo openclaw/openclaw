@@ -4,7 +4,7 @@ import type {
 } from "../../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost,
-  enqueueSessionEventForHost,
+  type enqueueSessionEventForHost,
   type SessionEventTarget,
 } from "../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -78,6 +78,7 @@ export async function deferHookEvent(
 }
 
 export function createHookWakeDispatcher(
+  enqueueHookEvent: typeof enqueueSessionEventForHost,
   reportFailure: (outcome: SessionEventOutcome) => void,
   deferHookWake?: DeferredHookWake,
 ) {
@@ -169,7 +170,7 @@ export function createHookWakeDispatcher(
     let ownsReceipt = false;
     try {
       if (!receipt) {
-        const submitted = enqueueSessionEventForHost(value.text, {
+        const submitted = enqueueHookEvent(value.text, {
           agentId: target.agentId,
           sessionKey: target.eventSessionKey,
           source: "hook",
