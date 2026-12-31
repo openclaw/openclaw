@@ -1,4 +1,5 @@
 import { emitDiagnosticEventWithTrustedTraceContext } from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { DiagnosticToolAwaiting } from "../sessions/session-controller.watchdog.types.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import type { ExecProcessOutcome } from "./bash-tools.exec-output.js";
@@ -30,11 +31,13 @@ export function emitExecProcessCompleted(params: {
   outcome: ExecProcessOutcome;
   sessionKey?: string;
   target: "host" | "sandbox";
+  trace: DiagnosticTraceContext | undefined;
 }): void {
   const signal = params.outcome.exitSignal;
   const exitSignal = signal === null ? undefined : String(signal);
   emitDiagnosticEventWithTrustedTraceContext({
     type: "exec.process.completed",
+    trace: params.trace,
     target: params.target,
     mode: params.mode,
     outcome: params.outcome.status,

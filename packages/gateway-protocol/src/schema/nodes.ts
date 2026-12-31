@@ -242,6 +242,7 @@ export const NodeInvokeRequestEventSchema = closedObject({
   id: NonEmptyString,
   nodeId: NonEmptyString,
   command: NonEmptyString,
+  traceparent: Type.Optional(Type.String({ maxLength: 128 })),
   paramsJSON: Type.Optional(Type.String()),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   idempotencyKey: Type.Optional(NonEmptyString),

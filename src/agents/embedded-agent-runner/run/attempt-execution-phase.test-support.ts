@@ -75,7 +75,6 @@ export async function createFixture(
   };
   const timeoutResult = {
     getRunAbortDeadlineAtMs: vi.fn(() => 123),
-    onRunAbortDeadlineChanged: () => () => {},
     clearTimers: vi.fn(),
   };
   const setContextReplacementHook = vi.fn();
@@ -119,7 +118,6 @@ export async function createFixture(
       replaySafeTools: new Set([replaySafeTool]),
       trustedLocalMediaToolNames: new Set(["read"]),
       setActiveSessionSystemPrompt: vi.fn(),
-      settingsManager: SettingsManager.inMemory(),
     },
     anthropicPayloadLogger: {},
     boundary: { orphanRepair: { removeLeaf: true } },
@@ -160,6 +158,7 @@ export async function createFixture(
     prepared: {
       bootstrap: {},
       bundleTools: {},
+      providerRetry: SettingsManager.inMemory().getProviderRetrySettings(),
       sessionRuntime,
       systemPrompt: { runtimeChannel: "telegram" },
       toolBase: {

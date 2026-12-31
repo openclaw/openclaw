@@ -555,6 +555,24 @@ export function* iterateVisibleMessageRange(
   standInAboveBytes?: number,
   visible?: VisibleMessagePositions,
 ): IterableIterator<SessionTranscriptMessageEvent> {
+  for (const row of iterateVisibleMessageRows(
+    projection,
+    start,
+    endExclusive,
+    standInAboveBytes,
+    visible,
+  )) {
+    yield parseActiveTranscriptMessageRow(row, projection);
+  }
+}
+
+export function* iterateVisibleMessageRows(
+  projection: CurrentTranscriptProjection,
+  start: number,
+  endExclusive: number,
+  standInAboveBytes?: number,
+  visible?: VisibleMessagePositions,
+): IterableIterator<Parameters<typeof parseActiveTranscriptMessageRow>[0]> {
   for (const range of selectVisibleMessageRanges(projection, start, endExclusive, visible)) {
     const rows =
       standInAboveBytes !== undefined
@@ -578,9 +596,7 @@ export function* iterateVisibleMessageRange(
               start: range.start,
               endExclusive: range.endExclusive,
             });
-    for (const row of rows) {
-      yield parseActiveTranscriptMessageRow(row, projection);
-    }
+    yield* rows;
   }
 }
 

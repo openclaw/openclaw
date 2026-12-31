@@ -20,7 +20,6 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
-  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
   stageNextOlderPage,
   type StagedOlderHistory,
@@ -211,17 +210,6 @@ async function applyOlderHistoryPage({
   if (!isCurrent()) {
     return undefined;
   }
-  const latestTotal = state.chatHistoryPagination.totalMessages;
-  if (
-    latestTotal !== undefined &&
-    nextPagination.totalMessages !== undefined &&
-    latestTotal > nextPagination.totalMessages
-  ) {
-    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
-      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
-    }
-    nextPagination.totalMessages = latestTotal;
-  }
   const projection = getChatSessionProjection(state);
   const pendingRunIds = projection.entries.flatMap((entry) =>
     entry.pending && entry.identity?.role === "user" && entry.pendingRunId
@@ -266,7 +254,7 @@ async function applyOlderHistoryPage({
     return { current, next, visible };
   };
   let page = prepare();
-  if (readerIntent && !pendingRunIds.length && messages.length >= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
+  if (readerIntent && !pendingRunIds.length) {
     const display = () => [
       state.chatRunId,
       state.chatReasoning,
@@ -299,6 +287,17 @@ async function applyOlderHistoryPage({
     ) {
       page = prepare();
     }
+  }
+  const latestTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    latestTotal !== undefined &&
+    nextPagination.totalMessages !== undefined &&
+    latestTotal > nextPagination.totalMessages
+  ) {
+    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
+      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
+    }
+    nextPagination.totalMessages = latestTotal;
   }
   const { next, visible } = page;
   const previousCount = state.chatMessages.length;

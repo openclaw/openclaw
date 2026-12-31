@@ -22,7 +22,7 @@ const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
 
 it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"] as const)(
-  "tells the sender once when its unread %s is dropped at restart and allows resending",
+  "delivers a waiting message once or tells its sender once that it was dropped at restart: %s",
   { timeout: 600_000 },
   async (variant) => {
     const global = variant === "steer-global";
@@ -255,13 +255,32 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       release.resolve();
       await instance.startGateway();
       client = await connect();
+      if (mode === "followup") {
+        const deliveries = (from: number) =>
+          requests.slice(from).filter((entry) => entry.waiting > 0);
+        const waitingInputs = () =>
+          inputs().filter((input) => input.kind === "waited" && input.consumed === 0);
+        await vi.waitUntil(() => deliveries(before).length > 0, { timeout: 60_000 });
+        await stopForRestart();
+        expect(deliveries(before)).toMatchObject([{ busy: true, waiting: 1 }]);
+        expect(waitingInputs()).toEqual([]);
+
+        const second = requests.length;
+        await instance.startGateway();
+        client = await connect();
+        await send("busy", "LATER-TASK: a turn after the second restart.");
+        await vi.waitUntil(() => deliveries(second).length > 0, { timeout: 60_000 });
+        expect(deliveries(second)).toMatchObject([{ busy: true, waiting: 1 }]);
+        expect(waitingInputs()).toEqual([]);
+        expect(await undeliveredNotices()).toEqual([]);
+        expect(step).toBe(3);
+        return;
+      }
       await vi.waitFor(
         async () => {
           expect(requests.slice(before).some((entry) => entry.busy)).toBe(true);
           expect(await undeliveredNotices()).toHaveLength(1);
-          expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
-            mode === "steer" ? [] : [{ state: "cancelled", end_cause: "restart-unrecoverable" }],
-          );
+          expect(inputs().filter((input) => input.kind === "waited")).toEqual([]);
         },
         { timeout: 60_000 },
       );
@@ -280,32 +299,9 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       expect((await undeliveredNotices()).join("")).not.toContain(WAITING);
 
       await stopForRestart();
-      if (mode === "followup") {
-        // A crash between the notice and the cancel leaves the notice written and the row queued.
-        const database = openNodeSqliteDatabase(
-          path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-        );
-        try {
-          database
-            .prepare(
-              "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE instr(message_json, ?) > 0",
-            )
-            .run(WAITING);
-        } finally {
-          database.close();
-        }
-      }
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
-        mode === "steer" ? [] : [{ state: "queued" }],
-      );
+      expect(inputs().filter((input) => input.kind === "waited")).toEqual([]);
       await instance.startGateway();
       client = await connect();
-      if (mode === "followup") {
-        await vi.waitUntil(
-          () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
-          { timeout: 60_000 },
-        );
-      }
       expect(await undeliveredNotices()).toHaveLength(1);
       expect(step).toBe(3);
       const resendStart = requests.length;

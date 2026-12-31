@@ -567,7 +567,6 @@ struct CommandSessionsScreen: View {
             categories: categories,
             isArchived: session.archived == true,
             isEnabled: self.sessionControlsAvailable,
-            canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
             canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
             archivesSession: { self.statusScope != .archived && session.archived != true },
             refresh: self.refreshSessions,
