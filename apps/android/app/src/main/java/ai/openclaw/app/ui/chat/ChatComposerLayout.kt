@@ -227,6 +227,7 @@ internal fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
+  workspaceBlocksSend: Boolean,
   focusRequest: ComposerFocus?,
   onFocusHandled: () -> Unit,
   onFocusEnd: () -> Unit,
@@ -298,6 +299,7 @@ internal fun ChatComposer(
       sendInFlight = sendInFlight,
       dictationActive = dictationActive,
       modelUnavailable = modelUnavailableMessage != null,
+      workspaceBlocked = workspaceBlocksSend,
     )
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
