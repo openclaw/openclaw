@@ -489,6 +489,7 @@ export const ChatBackgroundParamsSchema = closedObject({
   runId: NonEmptyString,
 });
 
+export type ChatBackgroundParams = Static<typeof ChatBackgroundParamsSchema>;
 export type ChatBackgroundResult = { moved: boolean };
 
 export const ChatInjectParamsSchema = closedObject({

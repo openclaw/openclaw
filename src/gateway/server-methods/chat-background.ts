@@ -3,6 +3,7 @@ import {
   ErrorCodes,
   validateChatBackgroundParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { ChatBackgroundParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { SESSION_PROCESS_REQUEST_MAX_CHARS } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -78,23 +79,20 @@ function canStopProcesses(client: GatewayClient | null) {
   return authorizeOperatorScopesForMethod(STOP_METHOD, client?.connect.scopes ?? []).allowed;
 }
 
-async function canStopProcessesIn(
-  options: Parameters<GatewayRequestHandler>[0],
-  target: { key: string; agentId?: string },
-) {
+type MoveOptions = Parameters<GatewayRequestHandler>[0];
+
+function prepareProcessStop(options: MoveOptions, target: { key: string; agentId?: string }) {
   const { client, context } = options;
   const scope = authorizeOperatorScopesForMethod(STOP_METHOD, client?.connect.scopes ?? [], target);
-  if (!client || !scope.allowed) {
-    return false;
-  }
-  const result = await resolveSessionMutationAuthorizationAsync({
-    client,
-    method: STOP_METHOD,
-    requestParams: target,
-    context,
-    sessionScope: scope.sessionScope,
-  });
-  return !result.error;
+  return client && scope.allowed
+    ? resolveSessionMutationAuthorizationAsync({
+        client,
+        method: STOP_METHOD,
+        requestParams: target,
+        context,
+        sessionScope: scope.sessionScope,
+      })
+    : undefined;
 }
 
 export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient | null) {
@@ -112,18 +110,36 @@ export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient
 }
 
 export const handleChatBackground: GatewayRequestHandler = async (options) => {
-  const { params, context, client, respond } = options;
+  const { params, respond } = options;
   if (!assertValidParams(params, validateChatBackgroundParams, "chat.background", respond)) {
     return;
   }
-  if (!(await canStopProcessesIn(options, { key: params.sessionKey, agentId: params.agentId }))) {
-    respondError(respond, ErrorCodes.FORBIDDEN, MOVE_FORBIDDEN);
-    return;
+  const stop = await prepareProcessStop(options, {
+    key: params.sessionKey,
+    agentId: params.agentId,
+  });
+  try {
+    if (!stop || stop.error) {
+      respondError(respond, ErrorCodes.FORBIDDEN, MOVE_FORBIDDEN);
+      return;
+    }
+    await moveChatRun(options, params, stop.authorization?.assertCurrent);
+  } finally {
+    stop?.authorization?.release?.();
   }
+};
+
+async function moveChatRun(
+  options: MoveOptions,
+  params: ChatBackgroundParams,
+  assertStopCurrent: (() => void) | undefined,
+) {
+  const { context, client, respond } = options;
   const { requester, assertRequesterCurrent } = captureChatAbortAuthority(options);
   const assertCurrent = composeSessionSourceAssertion([
     options.sessionMutationAuthorization?.assertCurrent,
     assertRequesterCurrent,
+    assertStopCurrent,
   ]);
   const query = (cfg: ReturnType<typeof context.getRuntimeConfig>) => {
     const agent = resolveRequestedSessionAgentId(cfg, params.sessionKey, params.agentId);
@@ -215,4 +231,4 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
       "Couldn’t move the request to the background. Queue your message or wait for the reply.",
     );
   }
-};
+}

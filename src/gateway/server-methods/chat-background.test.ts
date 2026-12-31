@@ -15,6 +15,28 @@ import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-suppo
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayClient } from "./types.js";
 
+const stopAuthorizations = vi.hoisted(() => ({ prepared: 0, released: 0 }));
+// mock-isolation: Count the Stop authorizations a move prepares so each one is shown to be released.
+vi.mock(import("../session-sharing-authorization-async.js"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    resolveSessionMutationAuthorizationAsync: async (request) => {
+      const result = await actual.resolveSessionMutationAuthorizationAsync(request);
+      const authorization = result.authorization;
+      const release = authorization?.release;
+      if (request.method === "sessions.processes.stop" && authorization && release) {
+        stopAuthorizations.prepared += 1;
+        authorization.release = () => {
+          stopAuthorizations.released += 1;
+          release();
+        };
+      }
+      return result;
+    },
+  };
+});
+
 const sessionScoped = ["operator.sessions.read", "operator.sessions.write"];
 
 it.each([
@@ -87,6 +109,7 @@ it.each([
         if (!moves) {
           expect((await chatRpc(context, owner, "chat.background", params))[0]).toBe(false);
           expect(move).not.toHaveBeenCalled();
+          expect(stopAuthorizations.released).toBe(stopAuthorizations.prepared);
           return;
         }
 
@@ -110,6 +133,8 @@ it.each([
           label: "Check the orders.",
           replyToId: "question",
         });
+        expect(stopAuthorizations.prepared).toBeGreaterThan(0);
+        expect(stopAuthorizations.released).toBe(stopAuthorizations.prepared);
       } finally {
         detachActiveEmbeddedRun(scope.sessionId, handle);
       }
