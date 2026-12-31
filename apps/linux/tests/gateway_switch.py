@@ -695,8 +695,37 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("Withdrawing both IDs changed the package or saved associations")
             if "text/plain=editor.desktop;" not in cache.read_text().splitlines():
                 raise RuntimeError("Package cleanup dropped an unrelated association")
-        remaining.unlink()
+        # A user-owned launcher must not block a separate package
+        # withdrawal, including when that launcher's drive is offline.
         generated.unlink()
+        target = applications.parent / "custom-handler.desktop"
+        target.write_bytes(without_type)
+        other_row = "x-scheme-handler/openclaw-aot=isolated.desktop;"
+        for state in ("linked", "dangling", "invalid"):
+            if state == "invalid":
+                generated.write_bytes(b"invalid desktop file\n")
+            else:
+                if state == "dangling":
+                    target.unlink()
+                generated.symlink_to(target)
+            original = generated.lstat()
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{remaining.name};\n{other_row}\n")
+            app = restart_for_registration()
+            if not os.path.samestat(original, generated.lstat()) or preferences.read_bytes() != only_package:
+                raise RuntimeError("Package withdrawal replaced a user launcher or preference")
+            if state == "invalid":
+                if generated.read_bytes() != b"invalid desktop file\n":
+                    raise RuntimeError("Repaired an unrelated malformed launcher")
+            elif generated.readlink() != target or (target.read_bytes() if target.exists() else None) != (
+                without_type if state == "linked" else None
+            ):
+                raise RuntimeError("Package cleanup changed a user link or its destination")
+            if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};\n{other_row}\n":
+                raise RuntimeError("Package removal did not preserve the other routes")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A user launcher blocked package removal")
+            generated.unlink()
+        remaining.unlink()
         system_row = system_index.read_bytes()
         system_index.unlink()
         # Starting from an absolute path while the package is off PATH
@@ -1498,7 +1527,8 @@ class GatewaySwitchFixture(GatewayFixture):
             # No explicit selection. Repair the recorded command but
             # keep a working generic route when the package slot goes.
             preferences.write_bytes(package_removal)
-            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{router.name};\n")
+            package_first = f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{router.name};\n"
+            cache.write_text(package_first)
             outer = outer.rename(outer.with_name("Implicit Copy.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
@@ -1507,6 +1537,21 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(router.name)
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("The repaired command hid the only generic route")
+            # A desktop reindex can put the package back before a
+            # restart of the same image or a different distribution.
+            unchanged = generated.read_bytes()
+            for executable in (inner, binary):
+                cache.write_text(package_first)
+                if executable == binary:
+                    del os.environ["APPIMAGE"], os.environ["APPDIR"]
+                app = restart_for_registration(executable)
+                os.environ.update(APPIMAGE=str(outer), APPDIR=str(mount))
+                if generated.read_bytes() != unchanged or preferences.read_bytes() != package_removal:
+                    raise RuntimeError("Cleanup changed the quoted launcher or the opt-out")
+                if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{generated.name};\n":
+                    raise RuntimeError("An unchanged quoted command displaced the router")
+                if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The unchanged command blocked generic URL delivery")
             cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")

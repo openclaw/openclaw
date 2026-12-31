@@ -1947,17 +1947,29 @@ fn register_handler(
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
     let file = applications.join(&generated);
-    if file.is_symlink() {
-        return Ok(());
-    }
-    let installed = file.try_exists()?;
+    let linked = file.is_symlink();
+    let installed = linked || file.try_exists()?;
     let entry = KeyFile::new();
-    if installed {
+    // A link occupies the ID even if its target is gone. Never load it.
+    // Defer an invalid launcher's error until the separate package
+    // preference has been resolved.
+    let read_commands = || -> Result<_, glib::Error> {
+        if !installed || linked {
+            return Ok((None, None));
+        }
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
         )?;
-    }
+        let field = |key: &str| {
+            entry
+                .has_key("Desktop Entry", key)?
+                .then(|| entry.string("Desktop Entry", key))
+                .transpose()
+        };
+        Ok((field("Exec")?, field(REGISTERED_EXEC)?))
+    };
+    let commands = read_commands();
     let declared = entry.value("Desktop Entry", "MimeType").ok();
     let types = declared.as_deref().unwrap_or_default();
     let advertises = types.split(';').any(|value| value == mime);
@@ -2048,6 +2060,13 @@ fn register_handler(
         };
         update(&launcher, position, package_removal)
     };
+    if evict_package && (linked || commands.is_err()) {
+        finish()?;
+    }
+    let (command, registered) = commands?;
+    if linked {
+        return Ok(());
+    }
     if matches!(action, Registration::IndexPackage) {
         return finish();
     }
@@ -2149,13 +2168,15 @@ fn register_handler(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     // XDG may still report the package we're removing. A repaired
     // command can become the first slot even without a saved default.
-    let surviving_route = if needs_quotes
+    let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
+    let surviving_route = if (needs_quotes || was_quoted)
         && !prior_order.is_empty()
         && default.is_ok()
-        && matches!(
-            action,
-            Registration::Selected { .. } | Registration::RepairCommand
-        ) {
+        && ((evict_package && advertises)
+            || matches!(
+                action,
+                Registration::Selected { .. } | Registration::RepairCommand
+            )) {
         let first = stale_prefix(true).len();
         // An empty user row lets XDG continue with the system index.
         // Leave the lower route there so its next update takes effect.
@@ -2172,6 +2193,23 @@ fn register_handler(
         .then_some(first)
     } else {
         None
+    };
+    // Check the command that will actually remain in the file. A
+    // package withdrawal can expose it without any command write.
+    let follow_router = |quoted: bool| {
+        if let Some(router) =
+            surviving_route.filter(|&i| quoted && prior_order[..i].contains(&generated))
+        {
+            return update(
+                &generated,
+                None,
+                Some(CacheAdjustment::FollowRouter {
+                    order: &prior_order,
+                    router,
+                }),
+            );
+        }
+        Ok(())
     };
     // GIO can open a quoted path while generic XDG uses the fallback.
     let quoted_fallback = needs_quotes
@@ -2218,16 +2256,6 @@ fn register_handler(
     let mut defer = selection_only && !installed && !shared;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {
-        // D-Bus activation can omit Exec. A removal still names the
-        // desktop ID and must take effect in both discovery paths.
-        let command = entry
-            .has_key("Desktop Entry", "Exec")?
-            .then(|| entry.string("Desktop Entry", "Exec"))
-            .transpose()?;
-        let registered = entry
-            .has_key("Desktop Entry", REGISTERED_EXEC)?
-            .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
-            .transpose()?;
         if !owns_entry(&generated, Some(&file), command.as_deref().map(OsStr::new))? {
             return finish();
         }
@@ -2385,6 +2413,17 @@ fn register_handler(
             }
         }
         let Some(exec) = exec else {
+            // The native build cannot rewrite a portable installation.
+            // It can still see the unchanged recorded command it exposes.
+            if evict_package
+                && cached
+                && stock
+                && association
+                && command == registered
+                && !custom_launch(&entry)?
+            {
+                follow_router(was_quoted)?;
+            }
             return finish();
         };
         // Switching away and back with Tauri can leave the original command
@@ -2440,20 +2479,11 @@ fn register_handler(
         begin_write()?;
         entry.save_to_file(&file)?;
     }
-    // GIO can still launch the saved image. Generic xdg-open needs the
-    // first runnable router ahead of it, even after a second launch.
-    if !record_only && exec.starts_with('"') {
-        if let Some(router) = surviving_route.filter(|&i| prior_order[..i].contains(&generated)) {
-            update(
-                &generated,
-                None,
-                Some(CacheAdjustment::FollowRouter {
-                    order: &prior_order,
-                    router,
-                }),
-            )?;
-        }
-    }
+    follow_router(if record_only {
+        was_quoted
+    } else {
+        exec.starts_with('"')
+    })?;
     if removed || preserve_discovery || selection_only {
         return finish();
     }
