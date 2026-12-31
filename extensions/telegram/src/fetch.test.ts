@@ -6,6 +6,10 @@ import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramFetch, resolveTelegramTransport } from "./fetch.js";
 import { isSafeToRetrySendError, TelegramRequestNotStartedError } from "./network-errors.js";
+import {
+  findTelegramRequestAuthorityError,
+  runWithTelegramRequestAuthority,
+} from "./request-authority.js";
 
 const setDefaultResultOrder = vi.hoisted(() => vi.fn());
 const getDefaultResultOrder = vi.hoisted(() => vi.fn(() => "ipv4first"));
@@ -811,5 +815,69 @@ describe("resolveTelegramTransport proxy tunnel failures", () => {
     }
     expect(isSafeToRetrySendError(caught)).toBe(retry);
     expect(undiciFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("resolveTelegramTransport request authority before fallback retry", () => {
+  it("preserves an ambiguous UND_ERR_SOCKET error when authority is revoked before fallback", async () => {
+    const failure = buildFetchFallbackError("UND_ERR_SOCKET");
+    let revoked = false;
+    undiciFetch.mockImplementationOnce(async () => {
+      revoked = true;
+      throw failure;
+    });
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          if (revoked) {
+            throw new Error("turn cancelled");
+          }
+        },
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(caught).toBe(failure);
+      expect(findTelegramRequestAuthorityError(caught)).toBeUndefined();
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+      expect(loggerInfo).not.toHaveBeenCalled();
+      expect(loggerWarn).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("rejects with the authority error after a pre-connect failure when authority is revoked before fallback", async () => {
+    const failure = buildFetchFallbackError("EHOSTUNREACH");
+    const revocation = new Error("turn cancelled before retry");
+    let revoked = false;
+    undiciFetch.mockImplementationOnce(async () => {
+      revoked = true;
+      throw failure;
+    });
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          if (revoked) {
+            throw revocation;
+          }
+        },
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(findTelegramRequestAuthorityError(caught)?.originalError).toBe(revocation);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.close();
+    }
   });
 });

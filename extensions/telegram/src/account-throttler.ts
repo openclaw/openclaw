@@ -16,6 +16,7 @@ import {
   type OwnedGrammyApiThrottler,
 } from "./grammy-api-throttler.js";
 import { isTelegramRateLimitError, readTelegramRetryAfterMs } from "./network-errors.js";
+import { runWithTelegramRequestAuthority } from "./request-authority.js";
 import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 type ApiThrottlerTransformer = ReturnType<typeof apiThrottler>;
@@ -93,17 +94,19 @@ export function runAuthorizedTelegramRequest<T>(
   }
   const outer = requestScopes.getStore();
   const outerAssert = outer?.assertCurrent;
-  return requestScopes.run(
-    {
-      ...outer,
-      assertCurrent: outerAssert
-        ? () => {
-            outerAssert();
-            assertCurrent();
-          }
-        : assertCurrent,
-    },
-    run,
+  return runWithTelegramRequestAuthority(assertCurrent, () =>
+    requestScopes.run(
+      {
+        ...outer,
+        assertCurrent: outerAssert
+          ? () => {
+              outerAssert();
+              assertCurrent();
+            }
+          : assertCurrent,
+      },
+      run,
+    ),
   );
 }
 

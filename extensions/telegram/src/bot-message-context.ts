@@ -46,7 +46,8 @@ import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
-import { isTelegramClientRejection } from "./network-errors.js";
+import { isSafeToRetrySendError, isTelegramClientRejection } from "./network-errors.js";
+import { findTelegramRequestAuthorityError } from "./request-authority.js";
 import {
   buildTelegramStatusReactionVariants,
   type TelegramReactionEmoji,
@@ -468,7 +469,8 @@ export const buildTelegramMessageContext = async ({
     if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
       return false;
     }
-    let rejectedAtAdmission = false;
+    let hasAdmissionRejection = false;
+    let admissionRejection: unknown;
     const assertBeforeWrite =
       signal || requestOptions?.abortBeforeWriteSignal
         ? () => {
@@ -476,7 +478,8 @@ export const buildTelegramMessageContext = async ({
               signal?.throwIfAborted();
               requestOptions?.abortBeforeWriteSignal?.throwIfAborted();
             } catch (err) {
-              rejectedAtAdmission = true;
+              hasAdmissionRejection = true;
+              admissionRejection = err;
               throw err;
             }
           }
@@ -496,8 +499,11 @@ export const buildTelegramMessageContext = async ({
             ]),
       );
     } catch (err) {
-      if (rejectedAtAdmission) {
-        return false;
+      if (hasAdmissionRejection) {
+        const authorityError = findTelegramRequestAuthorityError(err);
+        if (err === admissionRejection || authorityError?.originalError === admissionRejection) {
+          return false;
+        }
       }
       throw err;
     }
@@ -762,7 +768,9 @@ export const buildTelegramMessageContext = async ({
                   abortBeforeWriteSignal: allowAfterAbort ? undefined : abortSignal,
                 });
               } catch (err) {
-                if (isActivityEmoji && !isTelegramClientRejection(err)) {
+                const definitelyRejected =
+                  isSafeToRetrySendError(err) || isTelegramClientRejection(err);
+                if (isActivityEmoji && !definitelyRejected) {
                   displayedPostContextStatus = true;
                   logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
                   return;

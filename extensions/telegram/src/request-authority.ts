@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApiClientOptions } from "grammy";
 import { collectErrorGraphCandidates, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import type { Dispatcher } from "undici";
 
 const requestAuthority = Symbol("telegram.requestAuthority");
+const scopedRequestAuthority = new AsyncLocalStorage<() => void>();
 type RequestAuthority = { [requestAuthority]?: () => void };
 type TelegramClientFetch = NonNullable<ApiClientOptions["fetch"]>;
 type RequestInitWithDispatcher = RequestInit & { dispatcher?: Dispatcher };
@@ -106,9 +108,36 @@ export function bindTelegramRequestAuthority(
   return Object.assign(guardedFetch, fetchImpl);
 }
 
+export function runWithTelegramRequestAuthority<T>(
+  assertCurrent: (() => void) | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!assertCurrent) {
+    return run();
+  }
+  const outer = scopedRequestAuthority.getStore();
+  return scopedRequestAuthority.run(
+    outer
+      ? () => {
+          outer();
+          assertCurrent();
+        }
+      : assertCurrent,
+    run,
+  );
+}
+
 export function getTelegramRequestAuthority(init: object | undefined): (() => void) | undefined {
   // SAFETY: Only bindTelegramRequestAuthority writes this module-private symbol.
-  return (init as RequestAuthority | undefined)?.[requestAuthority];
+  const initAuthority = (init as RequestAuthority | undefined)?.[requestAuthority];
+  const scopedAuthority = scopedRequestAuthority.getStore();
+  if (initAuthority && scopedAuthority && initAuthority !== scopedAuthority) {
+    return () => {
+      initAuthority();
+      scopedAuthority();
+    };
+  }
+  return initAuthority ?? scopedAuthority;
 }
 
 export function withoutTelegramRequestAuthority<T extends object>(
