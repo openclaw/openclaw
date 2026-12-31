@@ -34,6 +34,7 @@ import {
 import { writeExistingBinding } from "./run-attempt.existing-binding.test-support.js";
 import { testCodexAppServerBindingStore } from "./session-binding.test-helpers.js";
 import {
+  createIsolatedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
   retainSharedCodexAppServerClientIfCurrent,
   retireSharedCodexAppServerClientIfCurrent,
@@ -198,15 +199,18 @@ describe("Codex one-shot cleanup receipts", () => {
     "denied",
     "initialize timeout",
     "initialize timeout with uncertain shutdown",
-  ])("owns a cold vision CLI client through startup: %s", async (scenario) => {
+    "initialize timeout outside the CLI",
+  ])("owns an isolated vision client through startup: %s", async (scenario) => {
     const params = createParams(path.join(tempDir, "cold.jsonl"), path.join(tempDir, "workspace"));
-    params.oneShotCliRun = true;
-    params.cleanupBundleMcpOnRunEnd = true;
+    const nonCli = scenario === "initialize timeout outside the CLI";
+    params.oneShotCliRun = !nonCli;
+    params.cleanupBundleMcpOnRunEnd = !nonCli;
     params.disableTools = false;
     params.model = createCodexTestModel("codex", ["text", "image"]);
     params.runtimePlan = createCodexRuntimePlanFixture();
     setCodexTestModelSupportsTools(params, true);
     const unconfirmed =
+      nonCli ||
       scenario === "uncertain shutdown" ||
       scenario === "initialize timeout with uncertain shutdown";
     const disconnected = unconfirmed
@@ -252,6 +256,7 @@ describe("Codex one-shot cleanup receipts", () => {
       .mockRejectedValue(new Error("unexpected extra client"));
     const run = runCodexAppServerAttempt(params, {
       bindingStore: testCodexAppServerBindingStore,
+      ...(nonCli ? { clientFactory: createIsolatedCodexAppServerClient } : {}),
     });
     try {
       if (unconfirmed) {

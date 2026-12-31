@@ -269,7 +269,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   };
   let managedComputer: ManagedComputerDeclaration | undefined;
   const handoff =
-    params.oneShotCliRun &&
     connection.callerOwnedAttemptClient &&
     !connection.workerHostedCloud &&
     !hasCodexNativeToolCatalog(mutable.startupBinding)
