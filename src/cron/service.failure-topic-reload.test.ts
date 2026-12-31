@@ -281,6 +281,7 @@ const cases: TopicCase[] = [
     config: { failureAlert: { mode: "webhook" } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
+    destination: { mode: "announce" },
   },
   {
     name: "edit the nested topic while failure alerts are disabled for the job",
@@ -635,7 +636,7 @@ const cases: TopicCase[] = [
         failureDestination: nestedWebhook.failureDestination,
       },
     },
-    config: { failureAlert: { mode: "webhook" } },
+    config: { failureAlert: { mode: "webhook", channel: "slack" } },
     patch: {
       delivery: {
         channel: "telegram",
@@ -646,17 +647,25 @@ const cases: TopicCase[] = [
     },
     expected: { ...primary, accountId: "default" },
   },
-  {
-    name: "keep an already-announcing job route following its report after a nested mode resend",
+  ...[true, false].map((alreadyChat): TopicCase => ({
+    name: alreadyChat
+      ? "keep an already-announcing job route following its report after a nested mode resend"
+      : "follow the report when the same edit selects a job-level chat topic",
     initial: {
-      delivery: { mode: "announce", failureDestination: { mode: "announce" } },
-      failureAlert: { mode: "announce", threadId: 77 },
+      delivery: {
+        mode: "announce",
+        failureDestination: alreadyChat ? { mode: "announce" } : nestedWebhook.failureDestination,
+      },
+      ...(alreadyChat ? { failureAlert: { mode: "announce", threadId: 77 } } : {}),
     },
     config: {
       delivery: { channel: "telegram", to: a, threadId: 33 },
       failureAlert: { mode: "webhook", to: notify },
     },
-    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    patch: {
+      delivery: { failureDestination: { mode: "announce" } },
+      ...(!alreadyChat ? { failureAlert: { mode: "announce", threadId: 77 } } : {}),
+    },
     followUp: {
       mode: "announce",
       threadId: 77,
@@ -665,7 +674,7 @@ const cases: TopicCase[] = [
     },
     expected: { to: b, threadId: 77 },
     destination: { mode: "announce" },
-  },
+  })),
   {
     name: "ignore a webhook topic when its last URL is removed",
     initial: { delivery: nestedWebhook },
@@ -1061,17 +1070,16 @@ it.each([
         currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
         patch,
       });
-      const saved =
-        edit === "redeclare"
-          ? await cron.add(
-              cronTestInput({
-                agentId: "main",
-                declarationKey: "saved-failure-route",
-                schedule: legacy.schedule,
-                delivery: { mode: "announce", failureDestination: { mode: "announce" } },
-              }),
-            )
-          : await cron.update(legacy.id, patch);
+      const redeclare = () =>
+        cron.add(
+          cronTestInput({
+            agentId: "main",
+            declarationKey: "saved-failure-route",
+            schedule: legacy.schedule,
+            delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+          }),
+        );
+      const saved = edit === "redeclare" ? await redeclare() : await cron.update(legacy.id, patch);
       expect(saved.id).toBe(legacy.id);
       expect(preview.delivery?.failureDestination).toStrictEqual({ mode: "announce", ...report });
       expect(saved.delivery?.failureDestination).toStrictEqual(
@@ -1085,7 +1093,13 @@ it.each([
         threadId: 88,
         accountId: "new-report-account",
       };
+      if (edit === "redeclare") {
+        cronConfig.failureAlert = { after: 1, cooldownMs: 0 };
+      }
       await restart();
+      if (edit === "redeclare") {
+        expect(await redeclare()).toMatchObject({ id: legacy.id, updated: false });
+      }
       expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual({
         mode: "announce",
         ...report,
