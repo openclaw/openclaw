@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
@@ -762,6 +763,7 @@ class MainViewModel internal constructor(
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
   val chatOutboxItems: StateFlow<List<ChatOutboxItem>> = runtimeState(initial = emptyList()) { it.chat.outboxItems }
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
+  internal val chatAdmittingMessageId: StateFlow<String?> = runtimeState(initial = null) { it.chat.admittingMessageId }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> =
@@ -2207,6 +2209,13 @@ class MainViewModel internal constructor(
 
   fun deleteChatOutboxCommand(id: String): Unit = ensureRuntime().chat.deleteOutboxCommand(id)
 
+  internal suspend fun editQueuedChatMessage(
+    id: String,
+    text: String,
+  ): Boolean = ensureRuntime().chat.editQueuedMessage(id, text)
+
+  internal suspend fun discardQueuedChatMessage(id: String): Boolean = ensureRuntime().chat.discardQueuedMessage(id)
+
   fun updateChatQuestionDraft(
     prompt: ChatQuestionPrompt,
     update: (ChatQuestionDraft) -> ChatQuestionDraft,
@@ -2223,11 +2232,13 @@ class MainViewModel internal constructor(
   internal fun beginChatComposerSend(
     owner: ChatComposerOwner,
     thinking: String,
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
   ): ChatComposerSendStartResult {
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
-    dispatchChatComposerSend(request, thinking)
+    dispatchChatComposerSend(request, thinking, followUpMode, replyToId)
     return ChatComposerSendStartResult.Started
   }
 
@@ -2245,6 +2256,8 @@ class MainViewModel internal constructor(
   private fun dispatchChatComposerSend(
     request: ChatComposerSendRequest,
     thinking: String,
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
   ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
@@ -2258,6 +2271,9 @@ class MainViewModel internal constructor(
               thinking = thinking,
               attachments = outgoing,
               idempotencyKey = request.commandId,
+              followUpMode = followUpMode,
+              replyToId = replyToId,
+              onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)
       } finally {

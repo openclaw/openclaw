@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
@@ -6121,6 +6122,9 @@ class NodeRuntime internal constructor(
     attachments: List<OutgoingAttachment>,
     idempotencyKey: String,
     canAdmit: () -> Boolean = { true },
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
+    onSaved: () -> Unit = {},
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
       message = message,
@@ -6129,6 +6133,9 @@ class NodeRuntime internal constructor(
       expectedOwner = owner,
       idempotencyKey = idempotencyKey,
       canAdmit = canAdmit,
+      followUpMode = followUpMode,
+      replyToId = replyToId,
+      onSaved = onSaved,
     )
 
   internal suspend fun openConversationNotificationTarget(

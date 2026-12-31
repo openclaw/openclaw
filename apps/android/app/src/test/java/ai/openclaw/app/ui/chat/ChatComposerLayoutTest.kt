@@ -2568,7 +2568,8 @@ class ChatComposerLayoutTest {
     } finally {
       composeRule.unregisterIdlingResource(send)
     }
-    assertFalse("The admitted send must finish normally", checkNotNull(sendJob.get()).isCancelled)
+    // The next send releases the editor before its own request starts, so an old job must not settle it.
+    assertFalse("The admitted send must finish normally", checkNotNull(sendJob.getAndSet(null)).isCancelled)
   }
 
   @Test
@@ -6636,7 +6637,8 @@ class ChatComposerLayoutTest {
         assertTrue("The focused editor must consume Enter up", root.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)))
       }
       composeRule.waitUntil(timeoutMillis = 5_000) {
-        composeRule.runOnIdle { owner !in viewModel.chatComposerState.sendStates.value }
+        // The editor is free once the message is saved, before its request leaves.
+        composeRule.runOnIdle { owner !in viewModel.chatComposerState.sendStates.value && sent.size >= expectedSends }
       }
       assertEquals(List(expectedSends) { JsonPrimitive(draft) }, sent.map { it["message"] })
       editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(if (expectedSends == 0) draft else "")))
@@ -7134,19 +7136,19 @@ class ChatComposerLayoutTest {
         assertEquals(800, image.height)
         File(folder, "$name.png").outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
       }
-      ChatOutboxStatus.entries.forEach { status ->
+      // A waiting message has its own place above the composer.
+      (ChatOutboxStatus.entries - ChatOutboxStatus.Queued).forEach { status ->
         composeRule.runOnIdle {
           controllerFlow<List<ChatOutboxItem>>("_outboxItems").value =
             listOf(queued.copy(status = status, lastError = if (status == ChatOutboxStatus.Failed) "Connection interrupted; retry when ready." else null))
         }
         composeRule.onNodeWithText("📎 checklist.pdf", useUnmergedTree = true).assertIsDisplayed()
-        if (status == ChatOutboxStatus.Queued) capture("queued-and-working")
         if (status == ChatOutboxStatus.Failed) capture("failed-and-working")
         verifyGeometry(status.name)
         if (status == ChatOutboxStatus.Failed) composeRule.onNodeWithText("Retry").assertIsDisplayed() else composeRule.onNodeWithText("Retry").assertDoesNotExist()
         when (status) {
-          ChatOutboxStatus.Queued, ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
-          ChatOutboxStatus.Sending, ChatOutboxStatus.Accepted -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
+          ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
+          else -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
         }
       }
       composeRule.runOnIdle {

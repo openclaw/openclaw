@@ -97,6 +97,8 @@ internal fun ChatMessageList(
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
+  replyPhase: ChatReplyPhase,
+  messageDelivery: (ChatMessage) -> (@Composable () -> Unit)?,
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
@@ -266,6 +268,7 @@ internal fun ChatMessageList(
                           agentName = agentName,
                           details = chatMessageDetails(item.message),
                           interrupted = item.message.interrupted,
+                          delivery = messageDelivery(item.message),
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
                           onReact = onReact,
@@ -410,7 +413,9 @@ internal fun ChatMessageList(
 
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
-                      if (run != null && !waitingForApproval) {
+                      if (replyPhase == ChatReplyPhase.Stopping) {
+                        ChatStoppingLabel()
+                      } else if (run != null && replyPhase == ChatReplyPhase.Working && !waitingForApproval) {
                         ChatTypingIndicatorBubble(
                           runKey = run.clockKey,
                           observedAtElapsedMs = run.observedAtElapsedMs,

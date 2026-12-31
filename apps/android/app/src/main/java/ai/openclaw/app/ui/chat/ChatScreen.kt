@@ -10,6 +10,7 @@ import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxStatus
@@ -240,6 +241,7 @@ internal fun ChatScreen(
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
   val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
+  val admittingMessageId by viewModel.chatAdmittingMessageId.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
   val manualHost by viewModel.manualHost.collectAsState()
@@ -313,6 +315,11 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
+  val steeringMessages =
+    remember(outboxItems, messages, sessionKey, mainSessionKey, composerOwner) {
+      chatSteeringMessages(outboxItemsForSession(outboxItems, sessionKey, mainSessionKey, composerOwner.agentId), messages)
+    }
   val renameWarnings =
     buildMap {
       for (item in currentSessionOutboxItems) {
@@ -526,6 +533,7 @@ internal fun ChatScreen(
   ) { mutableStateOf<String?>(null) }
   val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
+  val sendOptions = rememberChatPicker(viewModel)
   val branchPicker = rememberChatPicker(viewModel)
   var branchOpening by remember(branchPicker) { mutableStateOf<ChatBranchOpening?>(null) }
 
@@ -558,7 +566,7 @@ internal fun ChatScreen(
     }
   }
 
-  val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
+  val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker, sendOptions)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -675,15 +683,6 @@ internal fun ChatScreen(
       val lease = filePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
       importPickedMedia(lease, listOfNotNull(uri))
     }
-
-  fun submitDraft(owner: ChatComposerOwner) {
-    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
-    if (!viewModel.isCurrentChatComposerOwner(owner)) return
-    val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value)
-    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-  }
 
   LaunchedEffect(composerOwner) {
     dictationController.cancel()
@@ -922,6 +921,18 @@ internal fun ChatScreen(
       streaming = streamingAssistant != null,
       settingsMutationPending = sessionSettingsPending,
     )
+
+  fun sendDraft(
+    owner: ChatComposerOwner,
+    mode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+  ) {
+    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
+    if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value, followUpMode = mode)
+    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+  }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -931,7 +942,7 @@ internal fun ChatScreen(
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
-    messages = messages,
+    messages = remember(messages, steeringMessages) { withoutSteeringCopies(messages, steeringMessages) },
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
@@ -956,6 +967,10 @@ internal fun ChatScreen(
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
+    replyPhase = chatReplyPhase(selectedActiveRun, sendingMessageIds),
+    messageDelivery = { message ->
+      if (message.idempotencyKey?.removeSuffix(":user") in sendingMessageIds) ({ ChatSendingLabel() }) else null
+    },
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
@@ -966,7 +981,7 @@ internal fun ChatScreen(
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
-    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings || it.status == ChatOutboxStatus.Queued },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
@@ -1036,6 +1051,14 @@ internal fun ChatScreen(
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
+        ChatQueuedMessages(
+          messages = remember(currentSessionOutboxItems, admittingMessageId) { chatWaitingMessages(currentSessionOutboxItems, admittingMessageId) },
+          steering = steeringMessages,
+          chatTitle = activeSessionTitle,
+          loadImagePreview = viewModel::loadChatOutboxImagePreview,
+          onEdit = viewModel::editQueuedChatMessage,
+          onDiscard = viewModel::discardQueuedChatMessage,
+        )
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
@@ -1077,6 +1100,7 @@ internal fun ChatScreen(
       offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
+      stopping = selectedActiveRun.stopping,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -1170,7 +1194,7 @@ internal fun ChatScreen(
             // Send waits for the last words. A recognition failure keeps the draft for another try.
             val send = sendAfterDictation && dictationController.state.value !is ChatDictationState.Failure
             sendAfterDictation = false
-            if (send) submitDraft(ownerSnapshot)
+            if (send) sendDraft(ownerSnapshot)
           }
         }
       },
@@ -1207,8 +1231,27 @@ internal fun ChatScreen(
         )
       },
       onAbort = viewModel::abortChat,
-      onSend = { submitDraft(composerOwner) },
+      onSend = { sendDraft(composerOwner, ChatFollowUpMode.Automatic) },
+      onOpenSendOptions =
+        if (healthOk && selectedActiveRun.count > 0 && !selectedActiveRun.stopping) {
+          { sendOptions.open(composerOwner, sessionKey) }
+        } else {
+          null
+        },
     )
+  }
+
+  sendOptions.visible?.let { opening ->
+    key(opening) {
+      ChatSendOptions(
+        opening = opening,
+        composerAnchor = composerAnchor,
+        admit = { sendOptions.admit(opening) },
+        onDismiss = { sendOptions.retire(opening) },
+        onSend = { mode -> sendDraft(opening.composerOwner, mode) },
+        onStop = viewModel::abortChat,
+      )
+    }
   }
 
   attachmentPicker.visible?.let { opening ->
