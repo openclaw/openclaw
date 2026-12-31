@@ -336,11 +336,12 @@ class ChatControllerOutboxTest {
             }
           val explicitJson = requestedAgentId?.let(historyMessagesByAgent::get) ?: historyMessagesJson
           val explicit = (json.parseToJsonElement(explicitJson) as JsonArray).map { it.toString() }
+          val responseSessionId = if (requestedKey?.startsWith("agent:other:") == true) "session-other" else sessionId
           val sessionInfo =
             buildJsonObject {
               put("key", JsonPrimitive(requestedKey))
               put("agentId", JsonPrimitive(requestedAgentId))
-              put("sessionId", JsonPrimitive(sessionId))
+              put("sessionId", JsonPrimitive(responseSessionId))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
           val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
@@ -364,7 +365,7 @@ class ChatControllerOutboxTest {
           val pendingInputsField = ""","pendingInputs":{"items":$pendingInputsJson},"inputReceipts":$receipts"""
           val deltaCursorField = deltaCursor?.let { ""","deltaCursor":"$it"""" }.orEmpty()
           val kindField = if (params?.get("cursor") != null && deltaCursor != null) ""","kind":"delta"""" else ""
-          """{"sessionId":"$sessionId","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
+          """{"sessionId":"$responseSessionId","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
         }
 
         "sessions.branches.list" -> {
@@ -1253,7 +1254,10 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Failed, failed.status)
     }
 
-  private suspend fun OutboxScenario.loseAckOfQueuedSend(message: String): Pair<ChatController, String> {
+  private suspend fun OutboxScenario.loseAckOfQueuedSend(
+    message: String,
+    openedChat: String? = null,
+  ): Pair<ChatController, String> {
     gateway.inputCustody = true
     gateway.online = true
     val chat = controller()
@@ -1266,6 +1270,7 @@ class ChatControllerOutboxTest {
     advanceUntilIdle()
     val id = outbox.rows().keys.single()
     assertTrue(gateway.sentMessages.isEmpty())
+    openedChat?.let { chat.switchSession(it) }
 
     gateway.online = true
     gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
@@ -1287,6 +1292,32 @@ class ChatControllerOutboxTest {
       assertEquals(listOf(id, id), gateway.sentIdempotencyKeys)
       assertEquals(gateway.sentParams.first(), gateway.sentParams.last())
       assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun lostMessageIsSentAgainWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      assertEquals("session-1", outbox.rows().values.single().sentSessionId)
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id, id), gateway.sentIdempotencyKeys)
+      assertEquals(gateway.sentParams.first(), gateway.sentParams.last())
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun lostMessageIsNotSentIntoAReplacedSessionWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
+      gateway.sessionId = "session-2"
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
     }
 
   @Test
