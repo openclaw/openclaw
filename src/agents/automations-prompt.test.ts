@@ -2,7 +2,11 @@ import { expect, it, vi } from "vitest";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import * as catalogReads from "../state/user-profile-catalog-read.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
+import type { ProfileDisplayRow } from "../state/user-profiles.types.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 
@@ -150,6 +154,58 @@ it.each([
     expect((await listed(jobs, chat))?.split("\n").slice(2)).toEqual(expected);
   },
 );
+
+it("filters by canonical owner with bounded profile reads per automation", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async () => {
+    let mergeReads = 0;
+    const entry = (id: string, target: string | null = null): [string, ProfileDisplayRow] => [
+      id,
+      {
+        id,
+        get merged_into() {
+          mergeReads++;
+          return target;
+        },
+        display_name: null,
+        avatar_mime: null,
+        avatar_sha256: null,
+        has_avatar: 0,
+        created_at: 0,
+        updated_at: 0,
+      },
+    ];
+    const ids = Array.from({ length: 128 }, (_, i) => `person-${i}`);
+    using snapshot = vi.spyOn(catalogReads, "readUserProfileCatalogSnapshot").mockResolvedValue({
+      type: "userProfiles.catalog",
+      profiles: [
+        ...ids.map((id) => entry(id)),
+        entry("former", "person-3"),
+        entry("other", "person-4"),
+      ],
+      emailBindings: [],
+    });
+    const catalog = await prepareUserProfileCatalog();
+    try {
+      const batch = [...ids, "former", "other", "missing", "unknown"].map((id, i) =>
+        job(id, i, { ownerProfileId: id }),
+      );
+      const visible = async (id: string, actorProfileId?: string) => {
+        mergeReads = 0;
+        const prompt = await listed(batch, { participants: [profile(id)], actorProfileId });
+        expect(mergeReads).toBeLessThanOrEqual(batch.length + 2);
+        return prompt?.split("\n").slice(2);
+      };
+      const merged = [...row("person-3"), ...row("former")];
+      expect(await visible("person-3")).toEqual(merged);
+      expect(await visible("former", "person-3")).toEqual(merged);
+      expect(await visible("missing")).toEqual(row("missing"));
+      expect(await visible("former", "other")).toBeUndefined();
+      expect(snapshot).toHaveBeenCalledOnce();
+    } finally {
+      catalog.release();
+    }
+  });
+});
 
 it("propagates a lookup failure even when another participant was deleted", async () => {
   const participants = [profile("deleted"), profile("unavailable"), telegram("1")];
