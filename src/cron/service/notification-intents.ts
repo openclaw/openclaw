@@ -30,7 +30,7 @@ export type CronNotificationJob = Pick<
   payloadKind?: CronJob["payload"]["kind"];
   state: Pick<
     CronJob["state"],
-    "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
+    "lastRunAtMs" | "lastDurationMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
   >;
 };
 
@@ -47,6 +47,7 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     payloadKind: job.payload.kind,
     state: {
       lastRunAtMs: job.state.lastRunAtMs,
+      lastDurationMs: job.state.lastDurationMs,
       lastFailureAlertAtMs: job.state.lastFailureAlertAtMs,
       lastFailureNotificationId: job.state.lastFailureNotificationId,
     },

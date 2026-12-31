@@ -723,6 +723,20 @@ export function createDiagnosticsOtelService(
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
             postgresTraceComment: otel.postgresTraceComment === true,
+            recordCronFailure(context, startedAtMs, durationMs) {
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.cron.run",
+                { "error.type": "_OTHER" },
+                undefined,
+                { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
+              );
+              span.setStatus({ code: SpanStatusCode.ERROR });
+              diagnosticsTrace.completeTrackedLifecycleSpan(
+                context,
+                span,
+                startedAtMs + durationMs,
+              );
+            },
             startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (

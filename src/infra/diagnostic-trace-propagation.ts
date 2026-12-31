@@ -7,6 +7,7 @@ import {
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
+  runWithChildDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
@@ -58,6 +59,11 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     purpose: BackgroundOperation,
     dispatch?: DiagnosticTraceContext,
   ) => ((failed: boolean) => void) | undefined;
+  recordCronFailure?: (
+    trace: DiagnosticTraceContext,
+    startedAtMs: number,
+    durationMs: number,
+  ) => void;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
     method: string,
@@ -95,6 +101,50 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
     activeBridge: undefined,
   }),
 );
+
+type CronAttempt = {
+  jobId: string;
+  startedAtMs: number;
+  trace?: DiagnosticTraceContext;
+};
+const cronAttempt = new AsyncContext<CronAttempt>(Symbol.for("openclaw.cronAttemptTrace"));
+
+export function runWithCronAttemptTrace<T>(jobId: string, startedAtMs: number, run: () => T): T {
+  return hasDiagnosticTracePropagationConsumer()
+    ? cronAttempt.run({ jobId, startedAtMs }, run)
+    : run();
+}
+
+export function noteCronAttemptTrace(trace: DiagnosticTraceContext | undefined, jobId?: string) {
+  const attempt = cronAttempt.getStore();
+  if (attempt && trace?.spanId && (jobId === undefined || jobId === attempt.jobId)) {
+    attempt.trace = trace;
+  }
+}
+
+export function captureCronNoticeTrace(
+  jobId: string,
+  { lastRunAtMs, lastDurationMs }: { lastRunAtMs?: number; lastDurationMs?: number },
+) {
+  const active = cronAttempt.getStore();
+  const attempt =
+    active?.jobId === jobId && active.startedAtMs === lastRunAtMs ? active : undefined;
+  let parent = attempt?.trace;
+  return <T>(run: () => T): T => {
+    const record = tracePropagationState.activeBridge?.recordCronFailure;
+    if (!parent && record && lastRunAtMs !== undefined && lastDurationMs !== undefined) {
+      try {
+        const trace = createDiagnosticTraceContext();
+        record(trace, lastRunAtMs, lastDurationMs);
+        parent = trace;
+        if (attempt) {
+          attempt.trace = trace;
+        }
+      } catch {}
+    }
+    return parent ? runWithChildDiagnosticTraceContext(parent, run) : run();
+  };
+}
 
 type DashboardTurn = {
   ownsHarness: (runId: string) => boolean;
