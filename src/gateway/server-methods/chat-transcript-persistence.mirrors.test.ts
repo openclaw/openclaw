@@ -138,7 +138,122 @@ function contentOnRead(text: string, action: () => void) {
   };
 }
 
+const text = (value: string, textSignature?: string) => ({
+  type: "text",
+  text: value,
+  ...(textSignature ? { textSignature } : {}),
+});
+
 describe("durable transcript mirror corrections", () => {
+  const written = text("Written answer.");
+  const literal = text("Use the `MEDIA:` marker on a separate line.");
+  const commentary = text(
+    "An interim update.",
+    JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+  );
+  const finalSignature = JSON.stringify({ v: 1, id: "answer", phase: "final_answer" });
+  const caption = text("Edited display caption.");
+  const image = { type: "image", url: "/api/chat/media/outgoing/example/image/full" };
+  const audio = { type: "audio", url: "/api/chat/media/outgoing/example/audio/full" };
+  const fallback = text("Audio reply");
+  const speech = (answer: string, signature?: string) => [
+    text(answer + "[[tts:text]]Different", signature),
+    text(" spoken words.[[/tts:text]]", signature),
+  ];
+
+  it.each<{
+    kind: string;
+    canonical: Record<string, unknown>[];
+    phase?: "commentary";
+    priorDisplay?: Record<string, unknown>[];
+    expected: Record<string, unknown>[];
+  }>([
+    {
+      kind: "projected caption and commentary",
+      canonical: speech(written.text),
+      priorDisplay: [image, commentary, caption],
+      expected: [image, commentary, caption],
+    },
+    { kind: "unphased answer", canonical: speech(written.text), expected: [written] },
+    {
+      kind: "literal media marker",
+      canonical: [...speech(literal.text), text("MEDIA:/fixture/private/rendered.wav")],
+      expected: [literal],
+    },
+    { kind: "audio-only", canonical: [], expected: [fallback] },
+    {
+      kind: "message-level commentary",
+      phase: "commentary",
+      canonical: [text(commentary.text)],
+      expected: [fallback],
+    },
+    {
+      kind: "phased written answer",
+      canonical: [commentary, ...speech(written.text, finalSignature)],
+      expected: [written],
+    },
+    {
+      kind: "speech-only final",
+      canonical: [commentary, ...speech("", finalSignature)],
+      expected: [fallback],
+    },
+    {
+      kind: "projected commentary with a written final",
+      canonical: [commentary, ...speech(written.text, finalSignature)],
+      priorDisplay: [commentary, image],
+      expected: [commentary, written, image],
+    },
+    {
+      kind: "projected commentary with a speech-only final",
+      canonical: [commentary, ...speech("", finalSignature)],
+      priorDisplay: [commentary, image],
+      expected: [commentary, image, fallback],
+    },
+  ])(
+    "adds owned speech to $kind without replaying attachments",
+    withFixture(async (fixture, { canonical, phase, priorDisplay, expected }) => {
+      const idempotencyKey = "cli-assistant:synthetic-tts-turn";
+      fixture.append("tts-owner", {
+        role: "assistant",
+        idempotencyKey,
+        content: canonical,
+        ...(phase ? { phase } : {}),
+        ...(priorDisplay ? { openclawDisplayContent: priorDisplay } : {}),
+        openclawDelivery: { tts: { tagged: true, text: "Different spoken words." } },
+      });
+      const before = fixture.snapshot();
+      const rewrite = () =>
+        rewriteByKey({
+          scope: fixture.scope,
+          idempotencyKey,
+          content: [fallback, audio],
+          managedMediaUrls: ["voice.wav"],
+          ttsSupplement: true,
+        });
+      expect(await rewrite()).toEqual({ messageId: "tts-owner" });
+      const rewritten = fixture.snapshot();
+      expect(rewritten).toEqual(
+        before.map((event) =>
+          isRecord(event) && event.id === "tts-owner"
+            ? Object.assign({}, event, {
+                message: expect.objectContaining({
+                  idempotencyKey,
+                  content: canonical,
+                  openclawDisplayContent: [...expected, audio],
+                  openclawDelivery: {
+                    tts: { tagged: true, text: "Different spoken words." },
+                    mediaUrls: ["voice.wav"],
+                  },
+                }),
+              })
+            : event,
+        ),
+      );
+      expect(await rewrite()).toEqual({ messageId: "tts-owner" });
+      expect(fixture.snapshot()).toEqual(rewritten);
+    }),
+  );
+
   it.each(["keyed", "source", "indexed"] as const)(
     "corrects the selected %s reply without caller-thread SQL",
     withFixture(async (fixture, kind: "keyed" | "source" | "indexed") => {
@@ -348,11 +463,6 @@ const MESSAGE_ID = "completion-answer";
 const caption = "Here are four options.";
 const choice = "Pick 1, 2, 3, or 4.";
 const warningText = "Synthetic attachment warning.";
-const text = (value: string, textSignature?: string) => ({
-  type: "text",
-  text: value,
-  ...(textSignature ? { textSignature } : {}),
-});
 type Content = Record<string, unknown>[];
 const transcriptEvent = (eventId: string, role: string, blocks: Content, extra = {}) => ({
   eventId,
