@@ -24,8 +24,8 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
-import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -928,7 +928,7 @@ internal fun ChatScreen(
     sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
     sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
   }
-  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId) }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1002,7 +1002,7 @@ internal fun ChatScreen(
     newChat = { modifier ->
       NewChatAgent(
         state = newChatAgents,
-        canChange = activeSession == null && isLocalChatKey(sessionKey),
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
         onSelectAgent = viewModel::changeNewChatAgent,
         modifier = modifier,
       )
