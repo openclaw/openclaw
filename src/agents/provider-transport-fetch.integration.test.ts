@@ -225,6 +225,76 @@ it("preserves only the managed sender's credential evidence through Responses fa
   }
 });
 
+it("keeps sender evidence on a Responses text-only SSE error", async () => {
+  const sender = "fixture-selected-sender";
+  const override = "fixture-override-sender";
+  const wire: { method?: string; profile: string }[] = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    const bearer = request.headers.authorization;
+    wire.push({
+      method: request.method,
+      profile:
+        bearer === `Bearer ${sender}` ? "A" : bearer === `Bearer ${override}` ? "B" : "other",
+    });
+    response
+      .writeHead(200, { "content-type": "text/event-stream" })
+      .end('event: error\ndata: "Unsupported reasoning effort."\n\n');
+  });
+  const origin = await httpFixtures.listenLoopback(server);
+  try {
+    const model = attachModelProviderRequestTransport(
+      makeProviderModelFixture({
+        provider: "loopback",
+        api: "openai-responses",
+        id: "receipt",
+        baseUrl: origin,
+      }),
+      { allowPrivateNetwork: true },
+    );
+    const stream = createOpenAIResponsesTransportStreamFn();
+    for (const matches of [true, false]) {
+      const output = await runWithAiTransportHost(
+        { ...getAiTransportHost(), buildModelFetch: buildGuardedModelFetch },
+        async () =>
+          (
+            await stream(
+              model,
+              { messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }] },
+              {
+                apiKey: sender,
+                ...(matches ? {} : { headers: { authorization: `Bearer ${override}` } }),
+              },
+            )
+          ).result(),
+      );
+      expect(output.stopReason).toBe("error");
+      assert(output.errorMessage);
+      expect(output.errorMessage).toContain("Unsupported reasoning effort.");
+      expect(output.errorBody).toBeUndefined();
+      const { snapshot } = snapshotAssistantMessage(output);
+      assert(snapshot.errorMessage);
+      const replay = linkProviderFailure(new Error(snapshot.errorMessage), snapshot);
+      const failures = [
+        captureApiRejection(output.errorMessage, output),
+        captureApiRejection(snapshot.errorMessage, snapshot),
+        captureApiRejection(replay.message, replay, projectProviderError(replay)),
+      ];
+      for (const failure of failures) {
+        expect(failure.status).toBeUndefined();
+        expect(failure.message).toBe(output.errorMessage);
+        expect.soft(providerFailureUsesSelectedCredential(failure)).toBe(matches);
+      }
+    }
+    expect(wire).toEqual([
+      { method: "POST", profile: "A" },
+      { method: "POST", profile: "B" },
+    ]);
+  } finally {
+    await httpFixtures.closeHttpServer(server);
+  }
+});
+
 it("leaves credential continuity inactive for Azure Responses", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     Response.json({ error: { message: "Fixture request rejected." } }, { status: 400 }),
@@ -266,9 +336,11 @@ it("settles Responses lifecycle failures without invoking credential accessors",
   const getHeaders = vi.fn(() => {
     throw new Error("fixture headers accessor");
   });
-  const error = Object.defineProperty(new Error("Fixture lifecycle failed."), "headers", {
-    get: getHeaders,
-  });
+  const error = Object.defineProperty(
+    Object.assign(new Error("Fixture lifecycle failed."), { status: 400 }),
+    "headers",
+    { get: getHeaders },
+  );
   const unreadable = new Proxy(error, {
     getOwnPropertyDescriptor(target, key) {
       if (key === "headers") {
@@ -309,9 +381,11 @@ it("settles Responses lifecycle failures without invoking credential accessors",
     );
     expect(failed.stopReason).toBe("error");
     expect(failed.errorMessage).toContain(expectedMessage);
-    expect(
-      providerFailureUsesSelectedCredential(captureApiRejection(failed.errorMessage, failed)),
-    ).toBe(false);
+    const failure = captureApiRejection(failed.errorMessage, failed);
+    expect(providerFailureUsesSelectedCredential(failure)).toBe(false);
+    if (thrown === error) {
+      expect(failure.status).toBe(400);
+    }
   }
   expect(getHeaders).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
