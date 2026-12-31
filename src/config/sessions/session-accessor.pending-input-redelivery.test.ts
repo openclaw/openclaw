@@ -888,3 +888,37 @@ it("keeps ordinary photo receipts readable after rollback", async () => {
     sourceTurnMediaRequestHash(message, [{ metadata, sha256: sha256Hex("jpeg") }]),
   );
 });
+it.each([true, false])(
+  "keeps marked media readable after rollback (quoted: %s)",
+  async (quoted) => {
+    const file = await download("abcd", false);
+    const fact = {
+      ...file.fact,
+      kind: "audio" as const,
+      contentType: "audio/ogg",
+      fileName: "sample.ogg",
+    };
+    const receipt = await failFirstAppend([
+      quoted ? { ...fact, source: "quote" as const } : { ...fact, source: "unknown" as const },
+    ]);
+    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+    const meta = message["__openclaw"];
+    assert(meta && Array.isArray(meta.media) && isRecord(meta.media[0]));
+    const entry = meta.media[0];
+    expect(entry.source).toBe(quoted ? "quote" : "unknown");
+    Reflect.deleteProperty(meta, "mediaSourceRecorded");
+    Reflect.deleteProperty(entry, "source");
+    Reflect.deleteProperty(entry, "directUpload");
+    const verified = await identifyInboundMedia(
+      meta.media,
+      path.resolve(fixture.sessionsDir(), "../../../workspace"),
+    );
+    assert(verified);
+    expect(receipt?.request_hash).toBe(sourceTurnMediaRequestHash(message, verified.identities));
+    await expect(
+      attempt("changed-source", [
+        quoted ? { ...fact, source: "unknown" as const } : { ...fact, source: "quote" as const },
+      ]).stage(),
+    ).rejects.toThrow(/conflict/);
+  },
+);
