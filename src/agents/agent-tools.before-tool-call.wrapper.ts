@@ -123,10 +123,12 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   ctx?: HookContext;
   signal?: AbortSignal;
 }): Promise<unknown> {
+  const toolName = normalizeToolPolicyName(params.tool.name || "tool");
   if (
     params.ctx?.settleSandboxWorkspace &&
     !isCodeModeControlTool(params.tool) &&
-    !WORKSPACE_CONFINED_SANDBOX_TOOLS.has(normalizeToolPolicyName(params.tool.name || "tool"))
+    toolName !== "message" &&
+    !WORKSPACE_CONFINED_SANDBOX_TOOLS.has(toolName)
   ) {
     await params.ctx.settleSandboxWorkspace();
     params.signal?.throwIfAborted();

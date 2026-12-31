@@ -39,9 +39,9 @@ works with Docker and Podman; other backends show an error. The private copy is 
 ### When changes are saved
 
 - While the agent works, changes are saved half a second after its last command or file change. **Changes** can show them a few seconds later.
-- Tools that run outside the sandbox and replies with an attached file wait until all earlier changes are saved.
+- Tools and commands that run outside the sandbox, and replies with an attached file wait until all earlier changes are saved.
 - At the end of the turn, all changes are saved.
-- If a save fails, the changes stay in the private copy. The agent gets the error with its next tool, or you get a note in the chat, and OpenClaw tries again.
+- If a save fails, the changes stay in the private copy and OpenClaw tries again. The agent gets the error and can still work in the sandbox. Tools outside the sandbox stay blocked until a save works. If it still fails at the end of the turn, you get a note in the chat.
 
 ### What enters the sandbox
 

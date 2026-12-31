@@ -1,15 +1,27 @@
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type BlockReplyCallbacks = Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onBlockReplyFlush">;
+type BlockReplyPayload = Parameters<NonNullable<BlockReplyCallbacks["onBlockReply"]>>[0];
+
+function withoutMedia(payload: BlockReplyPayload, error: unknown): BlockReplyPayload {
+  const note = `The attached file is still in the sandbox and could not be sent: ${formatErrorMessage(error)}`;
+  return {
+    ...payload,
+    mediaUrl: undefined,
+    mediaUrls: undefined,
+    text: payload.text ? `${payload.text}\n\n${note}` : note,
+  };
+}
 
 /** Holds a reply with a file until the project folder has it, and keeps later replies behind it. */
 export function orderBlockReplies(
   callbacks: BlockReplyCallbacks,
-  waitForWorkspace: (() => Promise<void>) | undefined,
+  settleWorkspace: (() => Promise<void>) | undefined,
 ): BlockReplyCallbacks {
   const { onBlockReply, onBlockReplyFlush } = callbacks;
-  if (!onBlockReply || !waitForWorkspace) {
+  if (!onBlockReply || !settleWorkspace) {
     return { onBlockReply, onBlockReplyFlush };
   }
   let held: Promise<void> | undefined;
@@ -26,10 +38,16 @@ export function orderBlockReplies(
         await previous;
         let delivery: ReturnType<typeof onBlockReply>;
         try {
-          if (hasMedia) {
-            await waitForWorkspace();
-          }
-          delivery = onBlockReply(payload, context);
+          const failure = hasMedia
+            ? await settleWorkspace().then(
+                () => undefined,
+                (error: unknown) => ({ error }),
+              )
+            : undefined;
+          delivery = onBlockReply(
+            failure ? withoutMedia(payload, failure.error) : payload,
+            context,
+          );
         } finally {
           started.resolve();
           if (held === started.promise) {

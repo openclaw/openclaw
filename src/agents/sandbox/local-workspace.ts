@@ -353,21 +353,23 @@ function createWorkspaceSync(projection: {
       await drain();
     }
   };
-  const wait = async () => {
+  const copyAll = async () => {
     if (failure) {
       await start();
     }
     await drain();
   };
   const throwFailure = () => {
-    if (failure && !failure.reported) {
+    if (failure) {
       failure.reported = true;
       throw failure.error;
     }
   };
   return {
     begin: () => {
-      throwFailure();
+      if (!failure?.reported) {
+        throwFailure();
+      }
       schedule();
     },
     complete: async (release: () => void) => {
@@ -386,14 +388,13 @@ function createWorkspaceSync(projection: {
       defer: () => {
         deferred = true;
       },
-      wait,
       settle: async () => {
-        await wait();
+        await copyAll();
         throwFailure();
       },
       finish: async () => {
         deferred = false;
-        await wait();
+        await copyAll();
         const failed = failure;
         failure = undefined;
         if (failed) {

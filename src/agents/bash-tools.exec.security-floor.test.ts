@@ -239,6 +239,33 @@ it.each([undefined, "deny"] as const)(
   },
 );
 
+it("copies sandbox changes before a command that runs on the host", async () => {
+  writePolicy("full");
+  const file = path.join(tempRoot, "edited.txt");
+  fs.writeFileSync(file, "old");
+  const settleWorkspace = vi.fn(async () => fs.writeFileSync(file, "copied"));
+  const options = {
+    host: "auto",
+    mode: "full",
+    elevated: { ...elevated, defaultLevel: "off" },
+    sandbox: {
+      containerName: "sandbox-settle-test",
+      workspaceDir: tempRoot,
+      containerWorkdir: "/workspace",
+      settleWorkspace,
+      buildExecSpec: async () => ({
+        argv: ["/bin/sh", "-lc", `cat '${file}'`],
+        env: process.env,
+        stdinMode: "pipe-closed" as const,
+      }),
+    },
+  } as const;
+  expectOutput(await run(options, `cat '${file}'`), "old");
+  expect(settleWorkspace).not.toHaveBeenCalled();
+  expectOutput(await run(options, `cat '${file}'`, { elevated: true }), "copied");
+  expect(settleWorkspace).toHaveBeenCalledOnce();
+});
+
 it.each([
   { policy: ["full", "off"] as const, mode: undefined, outcome: "runs" },
   { policy: ["full", "always"] as const, mode: undefined, outcome: "command review" },

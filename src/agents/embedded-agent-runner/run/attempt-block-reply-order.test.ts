@@ -23,9 +23,23 @@ it("keeps replies and the flush behind a reply that waits for its file", async (
   await Promise.resolve();
   expect(order).toEqual(["before"]);
   copied.resolve();
-  await Promise.all(pending);
+  await Promise.all(pending.map(async (delivery) => await delivery));
   expect(order).toEqual(["before", "file", "after", "flush"]);
   expect(wait).toHaveBeenCalledOnce();
   void onBlockReply!({ text: "later" });
   expect(order.at(-1)).toBe("later");
+});
+
+it("sends the text without the file when the file cannot be copied", async () => {
+  const onBlockReply = vi.fn();
+  await orderBlockReplies({ onBlockReply }, async () => {
+    throw new Error("copy refused");
+  }).onBlockReply!({ text: "Report", mediaUrls: ["/workspace/report.md"] });
+  expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      mediaUrls: undefined,
+      text: expect.stringMatching(/^Report\n\n.*copy refused$/),
+    }),
+    undefined,
+  );
 });

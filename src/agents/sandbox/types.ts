@@ -159,9 +159,7 @@ export type SandboxContext = {
   /** Copies sandbox changes to the project folder. Without `defer`, every operation waits for it. */
   workspaceSync?: {
     defer: () => void;
-    /** Copies all changes, including those of a failed copy. */
-    wait: () => Promise<void>;
-    /** Waits, then throws a failure that no tool has reported yet. */
+    /** Resolves when the project folder has all changes. Rejects as long as they cannot be copied. */
     settle: () => Promise<void>;
     /** Ends `defer`, waits, and reports a failure in the chat. */
     finish: () => Promise<void>;

@@ -109,7 +109,6 @@ export function createStartingSandboxContext(
           (sandbox) => sandbox.workspaceSync?.defer(),
           () => undefined,
         ),
-      wait: async () => await started?.workspaceSync?.wait(),
       settle: async () => await started?.workspaceSync?.settle(),
       finish: async () => await started?.workspaceSync?.finish(),
     },
