@@ -290,11 +290,9 @@ export class CodeModeOutputState {
       const project = this.createProjector(channels, metadata);
       const serialize = (candidate: ReturnType<typeof project>) =>
         JSON.stringify({ ...metadata, ...candidate.channels });
-      const stripsTokens = [
-        this.source.source.json,
-        channels.value?.json,
-        channels.error,
-      ].some((text) => text !== undefined && containsModelSpecialTokens(text));
+      const stripsTokens = [this.source.source.json, channels.value?.json, channels.error].some(
+        (text) => text !== undefined && containsModelSpecialTokens(text),
+      );
       const fitsTrial = (limit: number) => {
         if (!this.modelBudget || stripsTokens) {
           return fits(project(limit));
