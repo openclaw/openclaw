@@ -13,6 +13,7 @@ import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
+import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
@@ -37,6 +38,7 @@ import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
+import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -53,6 +55,7 @@ import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
+import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import android.os.SystemClock
 import android.widget.Toast
@@ -136,6 +139,12 @@ internal fun resolvePendingAssistantAutoSend(
   if (!healthOk || pendingRunCount > 0) return null
   return queued
 }
+
+private data class ChatProviderSignIn(
+  val controller: ProviderAuthController,
+  val provider: String?,
+  val returnToPicker: Boolean,
+)
 
 private class ChatBranchOpening(
   val session: ChatModelPickerSession,
@@ -316,21 +325,18 @@ internal fun ChatScreen(
         put(item.id, warning)
       }
     }
-  var providerSignIn by remember { mutableStateOf<ProviderAuthController?>(null) }
+  var providerSignIn by remember { mutableStateOf<ChatProviderSignIn?>(null) }
 
-  fun openProviderSignIn() {
+  fun openProviderSignIn(
+    provider: String?,
+    returnToPicker: Boolean,
+  ) {
     val controller = viewModel.createProviderAuthController(composerOwner)
-    if (controller != null) providerSignIn = controller else onOpenProvidersModels()
+    if (controller != null) providerSignIn = ChatProviderSignIn(controller, provider, returnToPicker) else onOpenProvidersModels()
   }
-  LaunchedEffect(composerOwner, selectionGeneration, gatewayConnectionDisplay.isConnected) {
-    providerSignIn?.close()
+  LaunchedEffect(composerOwner, selectionGeneration) {
+    providerSignIn?.controller?.close()
     providerSignIn = null
-  }
-  providerSignIn?.let { controller ->
-    ProviderSignInDialog(controller) {
-      controller.close()
-      providerSignIn = null
-    }
   }
   val pendingApproval =
     approvalInbox.approvals.firstOrNull { approval ->
@@ -971,7 +977,12 @@ internal fun ChatScreen(
       composerNotices = {
         if (!tabletop) conversationStatus()
         if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
-        modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }?.let { failure ->
+        val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }
+        val signInProvider = currentFailure?.takeIf { it.kind == ChatModelFailure.Kind.SignIn }?.provider ?: selectedCatalogModel?.provider?.takeIf { modelUnavailableMessage != null }
+        signInProvider?.let { provider ->
+          ChatModelSignInStrip(providerDisplayName(provider), onSignIn = { openProviderSignIn(provider, returnToPicker = false) })
+        }
+        currentFailure?.takeIf { it.kind == ChatModelFailure.Kind.UsageLimit }?.let { failure ->
           ChatModelFailureStrip(
             modelName = selectedModelLabel ?: failure.model.orEmpty(),
             enabled = canWriteSessionSettings && gatewayConnectionDisplay.isConnected && !modelSelectionLocked,
@@ -1140,7 +1151,6 @@ internal fun ChatScreen(
       },
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
-      onOpenProvidersModels = ::openProviderSignIn,
       onCopyDiagnostics = {
         copyGatewayDiagnosticsReport(
           context = context,
@@ -1232,6 +1242,26 @@ internal fun ChatScreen(
     }
   }
 
+  providerSignIn?.let { signIn ->
+    val finish = {
+      signIn.controller.close()
+      providerSignIn = null
+      if (signIn.returnToPicker) modelPicker.open(composerOwner, sessionKey)
+    }
+    ProviderSignInDialog(
+      controller = signIn.controller,
+      gatewayName = settingsGatewayName(viewModel),
+      connected = gatewayConnectionDisplay.isConnected,
+      initialProvider = signIn.provider,
+      onRenew = { viewModel.createProviderAuthController(composerOwner)?.also { providerSignIn = signIn.copy(controller = it) } },
+      onDone = { provider ->
+        viewModel.resolveChatModelSignIn(provider)
+        finish()
+      },
+      onDismiss = finish,
+    )
+  }
+
   modelPicker.visible?.let { opening ->
     key(opening) {
       ChatModelSheet(
@@ -1239,7 +1269,7 @@ internal fun ChatScreen(
         opening = opening,
         admit = { modelPicker.admit(opening) },
         onDismiss = { modelPicker.retire(opening) },
-        onOpenProviders = ::openProviderSignIn,
+        onSignIn = { provider -> openProviderSignIn(provider, returnToPicker = true) },
       )
     }
   }

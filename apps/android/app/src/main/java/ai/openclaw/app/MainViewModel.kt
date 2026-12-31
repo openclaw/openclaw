@@ -1957,6 +1957,8 @@ class MainViewModel internal constructor(
     chatConnectorsJob = viewModelScope.launch { chatConnectorsState.value = ensureRuntime().chat.loadSessionConnectors(sessionKey) }
   }
 
+  fun resolveChatModelSignIn(provider: String): Unit = ensureRuntime().chat.resolveModelSignIn(provider)
+
   internal suspend fun loadChatContextReport(session: ChatSessionEntry): JsonObject? = ensureRuntime().chat.loadContextReport(session)
 
   internal suspend fun compactChatSession(sessionKey: String): ChatCompaction = ensureRuntime().chat.compactSession(sessionKey).also { if (it == ChatCompaction.Done) refreshChatSessions(limit = 100) }

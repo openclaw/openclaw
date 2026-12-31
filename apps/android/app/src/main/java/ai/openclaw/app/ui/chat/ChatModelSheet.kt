@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,7 +76,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class ChatModelPage { Models, Search, All }
+private enum class ChatModelPage { Models, Search, All, Accounts }
 
 private fun chatFastModeChangeAllowed(
   viewModel: MainViewModel,
@@ -105,7 +106,7 @@ internal fun ChatModelSheet(
   opening: ChatModelPickerSession,
   admit: () -> Boolean,
   onDismiss: () -> Unit,
-  onOpenProviders: () -> Unit,
+  onSignIn: (String) -> Unit,
 ) {
   val catalog by viewModel.chatModelCatalog.collectAsState()
   val favorites by viewModel.modelFavorites.collectAsState()
@@ -119,6 +120,11 @@ internal fun ChatModelSheet(
   val generation by viewModel.chatSelectionGeneration.collectAsState()
   val pendingKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val providers by viewModel.modelAuthProviders.collectAsState()
+  val methods by viewModel.providerSignInMethods.collectAsState()
+  val providersLoading by viewModel.providerModelCatalogRefreshing.collectAsState()
+  val providersError by viewModel.providerModelCatalogErrorText.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val session = sessions.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, mainSessionKey) }
   val selectedModel = catalog.firstOrNull { it.providerQualifiedRef() == selectedRef }
   val requestSupportsFast = fastModeRequestSupportedForSelection(selectedRef, session?.modelProvider, catalog)
@@ -162,10 +168,28 @@ internal fun ChatModelSheet(
       }
     },
     onOpenProviders = { ref ->
-      if (admit() && (ref == null || currentModel(ref)?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders)) {
+      val model = currentModel(ref)
+      if (admit() && model?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders) {
         onDismiss()
-        onOpenProviders()
+        onSignIn(model.provider)
       }
+    },
+    accountsPage = { modifier ->
+      LaunchedEffect(viewModel) { viewModel.refreshProviderModels() }
+      ChatProviderAccountsPage(
+        accounts = remember(providers, methods, catalog) { chatProviderAccounts(providers, methods, catalog) },
+        canSignIn = isAdmin,
+        loading = providersLoading,
+        errorText = providersError,
+        onRetry = { viewModel.refreshProviderModels(refresh = true) },
+        onOpen = { provider ->
+          if (admit()) {
+            onDismiss()
+            onSignIn(provider)
+          }
+        },
+        modifier = modifier,
+      )
     },
     onToggleFavorite = { ref -> if (canChooseModel() && currentModel(ref)?.available != false) viewModel.toggleModelFavorite(ref) },
     onSelectLevel = { next ->
@@ -207,7 +231,8 @@ internal fun ChatModelSheetContent(
   state: ChatModelSheetState,
   onDismiss: () -> Unit,
   onSelectModel: (String?) -> Unit,
-  onOpenProviders: (String?) -> Unit,
+  onOpenProviders: (String) -> Unit,
+  accountsPage: @Composable (Modifier) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onSelectLevel: (String) -> Unit,
   onFastChange: (Boolean) -> Unit,
@@ -254,13 +279,18 @@ internal fun ChatModelSheetContent(
     dragHandle = { ClawSheetHandle() },
   ) {
     BackHandler(enabled = menuOpen || page != ChatModelPage.Models) { if (menuOpen) menuOpen = false else back() }
-    val title = if (shown == ChatModelPage.All) nativeString("All models") else nativeString("Model")
+    val title =
+      when (shown) {
+        ChatModelPage.All -> nativeString("All models")
+        ChatModelPage.Accounts -> nativeString("Provider accounts")
+        else -> nativeString("Model")
+      }
     Box(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
       Column(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
         ChatModelSheetHeader(
           title = title,
           onBack = back.takeIf { page != ChatModelPage.Models },
-          onMore = { menuOpen = true }.takeIf { state.lockedModel == null },
+          onMore = { menuOpen = true }.takeIf { state.lockedModel == null && page != ChatModelPage.Accounts },
           onClose = onDismiss,
           modifier = Modifier.onSizeChanged { headerHeight = it.height },
         )
@@ -270,7 +300,9 @@ internal fun ChatModelSheetContent(
         BoxWithConstraints(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
           val footerLimit = (maxHeight - 132.dp).coerceAtLeast(160.dp)
           Column {
-            if (state.lockedModel != null) {
+            if (page == ChatModelPage.Accounts) {
+              accountsPage(Modifier.weight(1f, fill = false))
+            } else if (state.lockedModel != null) {
               ChatModelLocked(state.lockedModel)
             } else {
               if (page == ChatModelPage.Search) {
@@ -309,7 +341,7 @@ internal fun ChatModelSheetContent(
                 modifier = Modifier.weight(1f, fill = shown == ChatModelPage.All),
               )
             }
-            if (state.levels.isNotEmpty() || state.fastSupported) {
+            if (page != ChatModelPage.Accounts && (state.levels.isNotEmpty() || state.fastSupported)) {
               ChatModelControls(state, onSelectLevel, onFastChange, Modifier.heightIn(max = footerLimit))
             }
           }
@@ -332,8 +364,8 @@ internal fun ChatModelSheetContent(
             menuOpen = false
           },
           onSignIn = {
+            page = ChatModelPage.Accounts
             menuOpen = false
-            onOpenProviders(null)
           },
           onUseDefault = {
             menuOpen = false
@@ -539,5 +571,19 @@ internal fun ChatModelFailureStrip(
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_schedule),
     actionLabel = nativeString("Change model").takeIf { enabled },
     onAction = onChangeModel,
+  )
+}
+
+@Composable
+internal fun ChatModelSignInStrip(
+  providerName: String,
+  onSignIn: () -> Unit,
+) {
+  ClawStatusStrip(
+    text = nativeString("Sign in to \$provider", providerName),
+    modifier = Modifier.padding(vertical = 4.dp),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_account_circle),
+    actionLabel = nativeString("Sign in"),
+    onAction = onSignIn,
   )
 }
