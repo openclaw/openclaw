@@ -8,7 +8,10 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
-import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
+import {
+  expectedSessionPlacement,
+  keepsThreadOnGroupChange,
+} from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
@@ -184,8 +187,12 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
+function leavesThreadOnGroupChange(session: SessionActionRow) {
+  return !keepsThreadOnGroupChange(session) && canPromoteSidebarSession(session);
+}
+
 function groupAssignment(session: SessionActionRow, category: string | null) {
-  return canPromoteSidebarSession(session)
+  return leavesThreadOnGroupChange(session)
     ? { category, sidebarRoot: true as const, ...expectedSessionPlacement(session) }
     : { category };
 }
@@ -198,9 +205,9 @@ async function moveSessionRowsToCategory(
 ): Promise<SessionActionRow[] | null> {
   const successful: SessionActionRow[] = [];
   for (let start = 0; start < rows.length;) {
-    const promote = canPromoteSidebarSession(rows[start]!);
+    const promote = leavesThreadOnGroupChange(rows[start]!);
     let end = start + 1;
-    while (end < rows.length && canPromoteSidebarSession(rows[end]!) === promote) {
+    while (end < rows.length && leavesThreadOnGroupChange(rows[end]!) === promote) {
       end += 1;
     }
     const result = await patchSessionRows(
@@ -243,7 +250,7 @@ export async function runBatchSessionAction(
       }
       const toMove: SidebarRecentSession[] = [];
       for (const row of rows) {
-        if ((row.category ?? null) !== action.category || canPromoteSidebarSession(row)) {
+        if ((row.category ?? null) !== action.category || leavesThreadOnGroupChange(row)) {
           toMove.push(row);
         } else if (action.category !== null) {
           deps.pruneSidebarSessionEntry(row.key);
@@ -427,7 +434,10 @@ export async function assignSessionCategory(
   const unpin = options.unpinOnMove
     ? () => deps.pruneSidebarSessionEntry(currentSession.key)
     : undefined;
-  if ((currentSession.category ?? null) === category && !canPromoteSidebarSession(currentSession)) {
+  if (
+    (currentSession.category ?? null) === category &&
+    !leavesThreadOnGroupChange(currentSession)
+  ) {
     unpin?.();
     return "completed";
   }
@@ -456,7 +466,7 @@ export async function createChildSession(
             ? { forkFrom: "last-completed" as const }
             : {}),
         }
-      : {}),
+      : { nestUnderParent: true as const }),
     agentId,
   };
   if (

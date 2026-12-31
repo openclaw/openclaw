@@ -13877,7 +13877,6 @@
 ["updates.history.errorOutput","Error output","त्रुटि आउटपुट","2026-12-04T22:51:28.912Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","पुराने संस्करण पर वापस जाना","2026-12-07T10:18:36.309Z"]
 ["updates.history.facts.installedAs","Installed as","इस रूप में इंस्टॉल किया गया","2026-12-07T10:18:36.309Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{branch} पर {kind}","2026-12-07T10:18:36.309Z"]
 ["updates.history.facts.running","Running","चल रही हैं","2026-09-04T09:02:08.778Z","configPage.deviceSettings.desktopSharingStates.running","configView.sessionStorage.running","activityFeed.running","chat.handoffSessionStatus.running","chat.processesPanel.status.running","chat.subagentsPanel.nativeStatus.running","chat.pullRequests.checksRunning"]
 ["updates.history.facts.typical","Typical update","सामान्य अपडेट","2026-12-07T10:18:36.309Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","गेटवे लगभग {downtime} तक ऑफ़लाइन","2026-12-07T14:38:41.729Z"]

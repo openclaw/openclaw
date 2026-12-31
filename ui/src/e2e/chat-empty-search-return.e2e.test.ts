@@ -555,6 +555,10 @@ suite.define(() => {
           expect(await restored.count()).toBe(1);
           const top = await restored.evaluate((el) => el.getBoundingClientRect().top);
           expect(Math.abs(top - mark.top)).toBeLessThanOrEqual(2);
+          if (matching) {
+            const latest = pane.getByRole("button", { name: "Scroll to latest" });
+            await browserExpect(latest).toBeVisible();
+          }
         }
         expect(await composer.inputValue()).toBe("Unsent field notes");
       });

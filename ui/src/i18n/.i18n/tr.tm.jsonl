@@ -13823,7 +13823,6 @@
 ["updates.history.errorOutput","Error output","Hata çıktısı","2026-12-04T22:52:39.783Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Önceki bir sürüme dönme","2026-12-07T10:19:31.154Z"]
 ["updates.history.facts.installedAs","Installed as","Kurulum türü","2026-12-07T10:19:31.154Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{branch} dalında {kind}","2026-12-07T10:19:31.154Z"]
 ["updates.history.facts.typical","Typical update","Tipik güncelleme","2026-12-07T10:19:31.154Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Ağ geçidi yaklaşık {downtime} boyunca çevrimdışı","2026-12-07T14:38:59.584Z"]
 ["updates.history.facts.typicalValue","About {total}","Yaklaşık {total}","2026-12-07T10:19:31.154Z"]
