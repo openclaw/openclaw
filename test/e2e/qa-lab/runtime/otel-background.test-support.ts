@@ -231,6 +231,7 @@ export async function sendOtelChannelReply(
     | "group"
     | "direct-group"
     | "nested"
+    | "after-dispatch"
     | "failed"
     | "unknown"
     | "not-sent"
@@ -248,23 +249,37 @@ export async function sendOtelChannelReply(
     }
     const routeSessionKey = `agent:main:${channel}:direct:example`;
     const sessionKey = phase === "sessionless" ? undefined : routeSessionKey;
+    const ctxPayload =
+      phase === "group" || phase === "nested" || phase === "after-dispatch"
+        ? bufferedContext(channel, phase === "group")
+        : finalizeInboundContext({ SessionKey: sessionKey, Provider: channel });
     return await runPreparedChannelTurn({
       channel,
       routeSessionKey,
       storePath: ":memory:",
-      ctxPayload: finalizeInboundContext({ SessionKey: sessionKey, Provider: channel }),
+      ctxPayload,
       recordInboundSession: async () => {},
       runDispatch: async () => {
         const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
         if (phase === "group") {
-          await sendOtelBufferedReply(channel);
+          await sendOtelBufferedReply(channel, true, undefined, ctxPayload);
           return result;
         }
         if (phase === "nested") {
-          await sendOtelBufferedReply(channel, false, async () => {
-            await deliverTestPayload(channel);
-            await sendOtelBufferedReply("slack", false);
-          });
+          await sendOtelBufferedReply(
+            channel,
+            false,
+            async () => {
+              await deliverTestPayload(channel);
+              await sendOtelBufferedReply("slack", false);
+            },
+            ctxPayload,
+          );
+          return result;
+        }
+        if (phase === "after-dispatch") {
+          await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+          await sendOtelBufferedReply("slack", false);
           return result;
         }
         if (phase === "resolver") {
@@ -294,10 +309,26 @@ export async function sendOtelChannelReply(
   }
 }
 
+function bufferedContext(channel: string, group: boolean) {
+  return finalizeInboundContext({
+    Provider: channel,
+    Surface: channel,
+    OriginatingChannel: channel,
+    NativeChannelId: "example",
+    ChatType: group ? "group" : "direct",
+    MessageSid: channel + "-message",
+    Body: "Synthetic request",
+  });
+}
+
 export async function sendOtelBufferedReply(
   channel: string,
   group = true,
   onSettled?: () => void | Promise<void>,
+  ctxPayload: Parameters<typeof runPreparedChannelTurn>[0]["ctxPayload"] = bufferedContext(
+    channel,
+    group,
+  ),
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
@@ -308,15 +339,7 @@ export async function sendOtelBufferedReply(
         ? { strategy: "sequential", [channel + ":example"]: ["alice", "bob"] }
         : undefined,
     },
-    ctx: {
-      Provider: channel,
-      Surface: channel,
-      OriginatingChannel: channel,
-      NativeChannelId: "example",
-      ChatType: group ? "group" : "direct",
-      MessageSid: "group-message",
-      Body: "Synthetic request",
-    },
+    ctx: ctxPayload,
     dispatcherOptions: {
       deliver: async () => {
         if (!onSettled) {

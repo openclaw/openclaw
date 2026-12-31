@@ -1121,13 +1121,13 @@ test.each(["group", "direct-group", "remote-group"] as const)(
   },
 );
 
-test.each(["direct", "group", "batch", "nested"] as const)(
+test.each(["direct", "group", "batch", "nested", "after-dispatch"] as const)(
   "keeps buffered delivery on the sending turn through settlement: %s",
   async (mode) => {
     await startOtelService({ traces: true });
-    const channels = mode === "batch" || mode === "nested" ? ["telegram", "slack"] : ["telegram"];
-    if (mode === "nested") {
-      await sendOtelChannelReply("telegram", "nested");
+    const channels = mode === "direct" || mode === "group" ? ["telegram"] : ["telegram", "slack"];
+    if (mode === "nested" || mode === "after-dispatch") {
+      await sendOtelChannelReply("telegram", mode);
     } else {
       await runWithDiagnosticTraceContext(
         mode === "batch" ? createDiagnosticTraceContext() : undefined,

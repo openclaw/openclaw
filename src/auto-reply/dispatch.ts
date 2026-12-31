@@ -204,7 +204,7 @@ function withInboundTurn<T>(ctx: MsgContext, run: () => Promise<T>): Promise<T> 
   const channel = ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider;
   return !channel || ctx.InternalTurnSource || channel === INTERNAL_MESSAGE_CHANNEL
     ? run()
-    : runWithChannelTurnTrace(channel, "inbound", run);
+    : runWithChannelTurnTrace(channel, "inbound", ctx, run);
 }
 
 export async function dispatchInboundMessage(
