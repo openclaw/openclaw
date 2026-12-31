@@ -18,6 +18,12 @@ export type GatewayStateOwnerHeartbeatLoss = { type: "lost"; lockPath: string; e
 
 type HeartbeatCommand = "stop" | [string, string] | { type: "verify"; id: number; paths: string[] };
 
+const HEARTBEAT_CLOCK_JITTER_MS = 1_000;
+
+export function remainingHeartbeatMs(age: number, limitMs: number): number {
+  return age < -HEARTBEAT_CLOCK_JITTER_MS ? 0 : limitMs - Math.max(age, 0);
+}
+
 export const heartbeatStartup = { pending: 0, active: 1, cancelled: 2 } as const;
 
 export type GatewayStateOwnerHeartbeatData = {
@@ -107,10 +113,8 @@ export function runGatewayStateOwnerHeartbeat(
   }
   const now =
     clock === "epoch" ? () => BigInt(Date.now()) : () => process.hrtime.bigint() / 1_000_000n;
-  const remainingMs = () => {
-    const age = Number(now() - Atomics.load(lastBeat, 0));
-    return age < 0 ? 0 : data.failureMs - age;
-  };
+  const remainingMs = () =>
+    remainingHeartbeatMs(Number(now() - Atomics.load(lastBeat, 0)), data.failureMs);
   const descriptors = new Map<string, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let backoff = 0;

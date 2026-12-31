@@ -11,7 +11,7 @@ export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?: "connection" | "dns";
+  providerRuntimeFailureKind?: "connection" | "dns" | "interrupted";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
@@ -56,6 +56,17 @@ export const RUNNER_OFFLINE_PRESENTATION = {
   description: "Reconnect it, retry later, or bring the session back to this gateway.",
   recoveries: ["retry"],
 } satisfies RunFailurePresentation;
+
+export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
+  title: "OpenClaw couldn't summarize this chat's older messages.",
+  description:
+    "It needs that summary before it can continue. Your chat history is saved. Send /compact, then try again.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
+);
 
 export const STATE_CONTENTION_PRESENTATION = {
   title: "Your request was interrupted while the server was busy.",
@@ -137,7 +148,8 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
       : undefined;
   const providerRuntimeFailureKind =
     source?.providerRuntimeFailureKind === "connection" ||
-    source?.providerRuntimeFailureKind === "dns"
+    source?.providerRuntimeFailureKind === "dns" ||
+    source?.providerRuntimeFailureKind === "interrupted"
       ? source.providerRuntimeFailureKind
       : undefined;
   const code =

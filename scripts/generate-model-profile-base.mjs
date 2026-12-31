@@ -32,9 +32,13 @@ const sparkStandardModels = /** @type {const} */ ([
   "muse-spark-1.2-contributor",
   "muse-spark-1.1",
 ]);
-const qwenChatDefault = /** @type {const} */ ({
+const tieredChatDefault = /** @type {const} */ ({
   defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   fallback: "defaultThinkingLevel",
+});
+const mimoChatDefault = /** @type {const} */ ({
+  ...tieredChatDefault,
+  provider: ["xiaomi", "xiaomi-token-plan"],
 });
 const museDefault = /** @type {const} */ ({
   provider: "meta",
@@ -56,6 +60,21 @@ const profileSources = /** @type {const} */ ([
     "OPENAI",
     "extensions/openai/model-profiles/openai.yml",
     { selector: { classId: "openclaw:openai" } },
+  ],
+  [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+  [
+    "OPENAI_GPT56_SOL",
+    "extensions/openai/model-profiles/gpt-5-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-5-6-sol" } },
   ],
   [
     "AZURE_SPEECH",
@@ -323,12 +342,22 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_SONNET_56",
     "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -557,7 +586,18 @@ const profileSources = /** @type {const} */ ([
   [
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
-    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+    {
+      provider: "mistral",
+      model: [
+        "zai-glm-5-3",
+        "zai-glm-5",
+        "zai-glm-latest",
+        "glm-5-latest",
+        "glm-5-latest-short",
+        "zai-glm-5-3-flash",
+      ],
+      scope: "catalog",
+    },
   ],
   [
     "MISTRAL_API_REASONING",
@@ -619,7 +659,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_FLASH",
     "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -660,7 +700,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_MAX",
     "extensions/qwen/model-profiles/qwen-3-8-max.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
@@ -692,42 +732,42 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_MIMO_2_6_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-pro" },
   ],
   [
     "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
+    { ...tieredChatDefault, provider: "xiaomi", canonicalModelId: "mimo-v2.6-pro-ultraspeed" },
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
     "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-flash" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-flash" },
   ],
   [
     "XIAOMI_MIMO_2_5",
     "extensions/xiaomi/model-profiles/mimo-2-5.yml",
-    { selector: { canonicalModelId: "mimo-v2.5" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5" },
   ],
   [
     "XIAOMI_MIMO_2_5_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5-pro" },
   ],
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -756,7 +796,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "META_MUSE_SPARK_1_3",
@@ -1228,8 +1268,27 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+const inheritedChatParents = new Map([
+  ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
+  ["OPENAI_GPT6_SOL", "openclaw/openai"],
+  ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
+]);
+
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
 function checkHostChatSource(profile, exportStem) {
+  const inheritedParent = inheritedChatParents.get(exportStem);
+  if (inheritedParent) {
+    if (
+      profile.extends !== inheritedParent ||
+      profile.requiredOwners?.length ||
+      !isDeepStrictEqual(profile.spec, {})
+    ) {
+      throw new Error(`Invalid inheritance-only chat profile: ${profile.metadata.name}`);
+    }
+    return;
+  }
   const behavior = profile.spec.common?.behavior;
   const defaults = behavior?.chat?.defaults;
   const prompt = behavior?.chat?.prompt;

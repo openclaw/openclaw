@@ -112,7 +112,10 @@ it.each<OriginCase>([
   expect(resolveOriginDeliveryContext.mock.calls).toEqual(
     resolvesOrigin ? [[{ sessionKey: target.sessionKey, agentId: target.agentId }]] : [],
   );
-  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("check the queue", expected);
+  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("check the queue", {
+    ...expected,
+    replyExpectation: "allow-silence",
+  });
   if (!origin) {
     expect(enqueueSessionEvent.mock.calls[0]?.[1]).not.toHaveProperty("deliveryContext");
   }
@@ -162,6 +165,7 @@ it("sends an immediate script follow-up to the captured session while scheduling
     agentId: "finn",
     expectedTarget: scriptTarget,
     assertAcceptanceCurrent: expect.any(Function),
+    replyExpectation: "allow-silence",
   });
   expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
   expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();
@@ -196,12 +200,12 @@ it("attaches deferred script follow-up only to an enabled ordinary scheduled ses
   expect(state.deps.deferSessionEvent).toHaveBeenCalledTimes(1);
 });
 
-it("refuses executable script follow-ups without saved requester custody", async () => {
+it("refuses executable script follow-ups for a job with no owner", async () => {
   const { state, job, execute } = scriptFixture("now");
   delete job.scheduledToolPolicy;
   expect(await execute()).toMatchObject({
     status: "error",
-    error: expect.stringContaining("no saved sign-in for a follow-up"),
+    error: expect.stringContaining("could not start its follow-up because it has no owner"),
   });
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();

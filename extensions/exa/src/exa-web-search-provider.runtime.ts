@@ -269,16 +269,14 @@ export async function executeExaWebSearchProviderTool(
       now.setUTCDate(now.getUTCDate() - 1);
     } else if (freshness === "week") {
       now.setUTCDate(now.getUTCDate() - 7);
-    } else if (freshness === "month") {
+    } else {
       const currentDay = now.getUTCDate();
       now.setUTCDate(1);
-      now.setUTCMonth(now.getUTCMonth() - 1);
+      now.setUTCMonth(now.getUTCMonth() - (freshness === "month" ? 1 : 12));
       const lastDayOfTargetMonth = new Date(
         Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0),
       ).getUTCDate();
       now.setUTCDate(Math.min(currentDay, lastDayOfTargetMonth));
-    } else {
-      now.setUTCFullYear(now.getUTCFullYear() - 1);
     }
     body.startPublishedDate = now.toISOString();
   }

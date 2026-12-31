@@ -69,10 +69,14 @@ export function readSessionEntryReplacementState(
     ? getSessionEntryWriteQueries(database.db).archiveUndo
     : undefined;
   const expectedRows = new Map<string, ResolvedSessionEntryRow>();
-  const projection = params.fieldPatch?.snapshotFields ?? (params.fieldPatch ? "list" : "full");
+  const projection = params.fieldPatch ? "list" : "full";
+  const includeRawDiffBaseline =
+    params.fieldPatch?.returnBaseline && params.fieldPatch.conditionalAckKeys !== undefined;
   const readPrepared =
-    selected.length > 1
-      ? prepareExactSessionEntryRowReads(database, selected, projection)
+    selected.length > 1 || includeRawDiffBaseline
+      ? prepareExactSessionEntryRowReads(database, selected, projection, undefined, {
+          includeRawDiffBaseline,
+        })
       : undefined;
   const entries = selected.flatMap((sessionKey) => {
     const row = readPrepared
@@ -81,11 +85,16 @@ export function readSessionEntryReplacementState(
     if (!row) {
       return [];
     }
+    const diffBaselineJson = includeRawDiffBaseline ? row.row.session_diff_baseline_json : null;
+    if (includeRawDiffBaseline) {
+      delete row.row.session_diff_baseline_json;
+    }
     expectedRows.set(sessionKey, row);
     const marker = markerQueries?.read({ key: sessionKey }).rows[0]?.archive_undo_marker;
     return [
       {
         entry: structuredClone(row.entry),
+        ...(diffBaselineJson ? { diffBaselineJson } : {}),
         sessionKey,
         ...(marker ? { archiveUndoMarker: marker } : {}),
       },

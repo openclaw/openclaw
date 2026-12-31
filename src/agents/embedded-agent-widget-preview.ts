@@ -1,4 +1,5 @@
 import { parseStreamingJson } from "@openclaw/ai/internal/runtime";
+import { findGraphemeChunkEnd } from "@openclaw/normalization-core/grapheme";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
@@ -125,13 +126,14 @@ export function createWidgetInputPreviewCapture() {
       if (typeof args.widget_code !== "string" || !args.widget_code) {
         return undefined;
       }
+      const title = typeof args.title === "string" ? args.title : "";
       state.shown = true;
       return {
         phase: "widget_preview",
         name: "show_widget",
         toolCallId,
         preview: {
-          title: typeof args.title === "string" ? args.title.slice(0, 256) : "",
+          title: title.slice(0, findGraphemeChunkEnd(title, 0, 256, 256, false)),
           html: args.widget_code,
         },
       };

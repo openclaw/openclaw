@@ -18,6 +18,10 @@ What survives a dropped connection, and how the Control UI recovers when it retu
 A dropped Gateway connection does not sign you out. The dashboard stays visible
 and retries automatically.
 
+On a slow link, the dashboard can wait up to 65 seconds each for the WebSocket
+to open, for the Gateway challenge, and for sign-in to finish. The Gateway
+also has its own [handshake deadline](/gateway/protocol/handshake#hello-response).
+
 - The sidebar avatar has a connection dot: green when healthy, amber during
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**
@@ -34,17 +38,41 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 
 ### Retry timing
 
-| Behavior                            | Timing                                                |
-| ----------------------------------- | ----------------------------------------------------- |
-| First automatic retry               | About 1 second                                        |
-| Later retries                       | Up to 15 seconds apart, or longer if the Gateway asks |
-| Retries while the Gateway starts    | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending  | Checked after about 60 seconds                        |
-| Silent connection, request pending  | Checked after about 5 seconds                         |
-| Request with no reply or acceptance | Connection treated as failed after 60 seconds         |
+| Behavior                                                     | Timing                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| First automatic retry                                        | About 1 second                                        |
+| Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
+| Silent connection, request pending                           | Checked after about 5 seconds                         |
+| Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
+| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+
+A missing reply to a presence or viewer update does not disconnect an otherwise
+responsive tab. If a session status check times out, a later successful ping
+keeps that missed reply from disconnecting the tab.
+
+If a chat history request stalls, the browser checks the
+connection before the deadline. A successful check keeps live replies flowing
+while history recovers.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.
+
+To change the browser waits below, set these keys in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts) and reload
+its dashboard. Use whole milliseconds. Remove a key to restore its default.
+
+| Key                          | Type    | Default   | What it changes                                                     |
+| ---------------------------- | ------- | --------- | ------------------------------------------------------------------- |
+| `control-ui.idle-socket`     | Integer | 33,000 ms | How long a visible, idle tab tolerates silence before reconnecting. |
+| `control-ui.opening-history` | Integer | 30,000 ms | Wait for history bundled with a subscription, not separate reads.   |
+
+The browser checks idle connections about once a second. A slow connection or
+an actively arriving history response can extend the opening wait, up to eight
+times the history budget or the browser timer limit, whichever comes first.
+A per-request timeout takes precedence. These settings don't change native app
+timeouts or the sign-in deadline.
 
 If a one-time approval command sent during another turn times out, check the
 conversation before you try again. The browser does not resend it.
@@ -85,6 +113,10 @@ saved.
 - A rejected sign-in or pairing, **Forget this browser**, and a credential change
   end cached access. A proxy sign-out outside OpenClaw takes effect when the
   Gateway is reachable again.
+- While a chat is open and visible, the Control UI refreshes its saved copies of the
+  five other conversations you opened last in this browser. It skips archived and
+  snoozed conversations and waits for running ones to finish. Incognito
+  conversations are never cached.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
@@ -119,6 +151,12 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
+If you close a tab while sending a microphone recording, reopen the same chat in
+the same browser. **Saved on this device** lets you play or delete the recording.
+Choose **Send** to send it yourself. If the conversation has moved on, the clip
+stays on your device and **Send** is unavailable. If browser storage is full,
+download the recording before leaving the tab.
+
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
@@ -140,9 +178,9 @@ attachment messages queue in the tab and send automatically after reconnect.
 The browser queues up to 25 MiB of attachments per message and 250 MiB in total.
 Gateway limits still apply. Incognito chats have a smaller limit.
 
-After a graceful Gateway restart, running conversations resume and accepted
-queued messages follow in order. After a crash, queued input becomes a cancelled
-send with its text intact so you can resend it.
+After a Gateway restart, running conversations resume and accepted queued messages
+follow in order. Accepted queued messages also run after a crash. See
+[Input durability](/concepts/queue#input-durability) for the exceptions.
 
 ### Saved input from older versions
 
@@ -161,6 +199,11 @@ Reloading or closing the tab can lose those edits, including entered credentials
 Configuration form edits resume autosave after reconnect, unless the configuration
 changed in the meantime. Then autosave pauses for you to review. Raw
 configuration edits save only when you choose **Save**.
+
+Plugin pages and panels that follow connection changes stay open too. Other
+plugin views, pages a plugin shows in a frame, and **Logbook** load again once the
+connection returns. All of this closes and loads again if the Gateway accepts a
+different account, gives you fewer permissions, or has been replaced.
 
 If a conversation no longer exists after reconnect, for example an Incognito
 conversation after a Gateway restart, the page shows **Session not found**.

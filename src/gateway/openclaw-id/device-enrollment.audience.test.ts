@@ -91,11 +91,11 @@ function fixture() {
       }),
       account: (connection, id) => members.set(connection, id),
       recovery: {
-        async prepare(connection, keys, selection) {
+        async decide(connection, keys, selection) {
           const accountId = members.get(connection)!;
           const target = trust.subjects.find((s) => s.registration.accountId === accountId)!;
           const { registration } = target;
-          target.pending = prepareClientRecovery(
+          const request = prepareClientRecovery(
             {
               binding,
               authenticatedAccountId: accountId,
@@ -107,7 +107,11 @@ function fixture() {
             keys,
             selection,
           );
-          return target.pending;
+          if (!request) {
+            return { refusal: null };
+          }
+          target.pending = request;
+          return { request };
         },
         complete,
         async deny(request, check) {
@@ -405,4 +409,29 @@ it("does not interpret a malformed relay list as an applicant cancellation", asy
   for (response of [{}, [item, { ...item, askOwner: "true" }], [{ ...item, operationId: "" }]]) {
     await expect(list()).rejects.toThrow("Invalid enrollment list");
   }
+});
+
+it("says that a request waits again once an unfinished approval runs out", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  const listed: unknown[] = [];
+  api.subscribe(() => listed.push(api.pending()));
+  f.claim.mockResolvedValue(null);
+  const owner = { kind: "owner" as const, peerKey: f.owner.devices[0]!.peerKey };
+  const approving = api.approve(
+    waiting.operationId,
+    waiting.code,
+    guard,
+    undefined,
+    owner,
+    Date.now() + 50,
+  );
+  expect(api.pending()).toBeNull();
+  expect(await approving).toEqual({ ok: false, refused: "approval_expired" });
+  expect(listed).toEqual([waiting]);
+  f.claim.mockResolvedValue({ proof: true });
+  expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  expect(listed).toEqual([waiting]);
 });

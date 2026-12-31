@@ -48,7 +48,7 @@ With `homeScope: "user"` they use your native Codex account. A remote server tha
 On models that accept images, Codex's own `view_image` opens local files. On text-only models, or without native tools, OpenClaw supplies `view_image` and a vision model describes the image.
 
 - An image that Codex opens isn't sent to you. To share one, the agent puts `MEDIA:<path>` on its own line or uses the `message` tool.
-- Images that Codex generates are sent, even with `NO_REPLY`. If delivery is uncertain, you can get a duplicate.
+- Images that Codex generates are sent, even with `NO_REPLY`. When the agent already sent an identical copy as a local file to the same chat in the same turn, OpenClaw doesn't send the image again if it can verify the contents and the channel confirmed that the attachment arrived. Otherwise, or if delivery is uncertain, you can get a duplicate.
 - Restored conversations keep earlier images in place while they fit the context. A `sessions_spawn` child with `context: "fork"` can see them too.
 
 ## Turn liveness and timeouts
@@ -61,7 +61,7 @@ Use `/reasoning on|off|stream` or **View → Reasoning** to show or hide reasoni
 
 ## Cyber safety notices
 
-The Control UI shows a notice above the composer when Codex reports a cyber-safety delay, a refusal, or a switch to another model. After a refusal, revise the request. After a precaution stop, review the findings first.
+The Control UI shows a notice above the composer when Codex reports a cyber-safety delay, a refusal, or a switch to another model. After a refusal, you can try again. After a precaution stop, review the findings first.
 
 Gateway clients get these events on the `notice` stream with `phase: "provider_policy"`, `provider: "openai"`, `category: "cyber"`, and a `state` of `buffering`, `blocked`, `fallback`, `escalated`, `unavailable`, or `cleared`. A suggested fallback model is informational only.
 

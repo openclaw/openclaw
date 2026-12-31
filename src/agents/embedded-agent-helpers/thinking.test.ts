@@ -99,7 +99,7 @@ describe("pickFallbackThinkingLevel", () => {
     }
   });
 
-  it("honors failure labels from either copy of the same effort rejection", () => {
+  it("honors failure labels from either copy of the same effort rejection", async () => {
     const validation = { code: "invalid_value", type: "invalid_request_error" };
     const attempt = (labels: object) => ({
       status: 422,
@@ -111,7 +111,7 @@ describe("pickFallbackThinkingLevel", () => {
         },
       },
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(503, "429", "invalid_api_key", "server_error", "invalid_prompt"),
         fc.constantFrom("invalid_request_error", "overloaded_error", "authentication_error"),
@@ -143,8 +143,8 @@ describe("pickFallbackThinkingLevel", () => {
     );
   });
 
-  it("uses the selected proxy path independently of nested traces and routing notes", () => {
-    fc.assert(
+  it("uses the selected proxy path independently of nested traces and routing notes", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.tuple(
@@ -198,8 +198,8 @@ describe("pickFallbackThinkingLevel", () => {
     );
   });
 
-  it("preserves the rejected field and status independently of unrelated metadata", () => {
-    fc.assert(
+  it("preserves the rejected field and status independently of unrelated metadata", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier"),
         fc.constantFrom(400, 422, 429, 503),

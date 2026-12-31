@@ -274,6 +274,34 @@ it("uses selected ChatGPT capabilities regardless of physical row order", async 
   expect(optionValues(pickerOptions(select))).toEqual(["__manual__", "openai/gpt-5.5"]);
 });
 
+it("shows million-token context windows as 1.0m in picker hints", async () => {
+  loadModelCatalog.mockResolvedValue([
+    {
+      provider: "openai",
+      id: "mib-model",
+      name: "MiB Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 1_048_576,
+      reasoning: false,
+      input: ["text"],
+    },
+    {
+      provider: "openai",
+      id: "std-model",
+      name: "Std Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 200_000,
+      reasoning: false,
+      input: ["text"],
+    },
+  ]);
+  const { select } = await promptDefaultPicker();
+  expect(requireOption(pickerOptions(select), "openai/mib-model").hint).toContain("ctx 1.0m");
+  expect(requireOption(pickerOptions(select), "openai/std-model").hint).toContain("ctx 200k");
+});
+
 it("shows AWS SDK models but hides unresolved non-OpenAI SecretRefs", async () => {
   providerAuthEvaluations.set("amazon-bedrock", {
     availability: true,

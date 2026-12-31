@@ -32,7 +32,7 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
 
 vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
-  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+  resolveSuggestedWorkerProfiles: vi.fn(async () => []),
 }));
 vi.mock("../../infra/device-pairing-node-facts.js", () => ({
   updatePairedNodeSessionHost: vi.fn(async () => true),

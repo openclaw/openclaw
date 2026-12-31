@@ -16,6 +16,7 @@ import {
   withDevicePairingStoreDatabase as withDatabase,
   type DevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { verifyDeviceTokenInWorker } from "./device-pairing-tokens.kernel.js";
 import { updatePairedDeviceMetadata as updateMetadata } from "./device-pairing.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import {
@@ -97,6 +98,39 @@ test("invalidates retained pairing rows after a worker commit without freshness 
     expect(lookup()).toMatchObject({ device: { displayName: "Worker update" } });
   });
   expect(reads.counts).toEqual({ freshness: 0, paired: 1 });
+});
+
+test("records token use once per role per minute without changing the pairing revision", () => {
+  const node = { role: "node", token: "synthetic-node", scopes: [], createdAtMs: 1 };
+  const operator = { ...node, role: "operator", token: "synthetic-operator" };
+  initial.pairedByDeviceId.node = { ...nodeRecord, scopes: [], tokens: { node, operator } };
+  persistState(initial, baseDir, "paired");
+  const writes = trackReads({
+    device: /^update "device_pairing_paired"/iu,
+    revision: /^insert into "config_machine_state"/iu,
+  });
+  const verify = (entry: typeof node, nowMs: number) =>
+    write(() =>
+      withDatabase(database, () =>
+        verifyDeviceTokenInWorker({ ...entry, deviceId: "node", nowMs }),
+      ),
+    );
+  for (const nowMs of [100_000, 100_001, 159_999, 160_000]) {
+    expect(verify(node, nowMs)).toEqual({ ok: true });
+  }
+  expect(writes.counts).toEqual({ device: 2, revision: 0 });
+  expect(verify(node, 159_999)).toEqual({ ok: true });
+  expect(verify(operator, 160_001)).toEqual({ ok: true });
+  expect(verify({ ...node, token: "wrong" }, 220_000)).toEqual({
+    ok: false,
+    reason: "token-mismatch",
+  });
+  expect(writes.counts).toEqual({ device: 3, revision: 0 });
+  expect(loadPaired(database.db, "node")).toMatchObject({
+    tokens: { node: { lastUsedAtMs: 160_000 }, operator: { lastUsedAtMs: 160_001 } },
+    lastSeenAtMs: 160_001,
+    lastSeenReason: "device-token-auth",
+  });
 });
 
 test("exact pairing reads materialize only their device and never satisfy a full list", () => {

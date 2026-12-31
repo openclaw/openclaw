@@ -29,4 +29,41 @@ describe("sessions_search explicit target matching", () => {
       expect(result.details).toEqual({ results: [hit] });
     },
   );
+
+  it("lists other forks of one message without exposing incognito sessions", async () => {
+    const hit = {
+      sessionKey: "agent:main:main",
+      sessionId: "source",
+      messageId: "shared-message",
+      role: "assistant",
+      timestamp: 100,
+      snippet: "matching text",
+      score: 1,
+    };
+    const visible = { sessionKey: "agent:main:side", sessionId: "side" };
+    const tool = createSessionsSearchTool({
+      agentSessionKey: "agent:main:main",
+      config: {
+        agents: { entries: { main: {} } },
+        tools: { sessions: { visibility: "all" } },
+      },
+      callGateway: async <T>(): Promise<T> =>
+        ({
+          results: [
+            {
+              ...hit,
+              otherForks: [
+                visible,
+                { sessionKey: "agent:main:dashboard:incognito-private", sessionId: "private" },
+              ],
+            },
+          ],
+        }) as T,
+    });
+    const result = await tool.execute("grouped", { query: "text" });
+    expect(result.details).toMatchObject({
+      results: [{ messageId: "shared-message", otherForks: [visible] }],
+    });
+    expect(JSON.stringify(result.details)).not.toContain("private");
+  });
 });

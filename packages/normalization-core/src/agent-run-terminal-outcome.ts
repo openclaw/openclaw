@@ -176,9 +176,11 @@ export function resolveAgentRunLifecycleTerminalFacts(input: {
     !isCancellationStopReason(stopReason) &&
     stopReason !== AGENT_RUN_SUPERSEDED_STOP_REASON &&
     (stopReason === undefined || cancellationStatus)
-      ? aborted
-        ? AGENT_RUN_ABORTED_STOP_REASON
-        : "stop"
+      ? lifecycleStatus === "superseded" && stopReason === undefined
+        ? AGENT_RUN_SUPERSEDED_STOP_REASON
+        : aborted
+          ? AGENT_RUN_ABORTED_STOP_REASON
+          : "stop"
       : stopReason;
   const facts = resolveAgentRunTerminalFacts({
     status: timedOut ? "timeout" : cancelled || failed ? "error" : "ok",

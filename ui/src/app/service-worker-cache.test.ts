@@ -313,6 +313,46 @@ describe("Control UI service worker HTTP recovery", () => {
 });
 
 describe("Control UI offline app shell", () => {
+  it.each(["activating", "activated"] as const)(
+    "does not ask again once the worker is %s",
+    async (state) => {
+      vi.useFakeTimers();
+      try {
+        const worker = createFetchServiceWorker();
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await worker.install();
+        worker.setState("installed");
+        await vi.advanceTimersByTimeAsync(500);
+        worker.setState(state);
+        await vi.runAllTimersAsync();
+        expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("asks once more to activate after the page has been quiet for a second", async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = createFetchServiceWorker();
+      worker.fetch.mockImplementation(async () => new Response("build asset"));
+      await worker.install();
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      worker.foregroundActivity(true);
+      worker.setState("installed");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      worker.foregroundActivity(false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      await vi.runAllTimersAsync();
+      expect(worker.skipWaiting).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("prepares untouched lazy modules only after the shell and idle, with four downloads at most", async () => {
     vi.useFakeTimers();
     try {
@@ -572,6 +612,10 @@ describe("Control UI offline app shell", () => {
       await vi.runAllTimersAsync();
       await resumed;
       expect(worker.cache.has(worker.scope + corrupt!.path)).toBe(true);
+      expect(worker.fetch).toHaveBeenLastCalledWith(
+        worker.scope + corrupt!.path,
+        expect.objectContaining({ cache: "reload", integrity: corrupt!.integrity }),
+      );
       expect(worker.fetch).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
@@ -649,6 +693,7 @@ describe("Control UI offline app shell", () => {
       [
         worker.scope + offlineBootFixture.assets[1].path,
         {
+          cache: "reload",
           credentials: "same-origin",
           redirect: "error",
           priority: "low",
