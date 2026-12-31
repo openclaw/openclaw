@@ -2,10 +2,11 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, omit, Show } from "solid-js";
 import { remainingPercent, remainingTone } from "../../components/solid/provider-usage.tsx";
 import { moveArrayEntry } from "../../lib/array-order.ts";
-import { resetText } from "../../lib/provider-usage-format.ts";
+import { resetText, runsOutText } from "../../lib/provider-usage-format.ts";
 import { formatNumber } from "../../lib/reactive/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { accountCreditBalance, type AccountUsageRead } from "./account-usage.tsx";
 import { neighborOffset, reorderByArrow } from "./profile-reorder.ts";
 
@@ -38,6 +39,7 @@ export function AccountUsageBars(props: {
   const ids = createMemo(() => props.readings.map((read) => read.account().profileId));
   const pending = createMemo(() => props.readings.some((read) => read.result().loading));
   const tracks = createMemo(() => {
+    const now = readVisibleTime(60_000);
     const accounts = props.readings.map((read) => ({
       id: read.account().profileId,
       name: read.name(),
@@ -59,6 +61,7 @@ export function AccountUsageBars(props: {
           const window = value.snapshot?.windows.find((w) => !w.groupLabel && w.label === label);
           const percent = window && remainingPercent(window);
           const reset = window && resetText(window);
+          const runsOut = window && runsOutText(window, value.snapshot?.updatedAt, now);
           const quota =
             percent === undefined
               ? (value.error ?? value.snapshot?.error ?? t("modelProviders.limits.notReported"))
@@ -72,6 +75,7 @@ export function AccountUsageBars(props: {
               name,
               label,
               quota,
+              runsOut && t("usage.providerUsage.runsOut", { time: runsOut }),
               reset?.date && t("usage.providerUsage.resets", { date: reset.date }),
             ]
               .filter(Boolean)
