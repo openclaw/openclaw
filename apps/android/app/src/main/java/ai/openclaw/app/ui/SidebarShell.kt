@@ -76,18 +76,18 @@ internal fun sidebarPaneBounds(
   val left = host.copy(right = separator.bounds.left)
   val right = host.copy(left = separator.bounds.right)
   val (navigation, destination) = if (direction == LayoutDirection.Ltr) left to right else right to left
-  with(density) {
-    // Reserve a usable navigation header and a phone-width destination, not a fixed drawer width.
-    if (navigation.width < 280.dp.roundToPx() || destination.width < 320.dp.roundToPx()) {
-      return null
-    }
-  }
+  // Reserve a usable navigation header and a phone-width destination, not a fixed drawer width.
+  val spareNavigation = navigation.width - with(density) { 280.dp.roundToPx() }
+  val spareDestination = destination.width - with(density) { 320.dp.roundToPx() }
+  if (spareNavigation < 0 || spareDestination < 0) return null
   if (foldSafeRegion(left, features, direction) != left || foldSafeRegion(right, features, direction) != right) return null
   val gutter = with(density) { ((12.dp.roundToPx() - separator.bounds.width()).coerceAtLeast(0) + 1) / 2 }
+  val navigationGutter = minOf(gutter, spareNavigation)
+  val destinationGutter = minOf(gutter, spareDestination)
   return if (direction == LayoutDirection.Ltr) {
-    SidebarPaneBounds(left.copy(right = left.right - gutter), right.copy(left = right.left + gutter))
+    SidebarPaneBounds(left.copy(right = left.right - navigationGutter), right.copy(left = right.left + destinationGutter))
   } else {
-    SidebarPaneBounds(right.copy(left = right.left + gutter), left.copy(right = left.right - gutter))
+    SidebarPaneBounds(right.copy(left = right.left + navigationGutter), left.copy(right = left.right - destinationGutter))
   }
 }
 
@@ -114,7 +114,7 @@ internal fun SidebarNavigationShell(
 
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val density = LocalDensity.current
-    val drawerMaxWidth = minOf(360.dp, maxWidth - 56.dp)
+    val drawerMaxWidth = minOf(360.dp, maxWidth, maxOf(280.dp, maxWidth - 56.dp))
     val bandInsets =
       with(density) {
         PaddingValues(
