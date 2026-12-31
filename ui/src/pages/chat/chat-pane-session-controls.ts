@@ -641,6 +641,8 @@ export function createChatPaneSessionActionCallbacks(params: {
         ? {
             moveRunId: runId,
             state,
+            getSnapshot: params.getSnapshot,
+            session: selectedSession,
             sessionId,
             agentId,
             ownsActionTarget,

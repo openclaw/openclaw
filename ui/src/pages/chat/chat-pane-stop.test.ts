@@ -27,7 +27,11 @@ function sessionsWith(...sessions: GatewaySessionRow[]) {
 function createStopFixture(scopes = ["operator.write"], useSessionOwner = false) {
   const gatewayHello = (nextScopes = scopes) => {
     const hello = sessionMutationGatewayHello(nextScopes);
-    hello.features = { ...hello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
+    hello.features = {
+      ...hello.features,
+      methods: [...(hello.features?.methods ?? []), "sessions.processes.stop"],
+      capabilities: [SESSION_ABORT_KEEPS_QUEUE],
+    };
     return hello;
   };
   const request = vi.fn(async (_method: string, _params?: unknown): Promise<unknown> => ({
@@ -165,6 +169,38 @@ describe("chat pane Run in background", () => {
     });
     status(false);
     expect(callbacks().backgroundRequests).toBeUndefined();
+  });
+});
+
+describe("chat pane Run in background access", () => {
+  it.each([
+    { viewer: "an invitee who can send", sharingRole: "member", offered: false },
+    { viewer: "the chat's owner", sharingRole: "owner", offered: true },
+  ] as const)("offers the move to $viewer with session access: $offered", async (viewer) => {
+    const { state, session, callbacks } = createStopFixture([
+      "operator.sessions.read",
+      "operator.sessions.write",
+    ]);
+    state.sessionsResult = sessionsWith({ ...session, sharingRole: viewer.sharingRole });
+    state.currentSessionId = session.sessionId;
+    const runId = "original-run";
+    handleStreamStatus(state, {
+      sessionKey: session.key,
+      runId,
+      seq: 1,
+      ts: Date.now(),
+      stream: "run_status",
+      data: { phase: "running_tool", canMoveToBackground: true },
+    });
+    await import("./chat-background-requests.tsx");
+    const move = mountSolid(() =>
+      createComponent(MoveRequest, { controls: callbacks().backgroundRequests, runId }),
+    );
+    await waitForSolid(() =>
+      expect(move.queryByRole("button", { name: "Run in background" }) !== null).toBe(
+        viewer.offered,
+      ),
+    );
   });
 });
 

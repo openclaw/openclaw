@@ -23,6 +23,7 @@ import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
@@ -69,12 +70,31 @@ function clientRequester(source: RpcSourceRef, client: GatewayClient | null) {
     : requester;
 }
 
+const STOP_METHOD = "sessions.processes.stop";
+const MOVE_FORBIDDEN =
+  "You don’t have permission to move this request. Wait for the reply or queue your message.";
+
 function canStopProcesses(client: GatewayClient | null) {
-  const scope = authorizeOperatorScopesForMethod(
-    "sessions.processes.stop",
-    client?.connect.scopes ?? [],
-  );
-  return scope.allowed && !scope.sessionScope;
+  return authorizeOperatorScopesForMethod(STOP_METHOD, client?.connect.scopes ?? []).allowed;
+}
+
+async function canStopProcessesIn(
+  options: Parameters<GatewayRequestHandler>[0],
+  target: { key: string; agentId?: string },
+) {
+  const { client, context } = options;
+  const scope = authorizeOperatorScopesForMethod(STOP_METHOD, client?.connect.scopes ?? [], target);
+  if (!client || !scope.allowed) {
+    return false;
+  }
+  const result = await resolveSessionMutationAuthorizationAsync({
+    client,
+    method: STOP_METHOD,
+    requestParams: target,
+    context,
+    sessionScope: scope.sessionScope,
+  });
+  return !result.error;
 }
 
 export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient | null) {
@@ -94,6 +114,10 @@ export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient
 export const handleChatBackground: GatewayRequestHandler = async (options) => {
   const { params, context, client, respond } = options;
   if (!assertValidParams(params, validateChatBackgroundParams, "chat.background", respond)) {
+    return;
+  }
+  if (!(await canStopProcessesIn(options, { key: params.sessionKey, agentId: params.agentId }))) {
+    respondError(respond, ErrorCodes.FORBIDDEN, MOVE_FORBIDDEN);
     return;
   }
   const { requester, assertRequesterCurrent } = captureChatAbortAuthority(options);
@@ -143,10 +167,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
       }
       const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
       const runRequester = bindChatAbortManagedSession(requester, session);
-      if (
-        !canStopProcesses(client) ||
-        !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)
-      ) {
+      if (!canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
         return { kind: "forbidden" } as const;
       }
       const operation = selectBySessionId(source.input.claim?.operation, row.entry.sessionId);
@@ -170,11 +191,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
     return;
   }
   if (result.kind === "forbidden") {
-    respondError(
-      respond,
-      ErrorCodes.FORBIDDEN,
-      "You don’t have permission to move this request. Wait for the reply or queue your message.",
-    );
+    respondError(respond, ErrorCodes.FORBIDDEN, MOVE_FORBIDDEN);
     return;
   }
   if (result.kind === "idle") {

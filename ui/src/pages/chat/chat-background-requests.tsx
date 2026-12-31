@@ -6,6 +6,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-session-optional.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { BackgroundRequestControls } from "./chat-background-request-controls.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { createProcessesPresentation } from "./components/chat-processes-presentation.ts";
@@ -68,14 +69,23 @@ export function MoveRequest(props: {
       {t("chat.background.action")}
     </button>
   );
+  const canStop = () =>
+    readSessionMethodAccess(props.controls.getSnapshot(), {
+      method: "sessions.processes.stop",
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session: props.controls.session,
+    }).allowed;
   return (
-    <Show when={props.summary} fallback={button()}>
-      {(summary) => (
-        <div class="row" style={{ "flex-wrap": "wrap" }}>
-          {summary()()}
-          {button()}
-        </div>
-      )}
+    <Show when={canStop()} fallback={props.summary?.()}>
+      <Show when={props.summary} fallback={button()}>
+        {(summary) => (
+          <div class="row" style={{ "flex-wrap": "wrap" }}>
+            {summary()()}
+            {button()}
+          </div>
+        )}
+      </Show>
     </Show>
   );
 }

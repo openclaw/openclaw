@@ -15,23 +15,32 @@ import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-suppo
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayClient } from "./types.js";
 
+const sessionScoped = ["operator.sessions.read", "operator.sessions.write"];
+
 it.each([
-  { starter: "a full operator", scopes: ["operator.read", "operator.write"], moves: true },
   {
-    starter: "an invitee who can send",
-    scopes: ["operator.sessions.read", "operator.sessions.write"],
-    moves: false,
+    starter: "a full operator",
+    scopes: ["operator.read", "operator.write"],
+    creator: "other",
+    moves: true,
+  },
+  { starter: "an invitee who can send", scopes: sessionScoped, creator: "other", moves: false },
+  {
+    starter: "the chat's owner with session access",
+    scopes: sessionScoped,
+    creator: "starter",
+    moves: true,
   },
 ])(
   "moves the workflow command of $starter only if they can stop it in Details",
-  ({ scopes, moves }) =>
+  ({ scopes, creator, moves }) =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       await captureRuntimeConfigAsyncReader()();
       const runId = "workflow-run";
       const scope = await seedHistorySession("background", {
         activeWriterRunId: runId,
         visibility: "shared",
-        createdActor: { type: "human", source: "profile", id: "other" },
+        createdActor: { type: "human", source: "profile", id: creator },
       });
       const context = await createHistoryReadContext();
       const starter = identifiedClient("starter");
@@ -73,7 +82,7 @@ it.each([
         const projectFor = broadcast?.prepareSessionProjection?.();
         const offered = (client: GatewayClient) =>
           projectFor?.(client)?.payload?.data?.canMoveToBackground;
-        expect([offered(owner), offered(other)]).toEqual([moves, false]);
+        expect([offered(owner), offered(other)]).toEqual([true, false]);
         await events.handler.dispose();
         if (!moves) {
           expect((await chatRpc(context, owner, "chat.background", params))[0]).toBe(false);
