@@ -2,8 +2,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAsyncFdWriter } from "./console-stdio-transport.js";
+import { resetLogger, setLoggerOverride } from "./logger.js";
 
 const tempDirs: string[] = [];
 
@@ -14,6 +15,8 @@ function makeTempFile(name: string): string {
 }
 
 afterEach(() => {
+  setLoggerOverride(null);
+  resetLogger();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -47,7 +50,8 @@ describe("console-stdio-transport", () => {
     expect(stepSizes.length).toBeGreaterThan(1);
   });
 
-  it("enforces queue line and byte limits including single oversized records", async () => {
+  it("enforces queue limits and formats overflow notices in JSON when consoleStyle is json", async () => {
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
     const file = makeTempFile("overflow.log");
     const fd = fs.openSync(file, "w");
     try {
@@ -60,16 +64,20 @@ describe("console-stdio-transport", () => {
     } finally {
       fs.closeSync(fd);
     }
-    expect(fs.readFileSync(file, "utf8")).toBe(
-      "[openclaw] console output queue overflow; dropped 2 oldest lines\nline-2\nline-3\n",
-    );
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      level: "warn",
+      message: "[openclaw] console output queue overflow; dropped 2 lines",
+    });
+    expect(lines.slice(1)).toEqual(["line-2", "line-3"]);
   });
 
-  it("drains remaining queued writes synchronously on exit", () => {
+  it("drains queued writes synchronously on exit and avoids torn output while a write is in flight", () => {
     const file = makeTempFile("drain.log");
     const fd = fs.openSync(file, "w");
+    const onError = vi.fn();
     try {
-      const writer = createAsyncFdWriter(fd);
+      const writer = createAsyncFdWriter(fd, { onError });
       writer.enqueue("before-exit\n");
       writer.drainSync();
       writer.enqueue("during-exit\n");
@@ -77,13 +85,44 @@ describe("console-stdio-transport", () => {
       fs.closeSync(fd);
     }
     expect(fs.readFileSync(file, "utf8")).toBe("before-exit\nduring-exit\n");
+
+    const inflightFile = makeTempFile("inflight.log");
+    const inflightFd = fs.openSync(inflightFile, "w");
+    try {
+      const writer = createAsyncFdWriter(inflightFd, {
+        writeAsync: () => {},
+      });
+      writer.enqueue("active\n");
+      void writer.flush();
+      writer.enqueue("queued-later\n");
+      writer.drainSync();
+    } finally {
+      fs.closeSync(inflightFd);
+    }
+    expect(fs.readFileSync(inflightFile, "utf8")).toBe("");
   });
 
-  it("preserves stdout+stderr order in a shared file without synchronous SyncWriteStream._write", () => {
+  it("routes async EIO write failures to onError and drops remaining queued writes", async () => {
+    const onError = vi.fn();
+    const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
+    const writer = createAsyncFdWriter(1, {
+      onError,
+      writeAsync: (_fd, _buf, _off, _len, _pos, cb) => {
+        queueMicrotask(() => cb(eio, 0));
+      },
+    });
+    writer.enqueue("first\n");
+    await writer.flush();
+    expect(onError).toHaveBeenCalledWith(eio);
+    expect(writer.hasPending()).toBe(false);
+  });
+
+  it("preserves stdout+stderr order when enabled for Gateway and keeps CLI redirects synchronous by default", () => {
     const outFile = makeTempFile("shared-stdio.log");
     const outFd = fs.openSync(outFile, "w");
     const script = `
       import { enableConsoleCapture } from "./src/logging/console.ts";
+      import { setAsyncRegularFileConsoleEnabled } from "./src/logging/console-stdio-transport.ts";
       import { setLoggerOverride } from "./src/logging/logger.ts";
       import { createSubsystemLogger } from "./src/logging/subsystem.ts";
       let syncStreamWrites = 0;
@@ -95,12 +134,15 @@ describe("console-stdio-transport", () => {
       };
       setLoggerOverride({ level: "silent", consoleLevel: "info", consoleStyle: "compact" });
       enableConsoleCapture();
+      console.log("cli-sync-line");
+      const syncBeforeGateway = syncStreamWrites;
+      setAsyncRegularFileConsoleEnabled(true);
       const log = createSubsystemLogger("gateway/ws");
       log.info("ready");
       log.warn("retrying");
       log.info("recovered");
       console.log("captured-line");
-      if (syncStreamWrites !== 0) {
+      if (syncBeforeGateway !== 1 || syncStreamWrites !== 1) {
         process.exitCode = 42;
       }
     `;
@@ -121,11 +163,13 @@ describe("console-stdio-transport", () => {
     }
     expect(result.status).toBe(0);
     const lines = fs.readFileSync(outFile, "utf8").trim().split("\n");
+    const idxCli = lines.findIndex((line) => line.includes("cli-sync-line"));
     const idxReady = lines.findIndex((line) => line.includes("ready"));
     const idxRetrying = lines.findIndex((line) => line.includes("retrying"));
     const idxRecovered = lines.findIndex((line) => line.includes("recovered"));
     const idxCaptured = lines.findIndex((line) => line.includes("captured-line"));
-    expect(idxReady).toBeGreaterThanOrEqual(0);
+    expect(idxCli).toBeGreaterThanOrEqual(0);
+    expect(idxReady).toBeGreaterThan(idxCli);
     expect(idxRetrying).toBeGreaterThan(idxReady);
     expect(idxRecovered).toBeGreaterThan(idxRetrying);
     expect(idxCaptured).toBeGreaterThan(idxRecovered);

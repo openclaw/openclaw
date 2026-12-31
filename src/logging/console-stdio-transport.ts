@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 
 const DEFAULT_MAX_QUEUED_LINES = 4_096;
 const DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_BATCH_BYTES = 64 * 1024;
+const BOUND_NATIVE_FUNCTION_SOURCE = "function () { [native code] }";
 
 type NativeWriteAsync = (
   fd: number,
@@ -23,6 +25,7 @@ export type AsyncFdWriterOptions = {
   maxBatchBytes?: number;
   writeAsync?: NativeWriteAsync;
   writeSync?: NativeWriteSync;
+  onError?: (err: NodeJS.ErrnoException) => void;
 };
 
 export type AsyncFdWriter = {
@@ -33,16 +36,19 @@ export type AsyncFdWriter = {
 };
 
 const nativeConsole = console;
-const nativeConsoleMethods = new Set<unknown>([
-  console.log,
-  console.info,
-  console.warn,
-  console.error,
-  console.debug,
-]);
+const nativeConsoleMethods = new Set<unknown>(
+  [console.log, console.info, console.warn, console.error, console.debug].filter((fn) => {
+    try {
+      return Function.prototype.toString.call(fn) === BOUND_NATIVE_FUNCTION_SOURCE;
+    } catch {
+      return false;
+    }
+  }),
+);
 
 function formatDroppedMarker(count: number): string {
-  return `[openclaw] console output queue overflow; dropped ${count} oldest line${count === 1 ? "" : "s"}\n`;
+  const message = `[openclaw] console output queue overflow; dropped ${count} line${count === 1 ? "" : "s"}`;
+  return `${formatConsoleDiagnosticLine({ level: "warn", message })}\n`;
 }
 
 function readErrnoCode(err: unknown): string | undefined {
@@ -77,6 +83,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   const maxBatchBytes = options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES;
   const writeAsync: NativeWriteAsync = options.writeAsync ?? fs.write;
   const writeSync: NativeWriteSync = options.writeSync ?? fs.writeSync;
+  const onError = options.onError;
 
   const queue: Array<{ text: string; bytes: number } | undefined> = [];
   let queueHead = 0;
@@ -117,10 +124,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     return item;
   };
 
-  const resolveWaitersIfIdle = () => {
-    if (writing || scheduled !== null || queuedLength() > 0 || droppedCount > 0) {
-      return;
-    }
+  const resolveWaiters = () => {
     if (flushWaiters.length === 0) {
       return;
     }
@@ -128,6 +132,13 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     for (const resolve of waiters) {
       resolve();
     }
+  };
+
+  const resolveWaitersIfIdle = () => {
+    if (writing || scheduled !== null || queuedLength() > 0 || droppedCount > 0) {
+      return;
+    }
+    resolveWaiters();
   };
 
   const claimBatch = (maxBytes: number): string | undefined => {
@@ -175,9 +186,14 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
           activeBuffer = null;
           activeOffset = 0;
           writing = false;
-          if (err.code === "EBADF" || err.code === "EPIPE") {
+          if (err.code === "EBADF" || err.code === "EPIPE" || err.code === "EIO") {
             clearQueue();
-          } else if (!exiting && (queuedLength() > 0 || droppedCount > 0)) {
+            onError?.(err);
+            resolveWaitersIfIdle();
+            return;
+          }
+          onError?.(err);
+          if (!exiting && (queuedLength() > 0 || droppedCount > 0)) {
             startWrite();
             return;
           }
@@ -287,7 +303,15 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         clearImmediate(scheduled);
         scheduled = null;
       }
-      if (activeBuffer && !writeInFlight && activeOffset < activeBuffer.length) {
+      if (writeInFlight) {
+        clearQueue();
+        activeBuffer = null;
+        activeOffset = 0;
+        writing = false;
+        resolveWaiters();
+        return;
+      }
+      if (activeBuffer && activeOffset < activeBuffer.length) {
         writeBufferSync(fd, activeBuffer.subarray(activeOffset), writeSync);
       }
       activeBuffer = null;
@@ -300,10 +324,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         }
         writeBufferSync(fd, Buffer.from(batch, "utf8"), writeSync);
       }
-      const waiters = flushWaiters.splice(0);
-      for (const resolve of waiters) {
-        resolve();
-      }
+      resolveWaiters();
     },
     hasPending() {
       return writing || scheduled !== null || queuedLength() > 0 || droppedCount > 0;
@@ -316,22 +337,31 @@ type StdioTarget = "stdout" | "stderr";
 type RegularFileTarget = {
   fd: number;
   fileKey: string;
+  stream: NodeJS.WriteStream;
 };
 
 type StdioTransportState = {
+  enabled: boolean;
   regularFileCache: WeakMap<object, { fd: number; target?: RegularFileTarget }>;
   writers: Map<string, AsyncFdWriter>;
+  warnedFailureKeys: Set<string>;
   hooksInstalled: boolean;
 };
 
 const transportState = resolveGlobalSingleton<StdioTransportState>(
   Symbol.for("openclaw.consoleStdioTransport"),
   () => ({
+    enabled: false,
     regularFileCache: new WeakMap(),
     writers: new Map(),
+    warnedFailureKeys: new Set(),
     hooksInstalled: false,
   }),
 );
+
+export function setAsyncRegularFileConsoleEnabled(enabled: boolean): void {
+  transportState.enabled = enabled;
+}
 
 function installProcessHooks(): void {
   if (transportState.hooksInstalled) {
@@ -364,18 +394,41 @@ function getRegularFileStdioTarget(stream: NodeJS.WriteStream): RegularFileTarge
   try {
     const stat = fs.fstatSync(fd, { bigint: true });
     if (stat.isFile()) {
-      target = { fd, fileKey: `${stat.dev}:${stat.ino}` };
+      target = { fd, fileKey: `${stat.dev}:${stat.ino}`, stream };
     }
   } catch {}
   transportState.regularFileCache.set(stream, { fd, target });
   return target;
 }
 
+function handleAsyncWriteError(target: RegularFileTarget, err: NodeJS.ErrnoException): void {
+  if (err.code === "EPIPE" || err.code === "EIO") {
+    if (target.stream.listenerCount("error") > 0) {
+      target.stream.emit("error", err);
+    }
+    return;
+  }
+  if (transportState.warnedFailureKeys.has(target.fileKey)) {
+    return;
+  }
+  transportState.warnedFailureKeys.add(target.fileKey);
+  const stderrTarget = getRegularFileStdioTarget(process.stderr);
+  if (stderrTarget?.fileKey === target.fileKey) {
+    return;
+  }
+  try {
+    const message = `[openclaw] console output write failed (${err.code ?? "error"}); dropping failed batch`;
+    process.stderr.write(`${formatConsoleDiagnosticLine({ level: "warn", message })}\n`);
+  } catch {}
+}
+
 function getWriterForTarget(target: RegularFileTarget): AsyncFdWriter {
   let writer = transportState.writers.get(target.fileKey);
   if (!writer) {
     installProcessHooks();
-    writer = createAsyncFdWriter(target.fd);
+    writer = createAsyncFdWriter(target.fd, {
+      onError: (err) => handleAsyncWriteError(target, err),
+    });
     transportState.writers.set(target.fileKey, writer);
   }
   return writer;
@@ -386,6 +439,9 @@ export function tryWriteAsyncRegularFileConsoleLine(
   line: string,
   writer?: unknown,
 ): boolean {
+  if (!transportState.enabled) {
+    return false;
+  }
   if (writer !== undefined && (console !== nativeConsole || !nativeConsoleMethods.has(writer))) {
     return false;
   }
