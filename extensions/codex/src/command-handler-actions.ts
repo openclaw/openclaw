@@ -492,7 +492,9 @@ export async function setConversationPreference(
   }
   const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
   if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
-    return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
+    return ctx.gatewayClientScopes
+      ? CODEX_FULL_PERMISSIONS_AUTH_ERROR
+      : "This command can't change Codex permissions here. Open this chat in Control UI as an admin and choose Permissions → Full access.";
   }
   return await setCodexConversationPermissions({
     patchSessionPermissions: ctx.runtimeContext?.setPermissionModeV1,
