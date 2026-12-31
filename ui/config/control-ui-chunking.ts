@@ -25,7 +25,6 @@ const chatPresentationModules = new Set([
   "ui/src/pages/chat/components/chat-composer-dom.ts",
   "ui/src/components/markdown-blocks-owner.ts",
   "ui/src/components/markdown.ts",
-  "ui/src/components/markdown-live.ts",
   "ui/src/components/solid/markdown-html.tsx",
   "ui/src/pages/chat/components/chat-message-images-solid.tsx",
   "src/shared/assistant-display-content.ts",
