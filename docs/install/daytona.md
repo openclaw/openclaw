@@ -54,14 +54,23 @@ Without `--token`, `daytona login` signs you in with your browser.
 Save the key as a [Daytona secret](https://www.daytona.com/docs/secrets). The sandbox gets only
 a placeholder, and Daytona puts the real key into HTTPS requests to the domain you allow.
 
-Run this command, paste the key, and press Enter. Then press Ctrl+D, or on Windows Ctrl+Z and
-Enter:
+All sandboxes in a Daytona project share its secrets. Check whether this one exists:
+
+```bash
+daytona secret get ANTHROPIC_API_KEY
+```
+
+If it exists, do not run the next command: it replaces the key for every sandbox that uses it.
+Use the existing secret, or sign in with an API key from another Daytona project.
+
+If Daytona reports `not found`, run this command, paste the key, and press Enter. Then press
+Ctrl+D, or on Windows Ctrl+Z and Enter:
 
 ```bash
 daytona secret set ANTHROPIC_API_KEY --stdin --allowed-domain api.anthropic.com
 ```
 
-For another provider, use its values in this command and the ones below:
+For another provider, use its values in these commands and the ones below:
 
 | Provider   | Secret name          | Allowed domain      | `--auth-choice`      |
 | ---------- | -------------------- | ------------------- | -------------------- |
@@ -172,8 +181,9 @@ old one still owns the state.
 
 ## Open the dashboard
 
-Open the preview URL in your browser and sign in to Daytona if asked. The Control UI asks for
-the Gateway secret on first connect. Paste the token you printed after onboarding.
+Open the preview URL in your browser. Because the URL is private, Daytona first asks you to
+[sign in](https://www.daytona.com/docs/preview#browser-sign-in). The Control UI then asks for the
+Gateway secret on first connect. Paste the token you printed after onboarding.
 
 ### Approve your device
 
@@ -272,7 +282,8 @@ From the sandbox SSH session:
 openclaw update
 ```
 
-Then [restart the Gateway](#start-the-gateway).
+Then [restart the Gateway](#start-the-gateway). If you created the sandbox with CLI 0.x, see
+[Older Daytona sandboxes](#older-daytona-sandboxes) instead.
 
 <a id="gateway-not-running-after-sandbox-restart" />
 
@@ -298,18 +309,20 @@ bills CPU and memory only while the sandbox runs.
 Avoid `daytona sandbox pause`. After a resume, model requests can fail with
 `SELF_SIGNED_CERT_IN_CHAIN` until you restart the Gateway.
 
-To delete the sandbox with all its data, and then the secret:
+To delete the sandbox with all its data:
 
 ```bash
 daytona sandbox delete openclaw
+```
+
+If you created the secret only for this sandbox, delete it too. If Daytona reports that it is
+still referenced, try again after a minute:
+
+```bash
 daytona secret delete ANTHROPIC_API_KEY
 ```
 
-If Daytona reports that the secret is still referenced, try again after a minute.
-
 ## Troubleshooting
-
-<a id="preview-url-expired" />
 
 ### Preview URL does not open the Control UI
 
@@ -329,11 +342,30 @@ again. If it stops sooner, your Daytona project sets an idle timeout for new san
 daytona sandbox update openclaw --idle-timeout off
 ```
 
-### Sandbox missing from the CLI
+<a id="preview-url-expired" />
+
+### Older Daytona sandboxes
 
 Version 2.x of the CLI does not show sandboxes that you created with version 0.x. Manage those
 with the [`daytona-v0` command](https://www.daytona.com/docs/v0/cli), which you can install next
 to it. A self-hosted Daytona also needs the 0.x CLI.
+
+Their preview URLs expire after an hour by default. Create a new one from your local terminal:
+
+```bash
+daytona-v0 preview-url openclaw --port 18789 --expires 86400
+```
+
+Each URL has a different host. Set `gateway.controlUi.allowedOrigins` to the new URL and restart
+the Gateway.
+
+In these sandboxes, `openclaw update` fails because root owns the npm directory. Update from the
+sandbox SSH session instead. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
+
+```bash
+sudo env "PATH=$PATH" npm install --global openclaw@latest --allow-scripts=openclaw
+openclaw doctor
+```
 
 ### Gateway port not reachable
 
