@@ -1006,9 +1006,6 @@ describe("stale OAuth profile shadow doctor repair", () => {
       },
     });
 
-    // Two unpinned OpenAI accounts: local work has expired access + usable refresh grant,
-    // shared work has a current login, and healthy personal has a more recent lastUsed.
-    // Pre-repair runtime selects personal first; retiring local work would flip selection to work.
     const failedGoogleBase = oauthCredential({
       provider: "google",
       accountId: "acct-google",
