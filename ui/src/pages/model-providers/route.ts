@@ -37,6 +37,15 @@ async function loadModelProvidersRouteData(
   if (firstRun) {
     void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   }
+  const coldAgentId = search.get("agent")?.trim() ?? "";
+  // A cold link (for example from a chat sign-in handoff) names the agent whose
+  // provider connection it targets; apply it to the settings selection before
+  // loading so credentials load/save against that agent, not a stale one. The
+  // selection owner validates the id against the configured roster. First-run
+  // setup keeps the application's agent.
+  if (coldAgentId) {
+    context.settingsAgentSelection.set(coldAgentId);
+  }
   const gateway = context.gateway;
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;

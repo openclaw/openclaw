@@ -371,6 +371,7 @@ export async function handleAgentExecutionError(params: {
         {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+          config: params.runtimeConfig,
         },
       ),
     );
@@ -481,7 +482,7 @@ export async function handleAgentExecutionError(params: {
   const reply = buildExternalRunFailureReply(
     { message, error: err },
     providerRequestError
-      ? { failoverFacts, failureSummary }
+      ? { failoverFacts, failureSummary, config: params.runtimeConfig }
       : {
           includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
@@ -489,6 +490,7 @@ export async function handleAgentExecutionError(params: {
           failoverFacts,
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+          config: params.runtimeConfig,
         },
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";

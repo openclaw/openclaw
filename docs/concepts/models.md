@@ -93,6 +93,7 @@ If the allowlist excludes the default model and the agent has no fallbacks, the 
 - With `models.mode: "replace"`, only `models.providers.*.models` appear.
 - The default, current, and [recommended models](/concepts/recommended-models) come first. **All models (N)** shows the rest.
 - If a chat has messages, the Control UI asks before it switches to a hosted model. **Don't ask again** applies to this Gateway in this browser.
+- In the Telegram model picker, selecting a model whose provider has no working sign-in keeps the current model and shows how to connect that provider (sign-in buttons or secure setup steps) instead of switching the chat to a model that can only fail authentication. Other chat pickers still apply the selection directly; extending the same picker policy to them is a follow-up.
 - On shared Gateways, you see only the models that your [role](/gateway/operator-scopes#named-operator-roles) allows.
 
 ### Catalog refresh
