@@ -14,6 +14,16 @@ export function isPrivateOrIncognitoEntry(
   return entry?.incognito === true || entry?.privateSession === true;
 }
 
+export function markPrivateSessionEntry(entry: SessionEntry, sessionKey: string): SessionEntry {
+  return { ...entry, privateSession: true, heartbeatIsolatedBaseSessionKey: sessionKey };
+}
+
+export function isIsolatedHeartbeatEntry(
+  entry: Pick<SessionEntry, "heartbeatIsolatedBaseSessionKey" | "privateSession"> | undefined,
+): boolean {
+  return entry?.privateSession !== true && Boolean(entry?.heartbeatIsolatedBaseSessionKey?.trim());
+}
+
 function lineageParent(entry: PrivateLineageEntry | undefined): string | undefined {
   return entry?.parentSessionKey ?? entry?.spawnedBy ?? entry?.$creatorSession?.sessionKey;
 }

@@ -313,7 +313,43 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         ["active-session", "normal-current", false],
         ["active-session", "private-current", true],
         ["retained-session", "normal-earlier", false],
-        ["retained-session", "private-earlier", true],
+      ]);
+    });
+  });
+
+  it("stores private sessions in a form that releases without the private flag never index", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, name, facts] of [
+        ["agent:main:private:sealed", "dm", {}],
+        ["agent:main:dashboard:fork", "fork", {}],
+        ["agent:main:subagent:child", "child", { spawnedBy: "agent:main:private:sealed" }],
+      ] as const) {
+        for (const window of ["earlier", "current"]) {
+          const sessionId = `${name}-${window}`;
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId, updatedAt: 1, privateSession: true, ...facts },
+          );
+          replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+            { type: "session", id: sessionId },
+          ]);
+        }
+      }
+
+      const entries = await listCorpus("main", {
+        includeContentRevision: false,
+        includeRetainedSqlite: true,
+      });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.sessionKind])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "child-current", "heartbeat"],
+        ["active-session", "dm-current", "heartbeat"],
+        ["active-session", "fork-current", "heartbeat"],
       ]);
     });
   });

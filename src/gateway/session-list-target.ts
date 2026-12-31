@@ -1,3 +1,4 @@
+import { isIsolatedHeartbeatEntry } from "../config/sessions/private-session.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -19,6 +20,7 @@ export function readSessionListSelectionFacts(
     spawnedBy?: string;
     category?: string;
     heartbeatIsolatedBaseSessionKey?: string;
+    privateSession?: true;
     createdSurface?: SessionEntry["createdSurface"];
     parentSessionKey?: string;
     pinnedAt?: number;
@@ -44,7 +46,7 @@ export function readSessionListSelectionFacts(
       label: entry?.label,
       displayName: entry?.displayName,
       subject: entry?.subject,
-      classification: entry?.heartbeatIsolatedBaseSessionKey
+      classification: isIsolatedHeartbeatEntry(entry)
         ? "heartbeat"
         : isGitHubPublicationTaskSession(key, entry)
           ? "github-publication"

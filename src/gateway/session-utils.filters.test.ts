@@ -453,6 +453,11 @@ it("keeps system provenance and named conversations distinct in projected lists"
       { heartbeatIsolatedBaseSessionKey: sessionKey("ops"), label: "Named lane" },
       true,
     ],
+    [
+      "private:sealed",
+      { heartbeatIsolatedBaseSessionKey: sessionKey("private:sealed"), privateSession: true },
+      true,
+    ],
     ["alerts:heartbeat", { label: "My heartbeat" }, true],
     ["cron:nightly", { createdVia: "internal", createdActor: { type: "system" } }, true],
   ];

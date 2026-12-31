@@ -161,4 +161,19 @@ describe("sessionClassificationForRow", () => {
       }),
     ).toMatchObject({ classification: "heartbeat", isBackground: true });
   });
+
+  it("keeps a private DM a direct chat when it carries the heartbeat marker", () => {
+    const key = "agent:main:private:sealed";
+    expect(
+      classification({
+        key,
+        isMain: false,
+        entry: entry({
+          chatType: "direct",
+          privateSession: true,
+          heartbeatIsolatedBaseSessionKey: key,
+        }),
+      }),
+    ).toMatchObject({ classification: "direct", isBackground: false });
+  });
 });

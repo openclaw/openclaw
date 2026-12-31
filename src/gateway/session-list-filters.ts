@@ -7,6 +7,7 @@ import type {
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
+import { isIsolatedHeartbeatEntry } from "../config/sessions/private-session.js";
 import {
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
@@ -661,8 +662,7 @@ export function filterSessionEntries(
     }
     if (
       opts.requireLastInteraction === true &&
-      (!isFinitePositiveTimestamp(entry.lastInteractionAt) ||
-        normalizeOptionalString(entry.heartbeatIsolatedBaseSessionKey))
+      (!isFinitePositiveTimestamp(entry.lastInteractionAt) || isIsolatedHeartbeatEntry(entry))
     ) {
       continue;
     }
