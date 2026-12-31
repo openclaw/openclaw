@@ -477,6 +477,7 @@ export function registerModelsCli(program: Command) {
   for (const params of fallbackGroups) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
+    applyParentDefaultHelpAction(group.helpCommand(true));
 
     group
       .command("list")
