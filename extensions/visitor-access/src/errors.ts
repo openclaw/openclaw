@@ -5,6 +5,8 @@ export class VisitorAccessError extends Error {}
 
 export class VisitorAmbiguousGrantError extends VisitorAccessError {}
 
+export class VisitorStaleGrantError extends VisitorAccessError {}
+
 export class VisitorMutationRejected extends VisitorAccessError {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : VISITOR_FAILURE_MESSAGE, { cause });

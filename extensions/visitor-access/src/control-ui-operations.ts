@@ -13,7 +13,7 @@ type Recovery = {
 export type VisitorMutationRejection = {
   kind: "rejected";
   message: string;
-  reason?: "ambiguous_grant";
+  reason?: "ambiguous_grant" | "stale_grant";
 };
 
 type Completion =
@@ -32,6 +32,7 @@ export type VisitorOperationState = {
   pending: boolean;
   completion?: Exclude<Completion, VisitorMutationRejection> | { kind: "rejected" };
   recovery?: Recovery;
+  refreshRequired?: boolean;
 };
 
 export type VisitorOperations = ReturnType<typeof createVisitorOperations>;
@@ -40,7 +41,7 @@ export function visitorAdminAvailable(host: ControlUiHost) {
   return !host.signal.aborted && host.connection.canAdmin;
 }
 
-function rejectedMutation(error: unknown): { reason?: "ambiguous_grant" } | undefined {
+function rejectedMutation(error: unknown): Pick<VisitorMutationRejection, "reason"> | undefined {
   if (!(error instanceof Error) || !("details" in error)) {
     return undefined;
   }
@@ -53,8 +54,9 @@ function rejectedMutation(error: unknown): { reason?: "ambiguous_grant" } | unde
   ) {
     return undefined;
   }
-  return "reason" in details && details.reason === "ambiguous_grant"
-    ? { reason: "ambiguous_grant" }
+  return "reason" in details &&
+    (details.reason === "ambiguous_grant" || details.reason === "stale_grant")
+    ? { reason: details.reason }
     : {};
 }
 
@@ -82,6 +84,7 @@ export function createVisitorOperations(host: ControlUiHost) {
         !current() ||
         !host.connection.connected ||
         state.pending ||
+        state.refreshRequired ||
         (state.recovery && state.recovery.phase !== "ready")
       ) {
         return false;
@@ -92,7 +95,11 @@ export function createVisitorOperations(host: ControlUiHost) {
       return true;
     },
     beginScan(cursor?: string) {
-      if (!current() || state.pending || (cursor && state.recovery?.phase === "refresh")) {
+      if (
+        !current() ||
+        state.pending ||
+        (cursor && (state.refreshRequired || state.recovery?.phase === "refresh"))
+      ) {
         return false;
       }
       if (!cursor && state.recovery) {
@@ -101,8 +108,14 @@ export function createVisitorOperations(host: ControlUiHost) {
       return true;
     },
     observePage(page: VisitorInventory, cursor?: string) {
+      if (!current() || state.pending) {
+        return;
+      }
+      if (!cursor && state.refreshRequired) {
+        publish({ ...state, refreshRequired: false });
+      }
       const recovery = state.recovery;
-      if (!current() || state.pending || !recovery || (cursor && recovery.phase === "ready")) {
+      if (!recovery || (cursor && recovery.phase === "ready")) {
         return;
       }
       const recipient = recovery.selectedRecipient;
@@ -128,7 +141,13 @@ export function createVisitorOperations(host: ControlUiHost) {
       grantId?: string;
       selectedRecipient?: VisitorRecipient;
     }): Promise<Completion | undefined> {
-      if (!current() || !host.connection.connected || state.pending || state.recovery) {
+      if (
+        !current() ||
+        !host.connection.connected ||
+        state.pending ||
+        state.recovery ||
+        state.refreshRequired
+      ) {
         return undefined;
       }
       publish({ pending: true });
@@ -188,6 +207,9 @@ export function createVisitorOperations(host: ControlUiHost) {
         publish({
           pending: false,
           completion: completion.kind === "rejected" ? { kind: "rejected" } : completion,
+          ...(completion.kind === "rejected" && completion.reason === "stale_grant"
+            ? { refreshRequired: true }
+            : {}),
         });
         return completion;
       }

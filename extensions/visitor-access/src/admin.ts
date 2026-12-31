@@ -5,6 +5,7 @@ import {
   VisitorAccessError,
   VisitorAmbiguousGrantError,
   VisitorMutationRejected,
+  VisitorStaleGrantError,
 } from "./errors.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
 import { invitationSelectionSchema } from "./visitor-input.js";
@@ -84,6 +85,7 @@ export function registerVisitorAdmin(
           const rejected = error instanceof VisitorMutationRejected;
           const cause = rejected ? error.cause : error;
           const ambiguous = rejected && cause instanceof VisitorAmbiguousGrantError;
+          const stale = rejected && cause instanceof VisitorStaleGrantError;
           const recovery =
             operation === "revoke"
               ? "Use a unique invitation ID to cancel one invitation. For an email target, use visitor_revoke with its explicit email; it does not expand to the profile. A linked GitHub login can revoke other email invitations and stop their work, so it is not an exact fallback. Resolve the ID ambiguity before canceling one GitHub invitation."
@@ -92,12 +94,18 @@ export function registerVisitorAdmin(
             code: cause instanceof VisitorAccessError ? "INVALID_REQUEST" : "UNAVAILABLE",
             message: ambiguous
               ? "Multiple invitations have that grantId. No changes were made. " + recovery
-              : runtime.errorText(error),
+              : stale
+                ? "No changes were made. " + runtime.errorText(error)
+                : runtime.errorText(error),
             ...(rejected
               ? {
                   details: {
                     mutationAccepted: false,
-                    ...(ambiguous ? { reason: "ambiguous_grant" } : {}),
+                    ...(ambiguous
+                      ? { reason: "ambiguous_grant" }
+                      : stale
+                        ? { reason: "stale_grant" }
+                        : {}),
                   },
                 }
               : {}),

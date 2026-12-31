@@ -118,7 +118,10 @@ Check profile linkage, sign-in activity, welcome progress, policy membership,
 and shared account seats separately. Sign-in activity is **unknown** until this
 invitation has a recorded welcome session. A linked profile or pending welcome
 alone does not prove this invitation was used; no first-sign-in time is recorded.
-**Renew** resets expiry from now. Leaving the note blank retains both the note
+**Renew** extends the selected active lifetime from now. It cannot restart an
+expired invitation, even while its record remains before the hourly sweep.
+After expiry, use **Invite visitor** explicitly to start a new lifetime and
+welcome setup. Leaving the note blank retains both the note
 and its recorded inviter, including in copied invitations and the pending welcome.
 Entering a replacement note attributes it to the current verified administrator,
 or uses neutral wording when no author profile is available; it never credits
@@ -127,10 +130,15 @@ the previous inviter for replacement text.
 Both actions require confirmation and bind the original grant ID to the selected
 canonical email or stable GitHub account ID. The service checks that pair when
 the serialized action runs, before any changes. If the selected invitation has
-expired, disappeared, or been replaced, refresh and select it again; a remaining
+expired, disappeared, or been replaced, choose **Review visitor list** for a
+fresh inventory; a remaining
 invitation with the same ID is not a substitute. This preserves the exact
 invitation and independent-access intent of [#162207](https://github.com/openclaw/openclaw/pull/162207).
-Existing agent-tool selectors keep their documented scope.
+A stale confirmation cannot be submitted again. Closing it, including with
+Escape, refreshes the list; a failed refresh keeps the stale rows unavailable
+until a fresh read succeeds. Correctable input errors keep their editable drafts,
+and uncertain writes retain their separate recovery flow. Existing agent-tool
+selectors and explicit invitations keep their documented scope.
 
 If stored invitations share a grant ID, renewal
 and revocation refuse that ambiguous selection before changing anything. The page

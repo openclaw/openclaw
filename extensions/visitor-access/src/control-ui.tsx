@@ -74,6 +74,8 @@ function Visitors(props: {
   const recovery = () => props.operation().recovery;
   const [rejection, setRejection] = createSignal<VisitorMutationRejection>();
   const ambiguous = () => rejection()?.reason === "ambiguous_grant";
+  const immutableRefusal = () => ambiguous() || rejection()?.reason === "stale_grant";
+  const needsRefresh = () => Boolean(props.operation().refreshRequired);
   const [readFailure, setReadFailure] = createSignal("");
   const failure = () => {
     const result = completion();
@@ -94,7 +96,8 @@ function Visitors(props: {
             : "")
       : "";
   };
-  const actionsDisabled = () => disabled() || Boolean(recovery() && recovery()?.phase !== "ready");
+  const actionsDisabled = () =>
+    disabled() || needsRefresh() || Boolean(recovery() && recovery()?.phase !== "ready");
   const [copyNotice, setCopyNotice] = createSignal("");
   const notice = () => {
     const result = completion();
@@ -170,6 +173,16 @@ function Visitors(props: {
     setReadFailure("");
   }
 
+  function dismiss() {
+    const refresh = needsRefresh() || ambiguous() || Boolean(writeFailure());
+    setRejection(undefined);
+    setIntent(undefined);
+    dialog.close();
+    if (refresh) {
+      void load();
+    }
+  }
+
   function inviteRecipient(form: HTMLFormElement) {
     const selected = intent();
     if (selected?.action !== "renew" || !ambiguous() || disabled() || !props.current()) {
@@ -199,7 +212,7 @@ function Visitors(props: {
       pending ||
       props.operation().pending ||
       writeFailure() ||
-      ambiguous() ||
+      immutableRefusal() ||
       !props.current() ||
       !props.host.connection.connected
     ) {
@@ -268,12 +281,17 @@ function Visitors(props: {
   }
 
   createEffect(
-    () => ({ connected: props.connected, completion: completion() }),
+    () => ({
+      connected: props.connected,
+      completion: completion(),
+      refreshRequired: needsRefresh(),
+    }),
     (current, previous) => {
       if (
         current.connected &&
         (!inventory() ||
           !previous?.connected ||
+          (current.refreshRequired && !intent()) ||
           (current.completion &&
             current.completion.kind !== "rejected" &&
             current.completion !== previous?.completion))
@@ -341,7 +359,7 @@ function Visitors(props: {
       <Show when={notice()}>
         <p role="status">{notice()}</p>
       </Show>
-      <Show when={inventory()}>
+      <Show when={!needsRefresh() && inventory()}>
         {(page) => (
           <>
             <div class="visitor-summary">
@@ -399,7 +417,7 @@ function Visitors(props: {
                     <Show when={row.grantId} fallback={<p>Grant ID unavailable</p>}>
                       <div class="visitor-actions">
                         <button
-                          disabled={actionsDisabled()}
+                          disabled={actionsDisabled() || row.state === "expired"}
                           onClick={() => open({ action: "renew", grant: row })}
                         >
                           Renew
@@ -443,14 +461,14 @@ function Visitors(props: {
         }}
         aria-labelledby="visitor-action"
         onCancel={(event) => {
-          if (busy()) {
-            event.preventDefault();
+          event.preventDefault();
+          if (!busy()) {
+            dismiss();
           }
         }}
         onClose={() => {
-          if (!dialog.open) {
-            setRejection(undefined);
-            setIntent(undefined);
+          if (!dialog.open && intent()) {
+            dismiss();
           }
         }}
       >
@@ -585,20 +603,15 @@ function Visitors(props: {
               <div class="visitor-actions">
                 <button
                   type="button"
-                  disabled={writeFailure() || ambiguous() ? disabled() : busy()}
-                  onClick={() => {
-                    dialog.close();
-                    if (writeFailure() || ambiguous()) {
-                      void load();
-                    }
-                  }}
+                  disabled={writeFailure() || immutableRefusal() ? disabled() : busy()}
+                  onClick={dismiss}
                 >
-                  {writeFailure() || ambiguous() ? "Review visitor list" : "Cancel"}
+                  {writeFailure() || immutableRefusal() ? "Review visitor list" : "Cancel"}
                 </button>
                 <Show
-                  when={!ambiguous()}
+                  when={!immutableRefusal()}
                   fallback={
-                    <Show when={selected.action === "renew"}>
+                    <Show when={ambiguous() && selected.action === "renew"}>
                       <button
                         type="button"
                         class="primary"

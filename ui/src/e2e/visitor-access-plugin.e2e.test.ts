@@ -476,6 +476,107 @@ suite.define(() => {
     },
   );
 
+  it.each([
+    { action: "renew", exit: "review list" },
+    { action: "revoke", exit: "Escape" },
+    { action: "renew", exit: "leave before reply" },
+    { action: "revoke", exit: "reconnect" },
+  ] as const)("retires stale $action and refreshes on $exit", async ({ action, exit }) => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const freshId = "20a8296d-4771-4c81-aa92-12245e6038a4";
+      const fresh = {
+        ...inventory,
+        grants: [{ ...inventory.grants[0], grantId: freshId, githubAccountId: 43 }],
+      };
+      const method = action === "renew" ? renew : revoke;
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: {
+          [list]: inventory,
+          [renew]: { ...invitation, grantId: freshId, githubAccountId: 43, outcome: "renewed" },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
+      await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+      const openVisitors = async () => {
+        const pages = await openSidebarPages(page);
+        await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+      };
+      await openVisitors();
+      const surface = page.locator(".visitor-admin");
+      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      const confirmation = action === "renew" ? "Confirm renewal" : "Revoke invitation";
+      await button(action === "renew" ? "Renew" : "Revoke").click();
+      const request = await gateway.deferNext(method);
+      await button(confirmation).click();
+      await gateway.waitForRequest(method, { after: request });
+      if (exit === "leave before reply") {
+        await page.goBack();
+        await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+      }
+      await gateway.setMethodResponse(list, fresh);
+      await gateway.rejectDeferred(method, {
+        code: "INVALID_REQUEST",
+        message: "Selection changed.",
+        details: { mutationAccepted: false, reason: "stale_grant" },
+      });
+      if (exit === "leave before reply") {
+        await openVisitors();
+      } else {
+        await surface
+          .getByRole("dialog")
+          .getByText("Selection changed.", { exact: true })
+          .waitFor();
+        expect(await button(confirmation).count()).toBe(0);
+        if (action === "renew") {
+          await surface.getByLabel("Days from now").press("Enter");
+        }
+        expect(await gateway.getRequests(method)).toHaveLength(1);
+        if (exit === "reconnect") {
+          await reconnectMockGateway(page, gateway);
+          await expect.poll(() => button("Review visitor list").isEnabled()).toBe(true);
+          expect(await button(confirmation).count()).toBe(0);
+          await button("Review visitor list").click();
+        } else {
+          const refresh = await gateway.deferNext(list);
+          if (exit === "Escape") {
+            await page.keyboard.press("Escape");
+          } else {
+            await button("Review visitor list").click();
+          }
+          await gateway.waitForRequest(list, { after: refresh });
+          await gateway.rejectDeferred(list, {
+            code: "UNAVAILABLE",
+            message: "Inventory unavailable",
+          });
+          await surface
+            .getByRole("alert")
+            .getByText(/Inventory unavailable/)
+            .waitFor();
+          expect(await surface.getByRole("article").count()).toBe(0);
+          expect(await button("Invite visitor").isDisabled()).toBe(true);
+          await button("Refresh").click();
+        }
+      }
+      await surface.getByRole("dialog").waitFor({ state: "hidden" });
+      const row = surface.getByRole("article").filter({ hasText: "GitHub account 43" });
+      await row.waitFor();
+      expect(
+        await surface.getByRole("article").filter({ hasText: "GitHub account 42" }).count(),
+      ).toBe(0);
+      await row.getByRole("button", { name: "Renew", exact: true }).click();
+      await button("Confirm renewal").click();
+      await surface.getByText("Invitation renewed", { exact: true }).waitFor();
+      expect((await gateway.getRequests(renew)).at(-1)?.params).toEqual({
+        grantId: freshId,
+        selectedRecipient: { githubAccountId: 43 },
+        days: 14,
+      });
+    });
+  });
+
   it("leaves refused cancellation safely and keeps an unmarked outcome uncertain", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {
@@ -609,6 +710,7 @@ suite.define(() => {
       const surface = page.locator(".visitor-admin");
       const button = (name: string) => surface.getByRole("button", { name, exact: true });
       const row = surface.getByRole("article").filter({ hasText: "GitHub account 42" });
+      await surface.getByRole("article").filter({ hasText: "GitHub account 41" }).waitFor();
       await gateway.setMethodResponse(list, secondPage);
       await button("Show more (2 remaining)").click();
       await row.getByRole("button", { name: "Renew", exact: true }).click();

@@ -366,6 +366,84 @@ it.each([
   },
 );
 
+it.each([
+  { recovery: false, at: "before confirmation" },
+  { recovery: true, at: "before confirmation" },
+  { recovery: false, at: "seat read" },
+  { recovery: true, at: "policy read" },
+])("refuses retained expiry in $at, recovery=$recovery", async ({ recovery, at }) => {
+  const email = "expired@example.test";
+  const grant = visitorGrant(email, {
+    expiresAt: NOW + 1000,
+    note: "Original note",
+    onboarding: { state: "ready", welcomeSessionKey: "agent:main:example-welcome", updatedAt: NOW },
+  });
+  const { fixture, call } = setup({ grants: [grant], emails: [email] });
+  await fixture.service.initialize();
+  const register = vi.spyOn(fixture.store, "register");
+  const fetch = fixture.fetcher.getMockImplementation()!;
+  fixture.fetcher.mockClear();
+  if (at === "before confirmation") {
+    vi.setSystemTime(NOW + 1000);
+  } else {
+    fixture.fetcher.mockImplementation(async (input, init) => {
+      const response = await fetch(input, init);
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (at === "seat read" ? url.endsWith("/entitlements") : url.includes("/policies")) {
+        vi.setSystemTime(NOW + 1000);
+      }
+      return response;
+    });
+  }
+  expect(
+    await call("renew", {
+      grantId: grant.grantId,
+      selectedRecipient: { email },
+      ...(recovery ? { email } : {}),
+      days: 21,
+    }),
+  ).toMatchObject([
+    false,
+    undefined,
+    {
+      code: "INVALID_REQUEST",
+      details: { mutationAccepted: false, reason: "stale_grant" },
+    },
+  ]);
+  expect(fixture.grants.get(email)).toEqual(grant);
+  expect(register).not.toHaveBeenCalled();
+  expect(fixture.fetcher.mock.calls.filter(([, init]) => init?.method !== "GET")).toHaveLength(0);
+  if (at === "before confirmation") {
+    expect(fixture.fetcher).not.toHaveBeenCalled();
+  }
+  fixture.fetcher.mockImplementation(fetch);
+  expect(await call("invite", { email, days: 3 })).toMatchObject([true, { email }]);
+  expect(fixture.grants.get(email)?.grantId).not.toBe(grant.grantId);
+  expect(fixture.grants.get(email)?.onboarding?.state).toBe("pending");
+});
+
+it("does not reset an exact lifetime when expiry follows a provider effect", async () => {
+  const email = "expired@example.test";
+  const grant = visitorGrant(email, {
+    expiresAt: NOW + 1000,
+    onboarding: { state: "ready", welcomeSessionKey: "agent:main:example-welcome", updatedAt: NOW },
+  });
+  const { fixture, call } = setup({ grants: [grant] });
+  await fixture.service.initialize();
+  const register = vi.spyOn(fixture.store, "register");
+  fixture.cloudflare.afterWrite = () => vi.setSystemTime(NOW + 1000);
+  const result = await call("renew", {
+    grantId: grant.grantId,
+    selectedRecipient: { email },
+    days: 21,
+  });
+  expect(result[0]).toBe(false);
+  expect(result[2]).not.toHaveProperty("details");
+  expect(fixture.targets()).toEqual([email]);
+  expect(fixture.grants.get(email)).toEqual(grant);
+  expect(register).not.toHaveBeenCalled();
+});
+
 it("binds renewal recovery to the selected recipient and original grant", async () => {
   const grantId = "808851c2-3699-44a8-868a-858846c17da6";
   const otherId = "20a8296d-4771-4c81-aa92-12245e6038a4";

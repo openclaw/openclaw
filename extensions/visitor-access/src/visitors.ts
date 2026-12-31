@@ -13,6 +13,7 @@ import {
   VisitorAccessError,
   VisitorAmbiguousGrantError,
   VisitorMutationRejected,
+  VisitorStaleGrantError,
 } from "./errors.js";
 import {
   compareAndSetGrantOnboarding,
@@ -452,11 +453,23 @@ export class VisitorAccessService {
         }
         const key = visitorTargetKey(target);
         const previous = await store.lookup(key);
-        if (renewal && previous?.grantId !== renewal.grantId) {
-          throw new VisitorAccessError(
-            "The selected invitation no longer matches this recipient. No changes were made. Review the visitor list before renewing.",
-          );
-        }
+        const assertSelectionCurrent = () => {
+          assertCurrent();
+          if (!renewal) {
+            return;
+          }
+          if (!previous || previous.grantId !== renewal.grantId) {
+            throw new VisitorStaleGrantError(
+              "The selected invitation no longer matches this recipient. Review the visitor list before trying again.",
+            );
+          }
+          if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
+            throw new VisitorStaleGrantError(
+              "This invitation has expired. Review the visitor list and use Invite visitor for a new invitation.",
+            );
+          }
+        };
+        assertSelectionCurrent();
         const now = Date.now();
         const githubLogin =
           operation === "renew" ? previous?.githubLogin : (resolvedLogin ?? previous?.githubLogin);
@@ -481,45 +494,56 @@ export class VisitorAccessService {
           createdAt: previous?.createdAt ?? now,
           expiresAt,
         };
-        const accountSeats = await this.policy.readAccountSeats(assertCurrent);
+        const accountSeats = await this.policy.readAccountSeats(assertSelectionCurrent);
         let gatewayAccess = "";
         let invitationLogin = resolvedLogin;
-        await this.policy.update(async (targets) => {
-          const entries = await store.entries();
-          const known = new Set([
-            ...targets.map(visitorTargetKey),
-            ...entries.map((entry) => entry.key),
-          ]);
-          const { maxVisitors } = this.readLimits();
-          if (!known.has(key) && known.size >= maxVisitors) {
-            throw new VisitorAccessError(
-              `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
-            );
-          }
-          const access = await this.readAccess(typeof target === "number" ? [target] : []);
-          access.assertInvitable(target);
-          gatewayAccess = access.describe(target, { includeSignInStatus });
-          if (operation === "renew" && typeof target === "number") {
-            invitationLogin = resolvedLogin ?? access.githubLogin(target);
-          }
-          mutationStarted = true;
-          if (!previous) {
-            await this.registerGrant({ ...grant, expiresAt: now }, store);
-          }
-          return [...new Set([...targets, target])];
-        }, assertCurrent);
+        await this.policy.update(
+          async (targets) => {
+            const entries = await store.entries();
+            const known = new Set([
+              ...targets.map(visitorTargetKey),
+              ...entries.map((entry) => entry.key),
+            ]);
+            const { maxVisitors } = this.readLimits();
+            if (!known.has(key) && known.size >= maxVisitors) {
+              throw new VisitorAccessError(
+                `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
+              );
+            }
+            const access = await this.readAccess(typeof target === "number" ? [target] : []);
+            access.assertInvitable(target);
+            gatewayAccess = access.describe(target, { includeSignInStatus });
+            if (operation === "renew" && typeof target === "number") {
+              invitationLogin = resolvedLogin ?? access.githubLogin(target);
+            }
+            assertSelectionCurrent();
+            if (!renewal) {
+              mutationStarted = true;
+            }
+            if (!previous) {
+              await this.registerGrant({ ...grant, expiresAt: now }, store);
+            }
+            return [...new Set([...targets, target])];
+          },
+          assertSelectionCurrent,
+          () => {
+            mutationStarted = true;
+          },
+        );
+        assertSelectionCurrent();
         const continuous =
           previous &&
           grantIdSchema.safeParse(previous.grantId).success &&
-          (previous.expiresAt === null || previous.expiresAt > Date.now());
-        const grantId = continuous ? grantIdSchema.parse(previous.grantId) : randomUUID();
+          (renewal !== undefined || previous.expiresAt === null || previous.expiresAt > Date.now());
+        const grantId =
+          renewal?.grantId ?? (continuous ? grantIdSchema.parse(previous.grantId) : randomUUID());
         grant.grantId = grantId;
-        if (!continuous) {
+        if (!renewal && !continuous) {
           grant.onboarding = { state: "pending", updatedAt: now };
         }
-        await this.registerGrant(
-          grant,
-          continuous
+        const writeStore = renewal
+          ? this.actionStore(assertSelectionCurrent)
+          : continuous
             ? this.actionStore(() => {
                 assertCurrent();
                 if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
@@ -528,8 +552,9 @@ export class VisitorAccessService {
                   );
                 }
               })
-            : store,
-        );
+            : store;
+        mutationStarted = true;
+        await this.registerGrant(grant, writeStore);
         return visitorInviteResult({
           accountSeats,
           renewed: previous !== undefined,
@@ -577,8 +602,8 @@ export class VisitorAccessService {
       selectedTarget !== undefined &&
       (selected.length !== 1 || visitorGrantTarget(selected[0]!.value) !== selectedTarget)
     ) {
-      throw new VisitorAccessError(
-        "The selected invitation no longer matches this recipient. No changes were made. Review the visitor list before trying again.",
+      throw new VisitorStaleGrantError(
+        "The selected invitation no longer matches this recipient. Review the visitor list before trying again.",
       );
     }
     return selected;
