@@ -163,7 +163,7 @@ function createApprovalContainer(
       : systemAgent
         ? "An OpenClaw change needs your approval."
         : loginNonce && view.warningText
-          ? view.warningText
+          ? view.warningText.replace("\n\nAlways allow ", "\n\n**Always allow** ")
           : view.description || "A command needs your approval."
     : view.phase === "expired"
       ? "This approval request has expired."

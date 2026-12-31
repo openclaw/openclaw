@@ -38,6 +38,7 @@ import {
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { normalizeTelegramButtonStyle, resolveTelegramInlineButtons } from "./button-types.js";
 import { normalizeControlUiBasePath } from "./control-ui-base-path.js";
+import { formatTelegramLoginNotice } from "./exec-approval-forwarding.js";
 import {
   isTelegramExecApprovalHandlerConfigured,
   shouldHandleTelegramExecApprovalRequest,
@@ -175,7 +176,7 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   if (execView && loginOperation) {
-    const text = payload.text ?? "";
+    const text = formatTelegramLoginNotice(payload.text ?? "");
     if (
       text.length > 4096 ||
       !execView.actions.some(

@@ -116,7 +116,7 @@ private struct SessionApprovalCard: View {
                 }
                 ApprovalScopeDetails(prompt: self.prompt)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(verbatim: warning)
+                    Text(ExecLoginReview.attributedWarning(warning))
                         .font(OpenClawType.footnote)
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 2)

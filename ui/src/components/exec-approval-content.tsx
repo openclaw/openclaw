@@ -1,5 +1,6 @@
 import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
+import { hasCompleteLoginApprovalWarning } from "../../../src/infra/exec-approvals-core.ts";
 import { normalizeCommandSpans } from "../../../src/shared/exec-approval-command-spans.ts";
 import { approvalHostLabel, summarizeApprovalScopeLabel } from "../app/approval-presentation.ts";
 import type {
@@ -14,6 +15,21 @@ import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
+
+export function renderApprovalWarning(text: string | null | undefined) {
+  if (!text || !hasCompleteLoginApprovalWarning(text)) {
+    return text;
+  }
+  const label = "Always allow";
+  const start = text.indexOf(label);
+  return (
+    <>
+      {text.slice(0, start)}
+      <strong>{label}</strong>
+      {text.slice(start + label.length)}
+    </>
+  );
+}
 
 export function ApprovalTurnLabel(props: { actor?: ApprovalTurnActor; sidebar?: boolean }) {
   return (

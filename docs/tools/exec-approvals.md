@@ -362,23 +362,21 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-On Linux, `host=node` runs text through a login shell. Startup files and helpers the agent can edit
-can change directories, environment, arguments, and code, even with absolute paths.
-Executable rules alone don't authorize startup. Review the whole operation interactively.
-**Always allow here** covers the exact command, agent, device, initial directory, and explicit environment.
-Changed startup code can run unattended. Verify before resuming jobs.
+On Linux, `host=node` uses a login shell. Agent-editable startup files and helpers can change
+directories, environment, arguments and code even with absolute paths. Executable rules alone
+don't authorize startup. Review interactively. **Always allow here** covers the exact command,
+agent, device, initial directory and explicit environment. Changed startup code can run unattended.
 
-Review variable arguments without running the example.
+Review argument variations without running the example.
 
 ```bash
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Match one existing rule for that path. Confirm to enable or renew.
-Use `--env KEY=VALUE` for overrides and `--expires-in-days 7` for expiry.
-Keep the context, shell, and executable spelling. Use plain words with single spaces
-within the rule. Review quotes and expansions separately.
+Match one rule. Confirm to enable or renew. Set overrides with `--env KEY=VALUE` and
+expiry with `--expires-in-days 7`. Keep context, shell and executable spelling.
+Use single spaces between plain words. Review quotes and expansions separately.
 
 `--revoke` keeps the executable rule. With multiple login permissions for one path, it changes nothing.
 Use [approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove `loginStartup`

@@ -322,7 +322,8 @@ it("uses the named Chat action when app-url add-on principal binding is absent",
 
 it("carries review only for the complete Google Chat command", async () => {
   const view = createPendingView();
-  view.warningText = "Review startup.\n\nFiles the agent can edit.";
+  view.warningText =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
   const action = view.actions[0]?.action;
   if (action?.type !== "approval") {
     throw new Error("Expected an approval");
@@ -330,7 +331,7 @@ it("carries review only for the complete Google Chat command", async () => {
   action.reviewedOperation = "dynamic-login";
   const { pendingPayload } = await preparePendingDelivery(view);
   expect(getTextParagraphText(pendingPayload, "Review")).toBe(
-    "Review startup.<br><br>Files the agent can edit.",
+    view.warningText.replace("\n\nAlways allow", "<br><br><b>Always allow</b>"),
   );
   expect(pendingPayload.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(pendingPayload.actionTokens[1]).not.toHaveProperty("reviewedOperation");

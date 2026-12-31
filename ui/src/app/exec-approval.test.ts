@@ -91,7 +91,9 @@ it("acknowledges only a complete login disclosure on the affirmative exec action
   await resolveApprovalRequest({ request }, { ...entry, kind: "plugin" }, "allow-once");
   for (const warning of [
     "Review the whole login operation.",
-    LOGIN_APPROVAL_WARNING.split("\n\n").slice(0, 3).join("\n\n"),
+    "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.",
+    LOGIN_APPROVAL_WARNING.split("\n\n")[0],
+    LOGIN_APPROVAL_WARNING.slice(0, -1),
     LOGIN_APPROVAL_WARNING + "... ",
     LOGIN_APPROVAL_WARNING + "\nOther…[truncated]",
   ]) {

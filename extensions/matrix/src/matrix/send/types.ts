@@ -97,6 +97,7 @@ export type MatrixSendOpts = {
   assertDirectAdapterHandoff?: () => void;
   signal?: AbortSignal;
   extraContent?: MatrixExtraContentFields;
+  emphasizeLoginChoice?: boolean;
   audioAsVoice?: boolean;
   onDeliveryResult?: (result: MatrixSendResult) => Promise<void> | void;
 };

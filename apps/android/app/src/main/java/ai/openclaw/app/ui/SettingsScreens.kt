@@ -15,6 +15,7 @@ import ai.openclaw.app.GatewayCronJobDetailState
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayExecApprovalNotice
 import ai.openclaw.app.GatewayExecApprovalSummary
+import ai.openclaw.app.LOGIN_REVIEW_CHOICE
 import ai.openclaw.app.localDecisions
 import ai.openclaw.app.missingLoginTarget
 import ai.openclaw.app.reviewsLogin
@@ -185,8 +186,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -2948,7 +2952,14 @@ private fun ExecApprovalContext(approval: GatewayExecApprovalSummary) {
   }
   approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
   approval.warningText?.let { warningText ->
-    Text(text = warningText, style = ClawTheme.type.body, color = ClawTheme.colors.warning)
+    val warning = buildAnnotatedString {
+      append(warningText)
+      if (approval.reviewsLogin()) {
+        val start = warningText.indexOf(LOGIN_REVIEW_CHOICE)
+        addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + LOGIN_REVIEW_CHOICE.length)
+      }
+    }
+    Text(text = warning, style = ClawTheme.type.body, color = ClawTheme.colors.warning)
   }
   approval.errorText?.let { errorText ->
     Text(text = gatewayExecApprovalTextForDisplay(errorText), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)

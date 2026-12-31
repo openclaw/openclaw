@@ -38,6 +38,7 @@ import {
   ApprovalTurnLabel,
   ExecApprovalBody,
   MobileExecApprovalBody,
+  renderApprovalWarning,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
 import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
@@ -315,7 +316,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                 class="sidebar-approval-row__message sidebar-approval-row__message--warning"
                 role="note"
               >
-                {warning()}
+                {approval().kind === "exec" ? renderApprovalWarning(warning()) : warning()}
               </div>
             )}
           </Show>
@@ -622,7 +623,7 @@ function ExecApprovalCardContent(
         <LoginTarget approval={active()} />
         {active().kind === "exec" && active().request.warningText ? (
           <div class="exec-approval-warning exec-approval-warning--request" role="note">
-            {active().request.warningText}
+            {renderApprovalWarning(active().request.warningText)}
           </div>
         ) : null}
         {active().kind === "exec" &&

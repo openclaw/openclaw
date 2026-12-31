@@ -25,6 +25,10 @@ export function shouldSuppressTelegramExecApprovalForwardingFallback(params: {
   return isTelegramExecApprovalClientEnabled({ cfg: params.cfg, accountId });
 }
 
+export function formatTelegramLoginNotice(text: string) {
+  return text.replace(/^([^\n]+\n\n)Always allow /u, "$1**Always allow** ");
+}
+
 export function buildTelegramExecApprovalPendingPayload(params: {
   request: ExecApprovalRequest;
   nowMs: number;
@@ -47,8 +51,12 @@ export function buildTelegramExecApprovalPendingPayload(params: {
     expiresAtMs: params.request.expiresAtMs,
     nowMs: params.nowMs,
   });
-  if (loginOperation && (payload.text?.length ?? 0) > 4096) {
-    payload.text = "Review the full request in OpenClaw to approve. ID: " + params.request.id;
+  if (loginOperation && payload.text) {
+    const text = formatTelegramLoginNotice(payload.text);
+    payload.text =
+      text.length > 4096
+        ? "Review the full request in OpenClaw to approve. ID: " + params.request.id
+        : text;
   }
   return payload;
 }

@@ -1,4 +1,5 @@
 import OpenClawChatUI
+import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import UIKit
@@ -167,7 +168,7 @@ struct ApprovalReviewSheet: View {
                 .textCase(nil)
             } footer: {
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(verbatim: warning).font(OpenClawType.footnote)
+                    Text(ExecLoginReview.attributedWarning(warning)).font(OpenClawType.footnote)
                 }
             }
             let origin = ApprovalOrigin(prompt: self.prompt)

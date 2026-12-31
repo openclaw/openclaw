@@ -815,7 +815,9 @@ export function registerExecApprovalsCli(program: Command) {
             if (entry.warningText) {
               const warning = entry.warningText;
               if (hasLoginApprovalWarning(warning)) {
-                defaultRuntime.log(LOGIN_APPROVAL_WARNING);
+                defaultRuntime.log(
+                  LOGIN_APPROVAL_WARNING.replace("Always allow", (label) => theme.heading(label)),
+                );
                 const extra = warning.slice(LOGIN_APPROVAL_WARNING.length + 1);
                 if (extra) {
                   defaultRuntime.log(escapeApprovalTextForTerminal(extra));

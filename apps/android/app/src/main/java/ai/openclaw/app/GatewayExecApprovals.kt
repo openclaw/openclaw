@@ -210,19 +210,18 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
 
 internal fun buildGatewayExecApprovalGetParams(id: String): JsonObject = buildJsonObject { put("id", id) }
 
+internal const val LOGIN_REVIEW_CHOICE = "Always allow"
 internal const val LOGIN_REVIEW_WARNING =
-  "Your shell configuration can change what runs.\n\n" +
-    "This approval includes commands your shell runs automatically. For example, changing PATH can " +
-    "cause the same command to launch a different executable.\n\n" +
-    "Always allow saves this exact command and its starting conditions for this agent on this host, " +
-    "even if the underlying code changes.\n\n" +
-    "Startup files and helpers, including files the agent can edit, can change the directory, " +
-    "environment, code, script contents and arguments."
+  "The same command can behave differently if your shell configuration changes. This approval " +
+    "covers both the command shown and anything your shell runs automatically at startup.\n\n" +
+    "$LOGIN_REVIEW_CHOICE lets this agent repeat the exact command on this host without asking again, even " +
+    "if what runs at startup changes."
 
 internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
   kind == GatewayApprovalKind.Exec &&
     warningText != null &&
-    !warningText.endsWith("…[truncated]") &&
+    !warningText.contains("…[truncated]") &&
+    !warningText.contains("[exec approval warning exceeds display size limit; full text suppressed]") &&
     (warningText == LOGIN_REVIEW_WARNING || warningText.startsWith("$LOGIN_REVIEW_WARNING\n"))
 
 internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean

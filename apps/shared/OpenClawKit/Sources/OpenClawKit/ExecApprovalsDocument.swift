@@ -22,16 +22,23 @@ public enum ExecApprovalsAsk: String, CaseIterable, Codable, Identifiable, Senda
 
 public enum ExecLoginReview {
     public static let warning =
-        "Your shell configuration can change what runs.\n\n" +
-        "This approval includes commands your shell runs automatically. For example, changing PATH " +
-        "can cause the same command to launch a different executable.\n\n" +
-        "Always allow saves this exact command and its starting conditions for this agent on this " +
-        "host, even if the underlying code changes.\n\n" +
-        "Startup files and helpers, including files the agent can edit, can change the directory, " +
-        "environment, code, script contents and arguments."
+        "The same command can behave differently if your shell configuration changes. This approval " +
+        "covers both the command shown and anything your shell runs automatically at startup.\n\n" +
+        "Always allow lets this agent repeat the exact command on this host without asking again, " +
+        "even if what runs at startup changes."
+
+    public static func attributedWarning(_ text: String) -> AttributedString {
+        var result = AttributedString(text)
+        if self.matches(text), let label = result.range(of: "Always allow") {
+            result[label].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return result
+    }
 
     public static func matches(_ text: String?) -> Bool {
-        guard let text, !text.hasSuffix("…[truncated]") else { return false }
+        guard let text, !text.contains("…[truncated]"),
+              !text.contains("[exec approval warning exceeds display size limit; full text suppressed]")
+        else { return false }
         return text == self.warning || text.hasPrefix(self.warning + "\n")
     }
 }

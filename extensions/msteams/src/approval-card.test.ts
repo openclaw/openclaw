@@ -149,7 +149,8 @@ it("displays the canonical winning decision when another surface resolved the ap
 });
 
 it("binds review to the Teams affirmative while displaying the warning", () => {
-  const warningText = "Review startup files the agent can edit.";
+  const warningText =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
   const offer = buildMSTeamsPendingApprovalCard({
     nowMs: 0,
     view: {
@@ -171,7 +172,7 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
       })),
     },
   });
-  expect(JSON.stringify(offer)).toContain(warningText);
+  expect(JSON.stringify(offer)).toContain("**Always allow** lets this agent repeat");
   expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
 });

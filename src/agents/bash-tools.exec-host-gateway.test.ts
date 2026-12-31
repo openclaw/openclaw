@@ -1407,7 +1407,7 @@ describe("processGatewayAllowlist", () => {
           expect(pendingResultMock).toHaveBeenCalledWith(
             expect.objectContaining({
               command,
-              warningText: expect.stringContaining("agent can edit"),
+              warningText: expect.stringContaining("even if what runs at startup changes."),
               loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
               allowedDecisions: ["allow-once", "deny"],
             }),

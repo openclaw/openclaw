@@ -1145,7 +1145,8 @@ describe("registerSlackInteractionEvents", () => {
     const { slackApprovalNativeRuntime } = await import("../../approval-handler.runtime.js");
     const nowMs = Date.now();
     const expiresAtMs = nowMs + 60_000;
-    const warningText = "Review startup files the agent can edit.";
+    const warningText =
+      "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
     const id = "req-123";
     const request = {
       id,
@@ -1187,7 +1188,7 @@ describe("registerSlackInteractionEvents", () => {
     };
     const pendingPayload =
       await slackApprovalNativeRuntime.presentation.buildPendingPayload(params);
-    expect(JSON.stringify(pendingPayload)).toContain("files the agent can edit");
+    expect(JSON.stringify(pendingPayload)).toContain("*Always allow* lets this agent repeat");
 
     const value = JSON.stringify(pendingPayload.blocks).match(
       /openclaw:approval:login:allow-once:[a-zA-Z0-9_-]+/,

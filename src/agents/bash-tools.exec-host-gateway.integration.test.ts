@@ -133,7 +133,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           command,
           host: "gateway",
           loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
-          warningText: expect.stringContaining("agent can edit"),
+          warningText: expect.stringContaining("even if what runs at startup changes."),
         }),
         { expectFinal: false },
       );
@@ -182,7 +182,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.objectContaining({
         command,
         loginOperation: expect.any(String),
-        warningText: expect.stringContaining("agent can edit"),
+        warningText: expect.stringContaining("even if what runs at startup changes."),
       }),
       { expectFinal: false },
     );
@@ -225,7 +225,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(callGatewayTool).toHaveBeenCalledWith(
       "exec.approval.request",
       expect.anything(),
-      expect.objectContaining({ command, warningText: expect.stringContaining("agent can edit") }),
+      expect.objectContaining({
+        command,
+        warningText: expect.stringContaining("even if what runs at startup changes."),
+      }),
       { expectFinal: false },
     );
     expect(spawn).not.toHaveBeenCalled();

@@ -140,7 +140,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
   const nowMs = Date.now();
   const expiresAtMs = nowMs + 60_000;
   const warningText =
-    "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.";
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
   const id = "req-123";
   const request = {
     id,
@@ -188,8 +188,9 @@ it("requires a current matching Telegram receipt and authorized sender for discl
   };
   const pendingPayload =
     await telegramApprovalNativeRuntime.presentation.buildPendingPayload(params);
-  expect(JSON.stringify(pendingPayload)).toContain("files the agent can edit");
+  expect(JSON.stringify(pendingPayload)).toContain("even if what runs at startup changes.");
   expect(pendingPayload.text).toContain("Agent: reports-east");
+  expect(pendingPayload.text).toContain("**Always allow** lets this agent repeat");
 
   const data = JSON.stringify(pendingPayload.buttons).match(/tga1:l:o:[a-zA-Z0-9_-]+/)?.[0];
   expect(data).toBeDefined();

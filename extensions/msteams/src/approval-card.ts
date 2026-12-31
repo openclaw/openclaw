@@ -49,9 +49,21 @@ function buildApprovalSubject(
     ];
   }
   if (view.approvalKind === "exec") {
+    const warning = view.phase === "pending" ? view.warningText : null;
+    const reviewed =
+      view.phase === "pending" &&
+      view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
     return [
-      ...(view.phase === "pending" && view.warningText
-        ? [{ type: "TextBlock", text: view.warningText, wrap: true }]
+      ...(warning
+        ? [
+            {
+              type: "TextBlock",
+              text: reviewed
+                ? warning.replace("\n\nAlways allow ", "\n\n**Always allow** ")
+                : warning,
+              wrap: true,
+            },
+          ]
         : []),
       { type: "TextBlock", text: "Command", weight: "Bolder", wrap: true },
       { type: "TextBlock", text: view.commandText, fontType: "Monospace", wrap: true },

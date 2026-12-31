@@ -755,6 +755,32 @@ describe("sendMessageMatrix threads", () => {
   });
 });
 
+it("emphasizes only a login approval in HTML on single and chunked sends", async () => {
+  const notice =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+  const text = notice + "\n\n```sh\nAlways allow example\n```";
+  await sendSingleTextMessageMatrix("room:!room:example", text, {
+    client,
+    cfg: {},
+    emphasizeLoginChoice: true,
+  });
+  await send(text);
+  resolveTextChunkLimitMock.mockReturnValue(text.length + 1);
+  chunkMarkdownTextWithModeMock.mockImplementation((input) => input.split("|"));
+  await send(text + "|" + text, { emphasizeLoginChoice: true });
+  for (const index of [0, 1, 2, 3]) {
+    const content = sentContent(index);
+    expect(content.body).toBe(text);
+    expect(content).not.toHaveProperty("emphasizeLoginChoice");
+    if (index === 0 || index === 2) {
+      expect(content.formatted_body).toContain("<strong>Always allow</strong> lets this agent");
+      expect(content.formatted_body).toContain("Always allow example");
+    } else {
+      expect(content.formatted_body).not.toContain("<strong>Always allow</strong>");
+    }
+  }
+});
+
 describe("sendSingleTextMessageMatrix", () => {
   it("rejects single-event sends when rendered text exceeds the Matrix limit", async () => {
     resolveTextChunkLimitMock.mockReturnValue(5);

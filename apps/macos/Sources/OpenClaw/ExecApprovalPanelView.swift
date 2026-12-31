@@ -1,4 +1,5 @@
 import AppKit
+import OpenClawKit
 import SwiftUI
 
 struct ExecApprovalPanelView: View {
@@ -24,7 +25,8 @@ struct ExecApprovalPanelView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning))
+                        Text(ExecLoginReview
+                            .attributedWarning(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning)))
                             .font(.callout)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)

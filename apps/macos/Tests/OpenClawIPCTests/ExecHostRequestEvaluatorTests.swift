@@ -78,6 +78,10 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `only complete login warnings preserve trusted line breaks`() {
         let warning = ExecLoginReview.warning
         let sanitize = ExecApprovalCommandDisplaySanitizer.sanitizeWarning
+        let display = ExecLoginReview.attributedWarning(warning + "\n**Always allow**")
+        #expect(String(display.characters) == warning + "\n**Always allow**")
+        let emphasized = display.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+        #expect(emphasized.map { String(display[$0.range].characters) } == ["Always allow"])
         #expect(sanitize(warning) == warning)
         #expect(sanitize(warning + "\nMore\ntext") == warning + "\nMore\\u{A}text")
         #expect(!sanitize(warning + "...").contains("\n"))
@@ -88,8 +92,9 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `login queue and prompt use the same destination and standing scope`() throws {
         let decoder = JSONDecoder()
         let warning = try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))
-        let notice = ExecLoginReview.warning.components(separatedBy: "\n\n").prefix(3).joined(separator: "\n\n")
+        let notice = String(ExecLoginReview.warning.dropLast())
         #expect(!ExecLoginReview.matches(notice))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "\n…[truncated]\nMore"))
         #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "..."))
         #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "\nMore…[truncated]"))
         #expect(ExecLoginReview.matches(ExecLoginReview.warning + "\nMore"))

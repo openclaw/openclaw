@@ -61,6 +61,8 @@ describe("buildPendingApprovalView", () => {
     for (const limited of [
       view(),
       view("changed"),
+      view(LOGIN_APPROVAL_WARNING.split("\n\n")[0]),
+      view(LOGIN_APPROVAL_WARNING.slice(0, -1)),
       view(LOGIN_APPROVAL_WARNING + "\nOther…[truncated]"),
       view(LOGIN_APPROVAL_WARNING, Date.now() - 1),
     ]) {

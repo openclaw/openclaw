@@ -357,7 +357,7 @@ extension SettingsProTab {
                     }
                 }
                 if let warningText = pendingApproval.warningText {
-                    Text(warningText)
+                    Text(ExecLoginReview.attributedWarning(warningText))
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)

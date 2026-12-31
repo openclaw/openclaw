@@ -135,9 +135,14 @@ function buildPendingPayload(params: {
   const { actionFunction, nowMs, view, cfg } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
   const metadata = buildMetadata(view);
+  const reviewed = view.actions.some(
+    ({ action }) => action?.type === "approval" && action.reviewedOperation,
+  );
   const warningHtml =
     view.approvalKind === "exec" && view.warningText
-      ? escapeGoogleChatText(view.warningText).replaceAll("\n", "<br>")
+      ? escapeGoogleChatText(view.warningText)
+          .replace("\n\nAlways allow ", reviewed ? "\n\n<b>Always allow</b> " : "$&")
+          .replaceAll("\n", "<br>")
       : undefined;
   const warning = warningHtml ? buildTextWidget(warningHtml, "html") : undefined;
   const shortened =

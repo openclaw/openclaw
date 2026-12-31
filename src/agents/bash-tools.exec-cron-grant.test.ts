@@ -421,7 +421,7 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
       expect.anything(),
       expect.objectContaining({
         loginOperation: expect.stringMatching(/^[0-9a-f]{64}$/u),
-        warningText: expect.stringContaining("agent can edit"),
+        warningText: expect.stringContaining("even if what runs at startup changes."),
       }),
       { expectFinal: false },
     );

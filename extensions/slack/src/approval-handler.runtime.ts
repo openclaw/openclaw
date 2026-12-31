@@ -181,7 +181,10 @@ function buildSlackApprovalPayload(
         : isSystemAgent
           ? "An OpenClaw change needs your approval."
           : login && view.warningText
-            ? escapeSlackMrkdwn(view.warningText)
+            ? escapeSlackMrkdwn(view.warningText).replace(
+                "\n\nAlways allow ",
+                "\n\n*Always allow* ",
+              )
             : view.description || "A command needs your approval.";
   } else if (phase === "resolved") {
     const decisionLabel = formatChannelApprovalResolvedLabel(view);

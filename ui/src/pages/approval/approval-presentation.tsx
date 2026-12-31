@@ -14,6 +14,7 @@ import {
   grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../../app/approval-presentation.ts";
+import { renderApprovalWarning } from "../../components/exec-approval-content.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
@@ -191,7 +192,7 @@ function renderApprovalPresentation(
         ) : null}
         {presentation.warningText ? (
           <div class="approval-page__warning" role="note">
-            {presentation.warningText}
+            {renderApprovalWarning(presentation.warningText)}
           </div>
         ) : null}
         {presentation.commandPreview ? (

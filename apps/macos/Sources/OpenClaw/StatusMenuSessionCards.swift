@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawChatUI
+import OpenClawKit
 import SwiftUI
 
 @MainActor
@@ -105,7 +106,7 @@ struct StatusApprovalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let warning = self.request.warningText, !warning.isEmpty {
-                Text(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning))
+                Text(ExecLoginReview.attributedWarning(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning)))
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -903,6 +903,9 @@ ${"detail".repeat(60)}  end"`,
         const selector = '[data-approval-id="login"] .sidebar-approval-row__action--allow-once';
         await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
         expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
+        expect(
+          element.querySelector(".sidebar-approval-row__message--warning strong")?.textContent,
+        ).toBe("Always allow");
         expect(element.textContent).toContain("node-lab-east");
         expect(element.textContent).toContain("reports-east");
         expect(element.textContent).toContain("Nightly report");

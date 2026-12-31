@@ -112,6 +112,9 @@ describe("openclaw-exec-approval", () => {
           ? modal.dispatchEvent(chord("Enter"))
           : query('.exec-approval-actions button[aria-label="Allow once"]')!.click();
       expect(modal.textContent).toContain(LOGIN_APPROVAL_WARNING);
+      expect(modal.querySelector(".exec-approval-warning strong")?.textContent).toBe(
+        "Always allow",
+      );
       expect(modal.textContent).toContain("node-lab-east");
       decide();
       expect(onDecision).toHaveBeenLastCalledWith(shown, "allow-once");

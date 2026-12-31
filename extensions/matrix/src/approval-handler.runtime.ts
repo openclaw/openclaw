@@ -368,6 +368,11 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         ...resolved.clientOptions,
         threadId: preparedTarget.threadId,
         extraContent: pendingPayload.extraContent,
+        emphasizeLoginChoice:
+          view.approvalKind === "exec" &&
+          view.actions.some(
+            ({ action }) => action?.type === "approval" && action.reviewedOperation,
+          ),
       };
       let result;
       try {

@@ -21,7 +21,11 @@ import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
 import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forwarding.js";
-import { markdownToTelegramHtml, resolveTelegramHtmlVisibleText } from "./format.js";
+import {
+  markdownToTelegramChunks,
+  markdownToTelegramHtml,
+  resolveTelegramHtmlVisibleText,
+} from "./format.js";
 import { parseTelegramTarget } from "./targets.js";
 
 const sentChat = (to: string) => parseTelegramTarget(to).chatId;
@@ -66,13 +70,16 @@ it("offers reviewed forwarding commands only with the complete login request", (
           agentId: "reports-west",
           loginOperation: "a".repeat(64),
           warningText:
-            "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.",
+            "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
         },
       },
       nowMs: 100,
     });
   const offer = forward("sh -lc 'echo hi'");
   expect(offer.text).toContain("Agent: reports-west");
+  const [rendered] = markdownToTelegramChunks(offer.text ?? "", 4096);
+  expect(rendered?.html).toContain("<b>Always allow</b> lets this agent repeat");
+  expect(rendered?.text).toContain("Always allow lets this agent repeat");
   expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
   expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
   expect(forward("x".repeat(4096)).text).toBe(

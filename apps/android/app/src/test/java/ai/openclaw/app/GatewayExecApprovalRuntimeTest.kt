@@ -279,6 +279,8 @@ class GatewayExecApprovalRuntimeTest {
       assertEquals("dynamic-login", response.params.getValue("reviewedOperation").jsonPrimitive.content)
       assertFalse(offer.copy(warningText = "Review the whole login operation.").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.substringBeforeLast("\n\n")).reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.dropLast(1)).reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\n…[truncated]\nMore").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "...").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore…[truncated]").reviewsLogin())
       assertTrue(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore").reviewsLogin())
