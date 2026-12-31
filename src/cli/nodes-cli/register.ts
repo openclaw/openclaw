@@ -484,6 +484,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
   const screen = nodes
     .command("screen")
     .description("Capture screen recordings from a paired node");
+  applyParentDefaultHelpAction(screen.helpCommand(true));
 
   nodesCallOpts(
     screen
