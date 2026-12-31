@@ -41,19 +41,27 @@ describe("resolveSkillManifestMetadata install validation", () => {
     expect(resolveInstall(...specs)).toEqual(specs);
   });
 
-  it.each([
-    ["spogo", "skills/spotify-player/SKILL.md", "steipete/tap/spogo"],
-    ["goplaces", "skills/goplaces/SKILL.md", "openclaw/tap/goplaces"],
-    ["wacli", "extensions/whatsapp/skills/wacli/SKILL.md", "openclaw/tap/wacli"],
-  ])("resolves the tapped Homebrew formula for %s", (bin, skillPath, formula) => {
+  it.each<[bin: string, skillPath: string, expectedSources: string[]]>([
+    ["spogo", "skills/spotify-player/SKILL.md", ["steipete/tap/spogo"]],
+    [
+      "goplaces",
+      "skills/goplaces/SKILL.md",
+      ["openclaw/tap/goplaces", "github.com/steipete/goplaces/cmd/goplaces@latest"],
+    ],
+    [
+      "wacli",
+      "extensions/whatsapp/skills/wacli/SKILL.md",
+      ["openclaw/tap/wacli", "github.com/openclaw/wacli/cmd/wacli@latest"],
+    ],
+  ])("resolves the install sources for %s", (bin, skillPath, expectedSources) => {
     const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
     const frontmatter = parseSkillFrontmatter(
       fs.readFileSync(path.join(repoRoot, skillPath), "utf8"),
     );
-    const installer = resolveSkillManifestMetadata(frontmatter)?.install?.find(
-      (spec) => spec.kind === "brew" && spec.bins?.includes(bin),
-    );
-    expect(installer?.formula).toBe(formula);
+    const sources = resolveSkillManifestMetadata(frontmatter)
+      ?.install?.filter((spec) => spec.bins?.includes(bin))
+      .map((spec) => spec.formula ?? spec.module);
+    expect(sources).toEqual(expectedSources);
   });
 
   it.each(targets.filter((target) => target[3]))(

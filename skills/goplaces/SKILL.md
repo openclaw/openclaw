@@ -18,6 +18,13 @@ metadata:
               "bins": ["goplaces"],
               "label": "Install goplaces (brew)",
             },
+            {
+              "id": "go",
+              "kind": "go",
+              "module": "github.com/steipete/goplaces/cmd/goplaces@latest",
+              "bins": ["goplaces"],
+              "label": "Install goplaces (go)",
+            },
           ],
       },
   }
@@ -30,6 +37,7 @@ Modern Google Places API (New) CLI. Human output by default, `--json` for script
 Install
 
 - Homebrew: `brew install openclaw/tap/goplaces`
+- Go, if Homebrew cannot add `openclaw/tap`: `go install github.com/steipete/goplaces/cmd/goplaces@latest`, with Go's bin directory on the Gateway's `PATH`
 
 Config
 
