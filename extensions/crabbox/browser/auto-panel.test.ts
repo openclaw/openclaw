@@ -11,7 +11,6 @@ function setup() {
     visible: true,
     placement: undefined as unknown,
   };
-  const receive = watchCrabboxCalls(() => current, open);
   const tool = (name: string, runId = "a", args: unknown = {}) => ({
     sessionKey: key,
     agentId: "lab",
@@ -19,8 +18,24 @@ function setup() {
     runId,
     data: { phase: "start", name, args, toolCallId: "call-" + name },
   });
-  return { open, current, receive, tool };
+  return { open, current, tool };
 }
+
+function activeSession(sessionId: string, lifecycleRevision: string) {
+  return { sessionId, lifecycleRevision, placement: { providerId: "crabbox", state: "active" } };
+}
+
+function activeLookup(key: string, sessionId: string, lifecycleRevision: string) {
+  return {
+    session: {
+      key,
+      sessionId,
+      lifecycleRevision,
+      placement: { providerId: "crabbox", state: "active" },
+    },
+  };
+}
+
 describe("automatic Crabbox panel", () => {
   it.each(["result", "end"])(
     "settles an existing call while hidden on %s without opening a panel",
@@ -58,14 +73,7 @@ describe("automatic Crabbox panel", () => {
   ])("does not relabel an off-roster event using a replacement identity: %o", async (identity) => {
     const { current, tool, open } = setup();
     const notify = vi.fn();
-    const read = vi.fn(async () => ({
-      session: {
-        key: current.sessionKey,
-        sessionId: "same",
-        lifecycleRevision: "current",
-        placement: { providerId: "crabbox", state: "active" },
-      },
-    }));
+    const read = vi.fn(async () => activeLookup(current.sessionKey, "same", "current"));
     const receive = watchCrabboxCalls(() => current, open, notify, read);
     receive({ ...tool("exec", "worker"), ...identity });
     await Promise.resolve();
@@ -139,14 +147,7 @@ describe("automatic Crabbox panel", () => {
     receive(call);
     receive({ ...call, data: { ...call.data, phase: "result", isError: true } });
     expect(notify).not.toHaveBeenCalled();
-    lookup.resolve({
-      session: {
-        key: current.sessionKey,
-        sessionId: "same",
-        lifecycleRevision: "first",
-        placement: { providerId: "crabbox", state: "active" },
-      },
-    });
+    lookup.resolve(activeLookup(current.sessionKey, "same", "first"));
     await lookup.promise;
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ name: "exec", state: "failed" }),
@@ -158,11 +159,7 @@ describe("automatic Crabbox panel", () => {
     const notify = vi.fn();
     const first = Promise.withResolvers<unknown>();
     const row = {
-      session: {
-        sessionId: "live",
-        lifecycleRevision: "current",
-        placement: { providerId: "crabbox", state: "active" },
-      },
+      session: activeSession("live", "current"),
     };
     const read = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(row);
     const receive = watchCrabboxCalls(() => current, open, notify, read);
@@ -221,7 +218,8 @@ describe("automatic Crabbox panel", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
   it("opens once per active run and respects manual dismissal during later tool calls", () => {
-    const { current, receive, open, tool } = setup();
+    const { current, open, tool } = setup();
+    const receive = watchCrabboxCalls(() => current, open);
     current.placement = { providerId: "crabbox", state: "active" };
     receive(tool("exec"));
     receive(tool("exec"));
@@ -235,7 +233,8 @@ describe("automatic Crabbox panel", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
   it("distinguishes real plugin tool starts from text, results, and unrelated tool names", () => {
-    const { receive, open, tool } = setup();
+    const { current, open, tool } = setup();
+    const receive = watchCrabboxCalls(() => current, open);
     receive(tool("exec"));
     receive(tool("crabbox_not_a_tool"));
     receive({ ...tool("crabbox"), stream: "assistant" });
@@ -258,14 +257,7 @@ describe("automatic Crabbox panel", () => {
       );
       receive(tool("exec", "pending"));
       receive(tool("crabbox", "presenting", { presentation }));
-      lookup.resolve({
-        session: {
-          key: current.sessionKey,
-          sessionId: "one",
-          lifecycleRevision: "first",
-          placement: { providerId: "crabbox", state: "active" },
-        },
-      });
+      lookup.resolve(activeLookup(current.sessionKey, "one", "first"));
       await lookup.promise;
       expect(open).not.toHaveBeenCalled();
       expect(notify).not.toHaveBeenCalled();
@@ -297,14 +289,7 @@ describe("automatic Crabbox panel", () => {
       receive(tool("exec", "pending"));
       receive({ ...tool("crabbox", "other", { presentation: "desktop" }), ...identity });
       receive({ ...tool("portal", "retired"), sessionId: "stale" });
-      lookup.resolve({
-        session: {
-          key: current.sessionKey,
-          sessionId: "live",
-          lifecycleRevision: "current",
-          placement: { providerId: "crabbox", state: "active" },
-        },
-      });
+      lookup.resolve(activeLookup(current.sessionKey, "live", "current"));
       await lookup.promise;
       expect(open).toHaveBeenCalledTimes(opens);
       expect(notify).toHaveBeenCalledTimes(opens);
@@ -333,11 +318,7 @@ describe("automatic Crabbox panel", () => {
       receive(tool("crabbox", "worker"));
       expect(open).not.toHaveBeenCalled();
       expect(notify).not.toHaveBeenCalled();
-      const row = {
-        sessionId: "current",
-        lifecycleRevision: "first",
-        placement: { providerId: "crabbox", state: "active" },
-      };
+      const row = activeSession("current", "first");
       lookup.resolve({ session: row });
       await lookup.promise;
       expect(read).toHaveBeenCalledTimes(1);
@@ -373,11 +354,7 @@ describe("automatic Crabbox panel", () => {
       );
       receive(tool("exec", "worker"));
       receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: owner });
-      Object.assign(current, {
-        sessionId: "current",
-        lifecycleRevision: "new",
-        placement: { providerId: "crabbox", state: "active" },
-      });
+      Object.assign(current, activeSession("current", "new"));
       receive(tool("crabbox_run", "worker"));
       expect(open).toHaveBeenCalledTimes(opens);
       if (response === "failed") {
@@ -414,12 +391,7 @@ describe("automatic Crabbox panel", () => {
           );
           receive(tool("exec", "worker"));
           receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: owner });
-          const restore = () =>
-            Object.assign(current, {
-              sessionId: "current",
-              lifecycleRevision: "new",
-              placement: { providerId: "crabbox", state: "active" },
-            });
+          const restore = () => Object.assign(current, activeSession("current", "new"));
           if (restoreFirst) {
             restore();
           }
@@ -450,7 +422,8 @@ describe("automatic Crabbox panel", () => {
     },
   );
   it("rejects a conflicting revision even while the roster lacks a session ID", () => {
-    const { current, open, receive, tool } = setup();
+    const { current, open, tool } = setup();
+    const receive = watchCrabboxCalls(() => current, open);
     receive({ ...tool("portal"), sessionId: "previous", lifecycleRevision: "old" });
     Object.assign(current, { lifecycleRevision: "old" });
     receive(tool("crabbox"));
@@ -466,11 +439,7 @@ describe("automatic Crabbox panel", () => {
       .fn()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({
-        session: {
-          sessionId: "current",
-          lifecycleRevision: "active",
-          placement: { providerId: "crabbox", state: "active" },
-        },
+        session: activeSession("current", "active"),
       });
     const notify = vi.fn();
     const receive = watchCrabboxCalls(() => current, open, notify, read);
@@ -494,11 +463,7 @@ describe("automatic Crabbox panel", () => {
   it("reports the next explicit call and completion after rejecting an old presentation", async () => {
     const { current, open, tool } = setup();
     const read = vi.fn(async () => ({
-      session: {
-        sessionId: "current",
-        lifecycleRevision: "active",
-        placement: { providerId: "crabbox", state: "active" },
-      },
+      session: activeSession("current", "active"),
     }));
     const notify = vi.fn();
     const receive = watchCrabboxCalls(() => current, open, notify, read);
@@ -517,7 +482,8 @@ describe("automatic Crabbox panel", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
   it("does not steal focus from desktop or portal presentation", () => {
-    const { current, receive, open, tool } = setup();
+    const { current, open, tool } = setup();
+    const receive = watchCrabboxCalls(() => current, open);
     current.placement = { providerId: "crabbox", state: "active" };
     for (const presentation of ["desktop", "portal"]) {
       receive(tool("crabbox", presentation, { action: "create", presentation }));
@@ -526,7 +492,8 @@ describe("automatic Crabbox panel", () => {
     expect(open).not.toHaveBeenCalled();
   });
   it("ignores other agents and conversations, background views, hidden events and inactive placements", () => {
-    const { current, receive, open, tool } = setup();
+    const { current, open, tool } = setup();
+    const receive = watchCrabboxCalls(() => current, open);
     receive({ ...tool("crabbox"), sessionKey: "agent:lab:two" });
     receive({ ...tool("crabbox"), agentId: "other" });
     current.presented = false;
@@ -548,10 +515,9 @@ describe("automatic Crabbox panel", () => {
   });
 });
 it("accepts native tool items and ignores late results, without forwarding arguments or output", () => {
-  const { current, tool } = setup();
+  const { current, open, tool } = setup();
   current.placement = { state: "active", providerId: "crabbox" };
-  const notify = vi.fn(),
-    open = vi.fn();
+  const notify = vi.fn();
   const receive = watchCrabboxCalls(() => current, open, notify);
   receive(tool("exec", "turn", { text: "sensitive" }));
   const first = tool("exec", "turn");

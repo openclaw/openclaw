@@ -220,6 +220,16 @@ Stalled runs are stopped even when diagnostics are off, after at least 5 minutes
 and 3x the warning threshold. Waiting for a person, capacity, a tool, or a retry
 does not count as a stall.
 
+The watchdog allows one warning interval beyond the request guard's deadline for
+retry or fallback. Completed requests keep this margin for cleanup and retry
+admission, including output-limit continuations. Repeated cleanup cannot extend
+it.
+
+When a retry wait completes, the watchdog allows one warning interval to
+dispatch the next request. That interval starts no later than the end of the
+original retry allowance. Canceled waits grant no extra time. Explicit execution
+deadlines still apply.
+
 ## Where things can end early
 
 - Agent timeout
