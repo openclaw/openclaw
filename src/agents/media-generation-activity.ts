@@ -1,5 +1,6 @@
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
+import { matchesExecRequestTurn } from "../infra/exec-request-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -287,7 +288,7 @@ export function hasPendingGeneratedMediaTaskForSessionKey(
 export function hasPendingMediaGenerationFromRun(runId: string): boolean {
   return [...state.operations.values()].some(
     (operation) =>
-      operation.requesterRunId === runId &&
+      matchesExecRequestTurn({ runId: operation.requesterRunId }, { runId }) &&
       !operation.superseded &&
       operation.endedAt === undefined &&
       Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
