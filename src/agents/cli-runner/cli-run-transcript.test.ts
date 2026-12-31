@@ -1,7 +1,11 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
-import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+} from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
@@ -32,7 +36,11 @@ import {
   collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
-import { loadCliSessionContextEngineMessages } from "./session-history.js";
+import {
+  loadCliSessionContextEngineMessages,
+  loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
+} from "./session-history.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-coordination-transcript-");
 afterEach(() => resetGlobalHookRunner());
@@ -89,6 +97,51 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
     typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
   );
 }
+
+it.each([undefined, "unmarked", "withheld"] as const)(
+  "reseeds exec results and commentary without replaying unseen questions (%s)",
+  async (privateExecWake) => {
+    const { target, runParams, persist } = await transcriptFixture("exec-reseed");
+    const provenance = { kind: "internal_system", sourceTool: "exec" } as const;
+    const now = Date.now();
+    await appendTranscriptMessage(target, {
+      eventId: "exec-result",
+      now,
+      message: { ...makeUserMessage("Command result: EXIT_OK", now), provenance },
+    });
+    await persist({
+      runParams: { ...runParams, privateExecWake, inputProvenance: provenance },
+      nativeReplies: [
+        {
+          cliSessionId: "native",
+          externalId: "progress",
+          phase: "commentary",
+          text: "Checking output.",
+          timestamp: now + 1,
+        },
+      ],
+      text: "Choose 1 for retry or 2 for cancel?",
+    });
+    const context = await loadCliSessionPromptContext({
+      sessionTarget: target,
+      sessionKey: target.sessionKey,
+      provider: "claude-cli",
+      allowRawTranscriptReseed: true,
+      rawTranscriptReseedReason: "missing-transcript",
+    });
+    const input = await prepareCliSessionHistoryInput({
+      messages: context.reseedMessages,
+      prompt: "1",
+      maxHistoryChars: 64000,
+      workspaceDir: runParams.workspaceDir,
+      config: {},
+    });
+    const history = input?.openClawHistoryPrompt;
+    expect(history).toContain("EXIT_OK");
+    expect(history).toContain("Checking output.");
+    expect(history?.includes("Choose 1 for retry")).toBe(privateExecWake === undefined);
+  },
+);
 
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");

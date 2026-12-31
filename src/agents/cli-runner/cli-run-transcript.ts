@@ -383,7 +383,8 @@ export async function persistCliAssistantTranscript(params: {
     : { owned: true, idempotencyKey };
   const privateExecFinal =
     runParams.privateExecWake !== undefined && !narration && params.phase !== "commentary";
-  const hidden = usageOnly || runParams.privateCompletion === true || privateExecFinal;
+  const privateCompletion = runParams.privateCompletion === true || privateExecFinal;
+  const hidden = usageOnly || privateCompletion;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -402,7 +403,7 @@ export async function persistCliAssistantTranscript(params: {
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
             hidden,
-            privateCompletion: runParams.privateCompletion,
+            privateCompletion,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -425,7 +426,7 @@ export async function persistCliAssistantTranscript(params: {
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
               hidden,
-              privateCompletion: runParams.privateCompletion,
+              privateCompletion,
               inputProvenance: runParams.inputProvenance,
               message,
             })
