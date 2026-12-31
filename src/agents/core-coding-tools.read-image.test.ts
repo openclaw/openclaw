@@ -33,11 +33,12 @@ function imageTools(
     maxBytes: number;
     auto?: boolean;
     fallbackBytes?: number;
+    input?: ("text" | "image")[];
     textOnly?: boolean;
     textOnlyFallback?: boolean;
   },
   codingRoot = root,
-  imageModel = "proof/vision",
+  imageModel = model ? "proof/vision" : "anthropic/claude-haiku-4-5",
 ) {
   const config: import("../config/config.js").OpenClawConfig = {
     agents: {
@@ -64,9 +65,11 @@ function imageTools(
                 id,
                 name: "Test vision",
                 reasoning: false,
-                input: (id === "strict" ? model.textOnlyFallback : model.textOnly)
-                  ? ["text"]
-                  : ["text", "image"],
+                input:
+                  model.input ??
+                  ((id === "strict" ? model.textOnlyFallback : model.textOnly)
+                    ? ["text"]
+                    : ["text", "image"]),
                 contextWindow: 128000,
                 maxTokens: 4096,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -309,6 +312,75 @@ it("respects the smaller GIF budget of an admitted text-only fallback", async ()
   });
   finalizeAgentToolAvailability(withViewer);
   expect(await notice("mixed.gif")).not.toContain("view_image");
+});
+
+it.each([false, true])(
+  "requires an image provider for a model without input metadata (provider=%s)",
+  async (available) => {
+    const root = tempDirs.make("read-provider-");
+    await fs.writeFile(path.join(root, "pixel.png"), png);
+    const { tools, notice } = imageTools(root);
+    const config = { agents: { defaults: { imageModel: { primary: "proof/unknown" } } } };
+    const describeImage = vi.fn(async () => ({ text: "description" }));
+    const viewer = createImageTool({
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      config,
+      fsPolicy: { workspaceOnly: true },
+      preparedModelRuntime: {
+        ...createEmptyPreparedModelRuntimeFixture({
+          agentDir: root,
+          config,
+          metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+          createStores: () => expect.fail("checking the hint must not open a model store"),
+        }),
+        mediaCapabilityProviders: {
+          imageGenerationProviders: undefined,
+          videoGenerationProviders: undefined,
+          musicGenerationProviders: undefined,
+          mediaUnderstandingProviders: available
+            ? [{ id: "proof", capabilities: ["image"], describeImage }]
+            : [],
+        },
+      },
+    });
+    assert.isNotNull(viewer);
+    finalizeAgentToolAvailability([...tools, viewer]);
+    expect((await notice("pixel.png")).includes("view_image")).toBe(available);
+    expect(describeImage).not.toHaveBeenCalled();
+  },
+);
+
+it("does not recommend a generic viewer with an empty input list", async () => {
+  const root = tempDirs.make("read-input-empty-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    maxBytes: 4096,
+    input: [],
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.png")).not.toContain("view_image");
+});
+
+it("offers the viewer for a still image above the encoded limit without encoding twice", async () => {
+  const root = tempDirs.make("read-resize-");
+  const width = 64;
+  const pixels = Buffer.alloc(width * width * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = i / 4;
+    pixels[i + 1] = i / 256;
+    pixels[i + 3] = 255;
+  }
+  const image = encodePngRgba(pixels, width, width);
+  expect(image.length).toBeGreaterThan(1024);
+  await fs.writeFile(path.join(root, "gradient.png"), image);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: 1024 });
+  finalizeAgentToolAvailability(withViewer);
+  const media = await import("../media/web-media.js");
+  using optimize = vi.spyOn(media, "optimizeImageBufferForWebMedia");
+  expect(await notice("gradient.png")).toContain('view_image with {"path":"./gradient.png"}');
+  expect(optimize).not.toHaveBeenCalled();
 });
 
 it("checks a wide PNG without a second encode for the viewer", async () => {

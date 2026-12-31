@@ -451,7 +451,14 @@ export function canSuggestLocalImage(
     );
   }
   const configuredLimit = effectiveImageBytesCap(maxBytes, policy);
-  return configuredLimit === undefined || buffer.length <= configuredLimit;
+  const pngSignatureBytes = 8;
+  const chunkOverhead = 12;
+  const pngContainerBytes = pngSignatureBytes + 3 * chunkOverhead + 13;
+  return (
+    configuredLimit === undefined ||
+    buffer.length <= configuredLimit ||
+    configuredLimit >= pngContainerBytes
+  );
 }
 
 export async function optimizeImageBufferForWebMedia(params: {

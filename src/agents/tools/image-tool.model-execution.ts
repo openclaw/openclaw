@@ -22,6 +22,10 @@ import {
 } from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
+import {
+  listAvailableManifestContractPlugins,
+  loadManifestContractSnapshot,
+} from "../../plugins/manifest-contract-eligibility.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import {
   bindOperatorModelExecution,
@@ -29,6 +33,7 @@ import {
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { mergeModelMediaInput } from "../embedded-agent-runner/model.compat.js";
+import { resolveProviderModelInput } from "../embedded-agent-runner/model.inline-provider.js";
 import { resolveBundledStaticCatalogModel } from "../embedded-agent-runner/model.static-catalog.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
@@ -54,6 +59,36 @@ export function resolveImageModelConfigForOverride(params: {
     cfg: params.cfg,
     imageModelConfig: { primary: model },
   });
+}
+
+function hasLocalImageProvider(
+  provider: string,
+  cfg?: OpenClawConfig,
+  workspaceDir?: string,
+  runtime?: PreparedModelRuntimeSnapshot,
+): boolean {
+  if (cfg?.plugins?.enabled === false) {
+    return false;
+  }
+  const providers = runtime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
+  if (providers) {
+    const selected = findCapabilityProviderById({
+      providers,
+      providerId: provider,
+      normalizeProviderId: normalizeMediaProviderId,
+    });
+    return Boolean(selected?.describeImage);
+  }
+  const id = normalizeMediaProviderId(provider);
+  return listAvailableManifestContractPlugins({
+    snapshot:
+      runtime?.metadataSnapshot ?? loadManifestContractSnapshot({ config: cfg, workspaceDir }),
+    config: cfg,
+    contract: "mediaUnderstandingProviders",
+    value: id,
+  }).some((plugin) =>
+    plugin.mediaUnderstandingProviderMetadata?.[id]?.capabilities?.includes("image"),
+  );
 }
 
 export async function prepareImageCompressionPolicy(params: {
@@ -100,8 +135,16 @@ export async function prepareImageCompressionPolicy(params: {
         includeRuntimeDiscovery: true,
         ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
       });
-      const input = configured?.input ?? prepared?.input ?? bundled?.input;
-      canView ||= !input?.length || input.some((kind) => kind === "image");
+      const input = resolveProviderModelInput({
+        provider,
+        modelId: model,
+        modelName: configured?.name ?? prepared?.name ?? bundled?.name,
+        input: configured?.input,
+        fallbackInput: prepared?.input ?? bundled?.input,
+      });
+      canView ||=
+        input.includes("image") ||
+        hasLocalImageProvider(provider, params.cfg, params.workspaceDir, runtime);
       const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
       return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });
