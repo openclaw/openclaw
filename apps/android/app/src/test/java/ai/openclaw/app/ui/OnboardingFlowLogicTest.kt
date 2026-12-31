@@ -186,17 +186,13 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun nearbyGatewayManualPortUsesResolvedDiscoveryEndpointPort() {
-    val endpoint =
-      GatewayEndpoint(
-        stableId = "_openclaw-gw._tcp.|local.|Home",
-        name = "Home",
-        host = "192.168.1.12",
-        port = 53122,
-        gatewayPort = 18789,
-      )
-
-    assertEquals("53122", nearbyGatewayManualPort(endpoint))
+  fun aSecretTypedForOneAddressNeverFollowsAnotherOne() {
+    val form = ManualGatewayFormState()
+    form.editAddress("192.168.1.20:18789")
+    form.editSecret("synthetic-token")
+    form.prefill("192.168.1.12:53122", tls = false)
+    assertEquals("192.168.1.12:53122", form.address)
+    assertEquals("", form.token)
   }
 
   @Test
