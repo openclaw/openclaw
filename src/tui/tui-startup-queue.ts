@@ -5,6 +5,7 @@ export type QueuedStartupSubmit = {
   text: string;
   sessionKey: string;
   agentId: string;
+  sessionGenerationSignal?: AbortSignal;
   attachments?: readonly TuiPendingImageAttachment[];
 };
 
@@ -22,8 +23,7 @@ export function createTuiStartupSubmitQueue() {
         return false;
       }
       queued = {
-        text: entry.text,
-        sessionKey: entry.sessionKey,
+        ...entry,
         agentId: normalizeAgentId(entry.agentId),
         ...(entry.attachments !== undefined ? { attachments: [...entry.attachments] } : {}),
       };
@@ -47,6 +47,7 @@ export function createTuiStartupSubmitQueue() {
       }
       queued = null;
       if (
+        !current.sessionGenerationSignal?.aborted &&
         current.sessionKey === target.sessionKey &&
         current.agentId === normalizeAgentId(target.agentId)
       ) {

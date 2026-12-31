@@ -357,24 +357,27 @@ describe("TuiSessionRunCoordinator", () => {
       expectFinalized(finalizeHistoryOwnedRun, "run-gap");
     },
   );
-  it("uses one newer snapshot for gaps queued after a recovery read starts", async () => {
-    const read = createDeferred<TuiHistoryLoadResult>();
-    const controller = new AbortController();
-    const recovery = { result: read.promise, readSignal: controller.signal };
-    const { coordinator, loadHistory, finalizeHistoryOwnedRun } = createCoordinator({
-      pendingHistoryRecovery: () => recovery,
-      loadHistory: async () => {
-        controller.abort();
-        return completedHistory;
-      },
-    });
-    coordinator.queueGapHistoryReload(["run-gap"]);
-    coordinator.queueGapHistoryReload(["run-gap"]);
-    read.resolve(activeHistory("run-gap"));
-    await vi.waitFor(() => expect(finalizeHistoryOwnedRun).toHaveBeenCalledTimes(1));
-    expect(loadHistory).toHaveBeenCalledTimes(1);
-    expectFinalized(finalizeHistoryOwnedRun, "run-gap");
-  });
+  it.each(["success", "terminal"])(
+    "uses one newer snapshot for gaps queued after a recovery read starts (%s)",
+    async (outcome) => {
+      const read = createDeferred<TuiHistoryLoadResult>();
+      const controller = new AbortController();
+      const recovery = { result: read.promise, readSignal: controller.signal };
+      const { coordinator, loadHistory, finalizeHistoryOwnedRun } = createCoordinator({
+        pendingHistoryRecovery: () => recovery,
+        loadHistory: async () => {
+          controller.abort();
+          return completedHistory;
+        },
+      });
+      coordinator.queueGapHistoryReload(["run-gap"]);
+      coordinator.queueGapHistoryReload(["run-gap"]);
+      read.resolve(outcome === "success" ? activeHistory("run-gap") : { loaded: false });
+      await vi.waitFor(() => expect(finalizeHistoryOwnedRun).toHaveBeenCalledTimes(1));
+      expect(loadHistory).toHaveBeenCalledTimes(1);
+      expectFinalized(finalizeHistoryOwnedRun, "run-gap");
+    },
+  );
 
   it("discards a stale in-flight reload when the selected session resets", async () => {
     const { coordinator, finalizeHistoryOwnedRun, replayHistoryRunEvent, resolveHistory } =

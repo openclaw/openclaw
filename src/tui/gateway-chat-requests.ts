@@ -83,13 +83,14 @@ export class GatewayChatRequests {
   async write<T>(
     scope: TuiRequestScope,
     operation: (request: WriteRequest) => Promise<T>,
+    generation?: AbortSignal,
   ): Promise<T> {
     const pending = {
       ...scope,
       agentId: requestAgentId(scope),
       controller: new AbortController(),
     };
-    const signal = this.signalFor(pending.controller.signal);
+    const signal = AbortSignal.any([this.signalFor(generation), pending.controller.signal]);
     const deadline = performance.now() + GATEWAY_STARTUP_ADMISSION_WAIT_MS;
     this.pendingWrites.add(pending);
     try {
@@ -193,6 +194,12 @@ export class GatewayChatRequests {
       }
     }
     const key = JSON.stringify([requestAgentId(opts), opts.sessionKey]);
+    const rememberRetryHint = (retryAfterMs: number) => {
+      if (retryAfterMs > 0 && !signal.aborted) {
+        const at = performance.now() + resolveSafeTimeoutDelayMs(retryAfterMs);
+        this.historyRetryAt.set(key, Math.max(at, this.historyRetryAt.get(key) ?? 0));
+      }
+    };
     for (;;) {
       signal.throwIfAborted();
       const remaining = Math.ceil((this.historyRetryAt.get(key) ?? 0) - performance.now());
@@ -201,18 +208,21 @@ export class GatewayChatRequests {
         continue;
       }
       try {
-        return await this.client.request("chat.history", opts, { signal });
+        return await this.client.request("chat.history", opts, {
+          signal,
+          onStartupRetryHint: rememberRetryHint,
+        });
       } catch (err) {
         if (!isRetryableStartupUnavailable(err)) {
           throw err;
         }
-        const now = performance.now();
-        if (err.retryAfterMs !== undefined && err.retryAfterMs > 0 && !signal.aborted) {
-          const at = now + resolveSafeTimeoutDelayMs(err.retryAfterMs);
-          this.historyRetryAt.set(key, Math.max(at, this.historyRetryAt.get(key) ?? 0));
-        }
+        rememberRetryHint(err.retryAfterMs ?? 0);
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
-        if (recovery || delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS || now + delay > deadline) {
+        if (
+          recovery ||
+          delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS ||
+          performance.now() + delay > deadline
+        ) {
           throw err;
         }
         await sleep(delay, signal);

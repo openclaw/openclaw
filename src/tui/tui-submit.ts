@@ -12,7 +12,10 @@ function isBrowserSetupInput(text: string): boolean {
   return /^\/browser-setup(?:\s|$)/i.test(text.trimStart());
 }
 
-export function resolveEditorSubmitAction(text: string): TuiSubmitAction {
+export function resolveEditorSubmitAction(text: string, recalledMessage?: string): TuiSubmitAction {
+  if (text === recalledMessage) {
+    return "message";
+  }
   if (isBrowserSetupInput(text)) {
     return "command";
   }
@@ -70,11 +73,11 @@ export function createEditorSubmitHandler(params: {
     params.editor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
   };
 
-  return (text: string, snapshot?: TuiChatSubmitSnapshot) => {
+  return (text: string, snapshot?: TuiChatSubmitSnapshot, recalledMessage?: string) => {
     const raw = text;
     const value = raw.trim();
     const hasAttachments = params.hasPendingAttachments?.() === true;
-    const action = resolveEditorSubmitAction(raw);
+    const action = resolveEditorSubmitAction(raw, recalledMessage);
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
     if (!value && !hasAttachments) {
@@ -237,5 +240,9 @@ export function createSubmitBurstCoalescer(params: {
     clearFlushTimer();
   };
 
-  return Object.assign(submitBurst, { dispose, flush: flushPending });
+  return Object.assign(submitBurst, {
+    dispose,
+    flush: flushPending,
+    hasPending: () => pending !== null,
+  });
 }

@@ -41,6 +41,7 @@ export type TuiChatAttachment = {
 };
 
 export type ChatSendOptions = {
+  signal?: AbortSignal;
   sessionKey: string;
   agentId?: string;
   sessionId?: string | null;

@@ -10,16 +10,6 @@ import type { TuiOptions, TuiResult, TuiStateAccess } from "./tui-types.js";
 export type CommandHandlerContext = {
   client: TuiBackend;
   chatLog: ChatLog;
-  addConnectionNotice?: (text: string) => void;
-  addLaunchRetryNotice?: (
-    text: string,
-    message: string,
-    selection: { sessionKey: string; agentId: string },
-  ) => void;
-  retireLaunchRetryNotice?: (
-    selection: { sessionKey: string; agentId: string },
-    message: string,
-  ) => void;
   tui: TUI;
   opts: TuiOptions;
   state: TuiStateAccess;
@@ -59,7 +49,7 @@ export type CommandHandlerContext = {
   localCli?: ReturnType<typeof createTuiLocalCliRunner>;
   attachImageFromPath?: (rawPath: string) => Promise<void>;
   takePendingAttachments?: () => TuiPendingImageAttachment[];
-  restorePendingAttachments?: (
+  rememberFailedDraft?: (
     attachments: readonly TuiPendingImageAttachment[],
     text: string,
     selection: { sessionKey: string; agentId: string },

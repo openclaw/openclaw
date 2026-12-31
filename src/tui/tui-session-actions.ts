@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
@@ -77,10 +78,12 @@ type SessionActionContext = {
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isReloadingReset?: () => boolean;
   isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
+  onSessionSnapshot?: (sessionId: string, row: SessionInfoEntry) => void;
   onHistoryStateChange?: (phase: "loading" | "retrying" | "unavailable" | "ready") => void;
   flushEditorSubmit?: () => void;
 };
@@ -107,10 +110,14 @@ export function createSessionActions(context: SessionActionContext) {
     onSessionSelection,
     onHistoryStateChange,
   } = context;
+  const historyRetryNoticeId = randomUUID();
   const initialHistoryRetryMs = 2_000;
   const maxHistoryRetryMs = 30_000;
   let historyLoad = new AbortController();
+  let activeHistoryRead: AbortSignal | undefined;
+  let retryOpeningHistory: ((recovery: boolean) => Promise<TuiHistoryLoadResult>) | undefined;
   let historyRecovery: TuiHistoryRecovery | undefined;
+  let openingSnapshot = new AbortController();
   let historyRetryDelayMs = initialHistoryRetryMs;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
 
@@ -119,16 +126,21 @@ export function createSessionActions(context: SessionActionContext) {
     return generation ? AbortSignal.any([historyLoad.signal, generation]) : historyLoad.signal;
   };
 
+  const snapshotReadSignal = () => AbortSignal.any([historyReadSignal(), openingSnapshot.signal]);
+
   const cancelHistoryLoad = (recovering = false) => {
+    retryOpeningHistory = undefined;
     historyLoad.abort();
     historyLoad = new AbortController();
     if (!recovering) {
+      chatLog.dismissPendingSystem(historyRetryNoticeId);
       historyRecovery = undefined;
       historyRetryDelayMs = initialHistoryRetryMs;
     }
   };
 
   const historyReady = () => {
+    retryOpeningHistory = undefined;
     state.historyLoaded = true;
     historyRetryDelayMs = initialHistoryRetryMs;
     onHistoryStateChange?.("ready");
@@ -311,6 +323,9 @@ export function createSessionActions(context: SessionActionContext) {
       return;
     }
 
+    if (entry?.sessionId && (params.snapshot || entry.lifecycleRevision)) {
+      context.onSessionSnapshot?.(entry.sessionId, entry);
+    }
     const next = { ...state.sessionInfo };
     copyDefinedSessionInfo(next, entry, [
       "thinkingLevel",
@@ -387,7 +402,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   const runRefreshSessionInfo = async () => {
     const selection = captureTuiSessionSelection(state);
-    const signal = historyReadSignal();
+    const signal = snapshotReadSignal();
     const sessionGeneration = state.sessionGeneration ?? 0;
     const isCurrentRefresh = () =>
       !signal.aborted &&
@@ -475,6 +490,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
     cancelHistoryLoad();
+    invalidateRunOwnership?.();
     state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
     reduceTuiSessionProjection(state, {
       type: "sessionReset",
@@ -508,16 +524,20 @@ export function createSessionActions(context: SessionActionContext) {
     recovery = false,
   }: {
     preserveBtw?: boolean;
-    retry?: () => Promise<TuiHistoryLoadResult>;
+    retry?: (recovery: boolean) => Promise<TuiHistoryLoadResult>;
     recovery?: boolean;
   } = {}): Promise<TuiHistoryLoadResult> => {
     cancelHistoryLoad(recovery);
     const { signal } = historyLoad;
+    const snapshot = openingSnapshot.signal;
     if (recovery && historyRecovery) {
       historyRecovery = { ...historyRecovery, readSignal: signal };
     }
-    if (!state.historyLoaded && !recovery) {
-      onHistoryStateChange?.("loading");
+    if (!state.historyLoaded) {
+      retryOpeningHistory = retry;
+      if (!recovery) {
+        onHistoryStateChange?.("loading");
+      }
     }
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     const selection = captureTuiSessionSelection(state);
@@ -525,6 +545,7 @@ export function createSessionActions(context: SessionActionContext) {
     const ownsSelection = () => !signal.aborted && matchesTuiSessionSelection(state, selection);
     const isCurrentLoad = () =>
       ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
+    const canApplySnapshot = () => isCurrentLoad() && !snapshot.aborted;
     const canRecover = () => !context.localMode && !state.historyLoaded && ownsSelection();
     const scheduleRecovery = (retryAfterMs: number) => {
       const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, {
@@ -552,7 +573,7 @@ export function createSessionActions(context: SessionActionContext) {
             historyRetryDelayMs = isCurrentLoad()
               ? Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs)
               : initialHistoryRetryMs;
-            return retry ? retry() : loadHistory({ preserveBtw, recovery: true });
+            return retry ? retry(true) : loadHistory({ preserveBtw, recovery: true });
           },
           () => cancelled,
         )
@@ -570,8 +591,9 @@ export function createSessionActions(context: SessionActionContext) {
       }
       return { loaded: false, superseded: true };
     };
+    activeHistoryRead = signal;
     try {
-      const readSignal = historyReadSignal();
+      const readSignal = snapshotReadSignal();
       const read = await racePromiseWithAbortSignal(
         readTuiSessionHistory({
           client,
@@ -582,11 +604,11 @@ export function createSessionActions(context: SessionActionContext) {
           homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
           limit: opts.historyLimit ?? 200,
           pendingRunId: state.pendingSubmit?.runId,
-          isCurrent: isCurrentLoad,
+          isCurrent: canApplySnapshot,
         }),
         readSignal,
       );
-      if (!read || !isCurrentLoad()) {
+      if (!read || !canApplySnapshot()) {
         return superseded();
       }
       const record = read.history as {
@@ -636,9 +658,9 @@ export function createSessionActions(context: SessionActionContext) {
       });
       if (!sessionInfo) {
         sessionGeneration = state.sessionGeneration ?? 0;
-        const metadataSignal = historyReadSignal();
+        const metadataSignal = snapshotReadSignal();
         await racePromiseWithAbortSignal(refreshSessionInfo(), metadataSignal);
-        if (!isCurrentLoad()) {
+        if (!canApplySnapshot()) {
           return superseded();
         }
       }
@@ -814,35 +836,39 @@ export function createSessionActions(context: SessionActionContext) {
           : {}),
       };
     } catch (err) {
-      if (!isCurrentLoad()) {
+      if (!canApplySnapshot()) {
         return superseded();
       }
       if (isAbortError(err)) {
+        chatLog.dismissPendingSystem(historyRetryNoticeId);
         return { loaded: false };
       }
       const retryAfterMs = canRecover() ? historyRetryAfterMs(err) : undefined;
+      const message = `history failed: ${formatTuiErrorMessage(err)}`;
       if (retryAfterMs !== undefined) {
         scheduleRecovery(retryAfterMs);
-      } else if (!state.historyLoaded) {
-        onHistoryStateChange?.("unavailable");
-      }
-      const retrying = retryAfterMs !== undefined;
-      const failureNotice = `history failed: ${formatTuiErrorMessage(err)}${retrying ? " — retrying automatically" : ""}`;
-      if (retrying) {
-        chatLog.addPendingSystem("tui:history-retry-notice", failureNotice);
+        chatLog.addPendingSystem(historyRetryNoticeId, `${message} — retrying automatically`);
       } else {
-        chatLog.dismissPendingSystem("tui:history-retry-notice");
-        chatLog.addSystem(failureNotice);
+        chatLog.dismissPendingSystem(historyRetryNoticeId);
+        if (!state.historyLoaded) {
+          onHistoryStateChange?.("unavailable");
+        }
+        chatLog.addSystem(message);
       }
       tui.requestRender(true);
-      return retrying ? { loaded: false, retrying: true } : { loaded: false };
+      return retryAfterMs !== undefined ? { loaded: false, retrying: true } : { loaded: false };
+    } finally {
+      if (activeHistoryRead === signal) {
+        activeHistoryRead = undefined;
+      }
     }
   };
 
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
     state.initialSessionApplied = true;
-    const history = changed || !state.historyLoaded ? loadHistory() : undefined;
+    const history =
+      changed || !state.historyLoaded ? (retryOpeningHistory?.(false) ?? loadHistory()) : undefined;
     const selection = onSessionSelection?.(history);
     if (!history) {
       void rememberSessionKey?.(state.currentSessionKey);
@@ -853,7 +879,12 @@ export function createSessionActions(context: SessionActionContext) {
 
   const abortActive = async (params?: { wholeSession?: boolean }) => {
     const admission = submit.resolveTuiSessionActionAdmission(state);
-    if (admission.status === "blocked") {
+    const liveAfterReset =
+      !context.localMode && state.activeChatRunId && context.isReloadingReset?.();
+    if (
+      admission.status === "blocked" &&
+      !(admission.reason === "session-loading" && liveAfterReset)
+    ) {
       chatLog.addSystem(
         submit.tuiSessionActionBlockedMessage(
           admission,
@@ -969,7 +1000,15 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,
+    hasPendingHistory: () => activeHistoryRead === historyLoad.signal || Boolean(historyRecovery),
     pendingHistoryRecovery: () => historyRecovery,
+    invalidateOpeningHistory: () => {
+      if (!context.localMode && !state.historyLoaded) {
+        const stale = openingSnapshot;
+        openingSnapshot = new AbortController();
+        stale.abort();
+      }
+    },
     cancelHistoryLoad,
     setSession,
     abortActive,

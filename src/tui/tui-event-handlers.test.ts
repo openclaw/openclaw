@@ -1186,6 +1186,26 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       expect(h.log.addLiveUser).toHaveBeenCalledTimes(expectedEntries);
     });
 
+    it("keeps the first persisted message when a newer session replaces the current ID", () => {
+      const h = createHarness({
+        activeChatRunId: null,
+        currentSessionId: "session-current",
+        sessionInfo: { updatedAt: 200 },
+      });
+      h.handleSessionMessageEvent({
+        sessionId: "session-other",
+        updatedAt: 300,
+        message: {
+          ...textMessage("Next session prompt", "user"),
+          __openclaw: { id: "next-message", seq: 1, runId: "next-run" },
+        },
+      });
+      expect(h.state.sessionProjection?.scope.sessionId).toBe("session-other");
+      expect(h.state.sessionProjection?.entries).toHaveLength(1);
+      expect(h.state.sessionProjection?.entries[0]?.identity?.id).toBe("next-message");
+      expect(h.loadHistory).not.toHaveBeenCalled();
+    });
+
     it.each([300, 100, undefined])("gates session replacement for timestamp %s", (updatedAt) => {
       const h = createHarness({
         activeChatRunId: null,

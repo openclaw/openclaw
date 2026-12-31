@@ -43,7 +43,7 @@ export function isSameTuiQueueScope(
   return left !== undefined && queueScopeKey(left) === queueScopeKey(right);
 }
 
-function queueScopeKey({ agentId, sessionKey }: TuiQueuedSessionScope): string {
+export function queueScopeKey({ agentId, sessionKey }: TuiQueuedSessionScope): string {
   const agent = normalizeAgentId(agentId);
   return JSON.stringify([
     agent,
@@ -135,7 +135,7 @@ export function createTuiMessageQueue() {
       scope: TuiQueuedSessionScope,
       draft: string,
       attachmentRoom: number,
-    ): Pick<TuiQueuedEntry, "raw" | "attachments"> | undefined {
+    ): Pick<TuiQueuedEntry, "action" | "raw" | "attachments"> | undefined {
       const entries = find(scope)?.entries;
       const last = entries?.at(-1);
       if (!entries || !last) {
@@ -164,6 +164,7 @@ export function createTuiMessageQueue() {
       const recalled = entries.splice(start);
       dropIfEmpty(scope);
       return {
+        action: last.action,
         raw: [...recalled.map((entry) => entry.raw), ...(draft ? [draft] : [])]
           .filter(Boolean)
           .join("\n"),

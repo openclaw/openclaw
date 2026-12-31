@@ -88,6 +88,7 @@ export type BtwEvent = {
 };
 
 export type SessionChangedEvent = {
+  session?: TuiSessionRow;
   sessionKey?: string;
   agentId?: string;
   reason?: string;
@@ -149,6 +150,7 @@ export type SessionInfo = {
 export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
   key: string;
   sessionId?: string;
+  lifecycleRevision?: string;
   status?: SessionRunStatus;
   hasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;

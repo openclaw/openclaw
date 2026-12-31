@@ -307,7 +307,11 @@ export class TuiSessionRunCoordinator {
     const generation = this.historyReloadGeneration;
     const pending = recovery ?? this.context.pendingHistoryRecovery?.();
     let result = await (pending?.result ?? this.context.loadHistory());
-    if (result.loaded && pending?.readSignal && this.isCurrentHistoryReload(generation)) {
+    if (
+      pending?.readSignal &&
+      this.isCurrentHistoryReload(generation) &&
+      (result.loaded || (!result.retrying && !result.superseded))
+    ) {
       if (!pending.followUp && !pending.readSignal.aborted) {
         pending.followUp = this.context.loadHistory();
       }

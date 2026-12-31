@@ -33,6 +33,10 @@ const { GatewayChatClient } = await import("./gateway-chat.js");
 const { GatewayClient, GatewayClientRequestError } = await import("../gateway/client.js");
 const connection = { url: "ws://127.0.0.1:18789", token: "test-token" };
 const model = (id: string, name = id) => ({ provider: "fixture", id, name });
+const historyOptions = {
+  signal: expect.any(AbortSignal),
+  onStartupRetryHint: expect.any(Function),
+};
 const writeOptions = {
   timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
   signal: expect.any(AbortSignal),
@@ -422,11 +426,7 @@ describe("GatewayChatClient", () => {
       await expect(
         client.loadHistory({ sessionKey: "main", signal: controller.signal, recovery }),
       ).rejects.toBe(error);
-      expectRequests(request, [
-        "chat.history",
-        { sessionKey: "main" },
-        { signal: expect.any(AbortSignal) },
-      ]);
+      expectRequests(request, ["chat.history", { sessionKey: "main" }, historyOptions]);
       const signal = request.mock.calls[0]?.[2]?.signal;
       expect(signal?.aborted).toBe(false);
       controller.abort();
@@ -569,7 +569,7 @@ describe("GatewayChatClient", () => {
         expect.objectContaining({ ...scope, message: "hello", idempotencyKey: runId }),
         writeOptions,
       ],
-      ["chat.history", { ...scope, limit: 50 }, { signal: expect.any(AbortSignal) }],
+      ["chat.history", { ...scope, limit: 50 }, historyOptions],
       ["chat.abort", { ...scope, runId }],
       ["models.list", { agentId: "work" }],
     );
@@ -597,11 +597,7 @@ describe("GatewayChatClient", () => {
     ).resolves.toMatchObject({ sessionId: "session-1", messages: [full, short] });
     expectRequests(
       request,
-      [
-        "chat.history",
-        { sessionKey: "agent:main:long", limit: 50 },
-        { signal: expect.any(AbortSignal) },
-      ],
+      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }, historyOptions],
       [
         "chat.message.get",
         { sessionKey: "agent:main:long", sessionId: "session-1", messageId: "msg-long" },

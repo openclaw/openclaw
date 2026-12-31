@@ -82,6 +82,14 @@ describe("createTuiMessageQueue", () => {
     },
   );
 
+  it("keeps the submitted action for identical message and command text", () => {
+    const queue = createTuiMessageQueue();
+    queue.enqueue(entry("/new"));
+    queue.enqueue(entry("/new", { action: "message" }));
+    expect(queue.recallForEditor(main, "", 10)).toMatchObject({ raw: "/new", action: "message" });
+    expect(queue.recallForEditor(main, "", 10)).toMatchObject({ raw: "/new", action: "command" });
+  });
+
   it("recalls trailing messages together but commands and shell lines one at a time", () => {
     const queue = createTuiMessageQueue();
     for (const raw of ["one", "/compact", "!git status", "!git diff", "two", "three"]) {

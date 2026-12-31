@@ -307,6 +307,7 @@ export class GatewayChatClient implements TuiBackend {
           timeoutMs: opts.timeoutMs,
           idempotencyKey: runId,
         }),
+      opts.signal,
     );
     const acceptedRunId = normalizeOptionalString(response?.runId) ?? runId;
     const status = normalizeOptionalString(response?.status);

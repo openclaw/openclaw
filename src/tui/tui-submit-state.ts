@@ -20,6 +20,7 @@ export type TuiChatSubmitSnapshot = {
   historyLoaded: boolean;
   sessionTransition: "new" | "reset" | null;
   sessionTransitionEpoch: number;
+  sessionGenerationSignal?: AbortSignal;
 };
 
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };
@@ -140,12 +141,10 @@ export function resolveTuiChatSubmitAdmission(params: {
   if (sessionAdmission.status === "blocked" && sessionAdmission.reason === "disconnected") {
     return sessionAdmission;
   }
-  const transitionCommand = snapshot
-    ? (snapshot.sessionTransition ??
-      (snapshot.sessionTransitionEpoch !== transition.epoch
-        ? (transition.active ?? transition.boundary)
-        : null))
-    : transition.active;
+  const transitionCommand =
+    snapshot?.sessionTransition ??
+    transition.active ??
+    (snapshot && snapshot.sessionTransitionEpoch !== transition.epoch ? transition.boundary : null);
   if (transitionCommand) {
     return { status: "blocked", reason: "session-transition", command: transitionCommand };
   }

@@ -29,6 +29,7 @@ import {
   getRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
@@ -74,6 +75,9 @@ import {
 import { createCommandHandlers, loadTuiCommandsModule } from "./tui-command-handlers.js";
 import {
   getBootstrapSlashCommands,
+  isTuiBtwCommand,
+  parseTuiCommandFast,
+  resolveTuiCommandDescriptor,
   shouldSubmitExactArgumentCompletion,
 } from "./tui-command-rows.js";
 import { createEventHandlers } from "./tui-event-handlers.js";
@@ -100,14 +104,22 @@ import {
   createRememberSessionKeyWriter,
   writeTuiLastSessionKey,
 } from "./tui-last-session.js";
-import type { TuiQueuedEntry, TuiQueuedSessionScope } from "./tui-message-queue.js";
+import {
+  queueScopeKey,
+  type TuiQueuedEntry,
+  type TuiQueuedSessionScope,
+} from "./tui-message-queue.js";
 import { createOverlayHandlers } from "./tui-overlays.js";
 import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
-import { matchesTuiSessionSelection } from "./tui-session-events.js";
-import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
+import { captureTuiSessionIncarnation, matchesTuiSessionSelection } from "./tui-session-events.js";
+import {
+  readTuiSessionProjectionScope,
+  reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
+} from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import { createDeferredTuiBackend } from "./tui-startup-backend.js";
@@ -116,6 +128,7 @@ import { clearPendingSubmit, type TuiChatSubmitSnapshot } from "./tui-submit-sta
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
+  resolveEditorSubmitAction,
   shouldEnableWindowsGitBashPasteFallback,
   type TuiSubmitAction,
 } from "./tui-submit.js";
@@ -611,10 +624,62 @@ async function runConfiguredTui(
   let currentAgentId = initialAgentId;
   let currentSessionKey = "";
   let currentSessionId: string | null = null;
-  const sessionGenerations = new Map<string, number>();
-  let sessionGenerationLifetime = new AbortController();
-  const sessionIds = new Map<string, string>();
-  const generationKey = () => JSON.stringify([currentAgentId, currentSessionKey]);
+  let resetReloadConnection: number | undefined;
+  const editorKey = (agentId: string, sessionKey: string) => queueScopeKey({ agentId, sessionKey });
+  const generationKey = () => editorKey(currentAgentId, currentSessionKey);
+  type SessionGeneration = {
+    value: number;
+    lifetime: AbortController;
+    identity?: { sessionId: string; lifecycleRevision?: string; fromSnapshot: boolean };
+  };
+  const sessionGenerations = new Map<string, SessionGeneration>();
+  function generationForSession(key = generationKey()): SessionGeneration {
+    let current = sessionGenerations.get(key);
+    if (!current) {
+      current = { value: 0, lifetime: new AbortController() };
+      sessionGenerations.set(key, current);
+    }
+    return current;
+  }
+  function observeSession(value: string, snapshot?: { lifecycleRevision?: string }) {
+    const key = generationKey();
+    const previous = generationForSession(key).identity;
+    const sameId = previous?.sessionId === value;
+    if (sameId && (!snapshot || (previous.fromSnapshot && !snapshot.lifecycleRevision))) {
+      return;
+    }
+    const next = {
+      sessionId: value,
+      lifecycleRevision: snapshot?.lifecycleRevision,
+      fromSnapshot: Boolean(snapshot),
+    };
+    if (
+      previous &&
+      (!sameId || (previous.fromSnapshot && !isSameSessionOccurrence(previous, next)))
+    ) {
+      busyQueue.pause();
+      state.sessionGeneration += 1;
+      invalidateSessionRunOwnership();
+      const replacement = generationForSession(key).lifetime.signal;
+      queueMicrotask(() => {
+        if (
+          !exitRequested &&
+          state.isConnected &&
+          !replacement.aborted &&
+          key === generationKey() &&
+          !state.historyLoaded &&
+          !sessionActions.hasPendingHistory()
+        ) {
+          void loadHistory("reset");
+        }
+      });
+      reduceTuiSessionProjection(state, {
+        type: "sessionReset",
+        scope: readTuiSessionProjectionScope(state),
+      });
+    }
+    generationForSession(key).identity = next;
+  }
   const state: TuiStateAccess & { sessionGeneration: number } = {
     agentDefaultId,
     sessionMainKey,
@@ -647,30 +712,34 @@ async function runConfiguredTui(
     },
     set currentSessionId(value: string | null) {
       if (value) {
-        const key = generationKey();
-        const previousSessionId = sessionIds.get(key);
-        if (previousSessionId && previousSessionId !== value) {
-          clearPendingSubmit(this);
-          this.sessionGeneration += 1;
-        }
-        sessionIds.set(key, value);
+        observeSession(value);
       }
       currentSessionId = value;
     },
     get sessionGenerationSignal() {
-      return sessionGenerationLifetime.signal;
+      return generationForSession().lifetime.signal;
     },
     get sessionGeneration() {
-      const key = generationKey();
-      return sessionGenerations.get(key) ?? 0;
+      return generationForSession().value;
     },
     set sessionGeneration(value: number) {
       if (value > this.sessionGeneration) {
-        sessionGenerations.set(generationKey(), value);
-        const previous = sessionGenerationLifetime;
-        sessionGenerationLifetime = new AbortController();
+        const current = generationForSession();
+        const previous = current.lifetime;
+        current.lifetime = new AbortController();
+        current.value = value;
+        delete current.identity;
+        if (this.historyLoaded) {
+          resetReloadConnection = connectionGeneration;
+        }
+        this.historyLoaded = false;
+        chatLog.clearAll();
+        syncLaunchRetryNotice();
+        clearPendingSubmit(this);
         previous.abort();
+        submitBurst.flush();
         clearSessionBtw();
+        tui.requestRender();
       }
     },
     activeChatRunId: null,
@@ -771,64 +840,9 @@ async function runConfiguredTui(
     }
     chatLog.addSystem(text, { coalesceConsecutive: true });
   };
-  let launchRetryNotice:
-    | {
-        text: string;
-        message: string;
-        sessionKey: string;
-        agentId: string;
-        sessionGeneration: number;
-      }
-    | undefined;
-  const launchRetryNoticeId = "tui:launch-retry-notice";
-  const addLaunchRetryNotice = (
-    text: string,
-    message: string,
-    selection: { sessionKey: string; agentId: string },
-  ) => {
-    launchRetryNotice = {
-      text,
-      message: message.trim(),
-      ...selection,
-      sessionGeneration: state.sessionGeneration ?? 0,
-    };
-    if (
-      selection.sessionKey === state.currentSessionKey &&
-      selection.agentId === state.currentAgentId
-    ) {
-      chatLog.addPendingSystem(launchRetryNoticeId, text);
-    }
-  };
-  const retireLaunchRetryNotice = (
-    selection: { sessionKey: string; agentId: string },
-    message: string,
-  ) => {
-    if (
-      launchRetryNotice &&
-      launchRetryNotice.sessionKey === selection.sessionKey &&
-      launchRetryNotice.agentId === selection.agentId &&
-      launchRetryNotice.message === message.trim()
-    ) {
-      launchRetryNotice = undefined;
-      chatLog.dismissPendingSystem(launchRetryNoticeId);
-      tui.requestRender();
-    }
-  };
   const restoreConnectionNotices = () => {
     for (const notice of connectionNotices) {
       chatLog.addSystem(notice, { coalesceConsecutive: true });
-    }
-    if (
-      launchRetryNotice &&
-      launchRetryNotice.sessionKey === state.currentSessionKey &&
-      launchRetryNotice.agentId === state.currentAgentId
-    ) {
-      if (launchRetryNotice.sessionGeneration === (state.sessionGeneration ?? 0)) {
-        chatLog.addPendingSystem(launchRetryNoticeId, launchRetryNotice.text);
-      } else {
-        launchRetryNotice = undefined;
-        chatLog.dismissPendingSystem(launchRetryNoticeId);
-      }
     }
   };
   const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
@@ -853,11 +867,18 @@ async function runConfiguredTui(
 
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
-  const failedImageDrafts = new WeakMap<
-    CustomEditor,
-    { text: string; images: readonly TuiPendingImageAttachment[] }[]
-  >();
-  type EditorDraft = { submittedText?: string; withheldLaunchNotice?: string };
+  type RecoverableDraft = {
+    action: TuiSubmitAction;
+    text: string;
+    images: readonly TuiPendingImageAttachment[];
+    status: "Delivery unconfirmed" | "Message not sent";
+  };
+  const recoverableDrafts = new WeakMap<CustomEditor, RecoverableDraft[]>();
+  type EditorDraft = {
+    submittedText?: string;
+    withheldLaunchNotice?: string;
+    recalledMessage?: string;
+  };
   const editorDrafts = new WeakMap<CustomEditor, EditorDraft>();
   const getEditorDraft = (target: CustomEditor): EditorDraft => {
     let draft = editorDrafts.get(target);
@@ -867,22 +888,50 @@ async function runConfiguredTui(
     }
     return draft;
   };
-  type PendingDraftWork = { tail: Promise<void>; submissions: EditorDraft[] };
+  type PendingSubmission = { draft: EditorDraft; order: number };
+  let submitOrder = 0;
+  type PendingDraftWork = {
+    tail: Promise<void>;
+    submissions: PendingSubmission[];
+    recoveryTarget?: CustomEditor;
+    sources: CustomEditor[];
+  };
   const pendingDraftWork = new WeakMap<CustomEditor, PendingDraftWork>();
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
-  const bumpEditorClearGeneration = (target: CustomEditor): void => {
+  const cancelDraftWork = (target: CustomEditor): PendingSubmission[] => {
+    const pending = pendingDraftWork.get(target);
     editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
     pendingDraftWork.delete(target);
     editorDrafts.delete(target);
+    // A rolled-back editor still owns its pending reads. Cancel those too, or
+    // they can publish a recovered message after Esc or Ctrl+C cleared it.
+    const submissions = pending?.submissions ?? [];
+    for (const source of pending?.sources ?? []) {
+      if (pendingDraftWork.get(source)?.recoveryTarget === target) {
+        submissions.push(...cancelDraftWork(source));
+      }
+    }
+    return submissions;
   };
   const enqueueDraftWork = (
     target: CustomEditor,
     work: (clearGeneration: number) => void | Promise<void>,
+    source?: CustomEditor,
   ) => {
+    if (target === editor) {
+      submitBurst.flush();
+    }
     const clearGeneration = getEditorClearGeneration(target);
-    const pending = pendingDraftWork.get(target) ?? { tail: Promise.resolve(), submissions: [] };
+    const pending: PendingDraftWork = pendingDraftWork.get(target) ?? {
+      tail: Promise.resolve(),
+      submissions: [],
+      sources: [],
+    };
+    if (source) {
+      pending.sources.push(source);
+    }
     const run = () => {
       if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
         return;
@@ -916,10 +965,11 @@ async function runConfiguredTui(
   const renderPendingAttachments = () => {
     const items = getPendingImages(editor);
     attachmentsBar.clear();
-    if (failedImageDrafts.get(editor)?.length) {
+    const next = recoverableDrafts.get(editor)?.[0];
+    if (next) {
       attachmentsBar.addChild(
         new Text(
-          theme.dim("Delivery unconfirmed. Press ↑ in an empty draft to restore text and images."),
+          theme.dim(`${next.status}. Press ↑ in an empty draft to restore the message.`),
           1,
           0,
         ),
@@ -928,6 +978,15 @@ async function runConfiguredTui(
     if (items.length > 0) {
       attachmentsText.setText(theme.accentSoft(formatPendingImagesBar(items)));
       attachmentsBar.addChild(attachmentsText);
+    }
+  };
+  const rememberDraft = (target: CustomEditor, draft: RecoverableDraft) => {
+    const drafts = recoverableDrafts.get(target) ?? [];
+    drafts.push(draft);
+    recoverableDrafts.set(target, drafts);
+    if (target === editor) {
+      renderPendingAttachments();
+      tui.requestRender();
     }
   };
   const takePendingImages = (): TuiPendingImageAttachment[] => {
@@ -953,11 +1012,42 @@ async function runConfiguredTui(
       renderPendingAttachments();
     }
   };
-  const editorKey = (agentId: string, key: string) =>
-    JSON.stringify([
-      agentId,
-      key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
-    ]);
+  const transferEditorDraft = (from: CustomEditor, to: CustomEditor, separate = false) => {
+    if (from === to) {
+      return;
+    }
+    const text = from.getExpandedText();
+    if (text) {
+      to.insertTextAtCursor((separate && to.getExpandedText() ? "\n" : "") + text);
+    }
+    for (const draft of recoverableDrafts.get(from) ?? []) {
+      rememberDraft(to, draft);
+    }
+    recoverableDrafts.delete(from);
+    const transferImages = () => {
+      appendPendingImages(to, getPendingImages(from), separate);
+      setPendingImages(from, []);
+    };
+    const pending = pendingDraftWork.get(from);
+    if (!pending?.submissions.length) {
+      transferImages();
+    }
+    if (pending) {
+      pending.recoveryTarget = to;
+      const settled = pending.tail;
+      void enqueueDraftWork(
+        to,
+        async (generation) => {
+          await settled;
+          if (!exitRequested && getEditorClearGeneration(to) === generation) {
+            transferImages();
+            tui.requestRender();
+          }
+        },
+        from,
+      );
+    }
+  };
   const root = new ComposerLayout({
     composerStart: queuedMessages,
     suggestionRowsAbove: () => editor.renderedEmojiSuggestionRows(),
@@ -1175,6 +1265,11 @@ async function runConfiguredTui(
     ownsConnection: isCurrentConnection,
   });
 
+  const commandTakesImages = (command: string) => {
+    const { name } = loadedCommandsModule?.parseCommand(command) ?? parseTuiCommandFast(command);
+    return Boolean(name) && (name === "followup" || !resolveTuiCommandDescriptor(name));
+  };
+
   const busyQueue = createTuiBusyQueue({
     state,
     canDispatch: () =>
@@ -1198,12 +1293,7 @@ async function runConfiguredTui(
     },
     allowLocalShell: async () => (await localShell.load())?.ensureLocalExecAllowed() ?? false,
     takeAttachments: (command) =>
-      command !== undefined &&
-      loadedCommandsModule?.resolveTuiCommandDescriptor(
-        loadedCommandsModule.parseCommand(command).name,
-      )
-        ? []
-        : takePendingImages(),
+      command === undefined || commandTakesImages(command) ? takePendingImages() : [],
     sendMessage: (text, input) => sendMessage(text, opts.timeoutMs, input),
     runCommand: (text, input) => handleCommand(text, input),
     runLocalShell: (line) => localShell.runLocalShellLine(line),
@@ -1216,51 +1306,35 @@ async function runConfiguredTui(
     onError: (action, error) => notifySubmitError(action, error),
   });
 
-  let visibleEditorKey: string | undefined;
   let visibleQueueScope: TuiQueuedSessionScope | undefined;
   const updateHeaderAndEditor = (resolvedAlias = false) => {
     const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
-    const nextKey = editorKey(state.currentAgentId, displayedSession);
     const nextQueueScope = { agentId: state.currentAgentId, sessionKey: displayedSession };
-    if (visibleEditorKey && visibleEditorKey !== nextKey) {
+    const previousScope = visibleQueueScope ?? nextQueueScope;
+    const previousKey = queueScopeKey(previousScope);
+    const nextKey = queueScopeKey(nextQueueScope);
+    if (previousKey !== nextKey) {
       const nextEditor = sessionEditors.get(nextKey);
       if (!resolvedAlias || nextEditor) {
         submitBurst.flush();
       }
       if (resolvedAlias) {
-        if (visibleQueueScope) {
-          busyQueue.migrateSession(visibleQueueScope, nextQueueScope);
-          if (
-            launchRetryNotice &&
-            launchRetryNotice.sessionKey === visibleQueueScope.sessionKey &&
-            launchRetryNotice.agentId === visibleQueueScope.agentId
-          ) {
-            launchRetryNotice = { ...launchRetryNotice, ...nextQueueScope };
-          }
-        }
+        busyQueue.migrateSession(previousScope, nextQueueScope);
         if (nextEditor) {
-          const draft = editor.getExpandedText();
-          if (draft) {
-            nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
-          }
-          const draftImages = getPendingImages(editor);
-          if (draftImages.length > 0) {
-            appendPendingImages(nextEditor, draftImages, true);
-            setPendingImages(editor, []);
-          }
+          transferEditorDraft(editor, nextEditor, true);
           showEditor(nextEditor);
           applyAutocompleteProvider();
         }
       } else {
-        if (!sessionEditors.has(visibleEditorKey)) {
-          sessionEditors.set(visibleEditorKey, editor);
+        if (!sessionEditors.has(previousKey)) {
+          sessionEditors.set(previousKey, editor);
         }
         showEditor(nextEditor ?? newEditor());
         applyAutocompleteProvider();
       }
       sessionEditors.delete(nextKey);
+      syncLaunchRetryNotice(resolvedAlias ? previousScope : undefined);
     }
-    visibleEditorKey = nextKey;
     visibleQueueScope = nextQueueScope;
     busyQueue.refresh();
     const sessionLabel = formatSessionKey(displayedSession);
@@ -1373,15 +1447,20 @@ async function runConfiguredTui(
     lastActivityStatus = state.activityStatus;
   };
 
-  let historyStatus: string | undefined;
-  let sessionEventsSubscribed = false;
+  const historyLabels = {
+    loading: "loading session history",
+    retrying: "session history unavailable — retrying",
+    unavailable: "session history unavailable",
+  };
+  let historyPhase: keyof typeof historyLabels | undefined;
+  const connectedStatus = () => (historyPhase ? historyLabels[historyPhase] : readyStatus);
   const setConnectionStatus = (text: string, ttlMs?: number) => {
     state.connectionStatus = sanitizeRenderableLine(text);
     renderStatus();
     stopStatusTimeout();
     if (!exitRequested && ttlMs) {
       state.statusTimeout = setTimeout(() => {
-        state.connectionStatus = state.isConnected ? (historyStatus ?? readyStatus) : stoppedStatus;
+        state.connectionStatus = state.isConnected ? connectedStatus() : stoppedStatus;
         renderStatus();
       }, ttlMs);
     }
@@ -1531,6 +1610,7 @@ async function runConfiguredTui(
   }
 
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
+  let startupHistory: Promise<TuiHistoryLoadResult> | undefined;
   const sessionActions = createSessionActions({
     client,
     chatLog,
@@ -1548,6 +1628,7 @@ async function runConfiguredTui(
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: invalidateSessionRunOwnership,
+    isReloadingReset: () => resetReloadConnection === connectionGeneration,
     isLocalRunId: localRunIds.has,
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: (sessionKey) =>
@@ -1559,13 +1640,26 @@ async function runConfiguredTui(
       updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
+      if (!state.isConnected) {
+        if (initialSessionInput && opts.message) {
+          const { key, agentId } = resolveSessionSelection(initialSessionInput, initialAgentId);
+          prepareInitialMessage({ target: { sessionKey: key, agentId } });
+        }
+        if (startupHistory && history && opts.message && !state.autoMessageSent) {
+          startupHistory = history;
+        }
+        return;
+      }
       return sendInitialMessage({ history });
     },
+    onSessionSnapshot: observeSession,
     onHistoryStateChange: (phase) => {
-      const wasBlocked = historyStatus !== undefined;
+      const wasBlocked = historyPhase !== undefined;
       if (phase === "ready") {
-        historyStatus = undefined;
+        resetReloadConnection = undefined;
+        historyPhase = undefined;
         restoreConnectionNotices();
+        syncLaunchRetryNotice();
         const draft = editorDrafts.get(editor);
         if (draft?.withheldLaunchNotice) {
           if (opts.message && editor.getExpandedText().includes(opts.message.trim())) {
@@ -1576,16 +1670,10 @@ async function runConfiguredTui(
         }
         busyQueue.schedule();
       } else {
-        historyStatus = {
-          loading: "loading session history",
-          retrying: "session history unavailable — retrying",
-          unavailable: "session history unavailable",
-        }[phase];
+        historyPhase = phase;
       }
-      if (historyStatus && sessionEventsSubscribed) {
-        setConnectionStatus(historyStatus);
-      } else if (state.isConnected && wasBlocked) {
-        setConnectionStatus(readyStatus);
+      if (state.isConnected && (wasBlocked || historyPhase)) {
+        setConnectionStatus(connectedStatus());
       }
     },
   });
@@ -1604,16 +1692,24 @@ async function runConfiguredTui(
     reason?: "reset" | "reconnect" | "toggle-thinking",
     recovery = false,
   ): Promise<TuiHistoryLoadResult> => {
-    if (reason === "toggle-thinking" && !isLocalMode && !state.historyLoaded) {
+    if (
+      reason === "toggle-thinking" &&
+      !state.historyLoaded &&
+      !(isLocalMode && historyPhase === "unavailable")
+    ) {
       return { loaded: false };
     }
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot({
+    const snapshot = loadHistorySnapshot({
       preserveBtw: reason !== "reset" && (screenReader || reason !== undefined),
       recovery,
-      retry: () => loadHistory(reason, true),
+      retry: (recovering) => loadHistory(reason, recovering),
     });
+    if (startupHistory && !recovery) {
+      startupHistory = snapshot;
+    }
+    const result = await snapshot;
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       const recoveredRunId =
@@ -1650,6 +1746,7 @@ async function runConfiguredTui(
     );
   };
   function notifySessionChanged() {
+    resetReloadConnection = undefined;
     pluginApprovals.sessionChanged();
     void questions.sessionChanged().catch(reportQuestionRefreshError);
     taskSuggestions.sessionChanged();
@@ -1680,7 +1777,16 @@ async function runConfiguredTui(
     refreshSessionInfo,
     applySessionEventRow,
     loadHistory,
+    hasPendingHistory: sessionActions.hasPendingHistory,
     pendingHistoryRecovery: sessionActions.pendingHistoryRecovery,
+    invalidateOpeningHistory: sessionActions.invalidateOpeningHistory,
+    onSessionSnapshot: observeSession,
+    matchesSessionOccurrence: (sessionId, lifecycleRevision) => {
+      const current = generationForSession().identity;
+      return current?.fromSnapshot
+        ? isSameSessionOccurrence(current, { sessionId, lifecycleRevision })
+        : undefined;
+    },
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -1783,24 +1889,42 @@ async function runConfiguredTui(
   }
 
   const draftEditorFor = (entry: { agentId: string; sessionKey: string }) => {
-    const targetKey = editorKey(entry.agentId, entry.sessionKey);
-    const activeKey = visibleEditorKey ?? editorKey(state.currentAgentId, state.currentSessionKey);
+    const targetKey = queueScopeKey(entry);
+    const parked = sessionEditors.get(targetKey);
+    if (parked) {
+      return parked;
+    }
+    const activeKey = visibleQueueScope ? queueScopeKey(visibleQueueScope) : generationKey();
     if (targetKey === activeKey) {
       return editor;
     }
-    let target = sessionEditors.get(targetKey);
-    if (!target) {
-      target = newEditor();
-      sessionEditors.set(targetKey, target);
-    }
+    const target = newEditor();
+    sessionEditors.set(targetKey, target);
     return target;
   };
 
   const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
     const targetEditor = draftEditorFor(entry);
+    // A reset can return a full queue entry to an editor with newer images.
+    // Keep the two messages separate when combining them would drop images.
+    if (
+      entry.attachments?.length &&
+      entry.attachments.length + getPendingImages(targetEditor).length > TUI_MAX_PENDING_IMAGES
+    ) {
+      rememberDraft(targetEditor, {
+        action: "message",
+        text: entry.text,
+        images: entry.attachments,
+        status: "Message not sent",
+      });
+      return targetEditor;
+    }
     const newerDraft = targetEditor.getExpandedText();
     if (entry.text) {
       targetEditor.setText(newerDraft ? `${entry.text}\n${newerDraft}` : entry.text);
+      if (!newerDraft) {
+        getEditorDraft(targetEditor).recalledMessage = entry.text;
+      }
     }
     if (entry.attachments?.length) {
       appendPendingImages(targetEditor, entry.attachments, true);
@@ -1826,7 +1950,7 @@ async function runConfiguredTui(
       hasEverConnected ||
       startupFailed ||
       connectionLineage.wasDisconnected() ||
-      (Boolean(opts.message?.trim()) && !state.autoMessageSent) ||
+      Boolean(opts.message?.trim()) ||
       sessionRestore.hasRememberedCandidate ||
       sessionRestore.restoredDifferentSession ||
       state.sessionScope === "global" ||
@@ -2178,7 +2302,10 @@ async function runConfiguredTui(
   const {
     handleCommand,
     sendMessage,
+    prepareInitialMessage,
     sendInitialMessage,
+    syncLaunchRetryNotice,
+    recallInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -2188,9 +2315,6 @@ async function runConfiguredTui(
   } = createCommandHandlers({
     client,
     chatLog,
-    addConnectionNotice,
-    addLaunchRetryNotice,
-    retireLaunchRetryNotice,
     tui,
     opts: { ...opts, local: isLocalMode },
     state,
@@ -2220,12 +2344,7 @@ async function runConfiguredTui(
           sessionEditors.delete(source);
           showEditor(previous);
         }
-        const draftImages = getPendingImages(draft);
-        if (draftImages.length > 0) {
-          appendPendingImages(previous, draftImages);
-          setPendingImages(draft, []);
-        }
-        previous.insertTextAtCursor(draft.getExpandedText());
+        transferEditorDraft(draft, previous);
       };
     },
     refreshAgents,
@@ -2259,15 +2378,13 @@ async function runConfiguredTui(
     localCli,
     attachImageFromPath,
     takePendingAttachments: takePendingImages,
-    restorePendingAttachments: (images, text, selection) => {
-      const target = draftEditorFor(selection);
-      const drafts = failedImageDrafts.get(target) ?? [];
-      drafts.push({ text, images });
-      failedImageDrafts.set(target, drafts);
-      if (target === editor) {
-        renderPendingAttachments();
-      }
-    },
+    rememberFailedDraft: (images, text, selection) =>
+      rememberDraft(draftEditorFor(selection), {
+        action: "message",
+        text,
+        images,
+        status: "Delivery unconfirmed",
+      }),
     reopenQuestion: () => questions.reopen().catch(reportQuestionRefreshError),
     requestExit,
   });
@@ -2307,6 +2424,7 @@ async function runConfiguredTui(
         text: value,
         sessionKey: state.currentSessionKey,
         agentId: state.currentAgentId,
+        sessionGenerationSignal: state.sessionGenerationSignal,
         attachments: queuedAttachments,
       });
       if (!queued) {
@@ -2325,20 +2443,26 @@ async function runConfiguredTui(
       return "queued";
     },
   });
-  const shouldAwaitPendingDraftIngestion = (value: string): boolean => {
-    const trimmed = value.trimStart();
-    if (!trimmed || value.includes("\n")) {
-      return true;
-    }
-    if (value.startsWith("!") && value.trimEnd() !== "!") {
-      return false;
-    }
-    return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
-  };
+  const takesDraftImages = (text: string, action: TuiSubmitAction) =>
+    action === "command"
+      ? commandTakesImages(text.trim())
+      : action === "message" && !isAbortRequestText(text) && !isTuiBtwCommand(text);
+  const shouldAwaitPendingDraftIngestion = (value: string, recalledMessage?: string) =>
+    value.includes("\n") ||
+    resolveEditorSubmitAction(value, recalledMessage) === "message" ||
+    /^\/followup(?:\s|$)/iu.test(value.trimStart());
   const restoreDraftText = (target: CustomEditor, text: string) => {
     if (text) {
       const newerDraft = target.getExpandedText();
       target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
+    }
+  };
+  const restoreDraftMetadata = (target: CustomEditor, draft?: EditorDraft) => {
+    if (draft?.recalledMessage && draft.recalledMessage === target.getExpandedText()) {
+      getEditorDraft(target).recalledMessage = draft.recalledMessage;
+    }
+    if (draft?.withheldLaunchNotice && target.getExpandedText()) {
+      getEditorDraft(target).withheldLaunchNotice = draft.withheldLaunchNotice;
     }
   };
   const submitAfterPendingIngestions = (
@@ -2351,24 +2475,49 @@ async function runConfiguredTui(
     const draft = editorDrafts.get(target);
     editorDrafts.delete(target);
     const finish = (text: string) => {
-      if (editor === target) {
-        submit(text, snapshot);
+      // Resolving an alias can keep this editor while changing which lifetime a reset aborts.
+      const lifetime = snapshot?.sessionGenerationSignal;
+      if (editor === target && (!lifetime || lifetime === state.sessionGenerationSignal)) {
+        submit(text, snapshot, draft?.recalledMessage);
       } else {
+        if (
+          !pending ||
+          pending.recoveryTarget ||
+          pending.submissions.length ||
+          target.getExpandedText() ||
+          (editor === target && submitBurst.hasPending())
+        ) {
+          const action = resolveEditorSubmitAction(text, draft?.recalledMessage);
+          const images = takesDraftImages(text, action) ? getPendingImages(target) : [];
+          if (images.length) {
+            setPendingImages(target, []);
+          }
+          rememberDraft(pending?.recoveryTarget ?? target, {
+            action,
+            text,
+            images,
+            status: "Message not sent",
+          });
+          return;
+        }
         restoreDraftText(target, text);
+        if (editor === target) {
+          chatLog.addSystem("session changed — review the draft before resending");
+          tui.requestRender();
+        }
       }
-      if (draft?.withheldLaunchNotice && target.getExpandedText()) {
-        getEditorDraft(target).withheldLaunchNotice = draft.withheldLaunchNotice;
-      }
+      restoreDraftMetadata(target, draft);
     };
-    if (!pending || !shouldAwaitPendingDraftIngestion(value)) {
+    if (!pending || !shouldAwaitPendingDraftIngestion(value, draft?.recalledMessage)) {
       finish(value);
       return;
     }
     const submitted: EditorDraft = draft ?? {};
     submitted.submittedText = value;
-    pending.submissions.push(submitted);
+    submitOrder += 1;
+    pending.submissions.push({ draft: submitted, order: submitOrder });
     void enqueueDraftWork(target, () => {
-      finish(pending.submissions.shift()?.submittedText ?? value);
+      finish(pending.submissions.shift()?.draft.submittedText ?? value);
     });
   };
   const submitBurst = createSubmitBurstCoalescer({
@@ -2385,11 +2534,15 @@ async function runConfiguredTui(
       return busyQueue.sendNow();
     }
     editor.setText("");
-    submitAfterPendingIngestions(draft, captureMessageAdmission(), (text, snapshot) => {
-      if (busyQueue.submitForSendNow(() => submitHandler(text, snapshot))) {
-        busyQueue.sendNow();
-      }
-    });
+    submitAfterPendingIngestions(
+      draft,
+      captureMessageAdmission(),
+      (text, snapshot, recalledMessage) => {
+        if (busyQueue.submitForSendNow(() => submitHandler(text, snapshot, recalledMessage))) {
+          busyQueue.sendNow();
+        }
+      },
+    );
     return true;
   };
   const exitAwareClient = client as TuiBackend & {
@@ -2415,7 +2568,7 @@ async function runConfiguredTui(
       return;
     }
     if (decision.action === "clear") {
-      bumpEditorClearGeneration(editor);
+      cancelDraftWork(editor);
       editor.setText("");
       if (getPendingImages(editor).length > 0) {
         setPendingImages(editor, []);
@@ -2435,7 +2588,19 @@ async function runConfiguredTui(
 
   function bindEditor() {
     const boundEditor = editor;
-    boundEditor.onSubmit = submitBurst;
+    boundEditor.onChange = (text) => {
+      const draft = editorDrafts.get(boundEditor);
+      if (text && draft?.recalledMessage) {
+        delete draft.recalledMessage;
+      }
+    };
+    boundEditor.onSubmit = (value) => {
+      const recalled = editorDrafts.get(boundEditor)?.recalledMessage;
+      submitBurst(value);
+      if (recalled) {
+        submitBurst.flush();
+      }
+    };
     boundEditor.onPasteImage = () => {
       void pasteClipboardImage();
     };
@@ -2463,14 +2628,18 @@ async function runConfiguredTui(
     boundEditor.onSendNow = sendNow;
     boundEditor.onOpenSideAnswer = screenReader ? () => btw.openNext() : undefined;
     boundEditor.onRecallQueued = () => {
-      const recalled = busyQueue.recall(
-        boundEditor.getExpandedText(),
-        TUI_MAX_PENDING_IMAGES - getPendingImages(boundEditor).length,
-      );
+      const recalled =
+        busyQueue.recall(
+          boundEditor.getExpandedText(),
+          TUI_MAX_PENDING_IMAGES - getPendingImages(boundEditor).length,
+        ) ??
+        (!hasEditorDraft() && recallInitialMessage());
       if (!recalled) {
         return false;
       }
       boundEditor.setText(recalled.raw);
+      getEditorDraft(boundEditor).recalledMessage =
+        recalled.action === "message" ? recalled.raw : undefined;
       appendPendingImages(boundEditor, recalled.attachments, true);
       tui.requestRender();
       return true;
@@ -2482,14 +2651,21 @@ async function runConfiguredTui(
         tui.requestRender();
         return;
       }
-      const pending = pendingDraftWork.get(boundEditor);
-      if (pending) {
-        bumpEditorClearGeneration(boundEditor);
-        const text = pending.submissions
+      if (pendingDraftWork.has(boundEditor)) {
+        const currentDraft = editorDrafts.get(boundEditor);
+        // Submissions may straddle a failed /new. Restore them in Enter order.
+        const submissions = cancelDraftWork(boundEditor)
+          .toSorted((a, b) => a.order - b.order)
+          .map(({ draft }) => draft);
+        const text = submissions
           .map((draft) => draft.submittedText)
           .filter(Boolean)
           .join("\n");
         restoreDraftText(boundEditor, text);
+        for (const draft of submissions) {
+          restoreDraftMetadata(boundEditor, draft);
+        }
+        restoreDraftMetadata(boundEditor, currentDraft);
         chatLog.addSystem("canceled pending image attachment");
         tui.requestRender();
         return;
@@ -2534,12 +2710,23 @@ async function runConfiguredTui(
     if (tui.hasOverlay()) {
       return undefined;
     }
-    const drafts = failedImageDrafts.get(editor);
-    if (drafts?.length && matchesKey(data, "up") && !hasEditorDraft()) {
+    const drafts = recoverableDrafts.get(editor);
+    if (
+      drafts?.length &&
+      matchesKey(data, "up") &&
+      !hasEditorDraft() &&
+      !submitBurst.hasPending()
+    ) {
       const failed = drafts.shift();
       if (failed) {
         editor.setText(failed.text);
-        appendPendingImages(editor, failed.images);
+        getEditorDraft(editor).recalledMessage =
+          failed.action === "message" ? failed.text : undefined;
+        if (failed.images.length) {
+          appendPendingImages(editor, failed.images);
+        } else {
+          renderPendingAttachments();
+        }
         tui.requestRender();
         return { consume: true };
       }
@@ -2595,8 +2782,7 @@ async function runConfiguredTui(
     }
     const connectedGeneration = ++connectionGeneration;
     cancelHistoryLoad();
-    historyStatus = undefined;
-    sessionEventsSubscribed = false;
+    historyPhase = undefined;
     const isCurrent = () => isCurrentConnection(connectedGeneration);
     const clearStartupActivity = () => {
       if (state.activityStatus === "starting up") {
@@ -2644,7 +2830,6 @@ async function runConfiguredTui(
       if (!subscribed || !isCurrent()) {
         return;
       }
-      sessionEventsSubscribed = true;
 
       const reconnected = connectionLineage.connect();
       if (reconnected) {
@@ -2671,18 +2856,37 @@ async function runConfiguredTui(
       void refreshQuestions(isCurrent);
       void refreshPendingPrompts(isCurrent);
 
-      const historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
+      if (!sessionRestore.pending) {
+        prepareInitialMessage({ withheldReason: sessionRestore.withheldReason });
+      }
+      const opening = captureTuiSessionIncarnation(state);
+      setConnectionStatus(historyLabels.loading);
+      tui.requestRender();
+      let read = loadHistory(reconnected ? "reconnect" : undefined);
+      startupHistory = read;
+      let historyResult = await read;
+      while (
+        isCurrent() &&
+        !historyResult.loaded &&
+        historyResult.superseded &&
+        opening.isCurrent() &&
+        startupHistory !== read
+      ) {
+        read = startupHistory;
+        historyResult = await read;
+      }
       if (!isCurrent()) {
         return;
       }
+      startupHistory = undefined;
       hasEverConnected = true;
       state.isConnected = true;
       clearStartupActivity();
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      if (historyStatus) {
-        setConnectionStatus(historyStatus);
+      if (historyPhase) {
+        setConnectionStatus(connectedStatus());
       } else {
         setConnectionStatus(
           isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
@@ -2693,7 +2897,7 @@ async function runConfiguredTui(
       busyQueue.schedule();
       scheduleDynamicSlashCommandsRefresh();
       if (!sessionRestore.pending) {
-        await sendInitialMessage({ withheldReason: sessionRestore.withheldReason });
+        await sendInitialMessage({ history: read });
         if (!isCurrent()) {
           return;
         }
@@ -2760,8 +2964,7 @@ async function runConfiguredTui(
     }
     state.historyLoaded = false;
     cancelHistoryLoad();
-    historyStatus = undefined;
-    sessionEventsSubscribed = false;
+    historyPhase = undefined;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;

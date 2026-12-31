@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createAbortError } from "@openclaw/retry";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClient } from "../../packages/gateway-client/src/client.js";
 import {
@@ -43,6 +44,7 @@ async function createFixture(delayWrites = false) {
     },
     createRequestId: () => "tui-request",
     createRequestError: (error) => new GatewayClientRequestError(error),
+    createRequestAbortError: (method) => createAbortError(`gateway request aborted for ${method}`),
     buildConnectPlan: () => ({}),
     buildConnectParams: (plan) => plan,
     resolveClose: () => ({ retry: false, notify: false }),
@@ -52,6 +54,7 @@ async function createFixture(delayWrites = false) {
   let ready = delayWrites;
   const attempts: string[] = [];
   const writes: RequestFrame[] = [];
+  const refuseHistory = vi.fn<(params: unknown) => boolean>();
   const socket: GatewayProtocolSocket = {
     isOpen: () => true,
     close: () => {},
@@ -87,7 +90,7 @@ async function createFixture(delayWrites = false) {
         sessionInfo: { hasActiveRun: false },
       };
       const startupError =
-        write && !ready
+        (write && !ready) || (req.method === "chat.history" && refuseHistory(req.params))
           ? {
               code: "UNAVAILABLE",
               message: "Agent is preparing",
@@ -121,7 +124,11 @@ async function createFixture(delayWrites = false) {
   );
   await vi.advanceTimersByTimeAsync(0);
   expect(protocol.connecting).toBe(false);
-  const state = createBaseState({ historyLoaded: true });
+  const generation = new AbortController();
+  const state = createBaseState({
+    historyLoaded: true,
+    sessionGenerationSignal: generation.signal,
+  });
   const chatLog = makeChatLog({ addSystem: vi.fn() });
   const tui = makeTui();
   const setActivityStatus = (value: string) => {
@@ -149,7 +156,10 @@ async function createFixture(delayWrites = false) {
       reply(error);
     },
     attempts,
+    generation,
     writes,
+    client,
+    refuseHistory,
     actions,
     commands,
     submit: (action: "new" | "send") =>
@@ -279,6 +289,29 @@ it.each([
   }
 });
 
+it("drops a held send on reset without dropping a dispatched acknowledgement", async () => {
+  const held = await createFixture();
+  const send = held.submit("send");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(held.attempts).toHaveLength(1);
+  expect(held.chatLog.countPendingUsers()).toBe(1);
+  held.state.sessionGeneration = (held.state.sessionGeneration ?? 0) + 1;
+  held.generation.abort();
+  held.ready();
+  await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS);
+  await send;
+  expect(held.writes).toHaveLength(0);
+  expect(held.chatLog.countPendingUsers()).toBe(0);
+  expect(held.chatLog.render(120).join("\n")).not.toContain("Synthetic startup request");
+
+  const dispatched = await createFixture(true);
+  const acknowledged = dispatched.submit("send");
+  dispatched.generation.abort();
+  dispatched.finishWrite();
+  await acknowledged;
+  expect(dispatched.state.pendingSubmit?.phase).toBe("accepted");
+});
+
 it("keeps the startup admission budget when the wall clock rewinds", async () => {
   const client = new GatewayClient({ url: "ws://tui-startup.invalid" });
   const requestSpy = vi.spyOn(client, "request").mockResolvedValue({});
@@ -293,6 +326,28 @@ it("keeps the startup admission budget when the wall clock rewinds", async () =>
     {},
     expect.objectContaining({ timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS - 500 }),
   );
+});
+
+it("retains an intercepted startup hint when the protocol retry is canceled", async () => {
+  const { client, refuseHistory } = await createFixture();
+  refuseHistory.mockReturnValueOnce(true);
+  const selected = { sessionKey: "main", agentId: "work" };
+  const controller = new AbortController();
+  const first = client.loadHistory({ ...selected, signal: controller.signal, limit: 10 });
+  await vi.advanceTimersByTimeAsync(50);
+  controller.abort();
+  await expect(first).rejects.toThrow("gateway request aborted");
+  const replacement = client.loadHistory({ ...selected, limit: 20 });
+  await client.loadHistory({ ...selected, agentId: "other" });
+  await vi.advanceTimersByTimeAsync(949);
+  expect(refuseHistory.mock.calls).toEqual([
+    [{ ...selected, limit: 10 }],
+    [{ ...selected, agentId: "other" }],
+  ]);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(replacement).resolves.toMatchObject({ messages: [] });
+  expect(refuseHistory).toHaveBeenCalledTimes(3);
+  expect(refuseHistory).toHaveBeenLastCalledWith({ ...selected, limit: 20 });
 });
 
 it("retries chat.history when the wall clock jumps forward", async () => {

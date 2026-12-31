@@ -93,9 +93,7 @@ export function createTuiCommandHandlersHarness(params?: {
   activityStatus?: string;
   opts?: Pick<TuiOptions, "local" | "timeoutMs" | "message">;
   takePendingAttachments?: Parameters<typeof createCommandHandlers>[0]["takePendingAttachments"];
-  restorePendingAttachments?: Parameters<
-    typeof createCommandHandlers
-  >[0]["restorePendingAttachments"];
+  rememberFailedDraft?: Parameters<typeof createCommandHandlers>[0]["rememberFailedDraft"];
   clearMessageQueue?: () => void;
   pauseMessageQueue?: Parameters<typeof createCommandHandlers>[0]["pauseMessageQueue"];
   currentSessionId?: string | null;
@@ -144,6 +142,8 @@ export function createTuiCommandHandlersHarness(params?: {
   const dropPendingUser = vi.fn();
   const rekeyPendingUser = vi.fn();
   const addSystem = vi.fn();
+  const addPendingSystem = vi.fn();
+  const dismissPendingSystem = vi.fn();
   const clearTools = vi.fn();
   const reserveAssistantSlot = vi.fn();
   const requestRender = vi.fn();
@@ -210,6 +210,8 @@ export function createTuiCommandHandlersHarness(params?: {
     handleCommand,
     sendMessage,
     sendInitialMessage,
+    syncLaunchRetryNotice,
+    recallInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -223,6 +225,8 @@ export function createTuiCommandHandlersHarness(params?: {
       dropPendingUser,
       rekeyPendingUser,
       addSystem,
+      addPendingSystem,
+      dismissPendingSystem,
       clearTools,
       reserveAssistantSlot,
     } as never,
@@ -251,7 +255,7 @@ export function createTuiCommandHandlersHarness(params?: {
     localCli: params?.localCli,
     requestExit,
     takePendingAttachments: params?.takePendingAttachments,
-    restorePendingAttachments: params?.restorePendingAttachments,
+    rememberFailedDraft: params?.rememberFailedDraft,
     clearMessageQueue: params?.clearMessageQueue,
     pauseMessageQueue: params?.pauseMessageQueue,
     reopenQuestion: params?.reopenQuestion,
@@ -262,6 +266,8 @@ export function createTuiCommandHandlersHarness(params?: {
     handleCommand,
     sendMessage,
     sendInitialMessage,
+    syncLaunchRetryNotice,
+    recallInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -284,6 +290,8 @@ export function createTuiCommandHandlersHarness(params?: {
     dropPendingUser,
     rekeyPendingUser,
     addSystem,
+    addPendingSystem,
+    dismissPendingSystem,
     clearTools,
     reserveAssistantSlot,
     requestRender,

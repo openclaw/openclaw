@@ -1439,13 +1439,17 @@ describe("tui session actions", () => {
         .mockRejectedValueOnce(unavailableHistory())
         .mockResolvedValueOnce({ messages: [] });
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, state, chatLog, pendingHistoryRecovery, events } = createHarness({
+      const chatLog = new ChatLog(20);
+      for (let i = 0; i < 19; i++) {
+        chatLog.addSystem(`retained row ${i}`);
+      }
+      const { loadHistory, state, pendingHistoryRecovery, events } = createHarness({
+        chatLog,
         backend: { loadHistory: history },
         context: { onHistoryStateChange },
       });
       await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
       expect(history.mock.calls[0]?.[0].recovery).toBeUndefined();
-      expect(renderChat(chatLog)).toContain("retrying automatically");
 
       const handlers = events();
       const delays = [2_000, 6_000, 8_000, 16_000, 120_000, 30_000];
@@ -1453,6 +1457,12 @@ describe("tui session actions", () => {
         if (delay === 120_000) {
           handlers.reconcileHistoryAfterGap();
           handlers.reconcileHistoryAfterGap();
+        }
+        const rendered = renderChat(chatLog);
+        expect(rendered).toContain("retained row 0");
+        expect(rendered.match(/retrying automatically/g)).toHaveLength(1);
+        if (index > 0) {
+          expect(rendered).toContain("session history read timed out");
         }
         const pending = pendingHistoryRecovery()?.result;
         expect(pending).toBeDefined();
@@ -1464,6 +1474,7 @@ describe("tui session actions", () => {
         expect(history.mock.calls[index + 1]?.[0].recovery).toBe(true);
         await expect(pending).resolves.toMatchObject({ loaded: index === delays.length - 1 });
       }
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
       expect(state.historyLoaded).toBe(true);
       expect(onHistoryStateChange).toHaveBeenLastCalledWith("ready");
       await vi.advanceTimersByTimeAsync(60_000);
@@ -1488,7 +1499,8 @@ describe("tui session actions", () => {
           }),
         );
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, setSession, state, events } = createHarness({
+      const { loadHistory, setSession, state, events, chatLog } = createHarness({
+        chatLog: new ChatLog(),
         backend: { loadHistory: history },
         context: { onHistoryStateChange },
       });
@@ -1502,6 +1514,8 @@ describe("tui session actions", () => {
         handlers.reconcileHistoryAfterGap();
         await setSession(state.currentSessionKey);
       }
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
+      expect(renderChat(chatLog)).toContain("history failed: history unavailable");
       expect(state.historyLoaded).toBe(false);
       expect(onHistoryStateChange).toHaveBeenLastCalledWith("unavailable");
       await vi.advanceTimersByTimeAsync(30_000);
@@ -1751,8 +1765,9 @@ describe("tui session actions", () => {
         )
         .mockRejectedValue(new Error("gateway not connected"));
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, cancelHistoryLoad, pendingHistoryRecovery, addSystem, events } =
+      const { loadHistory, cancelHistoryLoad, pendingHistoryRecovery, addSystem, events, chatLog } =
         createHarness({
+          chatLog: new ChatLog(),
           backend: { loadHistory: loadHistoryBackend },
           context: { onHistoryStateChange },
         });
@@ -1764,7 +1779,9 @@ describe("tui session actions", () => {
       const handlers = events();
       handlers.reconcileHistoryAfterGap();
       handlers.reconcileHistoryAfterGap();
+      expect(renderChat(chatLog)).toContain("retrying automatically");
       cancelHistoryLoad();
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
       await expect(pending).resolves.toEqual({ loaded: false, superseded: true });
       expect(pendingHistoryRecovery()).toBeUndefined();
       await vi.advanceTimersByTimeAsync(30_000);
