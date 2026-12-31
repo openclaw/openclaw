@@ -27,6 +27,8 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
   enrichAssistantTranscriptMediaForRun,
   rewriteAssistantTranscriptMessageByIdempotencyKey as rewriteByKey,
@@ -152,10 +154,27 @@ describe("durable transcript mirror corrections", () => {
     JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
   );
   const finalSignature = JSON.stringify({ v: 1, id: "answer", phase: "final_answer" });
+  const finalDisplay = (value: string) =>
+    text(value, JSON.stringify({ v: 1, phase: "final_answer" }));
   const caption = text("Edited display caption.");
+  const phasedCaption = text(caption.text, finalSignature);
+  const speechOnlyDisplay = text(
+    "[[tts:text]]Different spoken words.[[/tts:text]]",
+    finalSignature,
+  );
+  const emptyFinalBoundary = text("", finalSignature);
   const image = { type: "image", url: "/api/chat/media/outgoing/example/image/full" };
   const audio = { type: "audio", url: "/api/chat/media/outgoing/example/audio/full" };
   const fallback = text("Audio reply");
+  const progressDirective = text(
+    commentary.text + "\nMEDIA:/fixture/private/progress.png",
+    commentary.textSignature,
+  );
+  const firstProgressPart = text(
+    commentary.text + "[[tts:text]]Different",
+    commentary.textSignature,
+  );
+  const secondProgressPart = text(" spoken words.[[/tts:text]]", commentary.textSignature);
   const speech = (answer: string, signature?: string) => [
     text(answer + "[[tts:text]]Different", signature),
     text(" spoken words.[[/tts:text]]", signature),
@@ -164,15 +183,42 @@ describe("durable transcript mirror corrections", () => {
   it.each<{
     kind: string;
     canonical: Record<string, unknown>[];
-    phase?: "commentary";
     priorDisplay?: Record<string, unknown>[];
     expected: Record<string, unknown>[];
+    historyAnswer?: { type: string; text: string };
+    progressImage?: true;
+    historyBoundary?: true;
+    withoutProgress?: true;
   }>([
     {
-      kind: "projected caption and commentary",
+      kind: "projected plain caption",
       canonical: speech(written.text),
-      priorDisplay: [image, commentary, caption],
-      expected: [image, commentary, caption],
+      priorDisplay: [
+        text(caption.text + "[[tts:text]]Different spoken words.[[/tts:text]]"),
+        image,
+      ],
+      expected: [caption, image],
+    },
+    {
+      kind: "projected caption and commentary",
+      canonical: [commentary, ...speech(written.text, finalSignature)],
+      priorDisplay: [commentary, image, phasedCaption],
+      expected: [commentary, image, phasedCaption],
+      historyAnswer: caption,
+    },
+    {
+      kind: "projected display-only caption and commentary",
+      canonical: [commentary, ...speech("", finalSignature)],
+      priorDisplay: [
+        commentary,
+        image,
+        text(
+          caption.text +
+            "\n[[tts:text]]Different spoken words.[[/tts:text]]\nMEDIA:/fixture/private/rendered.wav",
+        ),
+      ],
+      expected: [commentary, image, finalDisplay(caption.text)],
+      historyAnswer: caption,
     },
     { kind: "unphased answer", canonical: speech(written.text), expected: [written] },
     {
@@ -182,76 +228,141 @@ describe("durable transcript mirror corrections", () => {
     },
     { kind: "audio-only", canonical: [], expected: [fallback] },
     {
-      kind: "message-level commentary",
-      phase: "commentary",
-      canonical: [text(commentary.text)],
-      expected: [fallback],
-    },
-    {
       kind: "phased written answer",
       canonical: [commentary, ...speech(written.text, finalSignature)],
-      expected: [written],
+      expected: [commentary, finalDisplay(written.text)],
+      historyAnswer: written,
+    },
+    {
+      kind: "canonical progress image with a written final",
+      canonical: [progressDirective, image, ...speech(written.text, finalSignature)],
+      expected: [commentary, image, finalDisplay(written.text)],
+      historyAnswer: written,
+      progressImage: true,
     },
     {
       kind: "speech-only final",
       canonical: [commentary, ...speech("", finalSignature)],
-      expected: [fallback],
+      expected: [commentary, finalDisplay(fallback.text)],
+      historyAnswer: fallback,
     },
     {
       kind: "projected commentary with a written final",
       canonical: [commentary, ...speech(written.text, finalSignature)],
-      priorDisplay: [commentary, image],
-      expected: [commentary, written, image],
+      priorDisplay: [firstProgressPart, image, secondProgressPart],
+      expected: [commentary, image, text("", commentary.textSignature), finalDisplay(written.text)],
+      historyAnswer: written,
     },
     {
       kind: "projected commentary with a speech-only final",
       canonical: [commentary, ...speech("", finalSignature)],
-      priorDisplay: [commentary, image],
-      expected: [commentary, image, fallback],
+      priorDisplay: [commentary, image, speechOnlyDisplay],
+      expected: [commentary, image, emptyFinalBoundary, finalDisplay(fallback.text)],
+      historyAnswer: fallback,
+      historyBoundary: true,
+    },
+    {
+      kind: "projected signed speech-only reply without progress",
+      canonical: speech("", finalSignature),
+      priorDisplay: [speechOnlyDisplay],
+      expected: [emptyFinalBoundary, finalDisplay(fallback.text)],
+      historyAnswer: fallback,
+      historyBoundary: true,
+      withoutProgress: true,
+    },
+    {
+      kind: "projected display-only caption beside signed speech without progress",
+      canonical: speech("", finalSignature),
+      priorDisplay: [speechOnlyDisplay, caption],
+      expected: [emptyFinalBoundary, finalDisplay(caption.text)],
+      historyAnswer: caption,
+      historyBoundary: true,
+      withoutProgress: true,
     },
   ])(
     "adds owned speech to $kind without replaying attachments",
-    withFixture(async (fixture, { canonical, phase, priorDisplay, expected }) => {
-      const idempotencyKey = "cli-assistant:synthetic-tts-turn";
-      fixture.append("tts-owner", {
-        role: "assistant",
-        idempotencyKey,
-        content: canonical,
-        ...(phase ? { phase } : {}),
-        ...(priorDisplay ? { openclawDisplayContent: priorDisplay } : {}),
-        openclawDelivery: { tts: { tagged: true, text: "Different spoken words." } },
-      });
-      const before = fixture.snapshot();
-      const rewrite = () =>
-        rewriteByKey({
-          scope: fixture.scope,
+    withFixture(
+      async (
+        fixture,
+        {
+          canonical,
+          priorDisplay,
+          expected,
+          historyAnswer,
+          progressImage,
+          historyBoundary,
+          withoutProgress,
+        },
+      ) => {
+        const idempotencyKey = "cli-assistant:synthetic-tts-turn";
+        fixture.append("tts-owner", {
+          role: "assistant",
           idempotencyKey,
-          content: [fallback, audio],
-          managedMediaUrls: ["voice.wav"],
-          ttsSupplement: true,
+          content: canonical,
+          ...(priorDisplay ? { openclawDisplayContent: priorDisplay } : {}),
+          openclawDelivery: { tts: { tagged: true, text: "Different spoken words." } },
         });
-      expect(await rewrite()).toEqual({ messageId: "tts-owner" });
-      const rewritten = fixture.snapshot();
-      expect(rewritten).toEqual(
-        before.map((event) =>
-          isRecord(event) && event.id === "tts-owner"
-            ? Object.assign({}, event, {
-                message: expect.objectContaining({
-                  idempotencyKey,
-                  content: canonical,
-                  openclawDisplayContent: [...expected, audio],
-                  openclawDelivery: {
-                    tts: { tagged: true, text: "Different spoken words." },
-                    mediaUrls: ["voice.wav"],
+        const before = fixture.snapshot();
+        const rewrite = () =>
+          rewriteByKey({
+            scope: fixture.scope,
+            idempotencyKey,
+            content: [fallback, audio],
+            managedMediaUrls: ["voice.wav"],
+            ttsSupplement: true,
+          });
+        expect(await rewrite()).toEqual({ messageId: "tts-owner" });
+        const rewritten = fixture.snapshot();
+        expect(rewritten).toEqual(
+          before.map((event) =>
+            isRecord(event) && event.id === "tts-owner"
+              ? Object.assign({}, event, {
+                  message: expect.objectContaining({
+                    idempotencyKey,
+                    content: canonical,
+                    openclawDisplayContent: [...expected, audio],
+                    openclawDelivery: {
+                      tts: { tagged: true, text: "Different spoken words." },
+                      mediaUrls: ["voice.wav"],
+                    },
+                  }),
+                })
+              : event,
+          ),
+        );
+        expect(await rewrite()).toEqual({ messageId: "tts-owner" });
+        expect(fixture.snapshot()).toEqual(rewritten);
+        if (historyAnswer) {
+          const rpc = historyRpc(await createHistoryReadContext(), fixture.scope.sessionKey);
+          const { messages } = historyPayload(await rpc("chat.history"));
+          assert.ok(Array.isArray(messages));
+          const reply = messages.filter(
+            (message) =>
+              isRecord(message) &&
+              isRecord(message["__openclaw"]) &&
+              message["__openclaw"].id === "tts-owner",
+          );
+          expect(reply).toMatchObject([
+            ...(withoutProgress
+              ? []
+              : [
+                  {
+                    openclawStreamFallback: {
+                      source: "segment",
+                      itemId: "progress",
+                      replacementText: commentary.text,
+                    },
+                    content: [
+                      text(commentary.text),
+                      ...(progressImage || priorDisplay?.includes(image) ? [image] : []),
+                    ],
                   },
-                }),
-              })
-            : event,
-        ),
-      );
-      expect(await rewrite()).toEqual({ messageId: "tts-owner" });
-      expect(fixture.snapshot()).toEqual(rewritten);
-    }),
+                ]),
+            { content: [...(historyBoundary ? [emptyFinalBoundary] : []), historyAnswer, audio] },
+          ]);
+        }
+      },
+    ),
   );
 
   it.each(["keyed", "source", "indexed"] as const)(

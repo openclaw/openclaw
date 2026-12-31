@@ -32,6 +32,8 @@ import {
 } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import {
@@ -42,6 +44,7 @@ import {
 import { appendCaptionUsage, findAssistantCaptionBlocks } from "./chat-assistant-caption.js";
 import {
   extractAssistantDisplayText,
+  hasManagedOutgoingAssistantContent,
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
   type AssistantDisplayMediaBySource,
@@ -142,57 +145,133 @@ export function splitAssistantMediaText(
   return { parsed, segments, kept };
 }
 
+const FINAL_DISPLAY_TEXT_SIGNATURE = JSON.stringify({ v: 1, phase: "final_answer" });
+
+function readAssistantAnswerBlocks(message: Record<string, unknown>) {
+  const final = readAssistantTextBlocksForPhase(message, "final_answer");
+  return final.length ? final : readAssistantTextBlocksForPhase(message);
+}
+
+type AssistantDisplayTextBlock = AssistantDisplayContentBlock & {
+  type: string;
+  text: string;
+  textSignature?: unknown;
+};
+
+function isAssistantDisplayTextBlock(
+  block: AssistantDisplayContentBlock,
+): block is AssistantDisplayTextBlock {
+  return isAssistantTextContentBlockType(block.type) && typeof block.text === "string";
+}
+
+function cleanTtsDisplayText(text: string): string {
+  return (
+    sanitizeAssistantDisplayText(splitMediaFromOutput(text).text, {
+      preserveBoundaries: true,
+    }) ?? ""
+  );
+}
+
+function prepareOwnedTtsDisplayText(
+  blocks: AssistantDisplayTextBlock[],
+  signatureMode?: "preserve" | "final_answer",
+) {
+  const copies = new Map(
+    blocks.map((block) => {
+      const { textSignature: _textSignature, ...copy } = block;
+      return [block, copy];
+    }),
+  );
+  applyAssistantDeliveryDirectives({ role: "assistant", content: [...copies.values()] });
+  for (const [source, block] of copies) {
+    block.text = cleanTtsDisplayText(block.text);
+    const signature =
+      signatureMode === "preserve"
+        ? source.textSignature
+        : signatureMode
+          ? FINAL_DISPLAY_TEXT_SIGNATURE
+          : undefined;
+    if (typeof signature === "string") {
+      Object.assign(block, { textSignature: signature });
+    }
+  }
+  return copies;
+}
+
+function copyOwnedTtsProgressDisplay(
+  modelContent: AssistantDisplayContentBlock[],
+  commentary: ReadonlySet<unknown>,
+): AssistantDisplayContentBlock[] {
+  let inProgress = false;
+  return modelContent.flatMap((block) => {
+    if (isAssistantTextContentBlockType(block.type)) {
+      inProgress = commentary.has(block);
+      return inProgress ? [block] : [];
+    }
+    return block.type === "thinking" ||
+      block.type === "toolCall" ||
+      (inProgress && hasManagedOutgoingAssistantContent([block]))
+      ? [block]
+      : [];
+  });
+}
+
 function mergeOwnedTtsSupplementDisplay(
   message: Record<string, unknown>,
   previousDisplay: AssistantDisplayContentBlock[] | undefined,
   modelContent: AssistantDisplayContentBlock[],
   supplement: AssistantDisplayContentBlock[],
 ): AssistantDisplayContentBlock[] {
-  const content = [...(previousDisplay ?? [])];
-  const commentary = new Set<unknown>(
-    readAssistantTextBlocksForPhase({ ...message, content }, "commentary"),
+  const projected = { ...message, content: previousDisplay ?? modelContent };
+  const signedProgress = readAssistantTextBlocksForPhase(projected, "commentary").filter(
+    (block) => parseAssistantTextSignature(block)?.phase === "commentary",
   );
-  let hasAnswer = Boolean(
-    extractAssistantDisplayText(content.filter((block) => !commentary.has(block)))?.trim(),
-  );
-  if (!hasAnswer) {
-    const final = readAssistantTextBlocksForPhase(message, "final_answer");
-    const authored = new Set<unknown>(
-      final.length ? final : readAssistantTextBlocksForPhase(message),
-    );
-    const canonical = applyAssistantDeliveryDirectives({
-      ...message,
-      content: modelContent
-        .filter(
-          (block) =>
-            authored.has(block) ||
-            (!previousDisplay && (block.type === "thinking" || block.type === "toolCall")),
-        )
-        .map((block) => Object.assign({}, block)),
-    }).content;
-    const base = canonical.flatMap((block) => {
-      if (block.type === "thinking" || block.type === "toolCall") {
-        return [block];
-      }
-      if (block.type !== "text" || typeof block.text !== "string") {
-        return [];
-      }
-      const text = sanitizeAssistantDisplayText(splitMediaFromOutput(block.text).text, {
-        preserveBoundaries: true,
-      });
-      if (!text) {
-        return [];
-      }
-      const { textSignature: _textSignature, ...rest } = block;
-      return [{ ...rest, text }];
-    });
-    content.splice(content.findLastIndex((block) => commentary.has(block)) + 1, 0, ...base);
-    hasAnswer = Boolean(extractAssistantDisplayText(base)?.trim());
+  const commentary = new Set<unknown>(signedProgress);
+  const hasSignedCommentary = commentary.size > 0;
+  const content = previousDisplay
+    ? [...previousDisplay]
+    : copyOwnedTtsProgressDisplay(modelContent, commentary);
+  const priorAnswer = previousDisplay
+    ? readAssistantAnswerBlocks(projected).filter(isAssistantDisplayTextBlock)
+    : [];
+  const needsFinalDisplayPhase =
+    hasSignedCommentary ||
+    priorAnswer.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
+  const cleanedPrior = prepareOwnedTtsDisplayText(priorAnswer, "preserve");
+  let hasAnswer = Boolean(extractAssistantDisplayText([...cleanedPrior.values()])?.trim());
+  if (!hasAnswer && previousDisplay && needsFinalDisplayPhase) {
+    const afterProgress = content.findLastIndex((block) => commentary.has(block)) + 1;
+    const captions = content
+      .slice(afterProgress)
+      .filter(isAssistantDisplayTextBlock)
+      .filter((block) => !parseAssistantTextSignature(block)?.phase);
+    const prepared = prepareOwnedTtsDisplayText(captions, "final_answer");
+    for (const [source, block] of prepared) {
+      cleanedPrior.set(source, block);
+    }
+    hasAnswer = Boolean(extractAssistantDisplayText([...prepared.values()])?.trim());
   }
-  for (const block of supplement) {
-    if (hasAnswer && block.type === "text") {
+  if (!hasAnswer) {
+    const authored = readAssistantAnswerBlocks(message).filter(isAssistantDisplayTextBlock);
+    const keepFinalPhase =
+      needsFinalDisplayPhase ||
+      authored.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
+    const prepared = prepareOwnedTtsDisplayText(
+      authored,
+      keepFinalPhase ? "final_answer" : undefined,
+    );
+    const answer = [...prepared.values()].filter((block) => block.type === "text" && block.text);
+    content.push(...answer);
+    hasAnswer = answer.length > 0;
+  }
+  for (const candidate of supplement) {
+    if (hasAnswer && candidate.type === "text") {
       continue;
     }
+    const block =
+      needsFinalDisplayPhase && candidate.type === "text"
+        ? { ...candidate, textSignature: FINAL_DISPLAY_TEXT_SIGNATURE }
+        : candidate;
     if (
       !content.some(
         (prior) =>
@@ -205,7 +284,12 @@ function mergeOwnedTtsSupplementDisplay(
       content.push(block);
     }
   }
-  return content;
+  const preparedProgress = prepareOwnedTtsDisplayText(signedProgress, "preserve");
+  return content.map((block) =>
+    isAssistantDisplayTextBlock(block)
+      ? (cleanedPrior.get(block) ?? preparedProgress.get(block) ?? block)
+      : block,
+  );
 }
 
 export function buildAssistantDisplayRewrite(params: {
@@ -253,10 +337,7 @@ export function buildAssistantDisplayRewrite(params: {
   }
   let original = previousDisplay ?? modelContent;
   if (previousDisplay && params.mediaBySource?.size) {
-    const phasedFinal = readAssistantTextBlocksForPhase(params.message, "final_answer");
-    const finalText = phasedFinal.length
-      ? phasedFinal
-      : readAssistantTextBlocksForPhase(params.message);
+    const finalText = readAssistantAnswerBlocks(params.message);
     const previousCommentary = new Set<unknown>(
       readAssistantTextBlocksForPhase(
         { ...params.message, content: previousDisplay },
