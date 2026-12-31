@@ -388,7 +388,7 @@ it.each(["drops", "restores"])(
     const audio = await finishPlayback();
     const expected =
       change === "drops" ? [progress, "Try again.", "Try again."] : ["Try again.", "Try again."];
-    expect(h.spoken().map(({ text }) => text)).toEqual(expected);
+    expect(h.spoken()).toEqual(expected.map((text) => ({ text })));
     expect(audio.play).toHaveBeenCalledTimes(expected.length + 1);
     await h.nextCapture.promise;
   },
@@ -400,11 +400,11 @@ it("withdraws pending progress before keeping the streamed answer", async () => 
   await speechStarted.promise;
   h.answer("All done. See you.");
   const audio = await finishPlayback();
-  expect(h.spoken().map(({ text }) => text)).toEqual([
-    "Checking.",
-    "Still checking.",
-    "All done.",
-    "See you.",
+  expect(h.spoken()).toEqual([
+    { text: "Checking." },
+    { text: "Still checking." },
+    { text: "All done." },
+    { text: "See you." },
   ]);
   expect(audio.play).toHaveBeenCalledTimes(4);
   await h.nextCapture.promise;
