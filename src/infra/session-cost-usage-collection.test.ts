@@ -103,6 +103,37 @@ it("keeps the deferred winner when retention removes the requested archive after
     expect(files).toMatchObject([{ sourcePath: winner, filePath: winner, sessionId }]);
   }));
 
+it.each(["winner", "alias"])(
+  "uses the newer inventory when a deferred archive returns as the %s after stat",
+  (restored) =>
+    withTempDir("usage-return-", async (dir) => {
+      const archive = path.join(dir, "session.jsonl.reset.2026-08-26T12-00-00.000Z");
+      const primary = path.join(dir, "session.jsonl");
+      await fs.promises.writeFile(archive, "old");
+      await fs.promises.writeFile(primary, "current");
+      const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
+      const snapshot = await fs.promises.stat(archive);
+      const stat = vi.spyOn(fs.promises, "stat");
+      if (restored === "winner") {
+        stat.mockResolvedValueOnce(snapshot);
+      }
+      stat.mockRejectedValueOnce(missing);
+      const missingArchivePaths = new Map<string, string | undefined>();
+      const files = await resolveUsageCostTranscriptFiles([archive], {
+        ...access,
+        archiveScope: {
+          agentId: "main",
+          storePath: path.join(dir, "sessions.json"),
+          includePrimaryAliases: true,
+        },
+        deferredArchives: new Map([[archive, primary]]),
+        missingArchivePaths,
+      });
+      expect(files).toMatchObject([{ sourcePath: primary, aliases: [archive] }]);
+      expect(missingArchivePaths.size).toBe(0);
+    }),
+);
+
 it.each(["EACCES", "EIO", "ENOTDIR"])(
   "preserves a selected transcript storage failure (%s)",
   async (code) => {

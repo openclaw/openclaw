@@ -488,10 +488,14 @@ async function resolveUsageCostTranscriptSources(
 // Reports must match the same file checkpoint as the refresh that wrote
 // the shared key. A primary-only read already has the winning file.
 async function selectTargetedSources(
-  sources: Array<UsageCostTranscriptSource | undefined>,
+  candidates: readonly string[],
   access: UsageCostCollectionAccess,
-  scope: UsageArchiveScope,
 ) {
+  const sources = await resolveUsageCostTranscriptSources(candidates, access);
+  const scope = access.archiveScope;
+  if (!scope) {
+    return sources;
+  }
   const needsSelection = (file: UsageCostJsonlSource) =>
     scope.includePrimaryAliases ||
     !isPrimarySessionTranscriptFileName(path.basename(file.sourcePath));
@@ -523,11 +527,15 @@ async function selectTargetedSources(
       }
     }
   }
-  return sources.map((source) =>
-    source?.kind === "jsonl" && source.sessionId && needsSelection(source)
+  return sources.map((source, index) => {
+    if (!source && access.deferredArchives?.size) {
+      const file = candidates[index]!;
+      return parseSqliteSessionFileMarker(file) ? undefined : byPath.get(path.normalize(file));
+    }
+    return source?.kind === "jsonl" && source.sessionId && needsSelection(source)
       ? byPath.get(path.normalize(source.sourcePath))
-      : source,
-  );
+      : source;
+  });
 }
 
 export async function resolveUsageCostTranscriptFiles(
@@ -538,10 +546,7 @@ export async function resolveUsageCostTranscriptFiles(
   const candidates = deferred?.size
     ? [...new Set([...sessionFiles, ...deferred.values()])]
     : sessionFiles;
-  const sources = await resolveUsageCostTranscriptSources(candidates, access);
-  const selected = access.archiveScope
-    ? await selectTargetedSources(sources, access, access.archiveScope)
-    : sources;
+  const selected = await selectTargetedSources(candidates, access);
   const files = selected.map((source) => source && usageCostTranscriptSourceFile(source));
   if (!deferred?.size) {
     return files;
