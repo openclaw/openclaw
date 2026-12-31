@@ -23,6 +23,7 @@ export type ChatThinkingTarget = Pick<
 >;
 
 export type ChatThinkingSelectState = {
+  adjusted: boolean;
   selection: {
     source: "override" | "default";
     value: string;
@@ -258,6 +259,7 @@ export function resolveChatThinkingSelectState(params: {
     ? (options[selectionIndex]?.label ?? formatThinkingOverrideLabel(effectiveOverride))
     : inherited.displayLabel;
   return {
+    adjusted: selected !== currentOverride,
     selection:
       selectionIndex >= 0
         ? { kind: "anchored", source, value: selectionValue, displayLabel, index: selectionIndex }
