@@ -757,6 +757,16 @@ function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
   );
 }
 
+function leavesFunctionsIntact(step: CommandStep, explanation: CommandExplanation) {
+  return (
+    path.isAbsolute(step.executable) ||
+    ([":", "echo", "printf"].includes(step.executable) &&
+      !explanation.risks.some(
+        (r) => r.kind === "function-definition" && r.name === step.executable,
+      ))
+  );
+}
+
 function preservesFunctionDefinition(
   command: string,
   explanation: CommandExplanation,
@@ -776,13 +786,7 @@ function preservesFunctionDefinition(
     if (cursor === startIndex ? !gap.trimEnd().endsWith("{") : !/^[;\s]*$/u.test(gap)) {
       return false;
     }
-    if (
-      !path.isAbsolute(step.executable) &&
-      (![":", "echo", "printf"].includes(step.executable) ||
-        explanation.risks.some(
-          (r) => r.kind === "function-definition" && r.name === step.executable,
-        ))
-    ) {
+    if (!leavesFunctionsIntact(step, explanation)) {
       return false;
     }
     cursor = step.span.endIndex;
@@ -945,7 +949,10 @@ async function planFromExplanation(params: {
           if (callsFunction) {
             entry.functionCall = known ? "local" : "possible";
           }
-          if (known && (path.isAbsolute(step.executable) || (stable && callsFunction))) {
+          if (
+            known &&
+            (leavesFunctionsIntact(step, params.explanation) || (stable && callsFunction))
+          ) {
             cursor = step.span.endIndex;
           }
         }

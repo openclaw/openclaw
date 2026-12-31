@@ -14,6 +14,7 @@ import {
   McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
 } from "../agents/mcp-sdk-compatibility.js";
+import { trustedCwdSegmentCount } from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
 import {
   analyzeArgvCommand,
@@ -85,6 +86,7 @@ import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
+import { selectSystemRunShell } from "./invoke-system-run-allowlist.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import {
   handleSystemRunInvoke,
@@ -210,18 +212,24 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       );
       complete = segments.length === analysis.segments.length;
     } else {
-      const authorizationPlan =
-        params.authorizationPlan ??
-        (await planShellAuthorization({
-          command: shellWrapper.command,
-          cwd,
-          env: params.env,
-          platform: process.platform,
-        }));
-      if (!authorizationPlan.ok) {
-        return { complete: false, patterns: [] };
-      }
+    const shellArgv = selectSystemRunShell(params.argv)?.shell ?? params.argv;
+    const authorizationPlan =
+      params.authorizationPlan ??
+      (await planShellAuthorization({
+        command: shellWrapper.command,
+        shellArgv,
+        cwd,
+        env: params.env,
+        platform: process.platform,
+      }));
+    if (!authorizationPlan.ok) {
+      return { complete: false, patterns: [] };
+    }
     const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
+    const sources = candidates.map((candidate) => candidate.sourceSegment);
+    if (trustedCwdSegmentCount(sources, shellArgv[0]) < sources.length) {
+      return { complete: false, patterns: [] };
+    }
     if (preferMacAppExecHost) {
       const [candidate] = candidates;
       const execution = candidate?.sourceSegment.resolution?.execution;

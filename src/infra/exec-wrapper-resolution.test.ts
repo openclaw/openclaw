@@ -3,7 +3,7 @@ import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
-  resolveFlockLockOperand,
+  inspectFlockInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import {
   extractEnvAssignmentKeysFromDispatchWrappers,
@@ -151,9 +151,10 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
   test.each([["-w1"], ["-xw0.5"], ["-E8"], ["-w", "1"], ["-xw", "1"], ["--wait=1"]])(
     "identifies the lock after %s independently from dispatch permissions",
     (...flags) => {
-      expect(resolveFlockLockOperand(["flock", ...flags, "job.lock", ...shellCommand])).toBe(
-        "job.lock",
-      );
+      expect(inspectFlockInvocation(["flock", ...flags, "job.lock", ...shellCommand])).toEqual({
+        lock: "job.lock",
+        command: shellCommand,
+      });
     },
   );
 

@@ -199,6 +199,7 @@ type ExecAllowlistContext = {
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
   enforcePlannedArgv?: boolean;
+  shellArgv?: readonly string[];
   transportArgv?: string[];
   transportDispatch?: ShellLauncher[];
   remoteAbsolutePaths?: boolean;
@@ -850,19 +851,23 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
 
 export function changesShellDirectory(segment: ExecCommandSegment, shell?: string): boolean {
   const [head, ...args] = segment.argv;
+  const zsh = normalizeExecutableToken(shell ?? "") === "zsh";
+  if (zsh && head === "command") {
+    return false;
+  }
   const command =
     head === "command" || head === "builtin" ? args.find((arg) => !arg.startsWith("-")) : head;
   return (
-    command === "cd" ||
-    command === "pushd" ||
-    command === "popd" ||
-    (command === "chdir" && normalizeExecutableToken(shell ?? "") === "zsh")
+    command === "cd" || command === "pushd" || command === "popd" || (command === "chdir" && zsh)
   );
 }
 
-export function trustedCwdSegmentCount(segments: readonly ExecCommandSegment[]): number {
+export function trustedCwdSegmentCount(
+  segments: readonly ExecCommandSegment[],
+  shell?: string,
+): number {
   const firstChange = segments.findIndex((segment) =>
-    changesShellDirectory(segment, segment.shellWrapper?.argv[0]),
+    changesShellDirectory(segment, segment.shellWrapper?.argv[0] ?? shell),
   );
   return firstChange === -1 ? segments.length : firstChange + 1;
 }
@@ -883,7 +888,7 @@ async function evaluateAuthorizationPlan(params: {
   const skillBinTrust = buildSkillBinTrustIndex(skillBins);
   const candidates = params.plan.groups.flatMap((group) => group.candidates);
   result.segments = candidates.map((candidate) => candidate.sourceSegment);
-  const trustedCount = trustedCwdSegmentCount(result.segments);
+  const trustedCount = trustedCwdSegmentCount(result.segments, params.context.shellArgv?.[0]);
   if (
     trustedCount < candidates.length ||
     candidates.some(

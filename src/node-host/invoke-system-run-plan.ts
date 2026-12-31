@@ -5,7 +5,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { inspectEnvInvocation, resolveOptionCarrier } from "../infra/command-carriers.js";
-import { resolveFlockLockOperand } from "../infra/dispatch-wrapper-resolution.js";
+import { inspectFlockInvocation } from "../infra/dispatch-wrapper-resolution.js";
 import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
 import {
   hasStableExecutableLookup,
@@ -300,6 +300,18 @@ function isStringTest(args: string[]) {
   return args.length === 2 && (args[0] === "-n" || args[0] === "-z");
 }
 
+function isShellStringTest(argv: string[], step: Launch["step"]) {
+  const [name, ...args] = argv;
+  if (!step || (name !== "test" && name !== "[" && name !== "[[")) {
+    return false;
+  }
+  if (name === "[" && args.pop() !== "]") {
+    return false;
+  }
+  const source = step.text.startsWith(name) ? step.text.slice(name.length) : step.text;
+  return isStringTest(args) && !hasUnquotedShellExpansionSource(source, step.zshEquals);
+}
+
 function hasDirectoryIndependentInput(program: string, args: string[]) {
   const dir = path.dirname(program);
   if (dir !== "/usr/bin" && dir !== "/bin") {
@@ -309,11 +321,8 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
   if (name === "test") {
     return isStringTest(args);
   }
-  if (name === "echo" || name === "printf" || name === "uname") {
+  if (name === "echo" || name === "printf" || name === "uname" || name === "id") {
     return true;
-  }
-  if (name === "id") {
-    return args.every((arg) => /^-[A-Za-z]+$/u.test(arg));
   }
   if (name === "date") {
     return args.every(
@@ -484,7 +493,10 @@ function selectShellDispatch(argv: string[], shell: string, mac: boolean) {
   const token = selected[0] ?? "";
   return {
     argv: selected,
-    plan: { ...plan, wrapperInvocations: remaining },
+    plan:
+      consumed && remaining.length && !plan.policyBlocked
+        ? resolveExecWrapperTrustPlan(selected)
+        : { ...plan, wrapperInvocations: remaining },
     exec,
     external,
     explicit,
@@ -535,9 +547,7 @@ async function resolvePayloadInvocation(
       launchers: [],
       builtin: true,
       program: step.executable,
-      stringTest:
-        isStringTest(step.argv.slice(1)) &&
-        !hasUnquotedShellExpansionSource(step.text.slice(2), step.zshEquals),
+      stringTest: isShellStringTest(step.argv, step),
     };
   }
   const selected = selectShellDispatch(argv, owner.shell, mac);
@@ -548,36 +558,44 @@ async function resolvePayloadInvocation(
     return { launchers: [], unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   if (builtin) {
-    return { launchers: [], builtin, program };
+    return { launchers: [], builtin, program, stringTest: isShellStringTest(selected.argv, step) };
   }
   let plan = selected.plan;
-  const { launchers } = await resolveExternalLaunchers({
-    ...lookup,
-    argv: selected.argv,
-    directPlan: plan,
-    shellCommand: false,
-  });
+  const launchers: SystemRunReceiver["execution"][] = [];
   let changedAt = owner.changedLookup ? 0 : exec?.clearsEnvironment ? 1 : undefined;
-  while (plan.blockedWrapper === "env") {
-    const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
-    if (uncertainCwd || prelude?.splitArgv) {
-      return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-    }
-    if (!prelude) {
-      break;
-    }
-    const child = plan.argv.slice(prelude.commandIndex);
-    if (changesLookup) {
-      changedAt ??= launchers.length;
-    }
-    plan = resolveExecWrapperTrustPlan(child);
-    const inner = await resolveExternalLaunchers({
+  for (;;) {
+    const chain = await resolveExternalLaunchers({
       ...lookup,
-      argv: child,
+      argv: plan.argv,
       directPlan: plan,
       shellCommand: false,
     });
-    launchers.push(...inner.launchers);
+    launchers.push(...chain.launchers);
+    if (!plan.blockedWrapper) {
+      break;
+    }
+    if (launchers.at(-1)?.argv.length !== plan.argv.length) {
+      launchers.push(await resolveExternalLauncher(plan.argv, lookup));
+    }
+    let child: string[] | null | undefined;
+    if (plan.blockedWrapper === "env") {
+      const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
+      if (uncertainCwd || prelude?.splitArgv) {
+        return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+      if (prelude) {
+        child = plan.argv.slice(prelude.commandIndex);
+        if (changesLookup) {
+          changedAt ??= launchers.length;
+        }
+      }
+    } else if (plan.blockedWrapper === "flock") {
+      child = inspectFlockInvocation(plan.argv)?.command;
+    }
+    if (!child) {
+      break;
+    }
+    plan = resolveExecWrapperTrustPlan(child);
   }
   const token = plan.argv[0] ?? "";
   if (
@@ -595,12 +613,10 @@ async function resolvePayloadInvocation(
   ) {
     return { launchers, unbound: TOOLCHAIN_LOOKUP_DENIED };
   }
-  if (plan.blockedWrapper && launchers.at(-1)?.argv.length !== plan.argv.length) {
-    launchers.push(await resolveExternalLauncher(plan.argv, lookup));
-  } else if (!plan.blockedWrapper) {
+  if (!plan.blockedWrapper) {
     const primary = await resolveExternalLauncher(plan.argv, lookup);
     if (!isPosixScriptShell(token)) {
-      return { launchers, primary };
+      return { launchers, primary, transparent: selected.plan.dispatchChain !== null };
     }
     const shell = selectSystemRunShell(plan.argv);
     const startup =
@@ -707,7 +723,7 @@ export async function resolveSystemRunFiles(params: {
   let directoryInput = false;
   const append = (launch: Launch, checkLock: boolean) => {
     launches.push(launch);
-    const lock = checkLock && resolveFlockLockOperand(launch.execution.argv);
+    const lock = checkLock && inspectFlockInvocation(launch.execution.argv)?.lock;
     if (lock && !path.isAbsolute(lock)) {
       directoryInput = true;
       launch.relativeLock = true;
@@ -793,6 +809,7 @@ export async function resolveSystemRunFiles(params: {
       const {
         launchers,
         primary,
+        transparent,
         builtin,
         stringTest,
         relativeScript,
@@ -834,8 +851,7 @@ export async function resolveSystemRunFiles(params: {
       let wholeShellInput = owner.wholeShell && !operand.snapshot && !inner;
       for (const execution of launchers) {
         wholeShellInput &&=
-          normalizeExecutableToken(execution.rawExecutable) === "env" &&
-          (await isTrustedSystemExecutable(execution.rawExecutable, execution));
+          transparent && (await isTrustedSystemExecutable(execution.rawExecutable, execution));
         last = append({ ...context, execution, step, previous: last }, checkDirectory);
       }
       if (last && !inner && index !== undefined) {

@@ -1126,6 +1126,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       requireApprovalPlan(await prepare("/bin/ls -lt /dev/null"));
       requireApprovalPlan(await prepare("/usr/bin/uname -s"));
       requireApprovalPlan(await prepare("/usr/bin/uname --kernel-name"));
+      for (const input of ["/usr/bin/id -u", "/usr/bin/id --user", "test -n ok", "[ -z ok ]"]) {
+        requireApprovalPlan(await prepare(input));
+      }
+      for (const input of ["test -f note.txt", "[ -f note.txt ]", "test -n *"]) {
+        expect(await prepare(input)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("approved directory"),
+        });
+      }
       requireApprovalPlan(await prepare("/bin/pwd"));
       for (const args of ["-l", "--", "-l -- -", "-lt", "-lt note.txt"]) {
         expect(await prepare(`/bin/ls ${args}`)).toMatchObject({
@@ -1149,9 +1158,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         vi.stubEnv("PATH", [path.dirname(env), "/usr/bin", "/bin"].join(path.delimiter));
         const check = (payload: string) => prepareCwd(["/bin/sh", "-c", payload], cwd);
         for (const flags of ["", "-w1 ", "-w 1 "]) {
-          const login = (lock: string) =>
-            check(`/bin/sh -lc '/usr/bin/flock ${flags}${lock} /bin/cat /dev/null'`);
+          const login = (lock: string, input = "/dev/null") =>
+            check(`/bin/sh -lc '/usr/bin/flock ${flags}${lock} /bin/cat ${input}'`);
           requireApprovalPlan(await login("/tmp/job.lock"));
+          expect(await login("/tmp/job.lock", "note.txt")).toMatchObject({
+            ok: false,
+            message: expect.stringContaining("approved directory"),
+          });
           expect(await login("job.lock")).toMatchObject({
             ok: false,
             message: expect.stringContaining("approved directory"),
@@ -1267,9 +1280,43 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.runIf(fs.existsSync("/bin/zsh"))(
+    "withdraws scoped child credit after a direct Zsh chdir despite a PATH namesake",
+    async () => {
+      const cwd = fixtureDir("direct-zsh-");
+      const namesake = executable(cwd, "chdir");
+      vi.stubEnv("PATH", `${cwd}:/usr/bin:/bin`);
+      const cat = ["/bin/cat", "note.txt"];
+      const child = {
+        pattern: fs.realpathSync("/bin/cat"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(cat, cwd),
+        source: "allow-always" as const,
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern: namesake }, child] },
+        }),
+      );
+      const invoke = (text: string) =>
+        runLocal({ command: ["/bin/zsh", "-c", text], cwd, security: "allowlist" });
+      const denied = await invoke("chdir other && /bin/cat note.txt");
+      expect(denied.runCommand).not.toHaveBeenCalled();
+      expect(loadExecApprovals().agents?.main?.allowlist?.some((r) => r.lastUsedAt)).toBe(false);
+      expect((await invoke("/bin/cat note.txt")).runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
   it
     .runIf(process.platform === "linux")
-    .each(["/bin/ls", "/usr/bin/env /bin/ls", "/usr/bin/env /usr/bin/env /bin/ls"])(
+    .each([
+      "/bin/ls",
+      "/usr/bin/env /bin/ls",
+      "/usr/bin/env /usr/bin/env /bin/ls",
+      "/usr/bin/nice -n 1 /bin/ls",
+      "/usr/bin/env /usr/bin/nice -n 1 /bin/ls",
+      "command /usr/bin/nice -n 1 /bin/ls",
+      "exec /usr/bin/env /bin/ls",
+    ])(
     "prepares an exact Bash invocation of %s without transferring its permission to a child",
     async (payload) => {
       const cwd = fixtureDir("whole-bash-");
@@ -4167,6 +4214,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["env() { /bin/echo local; }; env /bin/echo other", "exact", "local"],
     ["env() { /bin/echo local; }; env a; env b", "exact", "twice"],
     ["env() { echo local; }; env a; env b", "exact", "twice"],
+    ["env() { echo local; }; env a; echo gap; env /bin/echo other", "exact", "gap"],
+    ['env() { echo local; }; env a; printf ""; env b', "exact", "twice"],
     ["env() { unset -f env; /bin/echo local; }; env a; env b", "exact", "external"],
     ["env() { /bin/echo local; }; unset -f env; env /bin/echo other", "exact", "external"],
     ["env() { /bin/echo local; }; command env /bin/echo other", "exact", "external"],
@@ -4196,7 +4245,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       allowlistPolicy({ autoAllowSkills: true, agents: { main: { allowlist } } }),
     );
     vi.stubEnv("PATH", "/bin:/usr/bin");
-    const local = expected === "local" || expected === "twice";
+    const local = expected === "local" || expected === "twice" || expected === "gap";
     if (local || expected === "external") {
       const bin = fixtureDir("payload-path-");
       executable(bin, "env");
@@ -4214,7 +4263,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     if (local) {
       expect(await invoke.runCommand.mock.results[0]?.value).toMatchObject({
         success: true,
-        stdout: expected === "twice" ? "local\nlocal\n" : "local\n",
+        stdout: { local: "local\n", twice: "local\nlocal\n", gap: "local\ngap\nlocal\n" }[expected],
       });
       return;
     }

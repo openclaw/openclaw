@@ -709,6 +709,7 @@ async function evaluateSystemRunPolicyPhase(
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
+    uncertainCwd: allowlistEvaluation.uncertainCwd,
     cwdBoundSegments: policy.approvedByAsk ? undefined : allowlistEvaluation.cwdBoundSegments,
     relativeScriptSegments: policy.approvedByAsk
       ? undefined
@@ -1126,6 +1127,7 @@ async function executeSystemRunPhase(
           directNodeAllowlist: phase.shellPayload ? undefined : phase.approvals.allowlist,
           segments: phase.segments,
           transportArgv: phase.argv,
+          uncertainCwd: phase.uncertainCwd,
           cwd: phase.cwd,
           env: phase.env,
           platform: process.platform,
