@@ -256,7 +256,15 @@ extension OpenClawChatViewModel {
         else { return }
         self.reactionState.lease = lease
         if refreshMetadata, !self.hasCurrentSessionMetadata {
+            #if os(iOS)
+            await self.fetchSessions(limit: 50, sessionSnapshot: target.session, openChatOnly: true)
+            if self.currentSessionEntry() == nil {
+                await self.fetchSessions(
+                    limit: Self.sessionListFetchLimit, sessionSnapshot: target.session, openChatOnly: true)
+            }
+            #else
             await self.fetchSessions(limit: Self.sessionListFetchLimit, sessionSnapshot: target.session)
+            #endif
         }
         guard self.isCurrentReactionTarget(target), lease.access.canList else { return }
         do {

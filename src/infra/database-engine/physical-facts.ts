@@ -146,7 +146,7 @@ export function admitPostgresPhysicalFacts(params: {
   return facts;
 }
 
-export function publishPostgresSearchExtensionFacts(
+export function publishPostgresSchemaFacts(
   db: PostgresSqlConnection,
   facts: PostgresPhysicalFacts,
   catalog: readonly PostgresCatalogFact[],
