@@ -60,8 +60,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-it("posts JSON under the configured prefix with bearer auth and no redirects", async () => {
-  await expect(evaluate()).resolves.toEqual(ok);
+it("posts configured headers and accepts results matching only a routing-header suffix", async () => {
+  const payload = {
+    results: [
+      { index: 0, score: 0.9 },
+      { index: 1, score: 0.8 },
+    ],
+  };
+  const decode = vi.fn(() => ok);
+  mocks.fetch.mockResolvedValue(Response.json(payload));
+  await expect(
+    evaluate({ model: { ...context().model, headers: { "X-Route": "shard 1" } } }, { decode }),
+  ).resolves.toEqual(ok);
+  expect(decode).toHaveBeenCalledWith(payload);
   const sent = request();
   expect(sent).toMatchObject({ url: "https://decisions.example.test/v1/decide", maxRedirects: 0 });
   expect(sent.init.method).toBe("POST");
@@ -69,6 +80,7 @@ it("posts JSON under the configured prefix with bearer auth and no redirects", a
     authorization: `Bearer ${KEY}`,
     "content-type": "application/json",
     accept: "application/json",
+    "x-route": "shard 1",
   });
   expect(mocks.release).toHaveBeenCalledOnce();
 

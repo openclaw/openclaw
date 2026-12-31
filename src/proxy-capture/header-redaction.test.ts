@@ -64,9 +64,9 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
-    const { headers: redacted } = prepareCaptureRequestHeaders(
+    const { headers: redacted, redactHeaderValues } = prepareCaptureRequestHeaders(
       {
-        "X-Routing-Target": "staging-private-route",
+        "X-Routing-Target": "Key staging-private-route",
         Accept: "text/plain",
       },
       ["x-routing-target"],
@@ -75,6 +75,9 @@ describe("redactedCaptureHeaders", () => {
       "X-Routing-Target": "[REDACTED]",
       Accept: "text/plain",
     });
+    expect(
+      redactCaptureText("echo Key staging-private-route staging-private-route", redactHeaderValues),
+    ).toBe("echo *** ***");
   });
 
   it("redacts configured values only in the request that uses them", () => {

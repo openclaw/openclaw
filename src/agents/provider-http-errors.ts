@@ -51,6 +51,7 @@ type ProviderRequestCredentialContext = {
 
 function collectProviderRequestCredentialValues(
   params: ProviderRequestCredentialContext,
+  sensitiveHeaderComponentsOnly = false,
 ): string[] {
   const auth = params.request?.auth;
   const headers: [string, string][] = [];
@@ -71,7 +72,7 @@ function collectProviderRequestCredentialValues(
     }
   }
   return [
-    ...collectRequestHeaderSecretValues(headers),
+    ...collectRequestHeaderSecretValues(headers, { sensitiveHeaderComponentsOnly }),
     extractHeaderCredential(params.headers, params.defaultAuthHeader, params.defaultAuthPrefix),
     auth?.mode === "header"
       ? extractHeaderCredential(params.headers, auth.headerName, auth.prefix ?? "")
@@ -82,7 +83,7 @@ function collectProviderRequestCredentialValues(
 export function createProviderCredentialMatcher(
   params: ProviderRequestCredentialContext,
 ): (text: string) => boolean {
-  return createExactSecretValueMatcher(collectProviderRequestCredentialValues(params));
+  return createExactSecretValueMatcher(collectProviderRequestCredentialValues(params, true));
 }
 
 export function createProviderErrorTextRedactor(

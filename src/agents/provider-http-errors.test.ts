@@ -98,7 +98,7 @@ it("matches the active values of configured headers without matching transport d
   const matches = matcher(
     {
       Accept: "application/json",
-      "X-API-Key": "active-key",
+      "X-API-Key": "Key active-key",
       "X-Request-Key": "request-key",
     },
     {
@@ -118,10 +118,14 @@ it("isolates request redactors across repeated JSON, URL and partial diagnostics
     defaultAuthHeader: "Authorization",
   });
   const other = textRedactor({
-    headers: new Headers({ "X-API-Key": "separate +/credential" }),
-    configuredHeaderNames: ["X-API-Key"],
+    headers: new Headers({
+      "X-API-Key": "separate +/credential",
+      "X-Proxy-Auth": "Key generic-prefixed",
+    }),
+    configuredHeaderNames: ["X-API-Key", "X-Proxy-Auth"],
     defaultAuthHeader: "Authorization",
   });
+  expect(other("generic-prefixed")).toBe("***");
   expect(redact(JSON.stringify({ model: value }))).toBe('{"model":"***"}');
   expect(other('synthetic-"quoted-token separate +/credential')).toBe(
     'synthetic-"quoted-token ***',
