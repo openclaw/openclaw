@@ -91,6 +91,7 @@ it.for<Partial<MsgContext>>([
   { To: "+3000" },
   { AccountId: "second" },
   { MessageThreadId: 7 },
+  { SenderId: "other-group-member" },
 ])("keeps an edit out of another message with the same bytes: %j", async (other, { workspace }) => {
   const first = await workspace.deliver();
   const second = await workspace.deliver(other);

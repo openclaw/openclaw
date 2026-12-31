@@ -39,19 +39,15 @@ import {
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
-import {
-  allocateHostInputRoot,
-  extractOriginalFilename,
-  getMediaDir,
-  saveMediaBuffer,
-} from "../../media/store.js";
+import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../templating.js";
 
 const SCP_STDERR_TAIL_CHARS = 16_384;
-const UNNAMED_UPLOAD = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const DOWNLOAD_ID =
+  /(^input-|---)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?=(?:-\d+)?(?:\.[^.]*)?$)/iu;
 
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
@@ -225,6 +221,7 @@ async function stageSandboxMediaIntoWorkspace(
           ctx.AccountId,
           ctx.OriginatingTo ?? ctx.To ?? ctx.From,
           ctx.MessageThreadId,
+          ctx.SenderId ?? ctx.From,
           messageId,
         ]
       : undefined;
@@ -290,7 +287,7 @@ async function stageSandboxMediaIntoWorkspace(
             prepareDirectory: stagingReady ? undefined : inputDirectory,
             reuse: reuseScope && {
               key: JSON.stringify([...reuseScope, entry.index]),
-              fileName: reusableStagedFileName(source, entry.index),
+              fileName: reusableStagedFileName(fileName),
             },
             maxBytes: streamedStagingMaxBytes,
           },
@@ -620,10 +617,10 @@ async function isAllowedSourcePath(params: {
   }
 }
 
-function reusableStagedFileName(source: string, slot: number): string {
-  const { name, ext } = path.parse(extractOriginalFilename(source));
-  const original = UNNAMED_UPLOAD.test(name) ? "attachment" : name;
-  return stagedInputFileName(`${original}${slot > 0 ? `-${slot + 1}` : ""}${ext}`);
+function reusableStagedFileName(fileName: string): string {
+  return fileName.replace(DOWNLOAD_ID, (_, prefix: string) =>
+    prefix === "---" ? "" : `${prefix}attachment`,
+  );
 }
 
 function allocateStagedFileName(source: string, usedNames: Set<string>): string {

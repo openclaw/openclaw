@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path, { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -198,6 +199,32 @@ describe("stageSandboxMedia", () => {
         ["file_upload", stagedPath],
       ]),
     );
+  });
+
+  it("maps the handle of every attachment across a redelivery", async ({ media: m }) => {
+    const deliver = async () => {
+      const uris: string[] = [];
+      for (const name of ["photo", "file_upload", "file_repeat", "file_repeat"]) {
+        const fileName = `${name}---${randomUUID()}.jpg`;
+        await m.inbound(fileName, "jpeg-bytes");
+        uris.push(`media://inbound/${fileName}`);
+      }
+      const { ctx, sessionCtx } = createSandboxMediaContexts(uris[0]!);
+      ctx.MessageSid = "100";
+      ctx.media = uris.map((uri) => ({ path: uri, contentType: "image/jpeg" }));
+      sessionCtx.media = structuredClone(ctx.media);
+      const { staged } = await m.run({ ctx, sessionCtx });
+      return { staged, handles: resolveStagedInputMediaPaths(ctx.media) };
+    };
+    const { staged, handles } = await deliver();
+    expect(new Set(staged.values()).size).toBe(4);
+    expect(handles).toEqual(
+      new Map([
+        ["file_upload.jpg", staged.get(1)],
+        ["file_upload", staged.get(1)],
+      ]),
+    );
+    expect((await deliver()).staged).toEqual(staged);
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
