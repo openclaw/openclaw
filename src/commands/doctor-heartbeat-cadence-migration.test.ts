@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +60,12 @@ import {
 } from "./doctor-heartbeat-schedule.js";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     closeOpenClawAgentDatabasesForTest();
@@ -73,14 +78,13 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 beforeEach(() => {
+  cliProfile.selected = undefined;
   vi.spyOn(Date, "now").mockReturnValue(NOW);
 });
 
 function fixture(heartbeat: LegacyHeartbeatConfig = { every: "15m" }) {
-  const home = tempDirs.make("openclaw-heartbeat-cadence-");
-  const root = path.join(home, ".openclaw-work");
-  mkdirSync(root);
-  const env = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: root };
+  const root = tempDirs.make("openclaw-heartbeat-cadence-");
+  const env = { ...process.env, HOME: path.join(root, "home"), OPENCLAW_STATE_DIR: root };
   vi.stubEnv("HOME", env.HOME);
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   const cfg: OpenClawConfigWithLegacyRoster = {
@@ -270,22 +274,18 @@ describe("heartbeat cadence Doctor cutover", () => {
   it("previews without creating state, identity, or changing the input config", async () => {
     const f = fixture();
     const input = structuredClone(f.cfg);
-    const customConfig = path.join(f.env.HOME, "custom.json");
-    for (const [profile, stateDir, configPath, command] of [
-      [undefined, ".openclaw", undefined, "openclaw doctor --fix"],
-      ["work", ".openclaw-work", undefined, "openclaw --profile work doctor --fix"],
-      ["default", ".openclaw", undefined, "openclaw --profile default doctor --fix"],
-      ["dev", ".openclaw-dev", undefined, "openclaw doctor --fix"],
-      ["work", "custom", undefined, "openclaw doctor --fix"],
-      ["work", ".openclaw-work", customConfig, "openclaw --profile work doctor --fix"],
-      ["work", undefined, customConfig, "openclaw doctor --fix"],
-    ] as const) {
+    for (const [selected, inherited, command] of [
+      [undefined, undefined, "openclaw doctor --fix"],
+      [undefined, "work", "openclaw doctor --fix"],
+      ["work", "work", "openclaw --profile work doctor --fix"],
+      ["default", "default", "openclaw --profile default doctor --fix"],
+      ["dev", "dev", "openclaw --profile dev doctor --fix"],
+    ]) {
+      cliProfile.selected = selected;
       expect(
         await collectHeartbeatCadenceMigrationFindings(f.cfg, {
           ...f.env,
-          OPENCLAW_PROFILE: profile,
-          OPENCLAW_STATE_DIR: stateDir && path.join(f.env.HOME, stateDir),
-          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_PROFILE: inherited,
         }),
       ).toEqual([
         expect.objectContaining({
@@ -302,7 +302,6 @@ describe("heartbeat cadence Doctor cutover", () => {
       code: "ENOENT",
     });
     expect(await fs.readdir(f.root)).toEqual([]);
-    expect(await fs.readdir(f.env.HOME)).toEqual([".openclaw-work"]);
   });
 
   it("keeps unresolved cron partition selection advisory without changing state", async () => {
@@ -329,12 +328,8 @@ describe("heartbeat cadence Doctor cutover", () => {
       state: snapshot(),
     };
 
-    expect(
-      await collectHeartbeatCadenceMigrationFindings(f.cfg, {
-        ...f.env,
-        OPENCLAW_PROFILE: "work",
-      }),
-    ).toEqual([
+    cliProfile.selected = "work";
+    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
       expect.objectContaining({
         severity: "warning",
         requirement: "heartbeat-migration-deferred",
@@ -391,12 +386,8 @@ describe("heartbeat cadence Doctor cutover", () => {
       const admission = prepareAutomaticHeartbeatRepair({ nonInteractive: true }, env);
       if (storedState === "invalid-legacy-row") {
         await expect(admission).rejects.toThrow("invalid stored JSON");
-        expect(
-          await collectHeartbeatCadenceMigrationFindings(config, {
-            ...env,
-            OPENCLAW_PROFILE: "work",
-          }),
-        ).toEqual([
+        cliProfile.selected = "work";
+        expect(await collectHeartbeatCadenceMigrationFindings(config, env)).toEqual([
           expect.objectContaining({
             severity: "error",
             requirement: "heartbeat-retirement-inspection",

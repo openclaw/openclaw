@@ -1,11 +1,8 @@
-import os from "node:os";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
-import { isValidProfileName, resolveProfileStateDir } from "../cli/profile-utils.js";
-import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createDefaultProactiveJob,
@@ -457,27 +454,15 @@ export async function hasPendingHeartbeatCadenceMigration(
   );
 }
 
-function formatHeartbeatRepairCommand(env: NodeJS.ProcessEnv): string {
-  const command = "openclaw doctor --fix";
-  const profile = env.OPENCLAW_PROFILE?.trim();
-  if (profile && isValidProfileName(profile)) {
-    const flagStateDir = resolveProfileStateDir(profile, env, os.homedir);
-    const flagKeepsCheckedPaths = env.OPENCLAW_STATE_DIR?.trim()
-      ? resolveStateDir(env) === flagStateDir
-      : resolveConfigPath(env) === path.join(flagStateDir, "openclaw.json");
-    if (!flagKeepsCheckedPaths) {
-      return formatCliCommand(command, { ...env, OPENCLAW_PROFILE: undefined });
-    }
-  }
-  return formatNonDevRecoveryCommand(command, env);
-}
-
 export async function collectHeartbeatCadenceMigrationFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
-  const repairCommand = formatHeartbeatRepairCommand(env);
+  const repairCommand = formatRecoveryCommand("openclaw doctor --fix", {
+    ...env,
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
   try {
     if (!(await hasPendingHeartbeatCadenceMigration(cfg, env))) {
       return [];
