@@ -2513,7 +2513,14 @@ fn register_handler(
     let withdraw = |include_generated| {
         let missing = stale_prefix(include_generated);
         let skip = missing.len();
-        if (removed || evict_package) && skip < prior_order.len() {
+        // A later withdrawal must not promote a backup while the first
+        // router is offline. Deleted or withdrawn routers are in the prefix.
+        let keep_first = *visible
+            && skip == 0
+            && prior_order
+                .first()
+                .is_some_and(|id| id != &generated && id != &launcher);
+        if (removed || evict_package) && !keep_first && skip < prior_order.len() {
             let omit = include_generated || removed;
             // Without an index, generic XDG scans desktop declarations.
             // Keep a hidden row hidden if that scan still delivers the URL.

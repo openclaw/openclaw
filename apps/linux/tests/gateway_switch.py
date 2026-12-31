@@ -1729,6 +1729,24 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             if self.chrome.command("xdg-mime", "query", "default", mime) != first.name:
                 raise RuntimeError("A later package removal changed the leading desktop ID")
         system_router.unlink()
+        # No other copy can serve the first router during startup. Its
+        # executable returns while OpenClaw is still running.
+        first_command = installed / "shared-router"
+        first_command.symlink_to("/usr/bin/echo")
+        router.write_text(remaining.read_text().replace("/usr/bin/echo router", f"{first_command.name} primary"))
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{remaining.name};\n")
+        for phase in ("before", "after"):
+            if phase == "after":
+                first_command.unlink()
+                links.restart_for_registration()
+                first_command.symlink_to("/usr/bin/echo")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "primary openclaw://dashboard":
+                    raise RuntimeError(f"Wrong shared router {phase} removing a later package")
+        expected_cache = f"[MIME Cache]\n{mime}={router.name};{remaining.name};\n"
+        if cache.read_text() != expected_cache or preferences.read_bytes() != only_package:
+            raise RuntimeError("Package cleanup changed the returning router's priority or preferences")
+        first_command.unlink()
         # A TryExec check can give GIO and generic XDG different working
         # defaults. Removing a later entry should leave both alone.
         router.write_text(remaining.read_text().replace("router %u", "primary %u") + "TryExec=/offline/router\n")
