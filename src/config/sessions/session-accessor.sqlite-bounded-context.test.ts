@@ -1019,9 +1019,21 @@ it.for([
       "kept",
       "summary",
     ]);
-    const shorter = boundedContext(scope, { ...limits, omitReplacedMessages: true });
+    let scans = 0;
+    const statements = observeMainThreadSql({
+      onStatement(sql) {
+        scans += sql.includes("lag(") ? 1 : 0;
+      },
+    });
+    let shorter: typeof whole;
+    try {
+      shorter = boundedContext(scope, { ...limits, omitReplacedMessages: true });
+    } finally {
+      statements.restore();
+    }
     expect(eventIds(shorter.events)).toEqual([scope.sessionId, ...ids]);
     expect(shorter.omittedReplacedMessages !== undefined).toBe(role === "user");
+    expect(scans).toBe(role === "user" ? 1 : 0);
   },
 );
 

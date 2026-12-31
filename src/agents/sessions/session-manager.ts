@@ -90,8 +90,8 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadTranscriptBranch,
+  sessionManagerOmitsReplacedMessages,
   sessionManagerSealModelContext,
-  sessionManagerReadRewriteBranch,
 } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
@@ -483,11 +483,8 @@ export class SessionManager extends SessionManagerBranching {
     return view;
   }
 
-  /** The branch with replaced messages added back, or undefined when none were left out. */
-  async [sessionManagerReadRewriteBranch]() {
-    return this.replacedMessagesSelection()
-      ? (await this.restoredView())[sessionManagerReadTranscriptBranch]()
-      : undefined;
+  [sessionManagerOmitsReplacedMessages](): boolean {
+    return this.replacedMessagesSelection() !== undefined;
   }
 
   private prepareTranscriptRewriteView(

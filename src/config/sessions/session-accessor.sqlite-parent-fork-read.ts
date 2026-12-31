@@ -32,35 +32,42 @@ const SKIPPED_CUSTOM_TYPES = [
 
 export type ActiveContextCut = { beforeRawSeq: number; leafId: string | null };
 
-export function hasForkRowsStoredBeforeParents(
-  projection: CurrentTranscriptProjection,
-  options?: { orActiveLabel: true },
-): boolean {
-  const { db } = projection.database;
-  const storedBeforeParent = getActiveTranscriptKysely(projection.database)
-    .selectFrom((eb) =>
-      eb
-        .selectFrom("session_transcript_active_events")
-        .select((row) => [
-          "event_seq",
-          row.fn
-            .agg<number | null>("lag", ["event_seq"])
-            .over((window) => window.orderBy("active_position"))
-            .as("parent_seq"),
-        ])
-        .where("session_id", "=", projection.resolved.sessionId)
-        .as("active"),
-    )
-    .select("active.event_seq")
-    .whereRef("active.event_seq", "<", "active.parent_seq");
-  const activeLabel = selectActiveTranscriptIdentityRows(projection.database)
-    .select("identity.seq as event_seq")
-    .where("identity.session_id", "=", projection.resolved.sessionId)
-    .where("identity.event_type", "=", "label");
+export function hasActiveTranscriptLabel(projection: CurrentTranscriptProjection): boolean {
   return (
-    (options !== undefined &&
-      executeSqliteQueryTakeFirstSync(db, activeLabel.limit(1)) !== undefined) ||
-    executeSqliteQueryTakeFirstSync(db, storedBeforeParent.limit(1)) !== undefined
+    executeSqliteQueryTakeFirstSync(
+      projection.database.db,
+      selectActiveTranscriptIdentityRows(projection.database)
+        .select("identity.seq")
+        .where("identity.session_id", "=", projection.resolved.sessionId)
+        .where("identity.event_type", "=", "label")
+        .limit(1),
+    ) !== undefined
+  );
+}
+
+export function hasForkRowsStoredBeforeParents(projection: CurrentTranscriptProjection): boolean {
+  const { db } = projection.database;
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      getActiveTranscriptKysely(projection.database)
+        .selectFrom((eb) =>
+          eb
+            .selectFrom("session_transcript_active_events")
+            .select((row) => [
+              "event_seq",
+              row.fn
+                .agg<number | null>("lag", ["event_seq"])
+                .over((window) => window.orderBy("active_position"))
+                .as("parent_seq"),
+            ])
+            .where("session_id", "=", projection.resolved.sessionId)
+            .as("active"),
+        )
+        .select("active.event_seq")
+        .whereRef("active.event_seq", "<", "active.parent_seq")
+        .limit(1),
+    ) !== undefined
   );
 }
 

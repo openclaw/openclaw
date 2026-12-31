@@ -30,6 +30,7 @@ import type {
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import {
+  hasActiveTranscriptLabel,
   hasForkRowsStoredBeforeParents,
   iterateForkCustomRows,
   iterateUnindexedForkRows,
@@ -739,14 +740,14 @@ export function createSessionTranscriptActiveContextReader(
         !dependencySequences.has(seq)
       );
     };
-    const omitsReplaced =
+    const mayOmitReplaced =
       options.omitReplacedMessages &&
       (selection.truncated || fitted.truncated) &&
       !projection.hasUnindexedPrefix &&
       fitted.rows.some(isReplaced) &&
-      !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
+      !hasActiveTranscriptLabel(projection);
     const replies =
-      omitsReplaced && window?.boundaryType === "compaction"
+      mayOmitReplaced && window?.boundaryType === "compaction"
         ? readTranscriptInOrder(
             projection.database.db,
             projection.resolved.sessionId,
@@ -786,6 +787,10 @@ export function createSessionTranscriptActiveContextReader(
         break;
       }
     }
+    const omitsReplaced =
+      mayOmitReplaced &&
+      fitted.rows.some((row) => row.seq !== latestReplySeq && isReplaced(row)) &&
+      !hasForkRowsStoredBeforeParents(projection);
     const contextRows = omitsReplaced
       ? fitted.rows.filter((row) => row.seq === latestReplySeq || !isReplaced(row))
       : fitted.rows;

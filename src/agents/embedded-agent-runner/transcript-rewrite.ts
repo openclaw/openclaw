@@ -8,7 +8,7 @@ import type {
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
 import {
-  sessionManagerReadRewriteBranch,
+  sessionManagerOmitsReplacedMessages,
   sessionManagerReadTranscriptBranch,
 } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
@@ -153,37 +153,38 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
   }
 
   const loadedBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
+  if (loadedBranch.length === 0) {
+    return unchangedRewrite("empty session");
+  }
+
   const loadedIds = new Set(loadedBranch.map((entry) => entry.id));
   const loadedMatches = findTranscriptRewriteMatches(loadedBranch, replacementsById);
   if (
     loadedMatches.matchedIndices.length === 0 &&
-    [...replacementsById.keys()].every((id) => loadedIds.has(id))
+    (!params.sessionManager[sessionManagerOmitsReplacedMessages]() ||
+      [...replacementsById.keys()].every((id) => loadedIds.has(id)))
   ) {
-    return unchangedRewrite("no changed matching message entries");
-  }
-
-  const restoredBranch = await params.sessionManager[sessionManagerReadRewriteBranch]();
-  const activeBranch = restoredBranch ?? loadedBranch;
-  if (activeBranch.length === 0) {
-    return unchangedRewrite("empty session");
-  }
-
-  const { matchedIndices, bytesFreed } = restoredBranch
-    ? findTranscriptRewriteMatches(restoredBranch, replacementsById)
-    : loadedMatches;
-
-  if (matchedIndices.length === 0) {
     return unchangedRewrite("no changed matching message entries");
   }
 
   const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
   const rewriteManager = rewrite.sessionManager;
   const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
+  const kept = branch.filter((entry) => loadedIds.has(entry.id));
   if (
-    branch.length !== activeBranch.length ||
-    branch.some((entry, index) => entry.id !== activeBranch[index]?.id)
+    branch.at(-1)?.id !== loadedBranch.at(-1)?.id ||
+    kept.length !== loadedBranch.length ||
+    kept.some((entry, index) => entry.id !== loadedBranch[index]?.id)
   ) {
     throw new Error("Session transcript changed before rewrite preparation");
+  }
+  const { matchedIndices, bytesFreed } =
+    branch.length === loadedBranch.length
+      ? loadedMatches
+      : findTranscriptRewriteMatches(branch, replacementsById);
+
+  if (matchedIndices.length === 0) {
+    return unchangedRewrite("no changed matching message entries");
   }
 
   const firstMatchedIndex = matchedIndices.at(0);

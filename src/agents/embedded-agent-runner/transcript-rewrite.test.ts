@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -992,6 +992,30 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     expect(
       getBranchMessages(reopened).map((message) => "content" in message && message.content),
     ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
+  });
+
+  it("reads replaced messages back once for a rewrite", async () => {
+    const { directory, target } = await persistedTarget("one-restore");
+    const full = await SessionManager.openAsync(target, directory);
+    const ids: string[] = [];
+    for (const text of ["beyond", "replaced", "kept"]) {
+      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+    await full.appendMessageAsync(makeUserMessage("after", 2));
+    const limits = { maxBytes: 65_536, maxEvents: 4, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+    const restores = vi.spyOn(
+      SessionManager.prototype as unknown as { addReplacedMessages: () => void },
+      "addReplacedMessages",
+    );
+    try {
+      expect((await rewrite(bounded, ids[1]!, makeUserMessage("rewritten", 1))).changed).toBe(true);
+      expect(restores).toHaveBeenCalledOnce();
+    } finally {
+      restores.mockRestore();
+    }
   });
 
   it.each(["rewrite", "older entry", "sibling", "later branch", "append", "turn"])(
