@@ -79,7 +79,7 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "assistantTranscriptIdempotencyKey",
 ] as const;
 
-export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {
+function pickLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {
   const metadata: Record<string, unknown> = {};
   if (!meta || typeof meta !== "object") {
     return metadata;
@@ -93,10 +93,10 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
   return metadata;
 }
 
-export function resolveEmbeddedLifecycleTerminalMetadata(
+export function resolveAgentLifecycleTerminalMetadata(
   meta: EmbeddedAgentRunResult["meta"],
-  terminal: Pick<AgentLifecycleTerminalBackstop, "hasDeferredErrorObservation"> | undefined,
-  metadata = resolveAgentLifecycleTerminalMetadata(meta),
+  terminal?: Pick<AgentLifecycleTerminalBackstop, "hasDeferredErrorObservation">,
+  metadata = pickLifecycleTerminalMetadata(meta),
 ): Record<string, unknown> {
   const { error, agentMeta } = meta;
   if (
@@ -127,7 +127,7 @@ export function resolveDeferredLifecycleTerminal(
     | Pick<AgentLifecycleTerminalBackstop, "getDeferredError" | "hasDeferredErrorObservation">
     | undefined,
   selectedFallback: string | undefined,
-  metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
+  metadata: Record<string, unknown> = pickLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const deferredError = terminal?.getDeferredError();
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
@@ -153,7 +153,7 @@ export function resolveDeferredLifecycleTerminal(
   }
   return {
     error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
-    metadata: resolveEmbeddedLifecycleTerminalMetadata(result.meta, terminal, metadata),
+    metadata: resolveAgentLifecycleTerminalMetadata(result.meta, terminal, metadata),
   };
 }
 
@@ -194,7 +194,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (phase === "finishing" && state.kind === "pending") {
       state.deferredError = readStringValue(evt.data.error) ?? state.deferredError;
-      Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data));
+      Object.assign(state.metadata, pickLifecycleTerminalMetadata(evt.data));
     }
     if (phase === "end" || phase === "error") {
       state = { kind: "emitted" };
@@ -315,7 +315,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
         terminalValue && typeof terminalValue === "object" && "meta" in terminalValue
           ? (terminalValue as { meta?: Record<string, unknown> }).meta
           : undefined;
-      Object.assign(data, resolveAgentLifecycleTerminalMetadata(meta));
+      Object.assign(data, pickLifecycleTerminalMetadata(meta));
       if (terminationFields.aborted === true) {
         data.aborted = true;
       }

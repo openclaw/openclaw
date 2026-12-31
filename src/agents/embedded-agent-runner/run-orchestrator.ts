@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createAgentLifecycleTerminalBackstop,
-  resolveEmbeddedLifecycleTerminalMetadata,
+  resolveAgentLifecycleTerminalMetadata,
 } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { acquireCronRootTranscriptLease } from "../../config/sessions/transcript-lease.js";
@@ -697,7 +697,7 @@ async function runEmbeddedAgentForSession(
         }
         const error = result.meta.error?.message ?? terminal?.getDeferredError();
         terminal?.emit(error ? "error" : "end", error ? new Error(error) : result, {
-          ...resolveEmbeddedLifecycleTerminalMetadata(result.meta, terminal),
+          ...resolveAgentLifecycleTerminalMetadata(result.meta, terminal),
           ...(result.meta.agentMeta?.terminalReceipt
             ? {
                 assistantTranscriptIdempotencyKey:
