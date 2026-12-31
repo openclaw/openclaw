@@ -71,7 +71,7 @@ internal fun prepareCompletedWorkSpans(
           item.turnBoundary
         }
 
-        is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice -> {
+        is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice, ChatTimelineItem.HistoryGap -> {
           true
         }
 

@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -724,7 +725,7 @@ class MainViewModel internal constructor(
   internal val chatHistoryAccess: StateFlow<ChatHistoryAccess> = runtimeState(initial = ChatHistoryAccess.Unknown) { it.chat.historyAccess }
   internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }
 
-  internal fun loadChatHistoryPage(older: Boolean) = ensureRuntime().chat.loadHistoryPage(older)
+  internal fun loadChatHistoryPage(part: ChatHistoryPart) = ensureRuntime().chat.loadHistoryPage(part)
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatHistoryPart
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -227,7 +228,7 @@ internal fun rememberChatReaderScrollController(
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
-  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !(historyPaging.failed && historyPaging.part == ChatHistoryPart.Older) })
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }

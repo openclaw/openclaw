@@ -655,6 +655,7 @@ data class ChatHistory(
   val olderComplete: Boolean = false,
   // Local paging evidence belongs to the accepted rows, not to the session ID.
   internal val loadedOlder: Boolean = false,
+  internal val gap: ChatHistoryGap? = null,
   internal val pendingInputIds: Set<String> = emptySet(),
   internal val consumedInputIds: Set<String> = emptySet(),
 ) {
@@ -673,6 +674,9 @@ internal data class ChatHistoryPaging(
   val loading: Boolean = false,
   val failed: Boolean = false,
   val olderComplete: Boolean = false,
+  val gapAfterEntryId: String? = null,
+  /** Which range [loading] and [failed] describe. */
+  val part: ChatHistoryPart = ChatHistoryPart.Older,
 )
 
 /**

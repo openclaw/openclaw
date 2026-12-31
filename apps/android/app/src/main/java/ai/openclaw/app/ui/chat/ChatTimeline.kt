@@ -89,6 +89,9 @@ internal sealed class ChatTimelineItem {
     val secondary: String? = null,
   ) : ChatTimelineItem()
 
+  /** Messages between two loaded ranges that the reader can still request. */
+  object HistoryGap : ChatTimelineItem()
+
   object Thinking : ChatTimelineItem()
 
   object SubagentWait : ChatTimelineItem()
@@ -124,9 +127,10 @@ internal fun prepareChatHistory(
   messages: List<ChatMessage>,
   sessionKey: String,
   mainSessionKey: String,
+  gapAfterEntryId: String? = null,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
-  val rows = buildTranscriptTimeline(messages, toolScopes)
+  val rows = buildTranscriptTimeline(messages, toolScopes, gapAfterEntryId)
   val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
   val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
   val liveDisclosureKeys = mutableMapOf<String, String>()
@@ -262,6 +266,7 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
+  gapAfterEntryId: String?,
 ): MutableList<ChatTimelineItem> {
   val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
@@ -286,6 +291,11 @@ private fun buildTranscriptTimeline(
     }
 
     messages.forEachIndexed { index, message ->
+      if (gapAfterEntryId != null && messages.getOrNull(index - 1)?.entryId == gapAfterEntryId) {
+        flushToolActivity()
+        add(ChatTimelineItem.HistoryGap)
+        pendingTurnBoundary = true
+      }
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
@@ -512,6 +522,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
+    ChatTimelineItem.HistoryGap -> "history-gap"
     ChatTimelineItem.Thinking -> "thinking"
     ChatTimelineItem.SubagentWait -> "subagent-wait"
   }
