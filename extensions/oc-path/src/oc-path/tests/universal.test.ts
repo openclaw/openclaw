@@ -759,6 +759,22 @@ describe("setOcPath", () => {
       ["    1 /* describes 1 */,", "    3,", "    /* describes 2", "    continued */", "    2"],
     ],
     [
+      "an indexed insert after a same-line comma whose comment run ends in a multiline block",
+      "items/+1",
+      [
+        "    1 /* describes 1 */, /* fallback for 2 */ /* more about 2",
+        "    continued */",
+        "    2",
+      ],
+      [
+        "    1 /* describes 1 */,",
+        "    3,",
+        "    /* fallback for 2 */ /* more about 2",
+        "    continued */",
+        "    2",
+      ],
+    ],
+    [
       "an append after an item whose block starts on the previous item's line",
       "items/+",
       ["    1, /* fallback", "    continued */ 2 // describes 2"],

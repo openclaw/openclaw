@@ -291,6 +291,24 @@ function indentBeforeComments(raw: string, lineStart: number, offset: number): s
   return indent;
 }
 
+function commentRunSpansLines(raw: string, from: number, to: number): boolean {
+  const comments = new Map(commentRanges(raw, from, to));
+  let index = from;
+  for (;;) {
+    const end = comments.get(index);
+    if (end === undefined) {
+      return false;
+    }
+    if (/[\r\n]/.test(raw.slice(index, end))) {
+      return true;
+    }
+    index = end;
+    while (raw[index] === " " || raw[index] === "\t") {
+      index += 1;
+    }
+  }
+}
+
 function insertEntryOnOwnLine(
   raw: string,
   container: JsoncParserNode,
@@ -348,13 +366,7 @@ function insertEntryOnOwnLine(
         nextComment += 1;
       }
       const leadsIntoAnchor = indentBeforeComments(raw, nextComment, anchor.offset) !== undefined;
-      const crossesIntoAnchor =
-        leadsIntoAnchor && /[\r\n]/.test(raw.slice(nextComment, anchor.offset));
-      const [firstComment] = commentRanges(raw, nextComment, anchor.offset);
-      const opensMultilineBlock =
-        firstComment?.[0] === nextComment &&
-        /[\r\n]/.test(raw.slice(firstComment[0], firstComment[1]));
-      if (separator.lineBreak || crossesIntoAnchor || opensMultilineBlock) {
+      if (separator.lineBreak || commentRunSpansLines(raw, nextComment, anchor.offset)) {
         const group = separatorGroupEnd(raw, nextComment);
         if (group === undefined && !leadsIntoAnchor) {
           return undefined;
