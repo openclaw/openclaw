@@ -1041,7 +1041,7 @@ function pruneFinishedSessions(): void {
   scheduleSweeper();
   if (overFinishedBudget()) {
     const scopeDepth = new Map<string, number>();
-    const sessions = [...finishedSessions.values()];
+    const sessions = [...finishedSessions.values()].toSorted((a, b) => a.endedAt - b.endedAt);
     const newest = sessions.at(-1);
     const candidates = [];
     for (const session of sessions.toReversed()) {

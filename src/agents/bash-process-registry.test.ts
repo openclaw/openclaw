@@ -342,6 +342,12 @@ it("evicts older results from a busy session before another session's only resul
   expect(getFinishedSession("quiet")).toBeUndefined();
   expect(listFinishedSessions()).toHaveLength(50);
   expect(getFinishedSession("new-1")?.aggregated).toBe("busy");
+
+  const restored = makeSession({ id: "restored-older" });
+  restored.endedAt = quiet.endedAt! + 1;
+  markExited(restored, 0, null, "completed");
+  expect(getFinishedSession(restored.id)).toBeUndefined();
+  expect(getFinishedSession("new-1")?.aggregated).toBe("busy");
 });
 
 it("bounds aggregate finished-session output without truncating retained logs", () => {
