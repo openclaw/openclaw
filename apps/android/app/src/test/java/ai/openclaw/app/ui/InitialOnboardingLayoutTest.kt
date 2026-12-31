@@ -160,6 +160,7 @@ class InitialOnboardingLayoutTest {
       composeRule.onNodeWithTag("setup-code").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
       composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
       composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
+      composeRule.onNodeWithText("Continue").assertIsNotEnabled()
       composeRule.onNodeWithText("Get new code").performClick()
       composeRule.onNodeWithText("Setup guide").assertIsDisplayed()
     }
