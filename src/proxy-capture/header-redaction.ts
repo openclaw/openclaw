@@ -100,7 +100,6 @@ export function prepareCaptureRequestHeaders(
           includePrefixedComponents: true,
         });
         if (sensitive || credentials.length > 1) {
-          sensitiveNames.add(normalized);
           values.push(...credentials);
         }
       }

@@ -54,7 +54,7 @@ describe("redactedCaptureHeaders", () => {
       "cf-aig-authorization": "[REDACTED]",
       "Ocp-Apim-Subscription-Key": "[REDACTED]",
       "X-Token-Budget": "[REDACTED]",
-      "X-Proxy-Auth": "[REDACTED]",
+      "X-Proxy-Auth": "***",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });

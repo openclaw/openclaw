@@ -7,7 +7,7 @@ import {
   formatErrorMessage,
   formatErrorStackWithMessage,
   mapErrorCauseChain,
-  markErrorCodePrivate,
+  PRIVATE_ERROR_CODE,
   ProviderAuthPersistenceError,
   stringifyNonErrorCause,
   toErrorObject,
@@ -119,8 +119,8 @@ describe("formatErrorMessage", () => {
     expect(formatErrorMessage(outer, { includeCode: true })).toBe(
       "turn | REQUEST_FAILED | primary | cleanup | native | EIO | second",
     );
-    markErrorCodePrivate(outer);
-    markErrorCodePrivate(native);
+    Object.defineProperty(outer, PRIVATE_ERROR_CODE, { value: true });
+    Object.defineProperty(native, PRIVATE_ERROR_CODE, { value: true });
     expect(extractErrorCode(outer)).toBe("REQUEST_FAILED");
     expect(extractErrorCode(native)).toBe("EIO");
     expect(formatErrorMessage(outer, { includeCode: true })).toBe(

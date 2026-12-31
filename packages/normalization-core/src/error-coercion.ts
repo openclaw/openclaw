@@ -7,7 +7,7 @@ export type FormatErrorMessageOptions = {
 
 const STRUCTURED_ERROR_OWNED_FIELDS = new Set(["cause", "message", "name", "stack"]);
 const STRUCTURED_ERROR_PROTOTYPE_FIELDS = new Set(["__proto__", "constructor", "prototype"]);
-const PRIVATE_ERROR_CODE = Symbol.for("openclaw.error.privateCode");
+export const PRIVATE_ERROR_CODE = Symbol.for("openclaw.error.privateCode");
 const PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND = Symbol.for(
   "openclaw.provider-auth-persistence-error",
 );
@@ -61,24 +61,9 @@ function isAggregateErrorObject(error: Error): boolean {
   return false;
 }
 
-export function markErrorCodePrivate(error: object): void {
-  if (Object.getOwnPropertyDescriptor(error, "code")) {
-    Object.defineProperty(error, "code", { enumerable: false });
-  }
-  Object.defineProperty(error, PRIVATE_ERROR_CODE, { value: true });
-}
-
-export function isErrorCodePrivate(error: object): boolean {
-  try {
-    return Object.getOwnPropertyDescriptor(error, PRIVATE_ERROR_CODE)?.value === true;
-  } catch {
-    return true;
-  }
-}
-
 function readProperty(value: object, key: string, forDisplay = false): unknown {
   try {
-    if (forDisplay && key === "code" && isErrorCodePrivate(value)) {
+    if (forDisplay && key === "code" && Object.hasOwn(value, PRIVATE_ERROR_CODE)) {
       return undefined;
     }
     return (value as Record<string, unknown>)[key];

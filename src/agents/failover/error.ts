@@ -1,7 +1,6 @@
 import {
   collectNestedErrorCandidates,
-  isErrorCodePrivate,
-  markErrorCodePrivate,
+  PRIVATE_ERROR_CODE,
   readErrorName,
 } from "@openclaw/normalization-core/error-coercion";
 import {
@@ -105,10 +104,15 @@ export class FailoverError extends Error {
     if (
       collectNestedErrorCandidates(params.cause).some((cause) => {
         const candidate = asOptionalObjectRecord(cause);
-        return candidate && candidate.code === this.code && isErrorCodePrivate(candidate);
+        return (
+          candidate && candidate.code === this.code && Object.hasOwn(candidate, PRIVATE_ERROR_CODE)
+        );
       })
     ) {
-      markErrorCodePrivate(this);
+      Object.defineProperties(this, {
+        code: { enumerable: false },
+        [PRIVATE_ERROR_CODE]: { value: true },
+      });
     }
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;
