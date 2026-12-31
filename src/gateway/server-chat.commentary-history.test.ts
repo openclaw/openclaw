@@ -106,6 +106,31 @@ it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)"
   expect(pending).toEqual(saved);
 });
 
+it("keeps progress captions around an image when a trace is removed", () => {
+  const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+  const lead = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: "Before.\nTool result: internal output" },
+      image,
+      { type: "text", text: "After." },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "progress" },
+  };
+  const [progress] = projectChatDisplayMessages([lead], { includeCommentaryFallbacks: true });
+  expect(progress).toMatchObject({
+    content: [
+      { type: "text", text: "Before." },
+      { type: "image" },
+      { type: "text", text: "After." },
+    ],
+    openclawStreamFallback: { replacementText: "Before.\nAfter." },
+  });
+});
+
 it("filters tool markup split within one saved progress item", () => {
   const lead = {
     role: "assistant",

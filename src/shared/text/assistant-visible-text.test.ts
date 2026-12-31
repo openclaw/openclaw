@@ -262,6 +262,8 @@ describe("assistantTraceTextFilter streamed projection", () => {
       "A\nZ",
     ],
     ['A\ntool call: read {"path":"a.ts"}\nZ', "A\nZ"],
+    ['A\ntool call: read\n  {"path":"a.ts"}\nZ', "A\nZ"],
+    ['A\ntool call: {\n  "path":"a.ts"\n}\nZ', "A\nZ"],
     ["A\n⚠️ 🛠️ Exec failed: `x` (exit 1)\nZ", "A\nZ"],
     ["A\n> 📊 Session Status: ok\nZ", "A\nZ"],
     ["A\n   📊 Session Status: ok\nZ", "A\nZ"],

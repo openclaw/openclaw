@@ -6,7 +6,7 @@ import {
 import {
   assembleReplyBlocks,
   assembleReplyFences,
-  joinSelectedReplyBlocks,
+  joinReplyBlocks,
   startsReplyItem,
 } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
@@ -82,6 +82,35 @@ export function sanitizeAssistantPhasedContentBlocks(
   return changed || filtered.length !== content.length ? filtered : content;
 }
 
+function visibleCommentary(content: Record<string, unknown>[]) {
+  const blocks: Record<string, unknown>[] = [];
+  const text: string[] = [];
+  let parts: string[] = [];
+  const flush = () => {
+    if (!parts.length) {
+      return;
+    }
+    const visible = sanitizeAssistantVisibleText(joinReplyBlocks(parts));
+    if (visible) {
+      text.push(visible);
+      for (const value of visible === parts.join("\n") ? parts : [visible]) {
+        blocks.push({ type: "text", text: value });
+      }
+    }
+    parts = [];
+  };
+  for (const block of content) {
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    } else {
+      flush();
+      blocks.push(block);
+    }
+  }
+  flush();
+  return { blocks, text: text.join("\n") };
+}
+
 export function projectAssistantCommentaryFallbacks(
   message: unknown,
   maxChars: number,
@@ -113,7 +142,6 @@ export function projectAssistantCommentaryFallbacks(
     itemId: string;
     providerKeyed: boolean;
     content: Record<string, unknown>[];
-    text: { type: "text"; text: string }[];
     sourceBlocks: unknown[];
     startLine: number;
     endLine: number;
@@ -165,7 +193,6 @@ export function projectAssistantCommentaryFallbacks(
         startLine,
         endLine: nextLine,
         content: [],
-        text: [],
         sourceBlocks: [],
       };
       groups.push(group);
@@ -176,14 +203,12 @@ export function projectAssistantCommentaryFallbacks(
     }
     if (hasText) {
       group.endLine = nextLine;
-      const part = { type: "text" as const, text };
-      group.content.push(part);
-      group.text.push(part);
+      group.content.push({ type: "text", text });
     }
   }
   const toolsBefore: number[] = [];
   const fallbacks = groups.flatMap(
-    ({ toolCount, itemId, providerKeyed, content, text, sourceBlocks, startLine, endLine }) => {
+    ({ toolCount, itemId, providerKeyed, content, sourceBlocks, startLine, endLine }) => {
       const hasMedia = content.some((block) => block.type !== "text");
       if (
         content.length === 0 ||
@@ -195,20 +220,12 @@ export function projectAssistantCommentaryFallbacks(
         commentaryContent.add(block);
         projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
       }
-      const source = text.map((part) => part.text).join("\n");
-      const visible = sanitizeAssistantVisibleText(
-        joinSelectedReplyBlocks(
-          content,
-          text,
-          (part) => part.text,
-          () => itemId,
-        ),
-      );
-      if (!visible && !hasMedia) {
+      const visible = visibleCommentary(content);
+      if (!visible.blocks.length) {
         return [];
       }
       toolsBefore.push(toolCount);
-      const projected = truncateChatHistoryText(visible, maxChars);
+      const projected = truncateChatHistoryText(visible.text, maxChars);
       const projectedMeta = projected.truncated
         ? markChatHistoryDisplayTruncated(transcriptMeta)
         : transcriptMeta
@@ -217,13 +234,7 @@ export function projectAssistantCommentaryFallbacks(
       return [
         {
           role: "assistant",
-          content:
-            source === visible
-              ? content
-              : [
-                  ...(visible ? [{ type: "text", text: projected.text }] : []),
-                  ...content.filter((block) => block.type !== "text"),
-                ],
+          content: visible.blocks,
           ...(typeof entry.timestamp === "number" ? { timestamp: entry.timestamp } : {}),
           openclawStreamFallback: {
             replacementText: projected.text,

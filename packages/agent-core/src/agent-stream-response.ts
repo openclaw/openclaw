@@ -269,8 +269,12 @@ export async function streamAgentResponse(
       original.runtimeContext &&
       last?.role === "user" &&
       last.timestamp === original.timestamp &&
-      last.content === original.content &&
-      (!last.operatorMessage || !last.runtimeContext)
+      (!last.operatorMessage || !last.runtimeContext) &&
+      (last.content === original.content ||
+        (typeof original.content === "string" &&
+          Array.isArray(last.content) &&
+          last.content.every((item) => item.type === "text") &&
+          last.content.map((item) => item.text).join("") === original.content))
     ) {
       return [
         ...converted.slice(0, -1),

@@ -1832,6 +1832,25 @@ it.each<{
     recover: false,
     delivered: ["Done."],
   },
+  ...[true, false].map((recover) => ({
+    text: 'Tool call: lookup\n  {"query":"internal output"}' + (recover ? "" : "\n" + answer),
+    enforce: false,
+    recover,
+    delivered: [answer],
+  })),
+  ...[true, false].map((sameItem) => ({
+    text: ["<fi", "nal>Done.</final>"].map((text, index) => ({
+      type: "text" as const,
+      text,
+      textSignature: JSON.stringify({
+        v: 1,
+        phase: "final_answer",
+        id: sameItem ? "message" : "message-" + index,
+      }),
+    })),
+    recover: !sameItem,
+    delivered: [sameItem ? "Done." : answer],
+  })),
   { text: "Tool result: <final>Done.</final>", recover: true, delivered: [answer] },
   {
     text: "Tool result: <think>\nCounter B.",

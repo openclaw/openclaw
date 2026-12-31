@@ -1,5 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
+import {
+  consumeLineBreak,
+  skipHorizontalWhitespace,
+  skipWhitespace,
+} from "../../tool-call-repair/src/grammar.js";
 import { stripPlainTextToolCallBlocks } from "../../tool-call-repair/src/payload.js";
 import {
   INTERNAL_TRACE_LINE_RE,
@@ -9,6 +13,7 @@ import {
 import {
   findMarkdownCodeRegions as findCodeRegions,
   isInsideMarkdownCodeRegion as isInsideCode,
+  projectLinesOutsideCode,
   stripLinesOutsideCode,
 } from "./markdown-code-regions.js";
 import { scanReasoningTags } from "./reasoning-tag-syntax.js";
@@ -394,11 +399,20 @@ export function stripRelevantMemoriesTags(
 
 const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 
-function stripStructuredTracePayloads(text: string): string {
+function stripStructuredTracePayloads(text: string, boundary = 0) {
+  let retainStart = boundary;
+  if (
+    !text.includes("{") &&
+    !text.includes("[") &&
+    (!retainStart || text.slice(retainStart).trim())
+  ) {
+    return { text, retainStart, removed: 0 };
+  }
   let regions: ReturnType<typeof findCodeRegions> | undefined;
   let cursor = 0;
   let result = "";
-  for (const match of text.matchAll(/^[^\n]*?[[{]/gm)) {
+  let removed = 0;
+  for (const match of text.matchAll(/^[^\n]+/gm)) {
     if (
       match.index < cursor ||
       !isTrace(match[0]) ||
@@ -406,25 +420,49 @@ function stripStructuredTracePayloads(text: string): string {
     ) {
       continue;
     }
-    const start = match.index + match[0].length - 1;
+    const opening = match[0].search(/[[{]/);
+    const from = match.index + (opening < 0 ? match[0].length : opening);
+    const start = skipWhitespace(text, from);
+    if (start === text.length) {
+      retainStart = 0;
+      break;
+    }
+    if (text[start] !== "{" && (opening < 0 || text[start] !== "[")) {
+      continue;
+    }
     const end = consumeJsonish(text, start) ?? text.length;
-    result += text.slice(cursor, start);
+    if (match.index < retainStart) {
+      if (end > retainStart) {
+        retainStart = 0;
+      } else {
+        removed += end - from;
+      }
+    }
+    result += text.slice(cursor, from);
     cursor = end;
   }
-  return cursor ? result + text.slice(cursor) : text;
+  return { text: cursor ? result + text.slice(cursor) : text, retainStart, removed };
+}
+
+export function projectAssistantTraceLines(text: string, retainStart: number) {
+  const source = stripStructuredTracePayloads(text, retainStart);
+  const projected = projectLinesOutsideCode(
+    source.text,
+    isTrace,
+    Math.max(0, source.retainStart - source.removed),
+  );
+  return { ...projected, retainStart: source.retainStart };
 }
 
 export function stripAssistantInternalTraceLines(text: string): string {
-  return INTERNAL_TRACE_HEAD_RE.test(text)
-    ? stripLinesOutsideCode(stripStructuredTracePayloads(text), isTrace)
-    : text;
+  return INTERNAL_TRACE_HEAD_RE.test(text) ? projectAssistantTraceLines(text, 0).text : text;
 }
 
 export function stripTraceLinesBeforeDelivery(input: string): string {
   if (!INTERNAL_TRACE_HEAD_RE.test(input)) {
     return input;
   }
-  const text = stripStructuredTracePayloads(input);
+  const { text } = stripStructuredTracePayloads(input);
   if (!/<\s*\//.test(text)) {
     return stripLinesOutsideCode(text, isTrace);
   }

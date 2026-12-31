@@ -785,7 +785,7 @@ function compactedToolBaseline(
   const rawCalls = round.response.content.filter((item) => item.type === "toolCall");
   const rawResults = round.results;
   const asyncResults =
-    rawCalls.length > 1 && rawCalls.every((call) => call.async)
+    rawCalls.length > 1 && rawCalls.some((call) => call.async)
       ? new Map(rawResults.map((result) => [result.toolCallId, result]))
       : undefined;
   if (

@@ -1837,6 +1837,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       [
         { pathway: "direct", asyncLookup: false },
         { pathway: "agent", asyncLookup: false },
+        { pathway: "agent-blocks", asyncLookup: false },
         { pathway: "adapter", asyncLookup: false },
         { pathway: "direct", asyncLookup: true },
         { pathway: "adapter", asyncLookup: true },
@@ -1964,8 +1965,12 @@ describe("native OpenAI Responses SSE continuation", () => {
         }
       }
       const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
-        if (pathway === "agent" && row.role === "user") {
-          return { role: row.role, content: row.content, timestamp: row.timestamp };
+        if (pathway.startsWith("agent") && row.role === "user") {
+          const content =
+            pathway === "agent-blocks" && typeof row.content === "string"
+              ? [{ type: "text" as const, text: row.content }]
+              : row.content;
+          return { role: row.role, content, timestamp: row.timestamp };
         }
         if (row.role !== "assistant") {
           return row;
@@ -2039,6 +2044,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "duplicate",
     "reordered",
     "async reversed",
+    "mixed reversed",
     "async duplicate",
     "wrong name",
     "missing",
@@ -2046,7 +2052,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "other model",
     "rate limited",
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
-    const parallel = scenario.startsWith("async ");
+    const mixed = scenario === "mixed reversed";
+    const parallel = mixed || scenario.startsWith("async ");
     const requestModel = parallel ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
     const stream = wrapStreamFnWithProviderPromptState({
@@ -2086,7 +2093,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       {
         ...wireCall("second", "lookup"),
         status: "completed",
-        ...(parallel ? { async: true } : {}),
+        ...(parallel && !mixed ? { async: true } : {}),
       },
     ];
     sseState.outcomes.push(
@@ -2106,7 +2113,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     const calls = result.content.filter((item) => item.type === "toolCall");
     expect(calls).toHaveLength(2);
     if (parallel) {
-      expect(calls.every((call) => call.async)).toBe(true);
+      expect(calls.map((call) => Boolean(call.async))).toEqual([true, !mixed]);
     }
     if (!calls[0] || !calls[1]) {
       throw new Error("Incomplete tool batch");
@@ -2151,13 +2158,17 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
     }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario === "async reversed") {
+    if (scenario === "async reversed" || mixed) {
       expect(messages.slice(-2)).toMatchObject([
         { role: "toolResult", toolCallId: calls[1].id, content: [{ text: "executed 1" }] },
         { role: "toolResult", toolCallId: firstCall.id, content: [{ text: "executed 0" }] },
       ]);
     }
-    if (!["committed", "unstored", "rate limited", "async reversed"].includes(scenario)) {
+    if (
+      !["committed", "unstored", "rate limited", "async reversed", "mixed reversed"].includes(
+        scenario,
+      )
+    ) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;

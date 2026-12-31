@@ -158,7 +158,7 @@ function replyBlockSeparators(
       fence: code?.fenceState,
     };
     const separator =
-      pendingFenceFragment && startsItem?.(index)
+      (pendingFenceFragment || pendingTagFragment) && startsItem?.(index)
         ? "\n"
         : index > 0
           ? replyBlockSeparator(state, block, (width) =>

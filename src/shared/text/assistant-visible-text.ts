@@ -7,7 +7,7 @@ import {
   plainToolCallTransform,
   stripInvisibleAssistantText,
   traceLineHeads,
-  INTERNAL_TRACE_LINE_RE,
+  projectAssistantTraceLines,
 } from "../../../packages/markdown-core/src/assistant-text-transforms.js";
 import { orderDeliveryStages } from "../../../packages/markdown-core/src/delivery-stages.js";
 import {
@@ -15,11 +15,7 @@ import {
   projectPlainTextToolCallBlocks,
 } from "../../../packages/tool-call-repair/src/payload.js";
 import { escapeRegExp } from "../regexp.js";
-import {
-  findCodeRegions,
-  isInsideSettledBlockCode,
-  projectLinesOutsideCode,
-} from "./code-regions.js";
+import { findCodeRegions, isInsideSettledBlockCode } from "./code-regions.js";
 import { downgradedToolCallTextFilter } from "./downgraded-tool-call-text.js";
 import { orderInternalScaffoldingStages } from "./internal-scaffolding-stages.js";
 import { modelSpecialTokensTextFilter } from "./model-special-tokens.js";
@@ -243,12 +239,7 @@ export const assistantTraceTextFilter: TextFilter = {
         }
         return false;
       },
-      (text, retainStart) =>
-        projectLinesOutsideCode(
-          text,
-          (line) => INTERNAL_TRACE_LINE_RE.test(line.trim()),
-          retainStart,
-        ),
+      projectAssistantTraceLines,
     );
   },
 };
