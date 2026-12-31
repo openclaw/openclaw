@@ -73,10 +73,12 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
   const observed=(name:Check,match:boolean)=>{states[name]=match?"match":"mismatch";return match;};
   let rpc="unobserved",status="unobserved",rowCount:number|null=null,operationCount:number|null=null;
   let steerSince:number|undefined,frozen:Row|undefined;
+  const yieldDiag={firstStart:"unobserved",firstResult:"unobserved",providerPair:"unobserved",wakeAtFirstResult:"unobserved",releaseWake:"unobserved"};
+  let frozenYield:typeof yieldDiag|undefined;
   const steerDiag=()=>({firstUnmet:checks.find(k=>states[k]!=="match")??"none",states:{...states},rpc,status,rowCount,operationCount,
     elapsedMs:steerSince===undefined?null:Math.min(150000,Math.max(0,Math.floor(performance.now()-steerSince)))});
   const diag=()=>{try{writeFileSync("/evidence/diagnostic.tmp",JSON.stringify({...binding,stage,native:Math.min(native.length,3),live:Math.min(live.length,5),broken,
-      steer:frozen??steerDiag()}));
+      steer:frozen??steerDiag(),yieldChecks:frozenYield??yieldDiag}));
     renameSync("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* not a verdict */}};
   const mark=(s:string)=>{stage=s;diag();};const op=()=>getSessionControllerOperation(key);
   const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o&&getAttachedBackend(o)?.runId;};
@@ -88,9 +90,20 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
   const unchanged=()=>!!rootOp && !!rootBackend && rootOp===op() && getAttachedBackend(rootOp)===rootBackend && rootBackend.runId===root && rootOp.sessionId===sid;
   const allowBoundary=createDeferred<boolean>(),allowFirst=createDeferred<boolean>(),allowSecond=createDeferred<boolean>(),releaseChild=createDeferred<boolean>();
   const gate=(g:typeof releaseChild)=>withinTest(g.promise,signal);
+  const releaseWake=(c:ReturnType<typeof subagentRuns.get>)=>{
+    if(!entry || !c || !T.secondIssue || c.runId!==entry.runId || c.childSessionKey!==entry.childSessionKey ||
+      c.requesterSessionKey!==key || c.completionTarget!=="parent" || c.expectsCompletionMessage!==true ||
+      c.collect || c.execution.status!=="running" || c.execution.endedAt || c.pauseReason || !childHeld || childFinished)return undefined;
+    const w=c.requesterSettleWake;
+    return w?.status==="pending" && w.requesterYieldBatch===true && w.requesterRunId===root && eq(w.batchRunIds,[c.runId])?w:undefined;
+  };
   const watchChild=()=>{if(!entry||closing)return;const c=subagentRuns.get(entry.runId);
     if(!c || c.childSessionKey!==entry.childSessionKey || c.requesterSessionKey!==key)return;
-    if(c.requesterSettleWake && c.execution.status==="running" && !c.pauseReason && !c.execution.endedAt)T.armedChild??=stamp();
+    if(T.secondIssue && !T.release){
+      const bound=releaseWake(c);
+      yieldDiag.releaseWake=bound?"pending-bound":c.requesterSettleWake?"present-unbound":"absent";
+      if(bound)T.pendingWake??=stamp();
+    }
     const id=c.requesterSettleWake?.privateInput?.runId;if(id && id===c.delivery?.requesterDelivery?.runId)wakeRun=id;
   };
   const tails=new Map<string,string>();
@@ -138,17 +151,25 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
       return;
     }
     if(evt.data.name!=="sessions_yield")return;
+    const check=T.firstIssue && !T.secondIssue?(evt.data.phase==="start"?"firstStart":"firstResult"):undefined;
+    if(check)yieldDiag[check]="seen";
     try{need(!evt.sessionKey||evt.sessionKey===key);need(evt.data.isError!==true);const id=evt.data.toolCallId;
       const s=[one,two].find(s=>id===s.call||id===s.call+"|"+s.item);need(s && !native.some(r=>r.id===tag(s.call)));
       if(evt.data.phase==="start"){
         const args=evt.data.args;need(eq(args,s.args) && !starts.some(x=>x.id===tag(s.call)));
         starts.push({id:tag(s.call),run:tag(evt.runId),at:stamp(),keys:Object.keys(args as Row).sort(),
-          ack:s===two?tag((args as Row).acknowledgment):null,private:s===two?tag((args as Row).message):null});return;
+          ack:s===two?tag((args as Row).acknowledgment):null,private:s===two?tag((args as Row).message):null});if(check)yieldDiag[check]="match";return;
       }
       need(starts.some(x=>x.id===tag(s.call)));const result=value(evt.data.result);need(result.status===(s===one?"acknowledgment_required":"yielded"));
-      if(s===two)need(result.acknowledgment===pub);watchChild();if(s===one)need(T.armedChild && entry && !subagentRuns.get(entry.runId)?.pauseReason);native.push({id:tag(s.call),run:tag(evt.runId),status:result.status,at:stamp(),
-        ack:s===two?tag(result.acknowledgment):null});
-    }catch{broken=true;}});
+      if(s===one){
+        need(evt.data.isError===false);
+        // Sample only for diagnostics. Neither presence nor absence is required at this point.
+        const c=entry && subagentRuns.get(entry.runId);
+        if(c)yieldDiag.wakeAtFirstResult=c.requesterSettleWake?"present":"absent";
+      }else need(result.acknowledgment===pub);
+      native.push({id:tag(s.call),run:tag(evt.runId),status:result.status,at:stamp(),
+        ack:s===two?tag(result.acknowledgment):null});if(check)yieldDiag[check]="match";
+    }catch{if(check)yieldDiag[check]="mismatch";broken=true;}});
   const stopChild=subscribeSubagentRunChanges("persistence",watchChild);
   try{
     await withOpenClawTestState({label:"folio-ack",env:{...KERNEL_TEST_ENV,VITEST:process.env.VITEST,
@@ -207,7 +228,9 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
             T.firstIssue=stamp();observed("firstIssue",true);emit(res,one);return;
           }
           need(!next && T.firstIssue);
-          const ret=value(pair(a,one));need(ret.status==="acknowledgment_required" && !a.some(x=>x.type==="function_call" && x.call_id===two.call));
+          yieldDiag.providerPair="seen";let ret:Row;
+          try{ret=value(pair(a,one));need(ret.status==="acknowledgment_required" && !a.some(x=>x.type==="function_call" && x.call_id===two.call));}
+          catch(err){yieldDiag.providerPair="mismatch";throw err;}yieldDiag.providerPair="match";
           next=true;T.afterGateStep=stamp();e.next={run:tag(active),call:tag(one.call),result:ret.status};
           if(!await gate(allowSecond)||closing){res.destroy();return;}need(op()===rootOp && backend(key)===root && childHeld && !childFinished);
           T.secondIssue=stamp();emit(res,two);return;
@@ -270,16 +293,23 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
         });
         T.accepted=stamp();mark("first-yield");allowFirst.resolve(true);observed("firstRelease",true);
         await until(()=>next && native.length===1);const pending=await listUnsettledRequesterChildren({requesterSessionKey:key,requesterAgentId:"main"});
-        const child=pending.find(x=>x.runId===ch.runId);watchChild();need(pending.length===1 && child?.childSessionKey===ch.childSessionKey &&
-          child.wakeArmed===true && child.state==="running" && T.armedChild && childHeld && !childFinished);
+        const child=pending.find(x=>x.runId===ch.runId);need(pending.length===1 && child?.childSessionKey===ch.childSessionKey && child.state==="running");
         const roster=await viewer.request<Row>("sessions.list",{});const liveRoot=roster.sessions.find((r:Row)=>r.key===key);
         need(liveRoot?.sessionId===sid && liveRoot.hasActiveRun===true && backend(key)===root &&
           op()===rootOp && hasUnansweredSteeredUserInput(rootOp) && !frames.early && !frames.earlyRootTerminal && !frames.private && !live.length && !broken);
-        e.barrier={run:tag(backend(key)!),child:tag(child.runId),state:child.state,wake:child.wakeArmed,hasActive:liveRoot.hasActiveRun,
+        const owned=subagentRuns.get(ch.runId);need(owned && owned.runId===child.runId && owned.childSessionKey===child.childSessionKey &&
+          owned.requesterSessionKey===key && owned.requesterTurnRunId===root && owned.expectsCompletionMessage===true && owned.completionTarget==="parent" &&
+          !owned.collect && owned.execution.status==="running" && !owned.execution.endedAt && !owned.pauseReason && childHeld && !childFinished);
+        e.barrier={run:tag(backend(key)!),child:tag(owned.runId),childKey:tag(owned.childSessionKey),owner:tag(owned.requesterSessionKey),
+          requester:tag(owned.requesterTurnRunId),eligible:owned.expectsCompletionMessage,target:owned.completionTarget,
+          held:childHeld && !childFinished,unpaused:!owned.pauseReason,state:owned.execution.status,hasActive:liveRoot.hasActiveRun,
           early:frames.early,receipts:live.length};T.noHandoff=stamp();mark("second-yield");allowSecond.resolve(true);
-        await until(()=>native.length===2 && live.length>0);const held=subagentRuns.get(ch.runId);
-        need(!broken && !frames.private && childHeld && !childFinished && held && held.childSessionKey===ch.childSessionKey &&
-          held.requesterSessionKey===key && held.execution.status==="running" && !held.execution.endedAt && !held.pauseReason && held.requesterSettleWake);
+        // The recipient push and the registry transfer can arrive in either order.
+        await until(()=>{watchChild();return native.length===2 && live.length>0 && !!releaseWake(subagentRuns.get(ch.runId));});
+        const held=subagentRuns.get(ch.runId),wake=releaseWake(held);
+        need(!broken && !frames.private && held && wake && T.pendingWake && wake.requesterRunId && wake.batchRunIds);
+        e.releaseWake={child:tag(held.runId),childKey:tag(held.childSessionKey),owner:tag(held.requesterSessionKey),requester:tag(wake.requesterRunId),
+          status:wake.status,yieldBatch:wake.requesterYieldBatch,cohort:wake.batchRunIds.map(tag)};
         mark("release");T.release=stamp();releaseChild.resolve(true);
         const done=await sender.request<Row>("agent.wait",{runId:ch.runId,timeoutMs:30_000},{timeoutMs:35_000});need(done.status==="ok");
         await until(()=>subagentRuns.get(ch.runId)?.execution.outcome?.status==="ok");
@@ -320,7 +350,7 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
         need(childFinished && !broken && !frames.private && !frames.early && !frames.earlyRootTerminal && !frames.closes && native.length===2 && live.length>0 && live[0]!.at<T.release);
         Object.assign(e,{starts,tools:native,recipient:live,frames:{...frames},calls:[tag(spawn.call),tag(one.call),tag(two.call)]});
         const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6500);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");mark("complete");
-      }finally{frozen=steerDiag();diag();closing=true;armed=false;allowBoundary.resolve(false);allowFirst.resolve(false);allowSecond.resolve(false);releaseChild.resolve(false);
+      }finally{frozen=steerDiag();frozenYield={...yieldDiag};diag();closing=true;armed=false;allowBoundary.resolve(false);allowFirst.resolve(false);allowSecond.resolve(false);releaseChild.resolve(false);
         try{if(viewer)await disconnectGatewayClient(viewer);if(sender)await disconnectGatewayClient(sender);}finally{await f.close();diag();}}
     });
   }finally{stopChild();onNative();diag();}

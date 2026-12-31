@@ -2,16 +2,19 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-004"
-PARENT="876b4522fe28ed2bb2e3d452763c7487c5dddddb"
+PARENT="27bd213deb9ba77f4390b19211bfccf2469ebecc"
 PRODUCT="7e0abb30e02045424ff7743fe956a0bd7d0aa5cc"
 TREE="ee589efcd10d7158f831a5952ffe2787b751ef18"
 SUITE="src/gateway/server.agent-tools-004.product.test.ts"
 TITLE="asks once before yielding an unanswered WebChat steer and delivers only the public waiting reply"
 PRIOR={"run":"53001377439","head":"18ff074435694c202a16d39b8b557b102c72b4a1","attempt":1,"authorization":"164108197652","trial":"164108274696","totalJobs":30,
        "skippedJobs":28,"artifact":"18345211125","zipSha256":"df0ad6b347ce94c86990773bc9725ef686bd80b5b497383a7ef6c1ca40147113","outcome":"inconclusive"}
-TRIAL1={"run":"53009506059","head":PARENT,"attempt":1,"authorization":"164135498799","trial":"164135553446","totalJobs":32,
+TRIAL1={"run":"53009506059","head":"876b4522fe28ed2bb2e3d452763c7487c5dddddb","attempt":1,"authorization":"164135498799","trial":"164135553446","totalJobs":32,
         "skippedJobs":30,"artifact":"18348542505","zipSha256":"1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469",
         "receiptSha256":"7578ef24e12b26216c4364f7668ca837a58024473196f801551b6f4485e91aea","outcome":"inconclusive"}
+TRIAL2={"run":"53014094087","head":PARENT,"attempt":1,"authorization":"164150850148","trial":"164150912137","totalJobs":32,
+        "skippedJobs":30,"artifact":"18349719621","zipSha256":"fd221dc1fedd08616ebd03ec2ab46a8462220f8ce593c2653e1e40fddab689ec",
+        "receiptSha256":"cf499404aea97173a2656ab62ffbec40ecb4065bb1b9fe59dac80ae5bfd6c6a5","outcome":"inconclusive"}
 def need(ok):
     if not ok:raise ValueError("incomplete evidence")
 def safe(x):return type(x) is int and 0<x<2**53
@@ -48,10 +51,14 @@ def grade(e):
     need(a["source"]==a["operationSource"]==steer and tag(a["row"]) and a["row"]==a["operationRow"] and a["target"]==root and
         a["operationText"]==a["text"]==e["steerText"] and a["session"]==k and a["unanswered"] is True)
     nxt=e["next"];need(nxt=={"run":root,"call":first,"result":"acknowledgment_required"})
-    barrier=e["barrier"];exact(barrier,"run child state wake hasActive early receipts")
-    need(barrier["run"]==root and barrier["child"]==child and barrier["state"]=="running" and barrier["wake"] is True and
-        barrier["hasActive"] is True and same([barrier["early"],barrier["receipts"]],[0,0]))
-    begin1,begin2=e["starts"];one,two=e["tools"];tm=e["time"];names="subscribed spawn spawnReceipt childHeld steerSent ack admitted boundaryIssue boundaryReturn accepted firstIssue armedChild afterGateStep noHandoff secondIssue release childResponse settled historyStart historyRead fence".split()
+    barrier=e["barrier"];exact(barrier,"run child childKey owner requester eligible target held unpaused state hasActive early receipts")
+    need(barrier["run"]==barrier["requester"]==root and barrier["child"]==child and barrier["childKey"]==childKey and barrier["owner"]==k and
+         barrier["state"]=="running" and barrier["target"]=="parent" and all(barrier[x] is True for x in ("eligible","held","unpaused","hasActive")) and
+         same([barrier["early"],barrier["receipts"]],[0,0]))
+    wake=e["releaseWake"];exact(wake,"child childKey owner requester status yieldBatch cohort")
+    need(wake["child"]==child and wake["childKey"]==childKey and wake["owner"]==k and wake["requester"]==root and
+         wake["status"]=="pending" and wake["yieldBatch"] is True and wake["cohort"]==[child])
+    begin1,begin2=e["starts"];one,two=e["tools"];tm=e["time"];names="subscribed spawn spawnReceipt childHeld steerSent ack admitted boundaryIssue boundaryReturn accepted firstIssue afterGateStep noHandoff secondIssue pendingWake release childResponse settled historyStart historyRead fence".split()
     need(set(tm)==set(names) and all(safe(tm[x]) for x in names))
     for obj,call,status,ack in [(one,first,"acknowledgment_required",None),(two,second,"yielded",pub)]:
         exact(obj,"id run status ack at");need(obj["id"]==call and obj["run"]==root and obj["status"]==status and obj["ack"]==ack and safe(obj["at"]))
@@ -61,7 +68,7 @@ def grade(e):
     need(tm["firstIssue"]<begin1["at"]<one["at"] and tm["secondIssue"]<begin2["at"]<two["at"])
     need(tm["subscribed"]<tm["spawn"]<tm["spawnReceipt"]<tm["childHeld"]<tm["steerSent"]<tm["ack"]<tm["admitted"]<tm["boundaryIssue"]<native_step["at"]<tm["boundaryReturn"]<tm["accepted"]<tm["firstIssue"] and
         tm["firstIssue"]<one["at"]<tm["noHandoff"] and tm["firstIssue"]<tm["afterGateStep"]<tm["noHandoff"] and
-        tm["spawnReceipt"]<=tm["armedChild"]<=one["at"] and tm["noHandoff"]<tm["secondIssue"]<two["at"]<tm["release"] and
+        tm["noHandoff"]<tm["secondIssue"]<two["at"]<tm["release"] and tm["secondIssue"]<tm["pendingWake"]<tm["release"] and
         tm["release"]<tm["childResponse"]<tm["settled"]<tm["historyStart"]<tm["historyRead"]<tm["fence"])
     live=e["recipient"];need(type(live) is list and 1<=len(live)<=5)
     for obs in live:
@@ -80,7 +87,7 @@ def grade(e):
     frames=e["frames"];exact(frames,"early earlyRootTerminal private chat messages agent closes")
     need(all(type(n) is int and 0<=n<=10000 for n in frames.values()) and frames["early"]==frames["earlyRootTerminal"]==frames["private"]==frames["closes"]==0 and
         frames["chat"]+frames["messages"]>=len(live))
-    return {x:e[x] for x in ("scope","root","steer","rootAck","steerAck","steerText","child","calls","step","accepted","next","barrier","starts","tools",
+    return {x:e[x] for x in ("scope","root","steer","rootAck","steerAck","steerText","child","calls","step","accepted","next","barrier","releaseWake","starts","tools",
         "publicHash","privateHash","recipient","settlement","historyPrivacy","frames","time")}
 def steer_diagnostic(z):
     order="baseline rpc status source acceptance boundaryIssue boundaryReturn committedRow text target operation backend operationRow context unanswered quiet firstRelease firstIssue".split()
@@ -93,12 +100,17 @@ def steer_diagnostic(z):
         need(z[k] is None or (type(z[k]) is int and 0<=z[k]<=2))
     need(z["elapsedMs"] is None or (type(z["elapsedMs"]) is int and 0<=z["elapsedMs"]<=150000))
     return z
+def yield_diagnostic(z):
+    need(type(z) is dict and set(z)==set("firstStart firstResult providerPair wakeAtFirstResult releaseWake".split()))
+    need(all(z[k] in ("unobserved","seen","match","mismatch") for k in ("firstStart","firstResult","providerPair")))
+    need(z["wakeAtFirstResult"] in ("unobserved","absent","present") and z["releaseWake"] in ("unobserved","absent","present-unbound","pending-bound"))
+    return z
 def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;data=root/"out"
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,trial2=TRIAL2,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -116,7 +128,7 @@ def main():
         if (bound(d,env) and d.get("product")==PRODUCT and d.get("tree")==TREE and d.get("attempt")=="1" and d.get("stage") in ("setup","opening","steer","first-yield","second-yield","release","fence","complete") and
             type(d.get("broken")) is bool and type(d.get("native")) is int and 0<=d["native"]<=3 and
             type(d.get("live")) is int and 0<=d["live"]<=5):
-            result["diagnostic"]={**{k:d[k] for k in ("stage","broken","native","live")},"steer":steer_diagnostic(d["steer"])}
+            result["diagnostic"]={**{k:d[k] for k in ("stage","broken","native","live")},"steer":steer_diagnostic(d["steer"]),"yieldChecks":yield_diagnostic(d["yieldChecks"])}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

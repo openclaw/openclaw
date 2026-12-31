@@ -247,23 +247,23 @@ jobs:
         with:
           retries: 0
           script: |
-            const parent = "876b4522fe28ed2bb2e3d452763c7487c5dddddb", priorHead = "18ff074435694c202a16d39b8b557b102c72b4a1";
+            const parent = "27bd213deb9ba77f4390b19211bfccf2469ebecc", firstHead = "876b4522fe28ed2bb2e3d452763c7487c5dddddb", priorHead = "18ff074435694c202a16d39b8b557b102c72b4a1";
             const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
             const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-            const prior = 53001377439, firstTrial = 53009506059;
+            const prior = 53001377439, firstTrial = 53009506059, secondTrial = 53014094087;
             const deadline = performance.now()+80000;
             let calls = 0, bytes = 0, check = "origin";
             const ok = v => { if (!v) throw Error("hold"); };
             const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
             const get = async (label,path,prefix=false) => {
-              check=label; ok(++calls<=8);
+              check=label; ok(++calls<=11);
               const r=await fetch("https://api.github.com/repos/"+repo+path,{
                 redirect:"error", signal:timeout(),
                 headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-004","X-GitHub-Api-Version":"2022-11-28"}});
               core.info(label+" HTTP="+r.status);
               ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
               const remaining=r.headers.get("x-ratelimit-remaining");
-              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
               const parts=[]; let size=0;
               for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
               return JSON.parse(Buffer.concat(parts).toString("utf8"));
@@ -281,16 +281,16 @@ jobs:
               const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
                 request:{retries:0,signal:timeout()}});
               ok(["write","maintain","admin"].includes(perm.data.permission));
-              // Coordinator precondition outside these eight reads: after remote signature verification,
+              // Coordinator precondition outside these eleven reads: after remote signature verification,
               // retain total_count=0 and zero rows for the all-date, all-branch repository-level
               // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=3&page=1",true);
-              const heads=[current,parent,priorHead],parents=[parent,priorHead,"85298f061f02f1586d964f4ee551b44445df3994"];
-              ok(Array.isArray(commits) && commits.length===3 && new Set(heads).size===3);
-              for(let n=0;n<3;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
+              const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"85298f061f02f1586d964f4ee551b44445df3994"];
+              ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
+              for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
                 c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
               const oneRun=async(head,profile,id,live)=>{
-                const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":"unique-first-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+                const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
                 ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
                 ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
                   Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
@@ -299,11 +299,12 @@ jobs:
                 return r;
               };
               const previous=await oneRun(priorHead,"agent-tools-031",prior,false);
-              const attempted=await oneRun(parent,"agent-tools-004",firstTrial,false);
+              const attempted=await oneRun(firstHead,"agent-tools-004",firstTrial,false);
+              const latest=await oneRun(parent,"agent-tools-004",secondTrial,false);
               const fresh=await oneRun(current,"agent-tools-004",context.runId,true);
               const created=Date.parse(fresh.created_at);
-              ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id &&
-                Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=created);
+              ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
+                Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
               const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
               ok(jobs.total_count===30 && jobs.jobs?.length===30 && new Set(jobs.jobs.map(j=>j.id)).size===30);
               for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
@@ -319,20 +320,24 @@ jobs:
               ok(z.id===18345211125 && z.name==="agent-tools-031-"+priorHead+"-"+prior+"-1" && z.expired===false &&
                 z.digest==="sha256:df0ad6b347ce94c86990773bc9725ef686bd80b5b497383a7ef6c1ca40147113" && z.workflow_run?.id===prior &&
                 z.workflow_run.head_sha===priorHead && z.workflow_run.head_branch===branch);
-              const trialJobs=await get("first-trial-jobs","/actions/runs/"+firstTrial+"/attempts/1/jobs?per_page=100&page=1");
-              ok(trialJobs.total_count===32 && trialJobs.jobs?.length===32 && new Set(trialJobs.jobs.map(j=>j.id)).size===32);
-              for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===firstTrial && j.run_attempt===1 &&
-                j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164135498799?"success":j.id===164135553446?"failure":"skipped"));
-              const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
-              step(trialJob(164135498799,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
-              const firstRan=trialJob(164135553446,"Verify steered input acknowledgment at a WebChat recipient");
-              step(firstRan,6,"Observe one offline steered WebChat yield","failure");step(firstRan,7,"Retain only the bounded verified receipt");
-              const trialArtifacts=await get("first-trial-artifacts","/actions/runs/"+firstTrial+"/artifacts?per_page=100&page=1");
-              ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
-              ok(firstZip.id===18348542505 && firstZip.name==="agent-tools-004-"+parent+"-"+firstTrial+"-1" && firstZip.expired===false &&
-                firstZip.digest==="sha256:1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469" &&
-                firstZip.workflow_run?.id===firstTrial && firstZip.workflow_run.head_sha===parent && firstZip.workflow_run.head_branch===branch);
-              ok(calls===8 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+              const checkTrial=async(label,head,run,authId,trialId,artifactId,digest)=>{
+                const trialJobs=await get(label+"-jobs","/actions/runs/"+run+"/attempts/1/jobs?per_page=100&page=1");
+                ok(trialJobs.total_count===32 && trialJobs.jobs?.length===32 && new Set(trialJobs.jobs.map(j=>j.id)).size===32);
+                for(const j of trialJobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===run && j.run_attempt===1 &&
+                  j.head_sha===head && j.status==="completed" && j.conclusion===(j.id===authId?"success":j.id===trialId?"failure":"skipped"));
+                const trialJob=(id,name)=>{const hits=trialJobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+                step(trialJob(authId,"Authorize agent-tools-004"),2,"Verify direct dispatch and parent evidence");
+                const firstRan=trialJob(trialId,"Verify steered input acknowledgment at a WebChat recipient");
+                step(firstRan,6,"Observe one offline steered WebChat yield","failure");step(firstRan,7,"Retain only the bounded verified receipt");
+                const trialArtifacts=await get(label+"-artifacts","/actions/runs/"+run+"/artifacts?per_page=100&page=1");
+                ok(trialArtifacts.total_count===1 && trialArtifacts.artifacts?.length===1);const firstZip=trialArtifacts.artifacts[0];
+                ok(firstZip.id===artifactId && firstZip.name==="agent-tools-004-"+head+"-"+run+"-1" && firstZip.expired===false &&
+                  firstZip.digest===("sha256:"+digest) &&
+                  firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
+              };
+              await checkTrial("first-trial",firstHead,firstTrial,164135498799,164135553446,18348542505,"1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469");
+              await checkTrial("second-trial",parent,secondTrial,164150850148,164150912137,18349719621,"fd221dc1fedd08616ebd03ec2ab46a8462220f8ce593c2653e1e40fddab689ec");
+              ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
               core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
             } catch {core.setFailed("agent-tools-004 HOLD: "+check);}
 
@@ -4866,20 +4871,21 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: harness
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify signed child scope
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=876b4522fe28ed2bb2e3d452763c7487c5dddddb
+          parent=27bd213deb9ba77f4390b19211bfccf2469ebecc
+          first=876b4522fe28ed2bb2e3d452763c7487c5dddddb
           prior=18ff074435694c202a16d39b8b557b102c72b4a1
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           # Same public signer as the verified, immutable parent. Ephemeral trust file only.
           signer="$RUNNER_TEMP/yield-allowed-signers"
           printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
-          [[ "$(git show -s --format=%P "$parent")" == "$prior" && "$(git show -s --format=%P "$prior")" == "85298f061f02f1586d964f4ee551b44445df3994" ]]
-          for commit in "$prior" "$parent" "$GITHUB_SHA"; do
+          [[ "$(git show -s --format=%P "$parent")" == "$first" && "$(git show -s --format=%P "$first")" == "$prior" && "$(git show -s --format=%P "$prior")" == "85298f061f02f1586d964f4ee551b44445df3994" ]]
+          for commit in "$prior" "$first" "$parent" "$GITHUB_SHA"; do
             git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
           done
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/agent-tools-004-run.sh scripts/qa/chaos-claw/agent-tools-004-verify.py scripts/qa/chaos-claw/agent-tools-004.test.ts.txt)
@@ -4889,9 +4895,9 @@ jobs:
             [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          db9ea31620fbc1926e86ef5abf219e4b2ab79736f3fd0859a448918317056aad  scripts/qa/chaos-claw/agent-tools-004-run.sh
-          e254c24d5645e4713ebb482ecc2f8011a948b9ee96100d4d3012af02920c4c47  scripts/qa/chaos-claw/agent-tools-004-verify.py
-          755e78374dd9ce6fd054fe988f24e3141c17a63dada8adf3cb0a5a9fbed6e945  scripts/qa/chaos-claw/agent-tools-004.test.ts.txt
+          e7c74f36ad6feed6b31099d11e037c4fce98baf9c542aa41de55b65210581584  scripts/qa/chaos-claw/agent-tools-004-run.sh
+          5b840cc9bfd677da8413f1cae0bb0770b5c475281e9f871c048c13a705bafc8b  scripts/qa/chaos-claw/agent-tools-004-verify.py
+          57f425c8ed1cc6c6897cca48045526da15e9b3496b2b10511aca6e940a73d628  scripts/qa/chaos-claw/agent-tools-004.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
