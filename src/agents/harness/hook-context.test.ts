@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 import {
   AUDIENCE_CHILD_KEY,
   AUDIENCE_ROOT_KEY,
   withChildAudience,
 } from "../../plugins/memory-provider-runtime.audience.test-support.js";
 import { buildAgentHookContext } from "./hook-context.js";
+import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
 it("gives harness hooks the host's currency check for their memory audience", async () => {
   await withChildAudience(true, async ({ audience, root, write }) => {
@@ -25,4 +26,9 @@ it("gives harness hooks the host's currency check for their memory audience", as
 
 it("reports the deprecated turnTainted field as false for released plugins", () => {
   expect(buildAgentHookContext({ sessionKey: AUDIENCE_CHILD_KEY }).turnTainted).toBe(false);
+});
+
+it("keeps the deprecated isTurnTainted tool-surface option typed for external harnesses", () => {
+  type Options = Parameters<NonNullable<AgentHarnessHostCapabilities["createToolSurfaceAsync"]>>[0];
+  expectTypeOf<Options["isTurnTainted"]>().toEqualTypeOf<(() => boolean) | undefined>();
 });
