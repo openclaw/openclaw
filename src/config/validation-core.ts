@@ -3,8 +3,8 @@ import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-roster.js";
 import {
-  listAgentEntries,
   listAgentEntriesWithSource,
+  resolveAgentConfig,
   resolveAgentWorkspaceDir,
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
@@ -356,7 +356,7 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
       });
       continue;
     }
-    const models = listAgentEntries(config).find((agent) => agent.id === sourceAgent)?.models;
+    const models = resolveAgentConfig(config, sourceAgent)?.models;
     validateRefs(policy.allow, `${pathPrefix}.allow`, models);
     validateRefs(policy.deny, `${pathPrefix}.deny`, models);
   }
