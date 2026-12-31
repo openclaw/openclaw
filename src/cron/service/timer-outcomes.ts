@@ -232,7 +232,6 @@ export function applyJobResult(
     !result.admissionDeferred;
   const learningProviderLimit =
     job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined;
-  const learningRetryAtMs = learning && runFailed ? safeLearningRetryAt(result) : undefined;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const pendingLearningWait =
     learning &&
@@ -240,6 +239,17 @@ export function applyJobResult(
     previousScheduleState.pacedNextRunAtMs !== undefined &&
     previousScheduleState.pacedNextRunAtMs > result.endedAt
       ? previousScheduleState.pacedNextRunAtMs
+      : undefined;
+  const cooldownBeforeStart =
+    result.executionStarted === false &&
+    result.hadPotentialSideEffects === false &&
+    result.errorClassification?.kind === "reason" &&
+    result.errorClassification.reason === "rate_limit";
+  const learningRetryAtMs =
+    learning && runFailed
+      ? cooldownBeforeStart
+        ? pendingLearningWait
+        : safeLearningRetryAt(result)
       : undefined;
   const billingWait = job.state.lastErrorReason === "billing" ? pendingLearningWait : undefined;
   const retryFloorMs =
@@ -352,6 +362,9 @@ export function applyJobResult(
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
+    }
+    if (billingWait !== undefined && ownsSchedule) {
+      job.state.forcePreservedNextRunAtMs = job.state.nextRunAtMs;
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
