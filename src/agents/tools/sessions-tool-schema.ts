@@ -126,7 +126,7 @@ const SessionsToolSchema = Type.Object(
     sidebarRoot: Type.Optional(
       Type.Boolean({
         description:
-          "Promote a nested chat to the top level for everyone (true) or clear the promotion (false). For another chat, pass expectedSessionId from sessions_list. Hidden subagent runs cannot be promoted.",
+          "Promote a nested chat to the top level for everyone (true) or clear the promotion (false). Hidden subagent runs cannot be promoted.",
       }),
     ),
     archived: Type.Optional(
