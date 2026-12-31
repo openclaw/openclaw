@@ -9,10 +9,12 @@ import {
   freezeDiagnosticTraceContext as freeze,
   formatDiagnosticTraceparent as format,
   getActiveDiagnosticTraceContext as active,
+  getParticipantProcessingTrace,
   isValidDiagnosticSpanId as isSpanId,
   isValidDiagnosticTraceId as isTraceId,
   parseDiagnosticTraceparent as parse,
   runWithDiagnosticTraceContext as withTrace,
+  runWithParticipantProcessingTrace,
 } from "./diagnostic-trace-context.js";
 
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -122,4 +124,27 @@ it("creates child trace contexts from the active request scope", () => {
     spanId: CHILD_SPAN_ID,
     traceFlags: "01",
   });
+});
+
+it("limits participant processing context to its originating turn", async () => {
+  const turn = create(ROOT);
+  const other = create();
+  await withTrace(turn, () =>
+    runWithParticipantProcessingTrace(async () => {
+      const participant = getParticipantProcessingTrace();
+      expect(participant).toMatchObject({ traceId: turn.traceId, parentSpanId: turn.spanId });
+      expect(participant?.spanId).not.toBe(turn.spanId);
+      await Promise.resolve();
+      expect(getParticipantProcessingTrace()).toEqual(participant);
+      withTrace(other, () => expect(getParticipantProcessingTrace()).toBeUndefined());
+      expect(getParticipantProcessingTrace()).toEqual(participant);
+      withTrace(undefined, () =>
+        runWithParticipantProcessingTrace(() =>
+          expect(getParticipantProcessingTrace()).toBeUndefined(),
+        ),
+      );
+      expect(getParticipantProcessingTrace()).toEqual(participant);
+    }),
+  );
+  expect(getParticipantProcessingTrace()).toBeUndefined();
 });

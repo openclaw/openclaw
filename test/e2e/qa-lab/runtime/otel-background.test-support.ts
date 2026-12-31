@@ -26,6 +26,12 @@ import {
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import { createChannelPartialDeliveryError } from "../../../../src/channels/turn/partial-delivery-error.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSourceSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../../src/config/runtime-snapshot.js";
 import { createAbortError } from "../../../../src/infra/abort-signal.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -56,6 +62,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../../../src/plugins/runtime.js";
+import { withAgentDatabasePreparationContext } from "../../../../src/state/agent-database-preparation-context.js";
 import {
   createDirectOutboundTestAdapter,
   createOutboundTestPlugin,
@@ -249,12 +256,20 @@ export async function sendOtelGroupThreadReply(
     | "skip-last"
     | "mixed"
     | "adapter"
-    | "reset-first",
+    | "reset-first"
+    | "sender-denied"
+    | "source-failure"
+    | "adoption-failure"
+    | "retry",
+  captureContent = true,
 ) {
-  const channel = "telegram";
+  const channel = failure === "sender-denied" ? "qqbot" : "telegram";
   const routeSessionKey = "agent:routed:telegram:group:example";
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
+  const previousConfig = getRuntimeConfigSnapshot();
+  const previousSource = getRuntimeConfigSourceSnapshot();
+  setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent } } });
   try {
     return await runPreparedChannelTurn({
       channel,
@@ -268,13 +283,16 @@ export async function sendOtelGroupThreadReply(
             agents: { entries: { alice: {}, bob: {} } },
             broadcast: {
               strategy: "sequential",
-              "telegram:example":
+              [`${channel}:example`]:
                 failure === "repeat"
                   ? { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 3 }
                   : failure === "reset"
                     ? ["alice"]
                     : ["alice", "bob"],
             },
+            ...(failure === "sender-denied"
+              ? { channels: { qqbot: { groupSenderAllowFrom: ["allowed"] } } }
+              : {}),
           },
           ctx: {
             SessionKey: routeSessionKey,
@@ -285,7 +303,19 @@ export async function sendOtelGroupThreadReply(
             ChatType: "group",
             MessageSid: "group-message",
             Body: "Synthetic group request",
+            SenderId: "denied",
           },
+          ...(failure === "adoption-failure"
+            ? {
+                replyOptions: {
+                  turnAdoptionLifecycle: {
+                    onAdopted: async () => {
+                      throw new Error("synthetic adoption failure");
+                    },
+                  },
+                },
+              }
+            : {}),
           dispatcherOptions: {
             beforeDeliver: (payload, info) => {
               if (
@@ -304,7 +334,29 @@ export async function sendOtelGroupThreadReply(
               await deliverTestPayload(channel);
             },
           },
-          dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+          dispatchReplyFromConfig: async (params) => {
+            const { ctx, dispatcher } = params;
+            if (
+              (failure === "sender-denied" || failure === "source-failure") &&
+              ctx.AgentId === "bob"
+            ) {
+              const { dispatchReplyFromConfig } =
+                await import("../../../../src/auto-reply/reply/dispatch-from-config.js");
+              if (failure === "source-failure") {
+                return withAgentDatabasePreparationContext(
+                  () => ({
+                    hasPendingAgents: true,
+                    registerInputRecovery: () => {},
+                    isAgentInputRecoveryPending: () => false,
+                    waitForAgentPreparation: async () => {
+                      throw new Error("synthetic source failure");
+                    },
+                  }),
+                  () => dispatchReplyFromConfig(params),
+                );
+              }
+              return dispatchReplyFromConfig(params);
+            }
             const lifecycle = createDiagnosticMessageLifecycle({
               enabled: true,
               channel,
@@ -316,6 +368,35 @@ export async function sendOtelGroupThreadReply(
               trackSessionState: false,
             });
             lifecycle.markProcessing();
+            if (failure === "retry" && ctx.AgentId === "alice") {
+              let attempts = 0;
+              const result = await runWithSessionInitConflictRetry(
+                async () => {
+                  logMessageDispatchStarted({
+                    channel,
+                    sessionKey: ctx.SessionKey,
+                    source: "replyResolver",
+                  });
+                  if (++attempts === 1) {
+                    throw new ReplySessionInitConflictError(ctx.SessionKey ?? "example");
+                  }
+                  dispatcher.sendFinalReply({ text: "Synthetic reply" });
+                  lifecycle.markProcessed("completed");
+                  noteDispatchProcessedOutcome({ outcome: "completed" });
+                  return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+                },
+                { retryDelaysMs: [0], sleep: async () => {} },
+              );
+              expect(attempts).toBe(2);
+              return result;
+            }
+            if (failure === "both") {
+              logMessageDispatchStarted({
+                channel,
+                sessionKey: ctx.SessionKey,
+                source: "replyResolver",
+              });
+            }
             if (failure === "skip-last" && ctx.AgentId === "bob") {
               const reason = "reply-operation-active";
               lifecycle.markProcessed("skipped", { reason });
@@ -323,7 +404,9 @@ export async function sendOtelGroupThreadReply(
               return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
             }
             if (
-              failure !== "skip-last" &&
+              !["skip-last", "sender-denied", "source-failure", "adoption-failure"].includes(
+                failure,
+              ) &&
               ctx.AgentId === "alice" &&
               ctx.MessageSid === "group-message"
             ) {
@@ -382,6 +465,11 @@ export async function sendOtelGroupThreadReply(
     });
   } finally {
     await waitForDiagnosticEventsDrained();
+    if (previousConfig) {
+      setRuntimeConfigSnapshot(previousConfig, previousSource ?? undefined);
+    } else {
+      clearRuntimeConfigSnapshot();
+    }
   }
 }
 
@@ -398,6 +486,57 @@ function queueStatusHandoff(
     if (result === "delivered") {
       throw new Error("synthetic handoff failure");
     }
+  });
+}
+
+export async function settleOtelChannelReply(
+  events: string[],
+  failAt: "observer" | "send",
+  error: Error,
+) {
+  const { dispatchAssembledChannelTurn } =
+    await import("../../../../src/channels/turn/lifecycle.js");
+  const channel = "telegram";
+  const routeSessionKey = "agent:main:telegram:direct:example";
+  return dispatchAssembledChannelTurn({
+    cfg: {},
+    agentId: "main",
+    channel,
+    routeSessionKey,
+    storePath: ":memory:",
+    ctxPayload: finalizeInboundContext({
+      SessionKey: routeSessionKey,
+      Provider: channel,
+      Surface: channel,
+      From: "test",
+      To: "test",
+      Body: "Synthetic request",
+    }),
+    recordInboundSession: async () => {},
+    dispatchReplyWithBufferedBlockDispatcher: async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Synthetic reply" }, { kind: "final" });
+      noteDispatchProcessedOutcome({ outcome: "completed" });
+      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+    },
+    delivery: {
+      deliver: async () => {
+        events.push("send");
+        return {
+          visibleReplySent: false,
+          finalization:
+            failAt === "send"
+              ? Promise.reject(error)
+              : Promise.resolve({ visibleReplySent: true, messageIds: ["visible"] }),
+        };
+      },
+      onDelivered: () => {
+        events.push("observer");
+        throw error;
+      },
+      onError: () => {
+        events.push("send-error");
+      },
+    },
   });
 }
 

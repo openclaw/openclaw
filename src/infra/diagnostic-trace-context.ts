@@ -39,6 +39,11 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 }
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
+const messageProcessingTrace = new AsyncContext<{
+  parent?: DiagnosticTraceContext;
+  trace?: DiagnosticTraceContext;
+  processed: boolean;
+}>(Symbol.for("openclaw.messageProcessingTrace"));
 const spanParent = new AsyncContext<{
   caller: DiagnosticTraceContext;
   parent: DiagnosticTraceContext;
@@ -257,4 +262,40 @@ export function runWithDiagnosticTraceContext<T>(
     trace === undefined ? undefined : freezeDiagnosticTraceContext(trace),
     callback,
   );
+}
+
+export function runWithParticipantProcessingTrace<T>(run: () => T): T {
+  const parent = getActiveDiagnosticTraceContext();
+  return messageProcessingTrace.run(
+    {
+      parent,
+      trace: parent ? createChildDiagnosticTraceContext(parent) : undefined,
+      processed: false,
+    },
+    run,
+  );
+}
+
+function getParticipantProcessingScope() {
+  const scope = messageProcessingTrace.getStore();
+  const active = getActiveDiagnosticTraceContext();
+  return scope?.parent?.traceId === active?.traceId && scope?.parent?.spanId === active?.spanId
+    ? scope
+    : undefined;
+}
+
+export function getParticipantProcessingTrace(): DiagnosticTraceContext | undefined {
+  return getParticipantProcessingScope()?.trace;
+}
+
+export function markParticipantProcessingReported(): DiagnosticTraceContext | undefined {
+  const scope = getParticipantProcessingScope();
+  if (scope) {
+    scope.processed = true;
+  }
+  return scope?.trace;
+}
+
+export function hasParticipantProcessingReported(): boolean {
+  return getParticipantProcessingScope()?.processed === true;
 }

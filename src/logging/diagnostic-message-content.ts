@@ -5,6 +5,7 @@ import {
   type DiagnosticEventInput,
 } from "../infra/diagnostic-events.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../infra/diagnostic-llm-content.js";
+import { markParticipantProcessingReported } from "../infra/diagnostic-trace-context.js";
 
 export function emitMessageProcessedDiagnosticEvent(
   params: Omit<Extract<DiagnosticEventInput, { type: "message.processed" }>, "type"> & {
@@ -27,7 +28,7 @@ export function emitMessageProcessedDiagnosticEvent(
   const hasContent = messageContent !== undefined && Object.keys(messageContent).length > 0;
   const { userPrompt: _userPrompt, finalResponse: _finalResponse, ...event } = params;
   emitInternalDiagnosticEvent(
-    { type: "message.processed" as const, ...event },
+    { type: "message.processed" as const, ...event, trace: markParticipantProcessingReported() },
     hasContent ? { messageContent } : undefined,
   );
 }

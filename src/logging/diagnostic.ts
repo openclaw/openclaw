@@ -10,6 +10,7 @@ import {
   type DiagnosticEventPayload,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
+import { getParticipantProcessingTrace } from "../infra/diagnostic-trace-context.js";
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -375,6 +376,7 @@ export function logMessageDispatchStarted(params: DiagnosticLogParams<"message.d
   }
   emitDiagnosticEvent({
     type: "message.dispatch.started",
+    trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     channel: params.channel,

@@ -6,6 +6,11 @@ import {
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { isChannelPartialDeliveryError } from "../channels/turn/partial-delivery-error.js";
+import {
+  hasParticipantProcessingReported,
+  runWithParticipantProcessingTrace,
+} from "../infra/diagnostic-trace-context.js";
+import { logMessageProcessed } from "../logging/diagnostic.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -283,78 +288,100 @@ export async function dispatchGroupThread(
     mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
     abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
-    runTurn: async (turn) => {
-      await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-      const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
-      let sessionKey = resolvedDirectKey
-        ? toAgentStoreSessionKey({
+    runTurn: (turn) =>
+      runWithParticipantProcessingTrace(async () => {
+        const startedAt = Date.now();
+        let sessionKey: string | undefined;
+        const sink: DispatchProcessedOutcomeSink = {};
+        const recordFailure = (note?: DispatchProcessedNote) => {
+          participantFailure ??= {
+            ...(note?.outcome === "error" ? note : {}),
+            outcome: "error",
             agentId: turn.agentId,
-            requestKey: toAgentRequestSessionKey(resolvedDirectKey),
-          })
-        : buildAgentSessionKey({
-            agentId: turn.agentId,
-            channel,
-            accountId,
-            peer: { kind, id: peerId },
-            dmScope: ctx.DmScope ?? cfg.session?.dmScope,
-            identityLinks: cfg.session?.identityLinks,
-          });
-      if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
-        sessionKey = resolveThreadSessionKeys({
-          baseSessionKey: sessionKey,
-          threadId: `${channel}-account-${accountId}`,
-        }).sessionKey;
-      }
-      if (!resolvedDirectKey) {
-        sessionKey = resolveThreadSessionKeys({
-          baseSessionKey: sessionKey,
-          threadId: ctx.MessageThreadId?.toString(),
-        }).sessionKey;
-      }
-      const delivery: ParticipantDelivery = {};
-      const child = prepareParticipant(params, sessionKey, delivery);
-      const sink: DispatchProcessedOutcomeSink = {};
-      const recordFailure = (note?: DispatchProcessedNote) => {
-        participantFailure ??= {
-          ...(note?.outcome === "error" ? note : {}),
-          outcome: "error",
-          agentId: turn.agentId,
+          };
         };
-      };
-      try {
-        const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-          () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
-          sink,
-        );
-        if (delivery.failed) {
-          recordFailure({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
-        } else if (
-          processedOutcome?.outcome === "error" ||
-          readAgentRunTerminalOutcome(result) === "failed"
-        ) {
-          recordFailure(processedOutcome);
-        }
-        if (lastOutcome?.outcome !== "completed") {
-          lastOutcome = processedOutcome;
-        }
-        return result;
-      } catch (error) {
-        if (
-          isDispatchInterrupted(error) &&
-          sink.current?.outcome === "skipped" &&
-          sink.current.reason === "reply_operation_aborted"
-        ) {
-          interrupted ??= { ...sink.current, agentId: turn.agentId };
-        } else {
-          recordFailure(
-            isChannelPartialDeliveryError(error)
-              ? { outcome: "error", errorType: error.code }
-              : sink.current,
+        const reportMissing = (note: DispatchProcessedNote) => {
+          if (!hasParticipantProcessingReported()) {
+            logMessageProcessed({
+              channel,
+              sessionKey,
+              agentId: turn.agentId,
+              durationMs: Date.now() - startedAt,
+              outcome: note.outcome,
+              reason: note.reason,
+            });
+          }
+        };
+        try {
+          await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
+          const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
+          sessionKey = resolvedDirectKey
+            ? toAgentStoreSessionKey({
+                agentId: turn.agentId,
+                requestKey: toAgentRequestSessionKey(resolvedDirectKey),
+              })
+            : buildAgentSessionKey({
+                agentId: turn.agentId,
+                channel,
+                accountId,
+                peer: { kind, id: peerId },
+                dmScope: ctx.DmScope ?? cfg.session?.dmScope,
+                identityLinks: cfg.session?.identityLinks,
+              });
+          if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
+            sessionKey = resolveThreadSessionKeys({
+              baseSessionKey: sessionKey,
+              threadId: `${channel}-account-${accountId}`,
+            }).sessionKey;
+          }
+          if (!resolvedDirectKey) {
+            sessionKey = resolveThreadSessionKeys({
+              baseSessionKey: sessionKey,
+              threadId: ctx.MessageThreadId?.toString(),
+            }).sessionKey;
+          }
+          const delivery: ParticipantDelivery = {};
+          const child = prepareParticipant(params, sessionKey, delivery);
+          const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
+            () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
+            sink,
           );
+          if (delivery.failed) {
+            recordFailure({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
+          } else if (
+            processedOutcome?.outcome === "error" ||
+            readAgentRunTerminalOutcome(result) === "failed"
+          ) {
+            recordFailure(processedOutcome);
+          }
+          if (lastOutcome?.outcome !== "completed") {
+            lastOutcome = processedOutcome;
+          }
+          reportMissing(
+            processedOutcome ?? {
+              outcome: readAgentRunTerminalOutcome(result) === "failed" ? "error" : "completed",
+            },
+          );
+          return result;
+        } catch (error) {
+          if (
+            isDispatchInterrupted(error) &&
+            sink.current?.outcome === "skipped" &&
+            sink.current.reason === "reply_operation_aborted"
+          ) {
+            interrupted ??= { ...sink.current, agentId: turn.agentId };
+            reportMissing(sink.current);
+          } else {
+            recordFailure(
+              isChannelPartialDeliveryError(error)
+                ? { outcome: "error", errorType: error.code }
+                : sink.current,
+            );
+            reportMissing(sink.current?.outcome === "error" ? sink.current : { outcome: "error" });
+          }
+          throw error;
         }
-        throw error;
-      }
-    },
+      }),
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
     run.results.length > 0 && run.results.every(test);

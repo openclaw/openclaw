@@ -306,8 +306,8 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         return;
       }
       runtime.setSpanAttrs(span, spanAttrs);
-      if (error) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: error });
+      if (evt.outcome === "error") {
+        span.setStatus({ code: SpanStatusCode.ERROR, ...(error ? { message: error } : {}) });
       }
       runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
     },
