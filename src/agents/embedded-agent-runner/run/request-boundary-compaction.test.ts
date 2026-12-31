@@ -3778,17 +3778,19 @@ describe("idle summary held by keep-warm", () => {
     ["is no longer in the transcript", "gone"],
   ])("rebuilds a cold return when its last reply %s", async (_name, missingReply) => {
     let breakHistory = () => {};
+    const lookup = vi.fn(() => {
+      if (!missingReply) {
+        throw new Error("history unavailable");
+      }
+      return [{ ...reply, id: missingReply }];
+    });
+    const request = vi.fn();
     const f = await idleSession({
       createLateSummaryWriter: async () => {
         breakHistory();
         return {
           route: { provider: "utility", model: "small" },
-          createRequest: () => async () => ({
-            content: [
-              { type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) },
-            ],
-            stopReason: "stop",
-          }),
+          createRequest: () => request,
         };
       },
     });
@@ -3798,18 +3800,15 @@ describe("idle summary held by keep-warm", () => {
       "last reply",
     );
     breakHistory = () => {
-      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(() => {
-        if (!missingReply) {
-          throw new Error("history unavailable");
-        }
-        return [{ ...reply, id: missingReply }];
-      });
+      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(lookup);
     };
     promptCacheKeepWarmState.held.clear();
     expect(waitForHeldSummary("warm-run", true)).toBe(true);
     await expect(f.prepareRequest(100)).rejects.toMatchObject({
       name: "RequestBoundaryCompactedSignal",
     });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
     expect(compactionEntries(f.manager)).toEqual([]);
   });
 

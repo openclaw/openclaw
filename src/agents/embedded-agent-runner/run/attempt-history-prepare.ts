@@ -712,7 +712,11 @@ export async function prepareEmbeddedAttemptHistory(
         resolveUtilityCheckpointRoute({
           config: attempt.config,
           agentId: sessionAgentId,
-          route: { provider: attempt.provider, model: attempt.modelId },
+          route: {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            authProfileId: attempt.authProfileId,
+          },
         }) !== undefined &&
         waitForHeldSummary(attempt.runId, true);
       if (view && !summarizesReturn) {

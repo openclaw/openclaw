@@ -616,7 +616,11 @@ export async function runEmbeddedAttemptPromptPhase(
                   createUtilityCheckpointWriter({
                     config: attempt.config,
                     agentId: sessionAgentId,
-                    route: { provider: attempt.provider, model: attempt.modelId },
+                    route: {
+                      provider: attempt.provider,
+                      model: attempt.modelId,
+                      authProfileId: attempt.authProfileId,
+                    },
                     timeoutMs: input.sessionLock.compactionTimeoutMs,
                     operatorAuthority: readRunOperatorAuthority(attempt),
                     assertCurrent: promptAssembly.assertHostActive,
