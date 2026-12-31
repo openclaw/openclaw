@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import {
@@ -113,6 +114,20 @@ describe("attachNativeAudio", () => {
   it.each(["telegram", "webchat"])("limits %s recordings to their turn", async (provider) => {
     const media = await run("all", undefined, undefined, undefined, provider);
     expect(media.map((fact) => fact.audioTurnOnly)).toEqual([true, true]);
+  });
+
+  it("attaches just the quoted recording when the user's own note is transcribed", async () => {
+    const { overlayTurnRecordings } = await import("../agents/audio-upload-fallback.js");
+    const media = normalizeMediaFacts(await run("quoted"));
+    const turn = { media, idempotencyKey: "two-notes" };
+    const saved = buildPersistedUserTurnMessage(turn);
+    const prompt = buildInboundMediaNoteProjection({ Body: "", media });
+    expect(prompt.mediaIndexes).toEqual([1]);
+    const [active] = overlayTurnRecordings([saved], { ...turn, media: prompt.media });
+    const files = readRuntimePromptMediaFacts(active!);
+    expect(files?.[0]?.nativeAudio).toBeUndefined();
+    expect(files?.[1]).toMatchObject({ url: media[1]?.url, nativeAudio: true });
+    expect(readPersistedMediaFacts(saved)?.[1]?.path).toContain("quoted.ogg");
   });
 
   it("saves the Telegram original and overlays only the prepared turn", async () => {

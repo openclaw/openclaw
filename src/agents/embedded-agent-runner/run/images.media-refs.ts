@@ -1,9 +1,13 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
-import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
+import {
+  buildInboundMediaNoteProjection,
+  normalizeManagedInboundMediaRef,
+} from "../../../auto-reply/media-note.js";
 import {
   asOrdinaryAudioUpload,
   isImageMediaFact,
   normalizeMediaFacts,
+  ORIGINAL_AUDIO_FACT,
   type MediaFact,
 } from "../../../media/media-facts.js";
 import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
@@ -69,16 +73,20 @@ export function audioUploadText(
   fact: MediaFact,
   transcripts?: ReadonlyMap<string, string>,
 ): string | undefined {
-  const ref =
-    fact.nativeAudio && fact.audioUpload && !fact.transcribed && resolveMediaFactLocalRef(fact);
-  if (!ref || ref.type !== "media-uri") {
+  if (!fact.nativeAudio || !fact.audioUpload || fact.transcribed) {
     return undefined;
   }
-  const transcript = transcripts?.get(ref.raw);
+  const original = fact[ORIGINAL_AUDIO_FACT] ?? fact;
+  const ref = resolveMediaFactLocalRef(original);
+  const uri = ref && normalizeManagedInboundMediaRef(ref.resolved);
+  if (!uri?.startsWith("media://inbound/")) {
+    return undefined;
+  }
+  const transcript = transcripts?.get(uri);
   return transcript
     ? formatAudioTranscriptForAgent(transcript)
     : buildInboundMediaNoteProjection({
-        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+        media: [{ ...asOrdinaryAudioUpload(original), path: uri, url: uri }],
       }).text;
 }
 

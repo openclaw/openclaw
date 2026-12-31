@@ -86,6 +86,14 @@ export function canReuseNativeAudioHistory(
 
 export function fingerprintNativeAudioPolicy(params: NativeAudioPolicyContext): string {
   const audio = params.config?.tools?.media?.audio;
+  const channelId =
+    params.messageChannel === "telegram" &&
+    params.messageProvider === "telegram" &&
+    params.chatId &&
+    /^-?\d+$/.test(params.chatId) &&
+    params.currentChannelId === params.chatId
+      ? `telegram:${params.chatId}`
+      : params.currentChannelId;
   return crypto
     .createHash("sha256")
     .update(
@@ -97,7 +105,7 @@ export function fingerprintNativeAudioPolicy(params: NativeAudioPolicyContext): 
         params.messageProvider,
         params.chatType,
         params.agentAccountId,
-        params.currentChannelId,
+        channelId,
         params.chatId,
         params.messageThreadId,
         params.senderId,

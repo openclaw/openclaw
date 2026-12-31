@@ -1,5 +1,11 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readRuntimePromptMediaFacts, type MediaFact } from "../media/media-facts.js";
+import {
+  ORIGINAL_AUDIO_FACT,
+  readRuntimePromptMediaFacts,
+  type MediaFact,
+} from "../media/media-facts.js";
+import { getMediaDir } from "../media/store.js";
 import { overlayTurnRecordings, withAudioUploadPrompt } from "./audio-upload-fallback.js";
 
 const understand = vi.hoisted(() => vi.fn());
@@ -72,6 +78,62 @@ describe("overlayTurnRecordings", () => {
       idempotencyKey,
       __openclaw: { media },
     }) as never;
+
+  it("matches reordered recordings to their sources and excludes unrelated files", () => {
+    const first = { ...upload, kind: "audio" as const };
+    const second = { ...first, url: "media://inbound/second.ogg" };
+    const third = { ...first, url: "media://inbound/third.ogg" };
+    const one = { ...converted, [ORIGINAL_AUDIO_FACT]: first };
+    const two = { ...converted, url: "media://inbound/second.mp3", [ORIGINAL_AUDIO_FACT]: second };
+    const [active] = overlayTurnRecordings([user("now", [first, third, second])], {
+      idempotencyKey: "now",
+      media: [two, one],
+    });
+    const files = readRuntimePromptMediaFacts(active ?? {});
+    expect(files?.map((file) => file.url)).toEqual([one.url, third.url, two.url]);
+    expect(files?.[1]?.nativeAudio).toBeUndefined();
+  });
+
+  it("does not substitute a different recording even when counts match", () => {
+    const other = { ...upload, url: "media://inbound/other.ogg", kind: "audio" as const };
+    const messages = [user("now", [upload])];
+    const result = overlayTurnRecordings(messages, {
+      idempotencyKey: "now",
+      media: [{ ...converted, [ORIGINAL_AUDIO_FACT]: other }],
+    });
+    expect(result).toBe(messages);
+  });
+
+  it("projects a managed path-only original without exposing local paths", async () => {
+    const original = {
+      path: path.join(getMediaDir(), "inbound", "source.ogg"),
+      contentType: "audio/ogg",
+      kind: "audio" as const,
+    };
+    const voice = { ...converted, [ORIGINAL_AUDIO_FACT]: original };
+    const result = await withAudioUploadPrompt({ prompt: "listen", media: [voice] }, [voice], {
+      config: { tools: { media: { audio: { enabled: false } } } },
+      provider: "anthropic",
+      modelId: "text-only",
+      assertCurrent: () => {},
+    });
+    expect(result.prompt).toContain("media://inbound/source.ogg");
+    expect(result.prompt).not.toContain(original.path);
+    expect(result.prompt).not.toContain(converted.url);
+  });
+
+  it("names the original Ogg on text fallback without transcription", async () => {
+    const voice = { ...converted, [ORIGINAL_AUDIO_FACT]: { ...upload, kind: "audio" as const } };
+    const result = await withAudioUploadPrompt({ prompt: "listen", media: [voice] }, [voice], {
+      config: { tools: { media: { audio: { enabled: false } } } },
+      provider: "anthropic",
+      modelId: "text-only",
+      assertCurrent: () => {},
+    });
+    expect(result.prompt).toContain(upload.url);
+    expect(result.prompt).not.toContain(converted.url);
+    expect(result.media?.[0]?.url).toBe(upload.url);
+  });
 
   it("does not restore a saved channel recording after queued opt-out", () => {
     for (const media of [[upload as MediaFact], []]) {
