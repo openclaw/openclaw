@@ -162,7 +162,7 @@ Add images via Photos, Camera, Files, paste, sharing, or drag screenshot preview
 
 ### Reactions
 
-Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-press menu. Controls follow operator scopes and session sharing. See [Reactions](/concepts/multi-user#reactions).
+Touch and hold a saved message, then tap an emoji above it to react. Tap the same emoji again to remove your reaction, or tap **+** for more options. Tap the reaction pill to see who reacted. Controls follow operator scopes and session sharing. See [Reactions](/concepts/multi-user#reactions).
 
 ## Sessions
 

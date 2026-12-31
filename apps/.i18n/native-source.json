@@ -5418,6 +5418,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatPRVisibilityMenus.swift","kind":"ui-call","surface":"apple","id":"native.apple.3ad7023cc13983a1","source":"Share…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatPRVisibilityMenus.swift","kind":"ui-call","surface":"apple","id":"native.apple.4edb0b32cf681052","source":"Show all"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatPRVisibilityMenus.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e1bd6e1dc9236ec9","source":"Show %@"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.78287c061daf0ec9","source":"Message Actions"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.fb3ae7f7ff986185","source":"More…"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSwarmProgressView.kt","kind":"ui-call","surface":"android","id":"native.android.de299af27a657507","source":"$count more workers"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSwarmProgressView.kt","kind":"ui-call","surface":"android","id":"native.android.914bceca20c16063","source":"$running Running · $done Done · $failed Failed"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSwarmProgressView.kt","kind":"ui-call","surface":"android","id":"native.android.de49b397d1fe3584","source":"1 more worker"},
