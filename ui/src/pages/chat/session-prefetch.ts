@@ -2,16 +2,22 @@ import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import {
+  loadStoredSidebarSessionsShowCron,
+  loadStoredSidebarSessionsShowSystem,
+} from "../../components/app-sidebar-session-types.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { filterVisibleSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
+import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "./chat-history-events.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import { sessionActivityAt } from "./chat-transcript-metadata.ts";
-import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
+import { getSessionCacheValue } from "./session-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import { isPersistableChatSnapshotKey } from "./session-snapshot-database.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
@@ -20,6 +26,7 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 const SESSION_WARM_INTENT_DELAY_MS = 75;
 const SESSION_REFRESH_DELAY_MS = 1_000;
+const REFRESHED_SESSIONS = 5;
 
 type ChatSnapshotKeyHost = Parameters<typeof resolveChatSnapshotKey>[0];
 
@@ -44,6 +51,7 @@ type SessionPrefetchSnapshot = {
   client: GatewayBrowserClient | null;
   isCurrent: () => boolean;
   openSessionKeys: readonly string[];
+  presentedSessionKeys: readonly string[];
   presentedTranscriptsReady: boolean;
   rows: readonly GatewaySessionRow[] | null;
   snapshotHost: ChatSnapshotKeyHost;
@@ -61,10 +69,20 @@ type SessionPrefetchCycle = {
   candidate?: SessionPrefetchCandidate;
 };
 
+function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
+  return filterVisibleSessionRows(rows, {
+    agentId: "",
+    defaultAgentId: "",
+    showCron: loadStoredSidebarSessionsShowCron(),
+    showSystem: loadStoredSidebarSessionsShowSystem(),
+  }).filter((row) => !row.incognito && !isSessionSnoozed(row, Date.now()));
+}
+
 class SessionPrefetcher {
   private connected = false;
   private snapshot: SessionPrefetchSnapshot | null = null;
   private readonly settledActivity = new Map<string, number>();
+  private presentedKeys = new Set<string>();
   private delayTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private running: SessionPrefetchCycle | null = null;
   private stopVisibility: (() => void) | undefined;
@@ -105,11 +123,23 @@ class SessionPrefetcher {
     this.stopInvalidation = undefined;
     this.cancelScheduledWork();
     this.settledActivity.clear();
+    this.presentedKeys.clear();
   }
 
   update(snapshot: SessionPrefetchSnapshot): void {
     const previous = this.snapshot;
     this.snapshot = snapshot;
+    const presentedKeys = new Set(
+      snapshot.presentedSessionKeys.map((sessionKey) =>
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      ),
+    );
+    for (const snapshotKey of presentedKeys) {
+      if (!this.presentedKeys.has(snapshotKey)) {
+        this.snapshotStore.markOpened(snapshotKey);
+      }
+    }
+    this.presentedKeys = presentedKeys;
     const running = this.running;
     if (
       running &&
@@ -186,20 +216,20 @@ class SessionPrefetcher {
   private async refreshNextSession(cycle: SessionPrefetchCycle): Promise<boolean> {
     const { snapshot } = cycle;
     const { client } = snapshot;
-    const candidates = this.selectCandidates(snapshot);
-    if (!client || candidates.length === 0) {
+    if (!client) {
       return false;
     }
-    const [, { refreshSessionHistory }] = await Promise.all([
-      this.snapshotStore.loadSavedAtIndex(),
-      import("./session-prefetch-history.ts"),
-    ]);
+    await this.snapshotStore.loadSavedAtIndex();
+    const candidates = this.selectCandidates(snapshot);
+    if (candidates.length === 0) {
+      return false;
+    }
+    const { refreshSessionHistory } = await import("./session-prefetch-history.ts");
     for (const sessionKey of snapshot.openSessionKeys) {
-      const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey });
-      const presented = getSessionCacheValue(this.cache, snapshotKey);
-      if (presented && this.cache.size === MAX_CACHED_CHAT_SESSIONS) {
-        this.snapshotStore.write(snapshotKey, presented.snapshot, presented.weight);
-      }
+      getSessionCacheValue(
+        this.cache,
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      );
     }
     for (const candidate of candidates) {
       if (cycle.controller.signal.aborted || !this.isCurrent(snapshot, candidate)) {
@@ -235,22 +265,21 @@ class SessionPrefetcher {
         resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
       ),
     );
-    return (snapshot.rows ?? [])
-      .filter((row) => !row.archived && !row.incognito)
-      .map((row) => ({
-        row,
-        snapshotKey: resolveChatSnapshotKey(snapshot.snapshotHost, {
+    return sidebarRows(snapshot.rows ?? [])
+      .flatMap((row) => {
+        const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, {
           sessionKey: row.key,
           agentId: row.agentId,
-        }),
-        activityAt: sessionActivityAt(row),
-      }))
-      .filter(
-        ({ snapshotKey }) =>
-          !openKeys.has(snapshotKey) && isPersistableChatSnapshotKey(snapshotKey),
-      )
-      .toSorted((left, right) => right.activityAt - left.activityAt)
-      .slice(0, Math.max(0, MAX_CACHED_CHAT_SESSIONS - openKeys.size))
+        });
+        const openedAt = this.snapshotStore.readSavedAt(snapshotKey);
+        return openedAt === null ||
+          openKeys.has(snapshotKey) ||
+          !isPersistableChatSnapshotKey(snapshotKey)
+          ? []
+          : [{ row, snapshotKey, openedAt, activityAt: sessionActivityAt(row) }];
+      })
+      .toSorted((left, right) => right.openedAt - left.openedAt)
+      .slice(0, REFRESHED_SESSIONS)
       .filter(
         ({ row, snapshotKey, activityAt }) =>
           !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
@@ -274,11 +303,12 @@ class SessionPrefetcher {
     if (!candidate) {
       return true;
     }
+    const row = current.rows?.find(({ key }) => key === candidate.row.key);
     return (
       !this.isOpen(candidate.snapshotKey) &&
-      current.rows?.some(
-        (row) => row.key === candidate.row.key && row.sessionId === candidate.row.sessionId,
-      ) === true
+      row?.sessionId === candidate.row.sessionId &&
+      !row?.hasActiveRun &&
+      sidebarRows(row ? [row] : []).length === 1
     );
   }
 
@@ -315,6 +345,7 @@ export function createSessionPrefetch(
   cache: ChatMessageCache,
   snapshotStore: SessionSnapshotStore,
   readContext: () => SessionPrefetchContext | undefined,
+  isPagePresented: () => boolean,
 ): {
   sync: () => void;
   warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
@@ -369,6 +400,7 @@ export function createSessionPrefetch(
     const panes = chatPanesWithin(paneRoot).filter(
       (pane) => pane.closest("openclaw-app-shell") === paneRoot.closest("openclaw-app-shell"),
     );
+    const presentedPanes = panes.filter((pane) => pane.presented !== false);
     const sessions = source.sessions;
     const connection = sessions.captureConnectionScope();
     prefetcher.update({
@@ -379,9 +411,11 @@ export function createSessionPrefetch(
         connection !== null &&
         sessions.isConnectionScopeCurrent(connection),
       openSessionKeys: panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : [])),
-      presentedTranscriptsReady: !panes.some(
-        (pane) => pane.presented !== false && pane.transcriptLoading === true,
+      presentedSessionKeys: presentedPanes.flatMap((pane) =>
+        pane.sessionKey ? [pane.sessionKey] : [],
       ),
+      presentedTranscriptsReady:
+        isPagePresented() && !presentedPanes.some((pane) => pane.transcriptLoading === true),
       rows: source.sessions.state.result?.sessions ?? null,
       snapshotHost: snapshotHostFor(source),
     });

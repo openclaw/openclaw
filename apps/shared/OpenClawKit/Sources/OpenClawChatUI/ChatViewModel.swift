@@ -55,6 +55,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
+    public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?

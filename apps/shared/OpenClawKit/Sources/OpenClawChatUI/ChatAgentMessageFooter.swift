@@ -1,21 +1,6 @@
 #if os(iOS)
 import SwiftUI
 
-extension View {
-    @ViewBuilder
-    func chatAgentReplyMenu(previewText: String, @ViewBuilder items: () -> some View) -> some View {
-        if previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.chatActionContextMenu(items: items)
-                .accessibilityActions(items)
-        } else {
-            self.chatActionContextMenu(items: items) {
-                ChatReplyMenuPreview(text: previewText)
-            }
-            .accessibilityActions(items)
-        }
-    }
-}
-
 struct ChatReplyMenuPreview: View {
     static let width: CGFloat = 370
     static let maximumLines = 8
@@ -28,7 +13,7 @@ struct ChatReplyMenuPreview: View {
             .foregroundStyle(OpenClawChatTheme.assistantText)
             .lineLimit(Self.maximumLines)
             .multilineTextAlignment(.leading)
-            .frame(width: Self.width - 32, alignment: .leading)
+            .frame(maxWidth: Self.width - 32, alignment: .leading)
             .padding(16)
             .background(Color(uiColor: OpenClawChatTheme.canvasUIColor))
     }

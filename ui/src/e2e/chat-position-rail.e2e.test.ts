@@ -265,31 +265,32 @@ async function trackReader(page: Page) {
   await expect.poll(currentIsVisible).toBe(true);
 
   await waitForChatScrollIdle(page);
-  const crossingOffset = await transcript.evaluate((element) => {
-    const row = element
-      .querySelector('[data-entry-id="position-rail-121"]')!
-      .closest(".chat-virtual-row")!;
-    return (
-      element.scrollTop +
-      row.getBoundingClientRect().top -
-      element.getBoundingClientRect().top -
-      element.clientHeight / 2
-    );
-  });
+  const crossingOffset = () =>
+    transcript.evaluate((element) => {
+      const row = element
+        .querySelector('[data-entry-id="position-rail-121"]')!
+        .closest(".chat-virtual-row")!;
+      return (
+        element.scrollTop +
+        row.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        element.clientHeight / 2
+      );
+    });
   const visibleMarkerIds = () =>
     markers.evaluateAll((items) =>
       items
         .filter((item) => item.hasAttribute("data-visible"))
         .map((item) => item.getAttribute("data-position-marker-id")),
     );
-  await setScrollTop(transcript, crossingOffset - 2);
+  await setScrollTop(transcript, (await crossingOffset()) - 2);
   await expect.poll(currentMarkerIndex).toBe(120);
   await expect.poll(visibilityMatchesViewport).toBe(true);
   const cohort = await visibleMarkerIds();
-  await setScrollTop(transcript, crossingOffset + 2);
+  await setScrollTop(transcript, (await crossingOffset()) + 2);
   await expect.poll(currentMarkerIndex).toBe(121);
   expect(await visibleMarkerIds()).toEqual(cohort);
-  await setScrollTop(transcript, crossingOffset - 2);
+  await setScrollTop(transcript, (await crossingOffset()) - 2);
   await expect.poll(currentMarkerIndex).toBe(120);
   expect(await visibleMarkerIds()).toEqual(cohort);
 
