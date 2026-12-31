@@ -76,17 +76,50 @@ data class UsageActivity(
 data class UsageQuery(
   val start: LocalDate,
   val end: LocalDate,
+  val agentId: String? = null,
 ) {
   val days: Long
     get() = end.toEpochDay() - start.toEpochDay() + 1L
 
-  companion object {
-    fun last(
-      days: Long,
-      today: LocalDate = LocalDate.now(),
-    ): UsageQuery = UsageQuery(start = today.minusDays(days - 1L), end = today)
+  fun previous(): UsageQuery = copy(start = start.minusDays(days), end = start.minusDays(1L))
+}
+
+internal val USAGE_PERIOD_DAYS = listOf(7L, 30L, 90L, 365L)
+private const val DEFAULT_USAGE_DAYS = 30L
+
+sealed interface UsagePeriod {
+  fun query(today: LocalDate = LocalDate.now()): UsageQuery
+
+  data class Last(
+    val days: Long,
+  ) : UsagePeriod {
+    override fun query(today: LocalDate): UsageQuery = UsageQuery(start = today.minusDays(days - 1L), end = today)
+  }
+
+  data class Custom(
+    val start: LocalDate,
+    val end: LocalDate,
+  ) : UsagePeriod {
+    override fun query(today: LocalDate): UsageQuery = UsageQuery(start, end)
   }
 }
+
+data class UsageSelection(
+  val period: UsagePeriod = UsagePeriod.Last(DEFAULT_USAGE_DAYS),
+  val metric: UsageMetric = UsageMetric.Tokens,
+)
+
+data class UsageProviderDay(
+  val provider: String,
+  val tokens: Long,
+  val cost: Double,
+)
+
+data class UsageDay(
+  val date: LocalDate,
+  val totals: UsageTotals,
+  val providers: List<UsageProviderDay>,
+)
 
 data class GatewayUsageReport(
   val query: UsageQuery,
@@ -95,7 +128,18 @@ data class GatewayUsageReport(
   val models: List<UsageBreakdown>,
   val activity: UsageActivity?,
   val incomplete: Boolean,
-)
+  val daily: List<UsageDay> = emptyList(),
+  val previousTotals: UsageTotals? = null,
+) {
+  fun change(metric: UsageMetric): Int? {
+    val current = totals ?: return null
+    val before = previousTotals ?: return null
+    if (metric == UsageMetric.Cost && (current.pricing != UsagePricing.Known || before.pricing != UsagePricing.Known)) return null
+    val base = before.value(metric)?.takeIf { it > 0.0 } ?: return null
+    val value = current.value(metric) ?: return null
+    return Math.round((value - base) / base * 100.0).toInt().takeIf { it != 0 }
+  }
+}
 
 data class UsageReportState(
   val report: GatewayUsageReport? = null,
@@ -137,7 +181,28 @@ internal class UsageReportLoader(
                 UsageReportState(report = report)
               }
           }
+          if (report != null && query.agentId == null && !report.incomplete) loadComparison(ticket, report)
         }
+    }
+  }
+
+  private suspend fun loadComparison(
+    ticket: Long,
+    report: GatewayUsageReport,
+  ) {
+    val query = report.query.previous()
+    val previous =
+      try {
+        parseGatewayUsageReport(request(usageReportParams(query)), query)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
+      } ?: return
+    if (previous.incomplete || previous.query != query) return
+    synchronized(lock) {
+      if (ticket != generation) return
+      mutableState.value = mutableState.value.copy(report = report.copy(previousTotals = previous.totals))
     }
   }
 
@@ -156,7 +221,7 @@ internal fun usageReportParams(
   zone: ZoneId = ZoneId.systemDefault(),
 ): String =
   buildJsonObject {
-    put("agentScope", JsonPrimitive("all"))
+    if (query.agentId == null) put("agentScope", JsonPrimitive("all")) else put("agentId", JsonPrimitive(query.agentId))
     put("startDate", JsonPrimitive(query.start.toString()))
     put("endDate", JsonPrimitive(query.end.toString()))
     put("mode", JsonPrimitive("specific"))
@@ -173,12 +238,13 @@ internal fun parseGatewayUsageReport(
   val aggregates = value["aggregates"].asObjectOrNull()
   val messages = aggregates?.get("messages").asObjectOrNull()
   val tools = aggregates?.get("tools").asObjectOrNull()
+  val reported =
+    query.copy(
+      start = value.nonBlankString("startDate").toLocalDateOrNull() ?: query.start,
+      end = value.nonBlankString("endDate").toLocalDateOrNull() ?: query.end,
+    )
   return GatewayUsageReport(
-    query =
-      UsageQuery(
-        start = value.nonBlankString("startDate").toLocalDateOrNull() ?: query.start,
-        end = value.nonBlankString("endDate").toLocalDateOrNull() ?: query.end,
-      ),
+    query = reported,
     totals = parseUsageTotals(value["totals"].asObjectOrNull()),
     agents =
       (aggregates?.get("byAgent") as? JsonArray).mapObjects { row ->
@@ -201,8 +267,39 @@ internal fun parseGatewayUsageReport(
         )
       },
     incomplete = value["partial"].asObjectOrNull() != null,
+    daily = parseUsageDays(aggregates, reported),
   )
 }
+
+private fun parseUsageDays(
+  aggregates: JsonObject?,
+  query: UsageQuery,
+): List<UsageDay> {
+  val rows = aggregates?.get("costDaily") as? JsonArray ?: return emptyList()
+  if (query.days !in 1L..USAGE_PERIOD_DAYS.last() + 1L) return emptyList()
+  val totals = rows.mapObjects { row -> row.nonBlankString("date")?.let { date -> parseUsageTotals(row)?.let { date to it } } }.toMap()
+  val providers =
+    (aggregates["modelDaily"] as? JsonArray)
+      .mapObjects { row ->
+        val date = row.nonBlankString("date") ?: return@mapObjects null
+        val provider = row.nonBlankString("provider") ?: return@mapObjects null
+        date to UsageProviderDay(provider = provider, tokens = row.long("tokens") ?: 0L, cost = row.double("cost") ?: 0.0)
+      }.groupBy({ it.first }, { it.second })
+  return (0L until query.days).map { offset ->
+    val date = query.start.plusDays(offset)
+    val day = totals[date.toString()] ?: emptyUsageTotals
+    val split =
+      providers[date.toString()]
+        .orEmpty()
+        .groupBy { it.provider }
+        .map { (provider, parts) -> UsageProviderDay(provider, parts.sumOf { it.tokens }, parts.sumOf { it.cost }) }
+        .takeIf { parts -> parts.sumOf { it.tokens } == day.totalTokens }
+        .orEmpty()
+    UsageDay(date = date, totals = day, providers = split)
+  }
+}
+
+private val emptyUsageTotals = UsageTotals(0L, 0L, 0L, 0L, 0L, 0.0, 0.0, 0.0, 0.0, 0.0, 0L)
 
 private fun String?.toLocalDateOrNull(): LocalDate? = this?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 
