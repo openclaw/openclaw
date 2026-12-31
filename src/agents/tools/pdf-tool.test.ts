@@ -279,6 +279,22 @@ it("keeps partial-document notices in PDF order", async () => {
   );
 });
 
+it("tells the caller to ask for fewer pages when the output limit cut the answer", async () => {
+  const { extract, pdf } = await extraction();
+  extract.mockResolvedValue({
+    text: "Extracted content",
+    images: [],
+    metadata: { textTruncated: true, imagesTruncated: false },
+  });
+  completeMock.mockResolvedValue({ ...summary("Paragraph 80"), stopReason: "length" });
+  const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "transcribe" });
+  expect(result.content).toEqual(
+    textContent(
+      "[Partial document: text truncated.]\n[Partial answer: the model reached its output limit. Ask for fewer pages at a time in `pages`.]\nParagraph 80",
+    ),
+  );
+});
+
 it.each([
   { stopReason: "stop", errorMessage: "  bad request  ", expected: ": bad request" },
   { stopReason: "error", errorMessage: undefined, expected: "" },

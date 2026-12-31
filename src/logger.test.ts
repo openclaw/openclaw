@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { theme } from "../packages/terminal-core/src/theme.js";
-import { isVerbose, isYes, logVerbose, setVerbose, setYes } from "./globals.js";
+import { isVerbose, logVerbose, setVerbose } from "./globals.js";
 import { logDebug, logError, logInfo, logWarn } from "./logger.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "./logging/logger.js";
 import type { RuntimeEnv } from "./runtime.js";
@@ -13,7 +13,6 @@ describe("logger helpers", () => {
     resetLogger();
     setLoggerOverride(null);
     setVerbose(false);
-    setYes(false);
   });
 
   it("formats messages through runtime log/error", () => {
@@ -57,7 +56,6 @@ describe("logger helpers", () => {
 describe("globals", () => {
   afterEach(() => {
     setVerbose(false);
-    setYes(false);
     vi.restoreAllMocks();
   });
 
@@ -71,12 +69,5 @@ describe("globals", () => {
     logVerbose("shown");
     expect(isVerbose()).toBe(true);
     expect(logSpy).toHaveBeenCalledWith(theme.muted("shown"));
-  });
-
-  it("stores yes flag", () => {
-    setYes(true);
-    expect(isYes()).toBe(true);
-    setYes(false);
-    expect(isYes()).toBe(false);
   });
 });
