@@ -769,9 +769,17 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Package removal changed the alias or its destination")
         if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
             raise RuntimeError("Generic XDG still opened the withdrawn package alias")
+        # An unrelated stale slot must not revive the same package under
+        # a new ID just because the removed ID has left the cache.
+        remaining.unlink()
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;\n")
+        app = restart_for_registration()
+        if generated.exists() or preferences.read_bytes() != only_package:
+            raise RuntimeError("A stale index undid removal of the aliased package")
+        if not os.path.samestat(original, local_package.lstat()) or launcher.read_bytes() != link_package:
+            raise RuntimeError("Stale cache recovery changed the package alias")
         local_package.unlink()
         launcher.rename(local_package)
-        remaining.unlink()
         system_row = system_index.read_bytes()
         system_index.unlink()
         # Starting from an absolute path while the package is off PATH
@@ -1587,6 +1595,17 @@ class GatewaySwitchFixture(GatewayFixture):
                 expect_current_handler(outer)
                 if mime in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("A quoted user slot masked the system router")
+                # Without the saved default, GIO needs the image's slot.
+                # XDG must still follow the lower index in its own menu.
+                preferences.write_bytes(package_removal)
+                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+                app = restart_for_registration(inner)
+                expect_current_handler(outer)
+                if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("The lower index stranded the only GIO command")
+                if system_router.name in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The menu router moved or stopped receiving links")
+                preferences.write_bytes(single_default + package_removal)
                 index.unlink()
             if saved_prefix is None:
                 del os.environ["XDG_MENU_PREFIX"]

@@ -473,7 +473,7 @@ enum CacheAdjustment<'a> {
     FollowRouter {
         order: &'a [String],
         router: usize,
-        system: Option<&'a str>,
+        gio_only: bool,
     },
     Repair {
         missing: &'a [String],
@@ -580,7 +580,7 @@ fn update_cached_handler(
             Some(CacheAdjustment::FollowRouter {
                 order,
                 router,
-                system,
+                gio_only,
             }) => {
                 if !entries.clone().eq(order.iter().map(String::as_str)) {
                     return Ok(());
@@ -589,8 +589,8 @@ fn update_cached_handler(
                 if let Some(id) = order.get(router) {
                     ids.extend([id.as_str(), handler]);
                     skip += 1;
-                } else if let Some(id) = system {
-                    ids.extend([id, handler]);
+                } else if gio_only {
+                    ids.push(handler);
                 }
             }
             _ => {}
@@ -656,9 +656,25 @@ fn update_cached_handler(
             .filter(|_| !matches!(adjustment, Some(CacheAdjustment::Repair { expose: true, .. }) if position == Some(0)))
             .and_then(|range| data[range.clone()].split_once('='))
             .map_or(mime, |(key, _)| key);
-        replacement.push_str(&format!("{key}={};\n", ids.join(";")));
+        // GLib ignores space before '='. Generic xdg-utils 1.1.3 and
+        // 1.2.1 search for the literal "type=". Keep a quoted command
+        // discoverable by GIO without importing a menu ID into this row.
+        if matches!(
+            adjustment,
+            Some(CacheAdjustment::FollowRouter { gio_only: true, .. })
+        ) {
+            replacement.push_str(mime);
+            replacement.push(' ');
+        } else {
+            replacement.push_str(key);
+        }
+        replacement.push_str(&format!("={};\n", ids.join(";")));
     }
-    data.replace_range(row.unwrap_or(insert..insert), &replacement);
+    let range = row.unwrap_or(insert..insert);
+    if data[range.clone()] == replacement {
+        return Ok(());
+    }
+    data.replace_range(range, &replacement);
     file.replace_contents(
         data.as_bytes(),
         etag.as_deref(),
@@ -850,13 +866,13 @@ fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<(String, bool)> {
+fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
     // The menu pair and then the plain pair in this directory both
     // precede any lower directory. Only plain entries are shared.
     let menu = (!prefix.is_empty() && !prefix.contains('/')).then_some(prefix);
     menu.into_iter()
         .chain([""])
-        .find_map(|prefix| menu_leader(dir, prefix, mime).map(|id| (id, prefix.is_empty())))
+        .find_map(|prefix| menu_leader(dir, prefix, mime))
 }
 
 #[cfg(target_os = "linux")]
@@ -1126,8 +1142,7 @@ fn named_backup(
     // Either can be in a higher root. Never inherit a shadowed command.
     let leader = roots
         .iter()
-        .find_map(|dir| indexed_route(dir, prefix, mime))
-        .map(|(id, _)| id);
+        .find_map(|dir| indexed_route(dir, prefix, mime));
     if leader.as_deref().map_or(indexed, |first| first != id)
         || (prefix.is_empty()
             && leader.is_none()
@@ -1941,14 +1956,18 @@ fn register_handler(
     ) {
         let command = entry.value("Desktop Entry", "Exec").ok();
         let exec = command.as_deref().map(OsStr::new);
-        if entry.value("Desktop Entry", "Name").ok().as_deref() != Some(product.as_str())
+        let stock = exec == Some(name)
+            || command.as_deref() == Some(&format!("{} %u", name.to_string_lossy()));
+        if !stock
+            || entry.value("Desktop Entry", "Name").ok().as_deref() != Some(product.as_str())
             || custom_launch(&entry).unwrap_or(true)
-            || !owns_entry(&launcher, Some(&path), exec)?
         {
             PackageLauncher::Other
-        } else if exec == Some(name)
-            || command.as_deref() == Some(&format!("{} %u", name.to_string_lossy()))
-        {
+        } else if !owns_entry(&launcher, Some(&path), exec)? {
+            // An alias of the system package has two paths but one
+            // desktop ID. Honor its removal without claiming the command.
+            PackageLauncher::Separate(path)
+        } else {
             // Generic xdg-open can pass a URL without a field code. Both
             // package forms retain a local opt-out even when off PATH.
             if path == applications.join(&launcher) && !path.is_symlink() {
@@ -1974,8 +1993,6 @@ fn register_handler(
             } else {
                 PackageLauncher::ForwardsUrl(path)
             }
-        } else {
-            PackageLauncher::Other
         }
     } else if owns_entry(&launcher, None, None)? {
         PackageLauncher::Missing
@@ -2225,7 +2242,6 @@ fn register_handler(
     // XDG may still report the package we're removing. A repaired
     // command can become the first slot even without a saved default.
     let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
-    let mut system_route = None;
     let surviving_route = if (needs_quotes || was_quoted)
         && !prior_order.is_empty()
         && default.is_ok()
@@ -2235,8 +2251,8 @@ fn register_handler(
                 Registration::Selected { .. } | Registration::RepairCommand
             )) {
         let first = stale_prefix(true).len();
-        // An empty user row lets XDG continue with the system index.
-        // Leave the lower route there so its next update takes effect.
+        // Leave the lower route in its own index so its next update
+        // takes effect and a menu-specific choice stays in that menu.
         let usable =
             |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
         match prior_order.get(first) {
@@ -2246,25 +2262,13 @@ fn register_handler(
                 application_directories()
                     .skip(1)
                     .find_map(|dir| indexed_route(&dir, &prefix, &mime))
-                    .is_some_and(|(id, shared)| {
-                        let available = usable(&id) && !local_opt_out(&id);
-                        // A menu-specific ID must never enter the plain index.
-                        system_route = shared.then_some(id);
-                        available
-                    })
+                    .is_some_and(|id| usable(&id) && !local_opt_out(&id))
             }
         }
         .then_some(first)
     } else {
         None
     };
-    // Generic XDG ignores TryExec. Keep GIO's executable check inside
-    // the lookup deadline, before the first write can commit us to waiting.
-    let generic_only = system_route.as_deref().filter(|id| {
-        surviving_route.is_some()
-            && current_id.as_deref().is_none_or(|id| id == generated)
-            && !installed_handler(id)
-    });
     // A package withdrawal can expose a quoted command even without
     // an Exec write. After a move GIO cannot select it until we repair it.
     let follow_router = |quoted: bool, repaired: bool| {
@@ -2277,7 +2281,13 @@ fn register_handler(
                 Some(CacheAdjustment::FollowRouter {
                     order: &prior_order,
                     router,
-                    system: generic_only.filter(|_| current.is_some() || repaired),
+                    // A lower menu or a router missing TryExec cannot
+                    // replace the image's only GIO association. A saved
+                    // selection already reaches it without our cache row.
+                    gio_only: router == prior_order.len()
+                        && !matches!(action, Registration::Selected { .. })
+                        && (current_id.as_deref() == Some(&generated)
+                            || (current.is_none() && repaired)),
                 }),
             )
             .map(|()| true);
