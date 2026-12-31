@@ -1,10 +1,13 @@
 import { expect, it } from "vitest";
 import { buildTurnDeliveryContextFragments } from "./turn-delivery-context.js";
 
+const withMessageTool = { messageToolAvailable: true };
+
 it.each([false, true])(
   "describes automatic source delivery only for ordinary turns (private=%s)",
   (privateCompletion) => {
     const fragments = buildTurnDeliveryContextFragments({
+      ...withMessageTool,
       config: { messages: { visibleReplies: "message_tool" } },
       sourceReplyDeliveryMode: "automatic",
       privateCompletion,
@@ -18,3 +21,13 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps visible reply guidance for a private follow-up in an automatic session", () => {
+  const fragments = buildTurnDeliveryContextFragments({
+    ...withMessageTool,
+    sourceReplyDeliveryMode: "message_tool_only",
+    privateCompletion: true,
+  });
+  const guidance = fragments.map((fragment) => fragment.text).join("\n");
+  expect(guidance).toContain("MUST use `message(action=send)`");
+});
