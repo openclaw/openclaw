@@ -9,11 +9,12 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createGatewayCronTargetResolver } from "../gateway/server-cron-targets.js";
 import {
   emitTrustedDiagnosticEvent,
+  onInternalDiagnosticEvent,
   runWithCronJobDiagnostics,
+  waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
@@ -63,6 +64,7 @@ it.for([
         const agentId = carriesOrigin ? "ops" : "main";
         const expectedSessionKey = carriesOrigin ? target : "agent:main:main";
         const cfg = completionConfig(state.workspaceDir);
+        cfg.diagnostics = { enabled: true };
         cfg.agents!.entries!.ops = { workspace: state.workspaceDir };
         setRuntimeConfigSnapshot(cfg);
         await state.writeConfig(cfg);
@@ -92,12 +94,16 @@ it.for([
             }),
           );
         }
-        let notice: DiagnosticTraceContext | undefined;
+        const dispatches: (DiagnosticTraceContext | undefined)[] = [];
+        onTestFinished(
+          onInternalDiagnosticEvent((event) => dispatches.push(event.trace), {
+            include: ["message.dispatch.started"],
+          }),
+        );
         const enqueue = sessionEvents.enqueueSessionEventForHost;
         const observer = vi
           .spyOn(sessionEvents, "enqueueSessionEventForHost")
           .mockImplementation((...args) => {
-            notice = getActiveDiagnosticTraceContext();
             const receipt = enqueue(...args);
             receipts.push(receipt);
             notification.resolve();
@@ -178,10 +184,14 @@ it.for([
             sessionKey: expectedSessionKey,
             trigger: "event",
           });
+          await waitForDiagnosticEventsDrained();
+          expect(dispatches).toHaveLength(1);
+          const [notice] = dispatches;
           expect(recordCronFailure).toHaveBeenCalledTimes(triggerFailure ? 1 : 0);
           if (tracing) {
             const parent = triggerFailure ? recordCronFailure.mock.calls[0]![0] : failedRun;
             expect(notice).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
+            expect(notice?.spanId).toBeTruthy();
             expect(notice?.spanId).not.toBe(parent.spanId);
           } else {
             expect(notice).toBeUndefined();
