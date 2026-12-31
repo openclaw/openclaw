@@ -466,14 +466,13 @@ function prepareFailureReportRead(
       }
       retargetFailureDelivery(state, previous, next, patch);
       const plan = resolveFailureReportSnapshotPlan(state, previous, next, patch);
-      if (!plan) {
-        return lastChannel;
+      if (plan) {
+        const report = await state.deps.resolveReportDestination?.(next, plan);
+        if (!report) {
+          throw new TypeError("cron failure destination requires a resolved report destination");
+        }
+        applyFailureReportSnapshot(next, report);
       }
-      const report = await state.deps.resolveReportDestination?.(next, plan);
-      if (!report) {
-        throw new TypeError("cron failure destination requires a resolved report destination");
-      }
-      applyFailureReportSnapshot(next, report);
       return { lastChannel, failureDestination: next.delivery?.failureDestination };
     },
   };

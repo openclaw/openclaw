@@ -767,18 +767,53 @@ const cases: TopicCase[] = [
     expected: { to: b, threadId: 77 },
   },
   {
-    name: "leave a cleared recipient dynamic when removing the only webhook URL with reports muted",
+    name: "save the report after clearing both the job webhook and the nested chat recipient",
+    initial: {
+      delivery: {
+        mode: "announce",
+        failureDestination: { mode: "announce", to: "telegram:-1003333333333" },
+      },
+      failureAlert: { mode: "webhook", to: notify },
+    },
+    config: {
+      delivery: { channel: "telegram", to: a, threadId: 33 },
+      failureAlert: { mode: "webhook", to: "https://example.test/global" },
+    },
+    patch: { failureAlert: null, delivery: { failureDestination: { mode: "announce", to: null } } },
+    destination: { ...primary, accountId: "default" },
+    expected: { ...primary, accountId: "default" },
+  },
+  {
+    name: "keep the selected report channel without the old webhook topic",
+    initial: { delivery: nestedWebhook },
+    config: { failureAlert: { mode: "webhook", channel: "telegram", threadId: 41 } },
+    patch: { delivery: { failureDestination: { mode: "announce", channel: "telegram" } } },
+    destination: { mode: "announce", channel: "telegram", threadId: undefined },
+    expected: primary,
+  },
+  ...[true, false].map((clearRecipient): TopicCase => ({
+    name: clearRecipient
+      ? "leave a cleared recipient dynamic when removing the only webhook URL with reports muted"
+      : "use the saved session when removing the only webhook URL with reports muted",
     initial: {
       agentId: "main",
       sessionKey: "agent:main:telegram:direct:123",
       delivery: { ...nestedWebhook, mode: "none" },
     },
     config: { failureAlert: { mode: "webhook", channel: "slack" } },
-    patch: { delivery: { failureDestination: { mode: "announce", to: null } } },
+    patch: {
+      delivery: {
+        failureDestination: { mode: "announce", ...(clearRecipient ? { to: null } : {}) },
+      },
+    },
     followUp: { mode: "none", patch: { delivery: { ...move.delivery, mode: "announce" } } },
-    destination: { mode: "announce", to: undefined, channel: undefined },
+    destination: {
+      mode: "announce",
+      ...(clearRecipient ? { to: undefined } : {}),
+      channel: undefined,
+    },
     expected: { to: b, threadId: 77 },
-  },
+  })),
   {
     name: "keep an explicit chat replacement after discarding an unroutable webhook channel",
     initial: { delivery: nestedWebhook },

@@ -542,8 +542,7 @@ export function resolveFailureReportSnapshotPlan(
       (next.failureAlert.mode === "announce" ||
         next.failureAlert.channel ||
         next.failureAlert.to)) ||
-    resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook" ||
-    nestedFailureMode(state, previous) !== "webhook"
+    resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook"
   ) {
     return undefined;
   }
@@ -683,9 +682,12 @@ export function retargetFailureDelivery(
       }
     }
     if (
-      before === "webhook" &&
       nested?.mode === "announce" &&
+      (before === "webhook" ||
+        resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "webhook") &&
       (nested.to === null ||
+        next.delivery?.mode !== "announce" ||
+        (nested.channel && nested.channel !== "last") ||
         (next.failureAlert && next.failureAlert.mode === "announce") ||
         resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "announce")
     ) {
