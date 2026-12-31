@@ -4,6 +4,7 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { inspectEnvInvocation } from "../infra/command-carriers.js";
 import {
   hasStableExecutableLookup,
   resolveLiteralWindowsFileDispatch,
@@ -26,6 +27,7 @@ import {
   isPosixScriptShell,
   isShellApplet,
   isTrustedSystemExecutable,
+  isSystemLauncherTarget,
   isVerifiedShellApplet,
   matchAllowlist,
   matchesCwdBoundArgPattern,
@@ -61,6 +63,7 @@ import {
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
+import { isSystemRunShellBuiltin } from "../infra/system-run-approval-context.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
   type ApprovedCwdSnapshot,
@@ -74,16 +77,11 @@ import {
   type SystemRunBindingFailure,
   unwrapArgvForMutableOperand,
 } from "../infra/system-run-mutable-file-operand.js";
-import {
-  looksLikePathToken,
-  pathLooksMutableForShellPayload,
-  resolvesToExistingFile,
-} from "../infra/system-run-mutable-file-policy.js";
+import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
   hasPosixShellCodeLoadingOption,
   isAmbiguousShellScriptPath,
-  isLookupPreservingAssignment,
 } from "../infra/system-run-shell-file-operand.js";
 import { carriesLoginPath } from "./invoke-run-command.js";
 import { replacePosixShellInlineCommand } from "./invoke-system-run-allowlist.js";
@@ -254,12 +252,6 @@ export type SystemRunReceiver = {
   dynamicArguments?: boolean;
 };
 
-const SHELL_BUILTINS = new Set(
-  ": . [ alias bg break builtin cd command continue echo eval exec exit export false fc fg getopts hash jobs kill printf pwd read readonly return set shift test times trap true type ulimit umask unalias unset wait".split(
-    " ",
-  ),
-);
-
 async function resolvePayloadInvocation(
   argv: string[],
   lookup: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
@@ -267,22 +259,24 @@ async function resolvePayloadInvocation(
   let plan = resolveExecWrapperTrustPlan(argv);
   const { launchers } = await resolveExternalLaunchers({ ...lookup, argv, directPlan: plan });
   while (plan.blockedWrapper === "env") {
-    const prefix = plan.argv;
-    const child = unwrapKnownDispatchWrapperInvocation(prefix);
-    if (child.kind !== "unwrapped" || !child.argv.length || child.argv.length >= prefix.length) {
+    const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
+    if (uncertainCwd || prelude?.splitArgv) {
+      return { launchers, unbound: true };
+    }
+    if (!prelude) {
       break;
     }
-    const modifiers = prefix.slice(prefix[1] === "--" ? 2 : 1, prefix.length - child.argv.length);
-    if (!modifiers.every(isLookupPreservingAssignment)) {
-      break;
+    const child = plan.argv.slice(prelude.commandIndex);
+    if (changesLookup && !path.isAbsolute(child[0] ?? "")) {
+      return { launchers, unbound: true };
     }
-    plan = resolveExecWrapperTrustPlan(child.argv);
-    const inner = await resolveExternalLaunchers({ ...lookup, argv: child.argv, directPlan: plan });
+    plan = resolveExecWrapperTrustPlan(child);
+    const inner = await resolveExternalLaunchers({ ...lookup, argv: child, directPlan: plan });
     launchers.push(...inner.launchers);
   }
   const token = plan.argv[0] ?? "";
   const builtin =
-    !launchers.length && !plan.wrapperChain.includes("exec") && SHELL_BUILTINS.has(token);
+    !launchers.length && !plan.wrapperChain.includes("exec") && isSystemRunShellBuiltin(token);
   if (!plan.blockedWrapper && !builtin) {
     const primary = await resolveExternalLauncher(plan.argv, lookup);
     if (!isPosixScriptShell(token) || !resolveShellWrapperTransportArgv(plan.argv)) {
@@ -290,7 +284,7 @@ async function resolvePayloadInvocation(
     }
     launchers.push(primary);
   }
-  return { launchers };
+  return { launchers, builtin };
 }
 
 export async function resolveSystemRunFiles(params: {
@@ -310,6 +304,7 @@ export async function resolveSystemRunFiles(params: {
       delegatedArgv?: string[];
       relativeLookup?: boolean;
       relativeOperand?: boolean;
+      delegatedBuiltin?: boolean;
       authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
     }
@@ -368,6 +363,7 @@ export async function resolveSystemRunFiles(params: {
   let delegatedArgv: string[] | undefined;
   let relativeLookup = false;
   let relativeOperand = false;
+  let delegatedBuiltin = false;
   const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
   let plan = params.authorizationPlan;
   if (params.shellCommand && isPosixScriptShell(name)) {
@@ -419,27 +415,34 @@ export async function resolveSystemRunFiles(params: {
           nestedLogin || (additionalLogin && index >= segments.length) ? "unbound" : loginPath,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
-      const { launchers, primary } = await resolvePayloadInvocation(
+      const { launchers, primary, builtin, unbound } = await resolvePayloadInvocation(
         segment.sourceArgv ?? segment.argv,
         payload,
       );
-      const step = candidates[index]?.sourceStep ?? additional?.[index - segments.length]?.step;
+      if (unbound || (params.delegated && primary && !primary.resolvedPath)) {
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+      delegatedBuiltin ||= Boolean(params.delegated && builtin);
+      const step =
+        (plan.ok ? candidates[index]?.sourceStep : plan.inspectionSteps?.[index]) ??
+        additional?.[index - segments.length]?.step;
       if (primary?.resolvedPath) {
         const { resolvedPath, rawExecutable, argv } = primary;
         const pin = params.delegated && !path.isAbsolute(rawExecutable);
         if (context.loginPath && !hasStableExecutableLookup(rawExecutable, primary, params.env)) {
           relativeLookup = true;
         }
-        if (context.loginPath && params.bindOperand) {
-          for (const arg of argv.slice(1)) {
-            if (
-              !path.isAbsolute(arg) &&
-              (looksLikePathToken(arg) || (await resolvesToExistingFile(arg, params.cwd)))
-            ) {
-              relativeOperand = true;
-              break;
-            }
-          }
+        if (
+          context.loginPath &&
+          params.bindOperand &&
+          argv.slice(1).some((arg) => !path.isAbsolute(arg))
+        ) {
+          const literalOutput =
+            !context.dynamicArguments &&
+            /^\/(?:usr\/)?bin\/(?:echo|printf)$/u.test(resolvedPath) &&
+            primary.resolvedRealPath &&
+            (await isSystemLauncherTarget(resolvedPath, primary.resolvedRealPath));
+          relativeOperand ||= !literalOutput;
         }
         if (
           params.bindOperand &&
@@ -535,6 +538,7 @@ export async function resolveSystemRunFiles(params: {
     receivers,
     relativeLookup,
     relativeOperand,
+    delegatedBuiltin,
     delegatedArgv,
     authorizationPlan: plan,
     snapshot,
@@ -594,6 +598,7 @@ export async function buildSystemRunApprovalPlan(
       env: Record<string, string>;
       receivers?: SystemRunReceiver[];
       delegatedArgv?: string[];
+      delegatedBuiltin?: boolean;
       authorizationPlan?: ExecAuthorizationPlan;
       shellPayload: string | null;
     }
@@ -721,6 +726,7 @@ export async function buildSystemRunApprovalPlan(
     env: preparedEnv.env,
     receivers: mutableFileOperand.receivers,
     delegatedArgv: mutableFileOperand.delegatedArgv,
+    delegatedBuiltin: mutableFileOperand.delegatedBuiltin,
     authorizationPlan: mutableFileOperand.authorizationPlan,
     shellPayload: command.shellPayload,
     plan: {

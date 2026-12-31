@@ -702,7 +702,11 @@ async function evaluateSystemRunPolicyPhase(
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
     relativeScript: allowlistEvaluation.relativeScript,
-    delegated: opts.preferMacAppExecHost && (security === "allowlist" || policy.approvedByAsk),
+    delegated:
+      opts.preferMacAppExecHost &&
+      (security === "allowlist" ||
+        policy.approvedByAsk ||
+        Boolean(parsed.approvalPlan?.mutableFileOperand)),
     plannedAllowlistArgv: plannedAllowlistArgv ?? undefined,
     isWindows,
     approvedCwdSnapshot,
@@ -738,6 +742,7 @@ async function revalidateSystemRunApprovedPathBindings(
       delegatedArgv: undefined,
       relativeLookup: false,
       relativeOperand: false,
+      delegatedBuiltin: false,
     };
   }
   const files = await resolveSystemRunFiles({
@@ -874,6 +879,16 @@ async function executeSystemRunPhase(
   const requiresLocalAllowlist =
     phase.approvalGrantSource === "auto-review" ||
     (phase.security === "allowlist" && !phase.policy.approvedByAsk);
+  if (
+    files.delegatedBuiltin &&
+    (requiresLocalAllowlist || phase.approvalDecision === "allow-always")
+  ) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: the companion cannot reuse an external permission for a shell builtin. Review the command once or specify the absolute executable path.",
+      "allowlist-miss",
+    );
+    return;
+  }
   if (requiresLocalAllowlist && launcher) {
     if (!launcher.satisfied) {
       await phase.deny(

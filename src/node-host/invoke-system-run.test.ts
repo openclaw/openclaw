@@ -1255,6 +1255,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["env LANG=C /usr/bin/printf OK", "env"],
     ["env report OK", "report"],
     ["env LANG=C report OK", "report"],
+    ["env -u LANG report OK", "report"],
   ] as const)("keeps the selected executable through review of %s", async (payload, edit) => {
     const cwd = fixtureDir("runtime-arg-");
     const bin = fixtureDir("runtime-bin-");
@@ -1387,6 +1388,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         `/bin/sh -c 'env /usr/bin/printf "two words"'`,
         'env report "two words"',
         'env LANG=C report "two words"',
+        'env -u LANG report "two words"',
         'report "two words"',
       ]) {
         const run = await runMac({
@@ -1406,11 +1408,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    ["report OK", false],
-    ["/bin/cat note.txt", true],
+    ["report OK", "work"],
+    ["/bin/cat note.txt", "work"],
+    ["ls reports", "note.txt"],
+    ["touch output", ""],
   ] as const)(
     "keeps directory-dependent %s in the selected directory after login",
-    async (payload, approved) => {
+    async (payload, expected) => {
       const home = fixtureDir("startup-home-");
       const cwd = fixtureDir("startup-work-");
       for (const dir of [home, cwd]) {
@@ -1418,8 +1422,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         fs.mkdirSync(bin);
         fs.writeFileSync(executable(bin, "report"), "#!/bin/sh\n/bin/cat note.txt\n");
         fs.writeFileSync(path.join(dir, "note.txt"), dir === cwd ? "work" : "home");
+        fs.mkdirSync(path.join(dir, "reports"));
+        fs.writeFileSync(path.join(dir, "reports/note.txt"), "");
       }
-      vi.stubEnv("PATH", "bin:/usr/bin:/bin");
+      const approved = payload !== "report OK";
+      vi.stubEnv("PATH", approved ? "/usr/bin:/bin" : "bin:/usr/bin:/bin");
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", {
           main: { allowlist: [{ pattern: path.join(cwd, "bin/report") }] },
@@ -1437,9 +1444,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
         return await result.runCommand.mock.results[0]?.value;
       };
-      expect(await invoke()).toMatchObject({ stdout: "work" });
+      const stable = await invoke();
+      expect(stable.success).toBe(true);
+      expect(stable.stdout.trim()).toBe(expected);
+      if (payload === "touch output") {
+        expect(fs.existsSync(path.join(cwd, "output"))).toBe(true);
+        fs.unlinkSync(path.join(cwd, "output"));
+      }
       fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
       expect(await invoke()).toMatchObject({ success: false, stdout: "" });
+      expect(fs.existsSync(path.join(home, "output"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not use an external program grant for a delegated shell builtin",
+    async () => {
+      const cwd = fixtureDir("app-builtin-");
+      const pattern = executable(cwd, "printf");
+      vi.stubEnv("PATH", cwd + ":/usr/bin:/bin");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern }] } }),
+      );
+      const invoke = (payload: string) =>
+        runMac({ command: ["/bin/sh", "-c", payload], cwd, security: "allowlist" });
+      expect((await invoke("printf OK")).requestExecHost).not.toHaveBeenCalled();
+      expect((await invoke(pattern + " OK")).requestExecHost).toHaveBeenCalledOnce();
     },
   );
 

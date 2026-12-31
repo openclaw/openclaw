@@ -90,6 +90,7 @@ export type ExecAuthorizationPlan =
       originalCommand: string;
       reason: string;
       inspection?: ExecCommandSegment[] | "incomplete";
+      inspectionSteps?: CommandStep[];
       loginOperand?: ExecCommandSegment;
       reviewPlan?: ExecAuthorizationPlan;
       groups: [];
@@ -716,6 +717,7 @@ function unanalyzablePlan(params: {
   command: string;
   reason: string;
   inspection?: ExecCommandSegment[] | "incomplete";
+  inspectionSteps?: CommandStep[];
   loginOperand?: ExecCommandSegment;
   reviewPlan?: ExecAuthorizationPlan;
 }): ExecAuthorizationPlan {
@@ -725,6 +727,7 @@ function unanalyzablePlan(params: {
     originalCommand: params.command,
     reason: params.reason,
     inspection: params.inspection,
+    inspectionSteps: params.inspectionSteps,
     loginOperand: params.loginOperand,
     reviewPlan: params.reviewPlan,
     groups: [],
@@ -784,13 +787,12 @@ async function planFromExplanation(params: {
     (blockingRisk && !canFallBackToExactWrapper && !bindOutput)
   ) {
     const inspection: ExecCommandSegment[] = [];
-    for (const step of [
+    const inspectionSteps = [
       ...params.explanation.topLevelCommands,
       ...params.explanation.nestedCommands,
-    ]) {
-      if (step.functionInvoked !== false) {
-        inspection.push(await commandSegmentFromStep(step, params.context));
-      }
+    ].filter((step) => step.functionInvoked !== false);
+    for (const step of inspectionSteps) {
+      inspection.push(await commandSegmentFromStep(step, params.context));
     }
     return unanalyzablePlan({
       dialect: "posix-shell",
@@ -799,6 +801,7 @@ async function planFromExplanation(params: {
         blockingRisk ??
         (params.explanation.ok ? "no commands to authorize" : "unable to parse command"),
       inspection,
+      inspectionSteps,
       loginOperand:
         blockingRisk === "dynamic-assignment" &&
         params.context.shellArgv &&
@@ -893,6 +896,7 @@ async function planFromExplanation(params: {
       command: params.command,
       reason: blockingRisk,
       inspection: topLevelSteps.map(({ segment }) => segment),
+      inspectionSteps: topLevelSteps.map(({ step }) => step),
       reviewPlan: plan,
     });
   }

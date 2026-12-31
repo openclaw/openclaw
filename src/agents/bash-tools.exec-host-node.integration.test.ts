@@ -1240,6 +1240,10 @@ it.skipIf(process.platform === "win32").each([
   ["named", "date -u", false],
   ["changed", "date -u +%Y", true],
   ["projected", "sh -c 'date -u'", true],
+  ["builtin", "printf OK", true],
+  ["expanded", 'ls "$HOME"', true],
+  ["unquoted", "date +%Y!", true],
+  ["quoted", "date '+%Y!'", true],
   ["bound launcher", "env date -u", false],
   ["different launcher arguments", "env date -u", true],
 ] as const)(
@@ -1262,6 +1266,8 @@ it.skipIf(process.platform === "win32").each([
         security: "full",
         ask: "off",
       });
+    } else if (mode === "builtin") {
+      saveRules([{ pattern: printfRealPath }]);
     } else {
       saveRules(
         mode === "projected"
@@ -1288,12 +1294,65 @@ it.skipIf(process.platform === "win32").each([
     if (command.startsWith("env ")) {
       expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(` ${selectedDate} -u`);
     }
-    if (mode === "projected") {
-      const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (["projected", "builtin", "unquoted", "expanded"].includes(mode)) {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
+    }
+    if (mode === "quoted") {
+      expect(approval.unavailableDecisions ?? []).not.toContain("allow-always");
+    }
+    const payload = companion.mock.calls[0]?.[0].request.command.at(-1);
+    if (mode === "builtin") {
+      expect(payload).toBe(command);
+    }
+    if (mode === "expanded") {
+      expect(payload).toMatch(/^\/(?:usr\/)?bin\/ls "\$HOME"$/u);
     }
     expect(companion.mock.calls[0]?.[0].request.approvalDecision).toBe(
       prompt ? "allow-once" : null,
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "stops a missing external before Mac approval or delegation",
+  async () => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    resolveDecision({ decision: "allow-once" });
+    await expect(executeWithApproval({ command: "missing-node-program OK" })).rejects.toThrow(
+      "cannot verify",
+    );
+
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["off", "on-miss", "always"] as const)(
+  "keeps the prepared Mac command under full access with ask %s",
+  async (ask) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    savePolicy({ security: "full", ask, askFallback: "full" });
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
+    });
+    resolveDecision({ decision: null });
+    const result = await execute({ command: "date -u", ask });
+    expect(result.details.status).toBe("completed");
+    expect(calledRpc("exec.approval.request")).toBe(ask === "always");
+    expect(capability).toHaveBeenCalledTimes(ask === "off" ? 0 : 1);
+    expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toMatch(
+      ask === "off" ? /^date -u$/u : /^\/(?:usr\/)?bin\/date -u$/u,
     );
   },
 );

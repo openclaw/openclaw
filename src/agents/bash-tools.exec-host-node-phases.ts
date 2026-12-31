@@ -57,6 +57,8 @@ import {
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
+  isStaticMacShellPayload,
+  isSystemRunShellBuiltin,
   parsePreparedSystemRunPayload,
   type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
@@ -1017,7 +1019,13 @@ export async function analyzeNodeApprovalRequirement(params: {
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
   const launcherSatisfied = params.prepared.execPolicy?.launcherSatisfied;
-  if (launcherSatisfied === false) {
+  const macPayload = params.prepared.execHost === "app" && preparedShellPayload;
+  const macBuiltin =
+    macPayload &&
+    autoReviewBindingEval.segments.some((segment) =>
+      isSystemRunShellBuiltin((segment.sourceArgv ?? segment.argv)[0] ?? ""),
+    );
+  if (launcherSatisfied === false || macBuiltin) {
     allowlistSatisfied = false;
     remoteAllowlistSatisfied = false;
     durableApprovalSatisfied = false;
@@ -1064,7 +1072,9 @@ export async function analyzeNodeApprovalRequirement(params: {
         params.prepared.execHost === "app" ||
         hasPosixShellStartupBeforeInlineCommand(params.prepared.argv)) &&
       !params.prepared.unverifiedCompanion &&
-      !params.prepared.allowAlwaysCoverage?.complete
+      (!params.prepared.allowAlwaysCoverage?.complete ||
+        macBuiltin ||
+        (macPayload && !isStaticMacShellPayload(macPayload)))
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
         : await resolveAllowAlwaysPersistenceDecision({
             agentId: params.prepared.agentId,

@@ -262,6 +262,8 @@ export function renderBoundShellLaunchers(
       );
       if (plan.ok && plan.nestedSteps) {
         parents.push(...plan.nestedSteps.map((entry) => entry.step));
+      } else if (!plan.ok && plan.inspectionSteps) {
+        parents.push(...plan.inspectionSteps);
       }
       let inner = step;
       while (inner.context !== "top-level") {

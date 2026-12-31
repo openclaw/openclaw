@@ -14,6 +14,22 @@ import {
   readNonBlankString,
 } from "./system-run-normalize.js";
 
+const SHELL_BUILTINS = new Set(
+  ": . [ alias bg break builtin cd command continue echo eval exec exit export false fc fg getopts hash jobs kill printf pwd read readonly return set shift test times trap true type ulimit umask unalias unset wait".split(
+    " ",
+  ),
+);
+
+export function isSystemRunShellBuiltin(token: string): boolean {
+  return SHELL_BUILTINS.has(token);
+}
+
+export function isStaticMacShellPayload(payload: string): boolean {
+  return /^(?:[^\\'"$`*?[\]<>|&;\n{}()#~!]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[$`"\\])*")*$/u.test(
+    payload,
+  );
+}
+
 export type PreparedRunExecPolicy = {
   security: ExecSecurity;
   ask: ExecAsk;

@@ -64,6 +64,7 @@ import {
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { isStaticMacShellPayload } from "../infra/system-run-approval-context.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
@@ -140,6 +141,7 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
   authorizationPlan?: ExecAuthorizationPlan;
+  delegatedArgv?: string[];
   argv: string[];
   allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
@@ -228,6 +230,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
         params.argv.length === 3 &&
         path.basename(params.argv[0] ?? "") === "sh" &&
         params.argv[1] === "-c" &&
+        isStaticMacShellPayload(params.delegatedArgv?.[2] ?? shellWrapper.command) &&
         candidates.length === 1 &&
         candidate?.transport.kind === "direct" &&
         !candidate.sourceSegment.resolution?.wrapperChain?.length &&
@@ -722,11 +725,13 @@ export async function handleInvoke(
         };
         const coverage =
           bindApproval &&
+          !prepared.delegatedBuiltin &&
           (!preferMacAppExecHost ||
             plan.policySnapshot.security === "allowlist" ||
             prepared.receivers?.length)
             ? await buildSystemRunAllowAlwaysCoverage({
                 authorizationPlan: prepared.authorizationPlan,
+                delegatedArgv: prepared.delegatedArgv,
                 argv: prepared.plan.argv,
                 allowlist:
                   execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
@@ -737,8 +742,9 @@ export async function handleInvoke(
               })
             : { complete: false, patterns: [] };
         const { shellPayload } = prepared;
-        const launcher =
-          prepared.receivers?.length && shellPayload
+        const launcher = prepared.delegatedBuiltin
+          ? null
+          : prepared.receivers?.length && shellPayload
             ? await prepareLauncherAccess(
                 { argv: plan.argv, cwd: plan.cwd ?? undefined, env: prepared.env, shellPayload },
                 prepared,
