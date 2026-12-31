@@ -1805,9 +1805,14 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         remote.write_text(remaining.read_text().replace("router %u", "menu %c"))
         cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
         os.environ["XDG_MENU_PREFIX"] = ""
-        # A self-link cannot be a directory on a disconnected volume.
+        # A local loop cannot be a disconnected directory, even when a
+        # hidden peer is absent from the desktop opener's directory glob.
         loop = applications / "obsolete.desktop"
         loop.symlink_to(loop.name)
+        obsolete = applications / "obsolete"
+        peer = applications / ".obsolete"
+        obsolete.symlink_to(peer.name)
+        peer.symlink_to(obsolete.name)
         menu_entry.rename(away)
         try:
             links.restart_for_registration()
@@ -1820,6 +1825,8 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("An unreachable menu command kept the shared router hidden")
         loop.unlink()
+        obsolete.unlink()
+        peer.unlink()
         # 1.1.3 stops at the quoted local copy. On 1.2.1 a file-only
         # sibling cannot bypass the name-only command to reach the system.
         (menu_child / quoted.name).rename(quoted)

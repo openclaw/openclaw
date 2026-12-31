@@ -1198,6 +1198,31 @@ fn any_desktop_file(
 }
 
 #[cfg(target_os = "linux")]
+fn local_link_loop(dir: &Path, path: &Path) -> bool {
+    // Linux follows at most 40 symlinks per lookup (path_resolution(7)).
+    // A loop or a 41st link among siblings cannot be fixed by reconnecting
+    // an external target. Hidden peers do not get their own directory visit.
+    let mut link = path.to_owned();
+    for _ in 0..=40 {
+        let Ok(target) = link.read_link() else {
+            return false;
+        };
+        let peer = dir.join(target);
+        let Some(name) = peer.file_name() else {
+            return false;
+        };
+        if peer.parent() != Some(dir) {
+            return false;
+        }
+        link.set_file_name(name);
+        if link == path {
+            return true;
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
 fn walk_applications(
     roots: impl Iterator<Item = PathBuf>,
     mut directory: impl FnMut(&Path) -> std::io::Result<DirectoryVisit>,
@@ -1208,8 +1233,6 @@ fn walk_applications(
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
     // Limit traversal and defer a new offer on incomplete evidence.
-    // The shell globs for both *.desktop and */ omit dotfiles.
-    let visible = |name: &OsStr| !name.as_encoded_bytes().starts_with(b".");
     let mut count = 0;
     let mut visited = HashSet::new();
     for root in roots {
@@ -1250,29 +1273,23 @@ fn walk_applications(
                 if count > 4096 {
                     return Ok(true);
                 }
-                if !visible(&item.file_name()) {
+                // The shell globs for both *.desktop and */ omit dotfiles.
+                if item.file_name().as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
                 let path = item.path();
                 let metadata = match path.metadata() {
                     Ok(metadata) => metadata,
                     Err(error) => {
-                        // An external target can resolve differently after a remount.
-                        // On a loop into a visible sibling, that entry gets its own
-                        // check. A cycle within this directory needs no extra walk.
-                        let local_alias = error.raw_os_error() == Some(libc::ELOOP)
-                            && path.read_link().is_ok_and(|target| {
-                                let peer = dir.join(target);
-                                peer.parent() == Some(dir.as_path())
-                                    && peer.file_name().is_some_and(visible)
-                            });
-                        if !local_alias
-                            && path.is_symlink()
-                            && visit(&root, &path, DesktopItem::UnresolvedLink)?
+                        if !path.is_symlink() || !visit(&root, &path, DesktopItem::UnresolvedLink)?
                         {
-                            return Ok(true);
+                            continue;
                         }
-                        continue;
+                        if error.raw_os_error() == Some(libc::ELOOP) && local_link_loop(&dir, &path)
+                        {
+                            continue;
+                        }
+                        return Ok(true);
                     }
                 };
                 if metadata.is_dir() {
