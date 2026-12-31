@@ -651,7 +651,6 @@ describe("native app i18n inventory", () => {
         "QR Scanner Unavailable",
         "Open ${row.title}",
         "Approval command copied",
-        "Save Profile",
         "Permission required",
         "Needs setup",
         "Talk failed: Realtime provider closed unexpectedly.",
