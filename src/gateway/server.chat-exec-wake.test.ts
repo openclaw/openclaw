@@ -11,6 +11,7 @@ import {
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
@@ -23,10 +24,10 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { waitForTestChatRun } from "./test-helpers.e2e.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
-it(
-  "can update the chat's progress card after a yielded command wakes it",
+it.for(["completed", "interrupted"] as const)(
+  "updates the chat's progress card when a yielded command wakes it (%s)",
   { timeout: 90_000 },
-  async () => {
+  async (outcome) => {
     let workspace = "";
     let cardResult: string | undefined;
     let calls = 0;
@@ -64,7 +65,11 @@ it(
             expect(body).toContain("Command still running");
             return "Waiting for the job.";
           case 3:
-            expect(body).toContain("Exec completed (");
+            expect(body).toContain(
+              outcome === "completed"
+                ? "Exec completed ("
+                : "was stopped when the Gateway shut down",
+            );
             writeToolCall(response, "progress_card", { markdown: "Job complete" });
             return undefined;
           default: {
@@ -86,9 +91,20 @@ it(
         let wake: DiagnosticTraceContext | undefined;
         let dispatch: DiagnosticTraceContext | undefined;
         let harness: DiagnosticTraceContext | undefined;
+        let link: string | undefined;
+        const traceId = "a".repeat(32);
+        onTestFinished(
+          registerDiagnosticTracePropagationBridge({
+            resolveTraceContext(trace, purpose) {
+              return purpose === "restart"
+                ? { traceId, spanId: trace.spanId, traceFlags: "01", exportEligible: true }
+                : undefined;
+            },
+          }),
+        );
         onTestFinished(
           onTrustedInternalDiagnosticEvent(
-            (event) => {
+            (event, _metadata, data) => {
               if (event.type === "tool.execution.started" && event.toolName === "exec") {
                 launch = event.trace;
               } else if (
@@ -99,6 +115,7 @@ it(
                 dispatch = event.trace;
               } else if (event.type === "harness.run.started" && event.trigger === "event") {
                 harness = event.trace;
+                link = data.restartTraceparent;
               } else if (event.type === "run.started" && event.trigger === "event") {
                 wake = event.trace;
               }
@@ -115,16 +132,30 @@ it(
         );
         await sendChatAndWait(fixture.client, sessionKey, "Run the job and update my card.");
         expect(workspace).toBeTruthy();
-        await fs.writeFile(path.join(workspace, "release"), "");
+        if (outcome === "completed") {
+          await fs.writeFile(path.join(workspace, "release"), "");
+        } else {
+          await fixture.restart();
+        }
         await expect.poll(() => cardResult ?? fixture.errors[0], { timeout: 20_000 }).toBeDefined();
         expect(cardResult).toContain("revision");
         await waitForDiagnosticEventsDrained();
         const parent = expectDefined(launch, "exec tool span");
         const run = expectDefined(wake, "event run span");
+        const spanId = expectDefined(parent.spanId, "exec tool span ID");
+        expect(await fixture.client.request("progressCard.get", { sessionKey })).toMatchObject({
+          card: { markdown: "Job complete" },
+        });
+        if (outcome === "interrupted") {
+          expect(link).toBe(`00-${traceId}-${spanId}-01`);
+          expect(run.traceId).not.toBe(parent.traceId);
+          return;
+        }
+        expect(link).toBeUndefined();
         const notice = expectDefined(dispatch, "exit dispatch span");
         expect(notice).toMatchObject({
           traceId: parent.traceId,
-          parentSpanId: expectDefined(parent.spanId, "exec tool span ID"),
+          parentSpanId: spanId,
         });
         expect(notice.spanId).not.toBe(parent.spanId);
         expect(harness).toMatchObject({
@@ -133,9 +164,6 @@ it(
           spanId: expectDefined(run.parentSpanId, "event run parent"),
         });
         expect(run.traceId).toBe(parent.traceId);
-        expect(await fixture.client.request("progressCard.get", { sessionKey })).toMatchObject({
-          card: { markdown: "Job complete" },
-        });
       },
       () => fixture.close(),
     );
