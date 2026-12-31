@@ -6,7 +6,7 @@ import type {
 } from "./provider-usage.types.js";
 
 function formatResetRemaining(targetMs?: number): string | null {
-  if (!targetMs) {
+  if (!targetMs || !Number.isFinite(targetMs) || Number.isNaN(new Date(targetMs).getTime())) {
     return null;
   }
   const diffMs = targetMs - Date.now();

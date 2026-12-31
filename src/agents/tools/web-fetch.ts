@@ -710,7 +710,11 @@ export function createWebFetchTool(options?: {
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
             let resolvedMime = contentType;
-            if (!contentType || contentType === "application/octet-stream") {
+            if (
+              !contentType ||
+              contentType === "application/octet-stream" ||
+              contentType === "binary/octet-stream"
+            ) {
               const disposition = res.headers.get("content-disposition");
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)

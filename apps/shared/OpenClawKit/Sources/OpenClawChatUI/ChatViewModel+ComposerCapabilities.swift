@@ -68,7 +68,7 @@ extension OpenClawChatViewModel {
     }
 
     var composerCapabilityControlsAvailable: Bool {
-        self.composerCapabilityCatalog.sessionSettingsAvailable
+        !self.isAwaitingSessionOpen && self.composerCapabilityCatalog.sessionSettingsAvailable
     }
 
     var composerAccessRefreshing: Bool {
@@ -76,6 +76,7 @@ extension OpenClawChatViewModel {
     }
 
     private func composerMutationAllowed(_ granted: Bool) -> Bool {
+        guard !self.isAwaitingSessionOpen else { return false }
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
         return !self.supportsComposerCapabilities || granted
     }
@@ -341,7 +342,7 @@ extension OpenClawChatViewModel {
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
-        guard self.supportsComposerCapabilities else { return }
+        guard self.supportsComposerCapabilities, !self.isAwaitingSessionOpen else { return }
         let ownerID = self.composerCapabilityOwnerID
         if !force,
            self.composerCapabilityState.ownerID == ownerID,

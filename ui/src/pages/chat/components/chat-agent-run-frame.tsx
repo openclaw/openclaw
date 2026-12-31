@@ -83,18 +83,23 @@ type FrameBodyProps = {
 function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.Element {
   return (
     <Show when={props.completedFragment} fallback={<RetainedFrameBody {...props} />}>
-      <For each={props.parts} keyed={(part) => `${part.kind}:${part.key}`}>
-        {(part) =>
-          props.children(() => {
-            const value = part();
-            return {
-              part: value,
-              options: props.options,
-              resume: props.resumes.get(`${value.kind}:${value.key}`),
-            };
-          })
-        }
-      </For>
+      <div class="chat-agent-run-body" style={{ display: "contents" }}>
+        <For
+          each={props.parts}
+          keyed={(part) => (props.parts.length === 1 ? part.kind : `${part.kind}:${part.key}`)}
+        >
+          {(part) =>
+            props.children(() => {
+              const value = part();
+              return {
+                part: value,
+                options: props.options,
+                resume: props.resumes.get(`${value.kind}:${value.key}`),
+              };
+            })
+          }
+        </For>
+      </div>
     </Show>
   );
 }
@@ -294,14 +299,10 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
 }
 
 function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFrame> }) {
+  const last = () => props.frame.fragment?.last ?? true;
   return (
     <>
-      <Show
-        when={
-          props.frame.outcome.kind !== "active" &&
-          !(props.frame.fragment && !props.frame.fragment.last)
-        }
-      >
+      <Show when={props.frame.outcome.kind !== "active" && last()}>
         <McpConnectCards groups={props.state.replyGroups} />
       </Show>
       <Show when={props.state.sourcePreviews.length > 0}>
@@ -312,7 +313,7 @@ function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFram
           />
         </ChatLazyBoundary>
       </Show>
-      <Show when={props.frame.outcome.kind === "interrupted"}>
+      <Show when={props.frame.outcome.kind === "interrupted" && last()}>
         <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
           {t("chat.composer.runInterrupted")}
         </div>
@@ -527,6 +528,7 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameActionOwner: state().actionOwner,
         frameHeader: props.frame.fragment?.first,
         frameFooter: props.frame.fragment?.last,
+        frameGap: props.frame.fragment?.gap,
       }}
     />
   );

@@ -577,10 +577,15 @@ it.each([
         expect(loadExactSessionEntry(parent)?.entry.resumeAfterRestart).toEqual(
           delegated === "yielded" ? { operatorSource: delegatedSource } : undefined,
         );
+        const sourcePolicy = { settings: {}, sender: {} };
         expect(loadExactSessionEntry(chat)?.entry.resumeAfterRestart).toEqual(
           {
-            finished: { directChat: true, operatorSource: recordedRequester(cfg, "111") },
-            live: { operatorSource: delegatedSource },
+            finished: {
+              directChat: true,
+              operatorSource: recordedRequester(cfg, "111"),
+              sourcePolicy,
+            },
+            live: { operatorSource: delegatedSource, sourcePolicy },
             yielded: undefined,
           }[delegated],
         );

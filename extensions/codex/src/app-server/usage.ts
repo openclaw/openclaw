@@ -25,7 +25,8 @@ export async function fetchCodexAppServerUsageSnapshot(
     config: ctx.config,
     startOptions: appServer.start,
   });
-  const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits);
+  const built = buildCodexAppServerUsageSnapshot(usage.rateLimits);
+  const snapshot = usage.updatedAt ? { ...built, updatedAt: usage.updatedAt } : built;
   const accountEmail = ctx.email ?? usage.accountEmail;
   return accountEmail && !snapshot.error ? { ...snapshot, accountEmail } : snapshot;
 }

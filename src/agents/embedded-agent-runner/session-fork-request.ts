@@ -12,6 +12,7 @@ import {
   fingerprintAuthProfileCredential,
   fingerprintResolvedProviderAuth,
 } from "../execution-auth-binding.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -201,6 +202,7 @@ export type SessionForkPin = {
 };
 
 export type SessionForkRequest = {
+  modelRef?: ModelRef;
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
   preparedModelToolsEnabled?: boolean;

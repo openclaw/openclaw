@@ -230,7 +230,9 @@ it("preserves the order of two sends across the same repair", async ({ signal })
   ).toEqual([fixture.params.message, secondParams.message]);
 });
 
-it("admits the original guarded send once after outgoing media settles in a large chat", async () => {
+it("rebuilds after outgoing media settles in a large chat and admits a send during the rebuild once", async ({
+  signal,
+}) => {
   await using fixture = await createRebuildingFixture();
   const { scope, databaseOptions } = fixture;
   await appendTranscriptMessage(scope, {
@@ -257,22 +259,36 @@ it("admits the original guarded send once after outgoing media settles in a larg
       .get(scope.sessionId);
   expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
   const media = { type: "image" as const, url };
-  const result = await settleCommittedAssistantMedia({
-    scope,
-    messageId: "report",
-    runId: "chart-run",
-    content: [{ type: "text", text: "Chart ready." }, media],
-    mediaUrls: [url],
-    mediaBySource: new Map([[url, [media]]]),
-    expectedLifecycleRevision: null,
-    assertCurrent() {},
+  const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  using timer = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+    if (milliseconds === 3000) {
+      hold.release();
+    }
+    return timeout(milliseconds);
   });
-  expect(result?.messageId).toBe("report");
-  expect(state()).toMatchObject({ needs_rebuild: 1, leaf_event_id: "report" });
-  fixture.params.expectedLeafEntryId = "report";
-  using timer = vi.spyOn(AbortSignal, "timeout");
-  const accepted = await fixture.send();
+  let accepted: Awaited<ReturnType<typeof fixture.send>>;
+  try {
+    const result = await settleCommittedAssistantMedia({
+      scope,
+      messageId: "report",
+      runId: "chart-run",
+      content: [{ type: "text", text: "Chart ready." }, media],
+      mediaUrls: [url],
+      mediaBySource: new Map([[url, [media]]]),
+      expectedLifecycleRevision: null,
+      assertCurrent() {},
+    });
+    expect(result?.messageId).toBe("report");
+    await withinTest(hold.paused, signal);
+    fixture.params.expectedLeafEntryId = "report";
+    accepted = await fixture.send();
+  } finally {
+    observer.onTask = undefined;
+    hold.release();
+  }
   expect(timer).toHaveBeenCalledWith(3000);
+  expect(state()).toMatchObject({ needs_rebuild: 0 });
   expect(accepted.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
   await fixture.finishDispatch();
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();

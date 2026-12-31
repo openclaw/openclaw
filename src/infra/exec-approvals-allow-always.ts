@@ -29,6 +29,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
+  resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
 export function hasDurableExecApproval(params: {
@@ -180,18 +182,23 @@ export async function resolveAllowAlwaysPatternCoverage(
   >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
-    const shellWrapper = isShellWrapperInvocation(segment.argv);
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
+      ...params,
       segments: [segment],
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
     });
     if (segmentPatterns.length === 0) {
       continue;
     }
-    if (!shellWrapper) {
+    if (
+      !isShellWrapperInvocation(segment.argv) ||
+      canUsePowerShellScriptRule(
+        resolvePowerShellFileOperand(
+          segment.resolution?.effectiveArgv ?? segment.argv,
+          params.platform,
+        ),
+        params.cwd,
+      )
+    ) {
       representedSegmentCount += 1;
     }
     for (const pattern of segmentPatterns) {
@@ -301,13 +308,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = await resolveAllowAlwaysPatternCoverage({
-      segments: params.segments,
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
-    });
+    const coverage = await resolveAllowAlwaysPatternCoverage(params);
     if (coverage.patterns.length > 0) {
       return {
         kind: "patterns",

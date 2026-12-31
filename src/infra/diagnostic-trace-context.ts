@@ -248,6 +248,16 @@ export function runWithDiagnosticSpanParent<T>(
     : runWithAsyncStore(traceContext, effective, run);
 }
 
+export function runWithChildDiagnosticTraceContext<T>(
+  parent: DiagnosticTraceContext | undefined,
+  callback: () => T,
+): T {
+  return runWithDiagnosticTraceContext(
+    parent && createChildDiagnosticTraceContext(parent),
+    callback,
+  );
+}
+
 export function runWithDiagnosticTraceContext<T>(
   trace: DiagnosticTraceContext | undefined,
   callback: () => T,

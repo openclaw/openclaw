@@ -182,7 +182,7 @@ const SessionsPatchManyOutcomeIdentitySchema = {
 };
 
 const count = Type.Integer({ minimum: 0 });
-const AutomationPauseSchema = Type.Union([
+export const AutomationPauseSchema = Type.Union([
   closedObject({ status: Type.Literal("skipped"), reason: Type.Literal("requires-admin") }),
   closedObject({ status: Type.Literal("failed"), reason: Type.Literal("list") }),
   closedObject({ status: Type.Literal("completed"), retired: Type.Optional(count), paused: count }),

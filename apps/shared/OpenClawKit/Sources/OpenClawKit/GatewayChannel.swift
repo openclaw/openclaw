@@ -8,6 +8,8 @@ import Synchronization
 private typealias ProtoAnyCodable = OpenClawProtocol.AnyCodable
 
 public actor GatewayChannelActor {
+    @TaskLocal package static var preparingChatSend = false
+
     nonisolated static func resolveRequestTimeoutMs(_ timeoutMs: Double?, defaultMs: Double) -> Double? {
         timeoutMs == 0 ? nil : (timeoutMs ?? defaultMs)
     }
@@ -88,6 +90,7 @@ public actor GatewayChannelActor {
     var networkPathProbeTimeout: Duration = .seconds(5)
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
+    private var activePing: (generation: UInt64, inbound: UInt64, task: Task<Void, Error>)?
     private var inboundFrameCount: UInt64 = 0
     private var pendingDeviceTokenRetry = false
     private var deviceTokenRetryBudgetUsed = false
@@ -100,6 +103,13 @@ public actor GatewayChannelActor {
     private let connectSnapshotAdmissionHandler: (@Sendable (HelloOk, UInt64) async -> Void)?
     private let pushHandler: (@Sendable (GatewayPush, UInt64) async -> Void)?
     private var connectOptions: GatewayConnectOptions?
+    private var helloFeatures: [String: ProtoAnyCodable]?
+    private var disableFeatureCatalog = false
+    private var negotiatesFeatureCatalog: Bool {
+        self.connectOptions?.role == "operator" && self.connectOptions?.clientId == "openclaw-ios" &&
+            !self.disableFeatureCatalog
+    }
+
     private let disconnectHandler: (@Sendable (String, UInt64) async -> Void)?
     private let reconnectTLSFailureHandler: (@Sendable (GatewayTLSValidationError) async -> Void)?
 
@@ -266,15 +276,19 @@ public actor GatewayChannelActor {
         }
     }
 
-    private func settleNetworkPath(_ path: GatewayNetworkPath) async {
+    private func waitForRecovery(_ duration: Duration) async -> Bool {
         do {
             #if DEBUG
-            try await self.testRecoverySleep(self.networkPathSettleDuration)
+            try await self.testRecoverySleep(duration)
             #else
-            try await Task.sleep(for: self.networkPathSettleDuration)
+            try await Task.sleep(for: duration)
             #endif
-            try Task.checkCancellation()
-        } catch { return }
+            return !Task.isCancelled
+        } catch { return false }
+    }
+
+    private func settleNetworkPath(_ path: GatewayNetworkPath) async {
+        guard await self.waitForRecovery(self.networkPathSettleDuration) else { return }
         guard self.shouldReconnect, self.networkPathTracker.settle(path) else { return }
         await self.recoverAfterNetworkPathChange(path)
     }
@@ -292,7 +306,10 @@ public actor GatewayChannelActor {
                 if self.networkPathProbeGeneration == generation { self.networkPathProbeGeneration = nil }
             }
             do {
-                try await task.sendPing(timeout: self.networkPathProbeTimeout)
+                let before = self.inboundFrameCount
+                try await task.sendPing(timeout: self.networkPathProbeTimeout) {
+                    await self.inboundFrameCount != before
+                }
             } catch {
                 guard self.shouldReconnect, !self.reconnectPausedForAuthFailure,
                       self.isConnected(connectionGeneration: generation)
@@ -304,7 +321,9 @@ public actor GatewayChannelActor {
                     error: failure,
                     connectionGeneration: generation,
                     shouldReconnect: true)
+                return
             }
+            self.recordPong(generation: generation)
         } else if self.reconnectTask != nil {
             self.clearConnectFailureBackoff()
         }
@@ -567,6 +586,60 @@ public actor GatewayChannelActor {
         }
     }
 
+    private func recordPong(generation: UInt64) {
+        if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
+    }
+
+    private func ping(_ task: WebSocketTaskBox, generation: UInt64) async throws {
+        if let activePing, activePing.generation == generation {
+            guard activePing.inbound == self.inboundFrameCount else { return }
+            let deadline = ContinuousClock.now + WebSocketTaskBox.pingTimeout
+            do {
+                return try await activePing.task.value
+            } catch {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining > .zero, await !self.waitForRecovery(remaining) { return }
+                throw error
+            }
+        }
+        let ping = Task {
+            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout, onLatePong: { [weak self] in
+                Task { await self?.recordPong(generation: generation) }
+            })
+        }
+        self.activePing = (generation, self.inboundFrameCount, ping)
+        defer {
+            if self.activePing?.generation == generation { self.activePing = nil }
+        }
+        try await ping.value
+        self.recordPong(generation: generation)
+    }
+
+    private func checkSilentSend(id: String, generation: UInt64) async {
+        while self.pending[id] != nil, self.isConnected(connectionGeneration: generation) {
+            let before = self.inboundFrameCount
+            guard await self.waitForRecovery(WebSocketTaskBox.pingTimeout / 2),
+                  self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
+                  let task = self.task else { return }
+            guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+            do {
+                try await self.ping(task, generation: generation)
+            } catch {
+                guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
+                      self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
+                guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+                let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
+                await self.transitionToDisconnected(
+                    reason: failure.localizedDescription,
+                    error: failure,
+                    connectionGeneration: generation,
+                    shouldReconnect: true,
+                    recoveringFromKeepalive: true)
+                return
+            }
+        }
+    }
+
     private func keepaliveLoop(connectionGeneration: UInt64) async {
         var misses = 0
         var inboundBeforePing = self.inboundFrameCount
@@ -577,7 +650,7 @@ public actor GatewayChannelActor {
             if self.inboundFrameCount != inboundBeforePing { misses = 0 }
             inboundBeforePing = self.inboundFrameCount
             do {
-                try await task.sendPing()
+                try await self.ping(task, generation: connectionGeneration)
                 misses = 0
             } catch {
                 guard self.inboundFrameCount == inboundBeforePing else {
@@ -658,15 +731,22 @@ public actor GatewayChannelActor {
             options: options,
             displayName: clientDisplayName,
             platform: platform)
+        var caps = options.caps
+        if role == "operator" {
+            caps += ["presence-deltas", "health-summary", "question-form-message"]
+        }
+        if self.negotiatesFeatureCatalog {
+            let capability = "hello-feature-catalog-v1"
+            caps.append(capability)
+            if let revision = self.helloFeatures?["catalogRevision"]?.stringValue {
+                caps.append("\(capability):\(revision)")
+            }
+        }
         var params: [String: ProtoAnyCodable] = [
             "minProtocol": ProtoAnyCodable(protocols.lowerBound),
             "maxProtocol": ProtoAnyCodable(protocols.upperBound),
             "client": ProtoAnyCodable(client),
-            "caps": ProtoAnyCodable(options.caps + (role == "operator" ? [
-                "presence-deltas",
-                "health-summary",
-                "question-form-message",
-            ] : [])),
+            "caps": ProtoAnyCodable(caps),
             "locale": ProtoAnyCodable(primaryLocale),
             "userAgent": ProtoAnyCodable(ProcessInfo.processInfo.operatingSystemVersionString),
             "role": ProtoAnyCodable(role),
@@ -1051,11 +1131,27 @@ extension GatewayChannelActor {
                 expectedProtocol: gatewayIntValue(details["expectedProtocol"]?.value),
                 minimumProbeProtocol: gatewayIntValue(details["minimumProbeProtocol"]?.value))
         }
-        guard let payload = res.payload else {
+        guard var payload = res.payload else {
             throw Self.failure(1, "connect failed (missing payload)")
+        }
+        if var hello = payload.dictionaryValue, let features = hello["features"]?.dictionaryValue,
+           features["catalogUnchanged"]?.boolValue == true
+        {
+            guard let cached = self.helloFeatures, let revision = cached["catalogRevision"]?.stringValue,
+                  revision == features["catalogRevision"]?.stringValue
+            else {
+                self.helloFeatures = nil
+                self.disableFeatureCatalog = true
+                throw Self.failure(1, "connect failed (unknown feature catalog revision)")
+            }
+            hello["features"] = ProtoAnyCodable(cached)
+            payload = ProtoAnyCodable(hello)
         }
         let payloadData = try self.encoder.encode(payload)
         let ok = try decoder.decode(HelloOk.self, from: payloadData)
+        if self.negotiatesFeatureCatalog {
+            self.helloFeatures = ok.features["catalogRevision"]?.stringValue?.isEmpty == false ? ok.features : nil
+        }
         if let tick = ok.policy["tickIntervalMs"]?.doubleValue {
             self.tickIntervalMs = tick
         }
@@ -1254,7 +1350,8 @@ extension GatewayChannelActor {
             }
             if evt.event == "tick" { self.lastTick = Date() }
             guard let text = self.liveTextProjection.project(evt),
-                  let projected = self.presenceProjection.project(text)
+                  let presence = self.presenceProjection.project(text),
+                  let projected = Self.restoreSessionFields(presence, caps: self.connectOptions?.caps ?? [])
             else {
                 let error = Self.failure(8, "gateway event baseline missing")
                 await self.transitionToDisconnected(
@@ -1268,6 +1365,31 @@ extension GatewayChannelActor {
         default:
             break
         }
+    }
+
+    static func restoreSessionFields(_ event: EventFrame, caps: [String]) -> EventFrame? {
+        guard event.event == "sessions.changed" || event.event == "session.message",
+              caps.contains(OpenClawGatewayClientCapability.sessionEventFieldRefs),
+              !caps.contains("session-row-deltas"),
+              var payload = event.payload?.dictionaryValue,
+              let refs = payload["sessionFieldRefs"]
+        else { return event }
+        guard let indices = refs.arrayValue, let row = payload["session"]?.dictionaryValue else { return nil }
+        let fields = row.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+        for ref in indices {
+            guard let index = ref.intValue, fields.indices.contains(index),
+                  payload[fields[index]] == nil
+            else { return nil }
+            payload[fields[index]] = row[fields[index]]
+        }
+        payload.removeValue(forKey: "sessionFieldRefs")
+        return EventFrame(
+            type: event.type,
+            event: event.event,
+            payload: ProtoAnyCodable(payload),
+            seq: event.seq,
+            stateversion: event.stateversion,
+            recipientprofileid: event.recipientprofileid)
     }
 
     private func connectHandshake(task: WebSocketTaskBox, connectionGeneration: UInt64) async throws -> HelloOk {
@@ -1597,6 +1719,7 @@ extension GatewayChannelActor {
     {
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
+        let preparingSend = Self.preparingChatSend && (method == "agents.list" || method == "sessions.branches.list")
         let cancellationGate = Mutex(false)
         let response: RequestResponse
         do {
@@ -1619,7 +1742,7 @@ extension GatewayChannelActor {
                                 nanoseconds: UInt64(effectiveTimeout * 1_000_000))
                             else { return }
                             let error = Self.failure(5, "gateway request timed out after \(Int(effectiveTimeout))ms")
-                            await self.finishRequest(id: payload.id, result: .failure(error))
+                            await self.finishRequest(id: payload.id, result: .failure(error), timedOut: true)
                         }
                     }
                     self.pending[payload.id] = request
@@ -1631,6 +1754,11 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
+                            if preparingSend || (method == "chat.send" && params?["attachments"] == nil) {
+                                self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
+                                    await self?.checkSilentSend(id: id, generation: connectionGeneration)
+                                }
+                            }
                         } catch is CancellationError {
                             self.finishRequest(id: payload.id, result: .failure(CancellationError()))
                         } catch {
@@ -1790,9 +1918,10 @@ extension GatewayChannelActor {
         }
     }
 
-    private func finishRequest(id: String, result: Result<RequestResponse, Error>) {
+    private func finishRequest(id: String, result: Result<RequestResponse, Error>, timedOut: Bool = false) {
         guard let request = self.pending.removeValue(forKey: id) else { return }
         request.timeoutTask?.cancel()
+        if !timedOut { request.chatProbe?.cancel() }
         request.transportLifetime.finish()
         request.continuation.resume(with: result)
     }

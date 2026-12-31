@@ -192,7 +192,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
   });
 
   it.for(["client", "relay"] as const)(
-    "titles committed %s Talk speech from its first task, skipping controls",
+    "keeps %s Talk speech in order and titles the first task, skipping controls",
     async (origin, { signal }) => {
       await withTitleProvider("Plan the release", async ({ cfg, storePath, requests }) => {
         const scope = { agentId: "main", sessionKey: "agent:main:ios-topic", storePath };
@@ -217,23 +217,36 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           }
         });
         try {
-          for (const text of ["/status", "Plan the release"]) {
-            await appendTalkClientTranscript(
+          const append = (entryId: string, role: "user" | "assistant", text: string) =>
+            appendTalkClientTranscript(
               {
                 ...scope,
                 sessionTarget: scope,
                 config: cfg,
                 voiceSessionId,
-                entryId: String(text.length),
-                role: "user",
+                entryId,
+                role,
                 text,
               },
               context,
               undefined,
               origin === "relay" ? appendRelayVoiceTranscript : undefined,
             );
-          }
+          await append("1", "user", "/status");
+          await Promise.all([
+            append("2", "user", "Plan the release"),
+            append("3", "assistant", "Start with the checklist."),
+          ]);
           await withinTest(titled.promise, signal);
+          expect(
+            sessionAccessor
+              .readSessionTranscriptMessageEvents({ ...scope, sessionId })
+              .map(({ event }) => event),
+          ).toMatchObject([
+            { message: { role: "user", content: [{ text: "/status" }] } },
+            { message: { role: "user", content: [{ text: "Plan the release" }] } },
+            { message: { role: "assistant", content: [{ text: "Start with the checklist." }] } },
+          ]);
           expect(loadSessionEntry(scope)?.displayName).toBe("Plan the release");
           expect(requests).toHaveLength(1);
         } finally {

@@ -8,11 +8,17 @@ import {
   FailoverError,
 } from "../../agents/failover/error.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
+import { persistAgentSessionMessage } from "../../agents/sessions/agent-session-transcript.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { bindAgentAssistantSource } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { describeWatchdogStop } from "../../sessions/session-controller.watchdog-error.js";
@@ -171,6 +177,62 @@ it.each([
               openclawAbort: { aborted: true, origin: "rpc", runId: run.runId },
             }),
           }),
+        ]);
+      } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);
+
+it.each(["shared turn history", "normal runner"] as const)(
+  "shows an answer once when the %s saved it after the stop",
+  (writer) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const producer = createDeferred<unknown>();
+      const source = { itemId: "saved" };
+      const run = await armStoppedRun(
+        state.sessionsDir(),
+        producer.promise,
+        undefined,
+        (runs, runId) => {
+          runs.updateBuffer(
+            runId,
+            { itemId: "saved", text: "Saved." },
+            writer === "normal runner" ? source : undefined,
+          );
+          runs.updateBuffer(runId, { itemId: "tail", text: "Tail." });
+        },
+      );
+      const answer = {
+        ...makeAgentAssistantMessage({ content: [{ type: "text", text: "Saved." }] }),
+        stopReason: "toolUse" as const,
+      };
+      try {
+        run.stop();
+        if (writer === "normal runner") {
+          const manager = await SessionManager.openAsync(run.scope, state.workspaceDir);
+          installSessionToolResultGuard(manager);
+          bindAgentAssistantSource(answer, source);
+          await persistAgentSessionMessage(manager, answer, {
+            invalidateSerializedPrefixCache: false,
+          });
+        } else {
+          await createSessionTurnHistory({ ...run.scope, runId: run.runId }).append(
+            [{ ...answer, idempotencyKey: "row" }],
+            { itemIds: ["saved"] },
+          );
+        }
+        producer.resolve(undefined);
+        await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+        const shown = (await loadTranscriptEvents(run.scope)).flatMap((event) => {
+          const message = (event as { message?: Record<string, unknown> }).message;
+          return message ? [message.openclawDisplayContent ?? message.content] : [];
+        });
+        expect(shown).toEqual([
+          [{ type: "text", text: "Saved." }],
+          [{ type: "text", text: "Tail." }],
         ]);
       } finally {
         producer.resolve(undefined);
