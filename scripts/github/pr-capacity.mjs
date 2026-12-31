@@ -426,16 +426,13 @@ export function capacityNotice(decision, admitted = false) {
   return `${admitted ? "This submission is admitted under the contributor capacity policy." : "This new or reopened submission exceeds the active PR limit and will be closed only if the final live check still confirms it."}\n\n${counts}\n\n${guidance}\n\n[PR limits](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md#pr-limits)${admitted ? `\n\n<!-- barnacle-capacity:v1 item=${decision.candidate.pr.number} episode=${decision.episode} admitted -->` : ""}\n`;
 }
 
-export async function labelContributorCapacity({ github, checksGithub = github, context, core }) {
+export async function reportContributorCapacity({ github, checksGithub = github, context, core }) {
   const number = context.payload.pull_request?.number;
-  if (!number) {
+  if (!number || !["opened", "reopened"].includes(context.payload.action)) {
     return;
   }
   const { data: candidate } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
-  const labels = labelsOf(candidate);
-  const decision = ["opened", "reopened"].includes(context.payload.action)
-    ? await readContributorCapacity({ github, checksGithub, context, candidate })
-    : { status: "preserve" };
+  const decision = await readContributorCapacity({ github, checksGithub, context, candidate });
   if (decision.status === "reconcile") {
     core.warning(decision.reason);
     await core.summary
@@ -444,23 +441,17 @@ export async function labelContributorCapacity({ github, checksGithub = github, 
       .write();
     return;
   }
-  if (decision.status !== "restrict") {
-    if (labels.includes(CAPACITY_LABEL)) {
-      try {
-        await github.rest.issues.removeLabel({
-          ...context.repo,
-          issue_number: number,
-          name: CAPACITY_LABEL,
-        });
-      } catch (error) {
-        if (error.status !== 404) {
-          throw error;
-        }
-      }
-    }
-    return;
-  }
-  if (!labels.includes(CAPACITY_LABEL)) {
+  const summary =
+    decision.open == null
+      ? "Existing contributor-capacity exemption."
+      : `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
+  core.info(summary);
+  await core.summary?.addHeading("Contributor capacity").addRaw(summary).write();
+}
+
+export async function markCapacityRestriction({ github, context, core, candidate }) {
+  const number = candidate.number;
+  if (!labelsOf(candidate).includes(CAPACITY_LABEL)) {
     try {
       await github.rest.issues.getLabel({ ...context.repo, name: CAPACITY_LABEL });
     } catch (error) {

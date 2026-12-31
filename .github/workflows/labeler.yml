@@ -224,7 +224,7 @@ jobs:
                 name: labelName,
               });
             }
-      - name: Apply too-many-prs label
+      - name: Report contributor capacity
         if: ${{ github.event.action != 'edited' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
@@ -233,10 +233,10 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
           script: |
             const { pathToFileURL } = require("node:url");
-            const { labelContributorCapacity } = await import(
+            const { reportContributorCapacity } = await import(
               pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/github/pr-capacity.mjs`).href
             );
-            await labelContributorCapacity({ github, checksGithub: getOctokit(process.env.CHECKS_TOKEN), context, core });
+            await reportContributorCapacity({ github, checksGithub: getOctokit(process.env.CHECKS_TOKEN), context, core });
 
   backfill-pr-labels:
     if: github.event_name == 'workflow_dispatch'

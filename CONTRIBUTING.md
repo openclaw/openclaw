@@ -66,7 +66,7 @@ Barnacle checks capacity on new submissions and reopenings. Its notice explains 
 
 Ready work is reassessed from current review, head, proof and check evidence when capacity is calculated. A PR that needs contributor work again counts as active, but existing PRs are never closed merely to rebalance capacity. Keep finished fixes open while maintainers review them. Resolve outstanding contributor work, or join **#clawtributors** in Discord to discuss a coordinated exception with maintainers. Existing overrides and manual holds remain in effect.
 
-The policy applies to qualifying existing handoffs when activated, without a trial or expiry. Rolling it back must preserve already admitted PRs and affect only future admission decisions.
+The policy applies to qualifying existing handoffs when activated, without a trial or expiry. A rollback must retain the opening/reopening admission handler and its receipts while removing the extra protected allowance for future admissions. Restoring the old total-count label and label-triggered closer is not a safe rollback: those versions cannot recognize existing admissions.
 
 ## Source dependencies
 

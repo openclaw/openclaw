@@ -19,6 +19,7 @@ import {
   admittedCapacity,
   capacityEpisode,
   capacityNotice,
+  markCapacityRestriction,
   readContributorCapacity,
 } from "./pr-capacity.mjs";
 
@@ -1316,6 +1317,9 @@ async function applyCapacityAdmission({
     return;
   }
   if (!["opened", "reopened"].includes(context.payload.action)) {
+    if (context.payload.action === "synchronize") {
+      await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
+    }
     return;
   }
   const reconcile = async (reason) => {
@@ -1325,11 +1329,12 @@ async function applyCapacityAdmission({
       .addRaw(reason)
       .write();
   };
+  const current = await freshTarget(github, context, pullRequest.number);
   const decision = await readContributorCapacity({
     github,
     checksGithub,
     context,
-    candidate: pullRequest,
+    candidate: current,
   });
   if (decision.status === "reconcile") {
     await reconcile(decision.reason);
@@ -1362,6 +1367,7 @@ async function applyCapacityAdmission({
     });
     return;
   }
+  await markCapacityRestriction({ github, context, core, candidate: decision.candidate.pr });
   await applyResponseRule(
     github,
     context,

@@ -7,7 +7,7 @@ import {
 } from "../../scripts/github/barnacle-auto-response.mjs";
 import { quotaReadiness } from "../../scripts/github/maintainer-handoff.mjs";
 import {
-  labelContributorCapacity,
+  reportContributorCapacity,
   readContributorCapacity,
 } from "../../scripts/github/pr-capacity.mjs";
 
@@ -348,7 +348,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
     messages,
     onComment: null,
     run: () => runBarnacleAutoResponse({ github, context, core, expectedAppId: 2729701 }),
-    label: () => labelContributorCapacity({ github, context, core }),
+    label: () => reportContributorCapacity({ github, context, core }),
     read: () =>
       readContributorCapacity({ github, context, candidate: state.get(number).pr, now: NOW }),
   };
@@ -503,8 +503,10 @@ describe("protected contributor capacity", () => {
   it("uses the same live decision in labeler and Barnacle and closes only the new PR", async () => {
     const h = harness(inventory(21));
     await h.label();
-    assert.ok(h.state.get(21).pr.labels.some((label) => label.name === "r: too-many-prs"));
+    assert.deepEqual(h.writes, []);
+    assert.ok(h.messages.some((message) => message.includes("21/20 active, 0/10 protected")));
     await h.run();
+    assert.ok(h.state.get(21).pr.labels.some((label) => label.name === "r: too-many-prs"));
     assert.deepEqual(closed(h), [21]);
     assert.ok(
       h.writes
@@ -540,9 +542,28 @@ describe("protected contributor capacity", () => {
       JSON.stringify({ messages: h.messages, writes: h.writes }),
     );
     h.state.get(1).pr.labels = [];
+    await h.label();
     await h.run();
     assert.deepEqual(closed(h), []);
     assert.equal(h.writes.filter((write) => write.method === "comment").length, 1);
+    const next = entry(22);
+    h.state.set(22, next);
+    h.context.payload.pull_request = structuredClone(next.pr);
+    await h.run();
+    assert.deepEqual(closed(h), [22]);
+    assert.equal(h.state.get(21).pr.state, "open");
+  });
+  it("preserves existing unreceipted PRs on activation without admitting new over-capacity work", async () => {
+    const h = harness(inventory(21), 21, "synchronize");
+    await h.label();
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+    const next = entry(22);
+    h.state.set(22, next);
+    h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
+    await h.run();
+    assert.deepEqual(closed(h), [22]);
   });
   it("rechecks all capacity after the closure notice and preserves a newly available slot", async () => {
     const h = harness(inventory(21));
@@ -586,6 +607,24 @@ describe("protected contributor capacity", () => {
       assert.equal(h.state.get(20).pr.state, "open");
     }
   });
+  for (const label of ["triage: blank-template", "triage: needs-pr-context"]) {
+    it(`decides a reopening after removing ${label}`, async () => {
+      const h = harness(inventory(21), 21, "reopened");
+      const target = h.state.get(21);
+      target.pr.labels.push({ name: label });
+      target.pr.updated_at = new Date(NOW).toISOString();
+      target.timeline.push({
+        id: 900,
+        event: "reopened",
+        created_at: target.pr.updated_at,
+        actor: author,
+      });
+      h.context.payload.pull_request = structuredClone(target.pr);
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.ok(!target.pr.labels.some((item) => item.name === label));
+    });
+  }
   it("ignores an old opened event after a reopen and evaluates the actual reopening", async () => {
     const h = harness(inventory(21), 1);
     h.state.get(1).timeline.push({
@@ -796,9 +835,11 @@ describe("protected contributor capacity", () => {
     );
   });
 
-  it("leaves an in-flight admission label to the labeler and still cleans stale labels on sync", async () => {
+  it("keeps capacity reporting read-only while Barnacle owns the quota label", async () => {
     const h = harness(inventory(21));
+    h.state.get(21).pr.labels.push({ name: "r: too-many-prs" });
     await h.label();
+    assert.deepEqual(h.writes, []);
     await runBarnacleAutoResponse({
       github: h.github,
       context: {
@@ -818,8 +859,14 @@ describe("protected contributor capacity", () => {
     const existing = harness(inventory(21), 1, "synchronize");
     existing.state.get(1).pr.labels.push({ name: "r: too-many-prs" });
     await existing.label();
+    assert.deepEqual(existing.writes, []);
+    await existing.run();
     assert.deepEqual(existing.state.get(1).pr.labels, []);
     assert.deepEqual(closed(existing), []);
+    assert.deepEqual(
+      existing.writes.filter((write) => write.method === "comment"),
+      [],
+    );
   });
 
   for (const action of ["opened", "reopened"]) {
@@ -989,6 +1036,73 @@ describe("protected contributor capacity", () => {
     check.status = "completed";
     check.conclusion = "success";
     assert.equal((await h.read()).status, "admit");
+  });
+  for (const mismatch of ["PR", "base", "time", "association"]) {
+    it(`reconciles an additional required check with an unverified ${mismatch}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      h.github.request = async () => ({
+        data: [
+          {
+            type: "required_status_checks",
+            parameters: {
+              required_status_checks: [{ context: "extra", integration_id: 15368 }],
+            },
+          },
+        ],
+      });
+      s.timeline.push({
+        id: 901,
+        event: "base_ref_changed",
+        created_at: "2026-12-19T00:00:00Z",
+        actor: author,
+      });
+      const extra = {
+        ...structuredClone(s.runs[0]),
+        id: 902,
+        name: "extra",
+        check_suite: { id: 999 },
+        started_at: "2026-12-20T00:00:00Z",
+        pull_requests: structuredClone(s.workflowRuns[0].pull_requests),
+      };
+      s.runs.push(extra);
+      assert.equal((await h.read()).status, "admit");
+      if (mismatch === "PR") {
+        extra.pull_requests[0].number = 999;
+      }
+      if (mismatch === "base") {
+        extra.pull_requests[0].base.ref = "release";
+      }
+      if (mismatch === "time") {
+        extra.started_at = "2026-12-18T00:00:00Z";
+      }
+      if (mismatch === "association") {
+        extra.pull_requests = [];
+      }
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+  it("reconciles an additional status without PR and base attribution", async () => {
+    const h = harness(inventory(21, 1));
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            required_status_checks: [{ context: "legacy extra", integration_id: null }],
+          },
+        },
+      ],
+    });
+    h.state.get(1).statuses.push({
+      id: 903,
+      context: "legacy extra",
+      state: "success",
+      created_at: "2026-12-20T00:00:00Z",
+    });
+    assert.equal((await h.read()).status, "reconcile");
   });
   it("retains the combined CI/security status gate and binds it to the PR", async () => {
     const h = harness(inventory(21, 1));

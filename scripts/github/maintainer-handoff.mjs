@@ -399,11 +399,26 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       )
       .toSorted((a, b) => b.id - a.id)[0];
     const status = latestStatus(requirement.context);
-    if (!check && (requirement.integration_id != null || !status)) {
+    if (!check) {
       return unknown(`missing-required-check:${requirement.context}`);
     }
     if (
-      (check && (!check.status || (check.status === "completed" && !check.conclusion))) ||
+      check.check_suite?.id !== gate.check_suite.id &&
+      (!time(check.started_at) ||
+        time(check.started_at) < Math.max(baseChangedAt, time(snapshot.pr.created_at)) ||
+        !check.pull_requests?.some(
+          (item) =>
+            item.number === snapshot.pr.number &&
+            item.head?.sha === snapshot.pr.head.sha &&
+            item.base?.ref === snapshot.pr.base.ref &&
+            item.base?.repo?.id === snapshot.pr.base.repo.id,
+        ))
+    ) {
+      return unknown(`unverified-required-check-context:${requirement.context}`);
+    }
+    if (
+      !check.status ||
+      (check.status === "completed" && !check.conclusion) ||
       (status && !["success", "pending", "failure", "error"].includes(status.state))
     ) {
       return unknown(`incomplete-required-check:${requirement.context}`);
