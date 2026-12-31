@@ -1217,7 +1217,7 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
-  /** Asks the cold route only once, for a caller that can go on without a summary. */
+  /** Skips the second cold attempt, for a caller that can go on without a summary. */
   optional?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;

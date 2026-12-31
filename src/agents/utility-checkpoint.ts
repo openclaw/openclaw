@@ -5,6 +5,7 @@ import { resolveContextTokensForModel } from "./context.js";
 import { SAFETY_MARGIN } from "./sessions/context-token-pressure.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import type { UtilityCheckpointWriter } from "./utility-checkpoint.types.js";
+import { readUtilityModelSetting } from "./utility-model-setting.js";
 import { resolveUtilityModelRefForAgent } from "./utility-model.js";
 
 const REPLY_TOKENS = 24_000;
@@ -14,7 +15,7 @@ const SYSTEM_PROMPT =
 
 type SessionRoute = { provider: string; model: string; authProfileId?: string };
 
-/** The agent's utility model, when it is another model than the one the chat uses. */
+/** The first utility model, fallbacks included, on the provider and account the chat already uses. */
 export function resolveUtilityCheckpointRoute(params: {
   config: OpenClawConfig | undefined;
   agentId: string;
@@ -29,12 +30,27 @@ export function resolveUtilityCheckpointRoute(params: {
     primaryModelId: route.model,
     primaryModelRef: `${route.provider}/${route.model}${route.authProfileId ? `@${route.authProfileId}` : ""}`,
   };
-  const modelRef = resolveUtilityModelRefForAgent({ cfg: config, agentId, ...sessionPrimary });
-  const selection =
-    modelRef && resolveSimpleCompletionSelectionForAgent({ cfg: config, agentId, modelRef });
-  return selection && (selection.provider !== route.provider || selection.modelId !== route.model)
-    ? { provider: selection.provider, model: selection.modelId, modelRef, sessionPrimary }
-    : undefined;
+  const setting = readUtilityModelSetting(config, agentId);
+  const modelRefs =
+    setting.kind === "disabled"
+      ? []
+      : [
+          resolveUtilityModelRefForAgent({ cfg: config, agentId, ...sessionPrimary }),
+          ...setting.fallbacks,
+        ];
+  for (const modelRef of modelRefs) {
+    const selection =
+      modelRef && resolveSimpleCompletionSelectionForAgent({ cfg: config, agentId, modelRef });
+    if (
+      selection &&
+      selection.provider === route.provider &&
+      selection.modelId !== route.model &&
+      (selection.profileId ?? route.authProfileId) === route.authProfileId
+    ) {
+      return { provider: selection.provider, model: selection.modelId, modelRef, sessionPrimary };
+    }
+  }
+  return undefined;
 }
 
 export async function createUtilityCheckpointWriter(params: {
@@ -63,9 +79,7 @@ export async function createUtilityCheckpointWriter(params: {
     modelRef,
     sessionPrimary,
     useUtilityModel: "required",
-    ...(route.provider === params.route.provider
-      ? { preferredProfile: params.route.authProfileId }
-      : {}),
+    preferredProfile: params.route.authProfileId,
   });
   const writer: UtilityCheckpointWriter = {
     route,

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
@@ -21,27 +22,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([
-  { name: "automatic", utilityModel: undefined, account: "work" },
-  { name: "configured", utilityModel: "fixture/small", account: "work" },
-  { name: "configured with an account", utilityModel: "fixture/small@shared", account: "shared" },
-])("sends the history with the chat's account: $name utility model", async (testCase) => {
+async function writerFor(utilityModel?: AgentModelConfig) {
+  const provider = {
+    api: "openai-completions" as const,
+    baseUrl: "http://127.0.0.1:9",
+    models: [model("large"), model("small")],
+  };
   const config: OpenClawConfig = {
     agents: {
       defaults: {
         model: "fixture/large@personal",
-        ...(testCase.utilityModel ? { utilityModel: testCase.utilityModel } : {}),
+        ...(utilityModel === undefined ? {} : { utilityModel }),
       },
     },
-    models: {
-      providers: {
-        fixture: {
-          api: "openai-completions",
-          baseUrl: "http://127.0.0.1:9",
-          models: [model("large"), model("small")],
-        },
-      },
-    },
+    models: { providers: { fixture: provider, elsewhere: provider } },
   };
   setCurrentPluginMetadataSnapshot(
     createPluginMetadataSnapshotFixture(
@@ -59,24 +53,39 @@ it.each([
     ),
     { config },
   );
-  const run = vi
-    .spyOn(utilityCompletion, "runUtilityCompletion")
-    .mockRejectedValue(new Error("stop before the provider"));
-  const writer = await createUtilityCheckpointWriter({
+  return await createUtilityCheckpointWriter({
     config,
     agentId: "main",
     route: { provider: "fixture", model: "large", authProfileId: "work" },
     timeoutMs: 1_000,
   });
+}
+
+it.each<[string, AgentModelConfig | undefined]>([
+  ["automatic utility model", undefined],
+  ["configured utility model", "fixture/small"],
+  [
+    "fallback when the utility model is on another provider",
+    { primary: "elsewhere/small", fallbacks: ["fixture/large", "fixture/small"] },
+  ],
+])("sends the history with the chat's provider and account: %s", async (_name, utilityModel) => {
+  const run = vi
+    .spyOn(utilityCompletion, "runUtilityCompletion")
+    .mockRejectedValue(new Error("stop before the provider"));
+  const writer = await writerFor(utilityModel);
   const request = writer!.createRequest(async () => "User: the codeword is copper");
   await expect(request("Summarize.", new AbortController().signal)).rejects.toThrow(
     "stop before the provider",
   );
   expect(run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      provider: "fixture",
-      model: "small",
-      authProfileId: testCase.account,
-    }),
+    expect.objectContaining({ provider: "fixture", model: "small", authProfileId: "work" }),
   );
+});
+
+it.each<[string, AgentModelConfig]>([
+  ["on another provider", "elsewhere/small"],
+  ["on another account", "fixture/small@shared"],
+  ["turned off", { primary: "", fallbacks: ["fixture/small"] }],
+])("writes no summary when the utility model is %s", async (_name, utilityModel) => {
+  expect(await writerFor(utilityModel)).toBeUndefined();
 });
