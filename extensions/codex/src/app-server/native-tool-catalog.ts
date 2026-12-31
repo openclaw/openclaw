@@ -1,5 +1,7 @@
 import path from "node:path";
+import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
+import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from "./client-runtime.js";
 import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -15,6 +17,7 @@ import {
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
 import type { CodexAppServerClientFactory } from "./shared-client.js";
@@ -26,11 +29,18 @@ export function createCodexCatalogClientHandoff(
 ) {
   let pending: CodexAppServerClient | undefined;
   const acquire: CodexAppServerClientFactory = async (options) => {
-    if (!pending) {
-      return start(options);
+    if (pending?.getCloseError()) {
+      const closed = await pending.closeAndWait();
+      if (!closed.exited || closed.cleanup === "uncertain") {
+        throw new Error("Codex isolated client cleanup could not be confirmed");
+      }
+      pending = undefined;
     }
     options?.abandonSignal?.throwIfAborted();
     options?.assertCurrent?.();
+    if (!pending) {
+      return start(options);
+    }
     const client = pending;
     options?.onStartedClient?.(client);
     pending = undefined;
@@ -120,7 +130,23 @@ export async function loadCodexAttemptNativeToolCatalog(
       binding.rolloutPath &&
       binding.dynamicToolsFingerprint
     ) {
-      const client = retained?.client ?? (await params.acquireClient());
+      const client =
+        retained?.client ??
+        (await params.acquireClient().catch((error: unknown) => {
+          params.signal.throwIfAborted();
+          params.assertCurrent();
+          if (
+            !(error instanceof CodexAppServerScopedRequestRejectedError) &&
+            (isCodexAppServerStartupError(error, "timed_out") ||
+              isCodexAppServerBrokenPipeError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        }));
+      if (!client) {
+        return undefined;
+      }
       try {
         const catalog = await readBoundCatalog({ ...params, binding, client }).catch(() => {
           params.signal.throwIfAborted();

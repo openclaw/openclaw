@@ -12,6 +12,7 @@ import {
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import { CodexAppServerClient } from "./client.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import {
@@ -109,6 +110,21 @@ function respondingHarness(results: Record<string, unknown> = responses()) {
   });
 }
 
+function localCatalogClient() {
+  const child = spawn(process.execPath, [
+    "-e",
+    `const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id !== undefined) {
+    const result = method === "initialize" ? ${JSON.stringify(responses().initialize)} : {};
+    process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+  }
+});`,
+  ]);
+  return CodexAppServerClient.fromTransport(child);
+}
+
 function completeTurn(harness: ReturnType<typeof createInferenceReadyClientHarness>) {
   harness.send({
     method: "turn/completed",
@@ -173,9 +189,9 @@ describe("Codex one-shot cleanup receipts", () => {
     ).toHaveLength(2);
   });
 
-  it.each([false, true])(
-    "opens one client for a cold vision CLI turn (setup fails: %s)",
-    async (fails) => {
+  it.each(["ready", "setup failure", "timeout", "disconnect", "uncertain shutdown", "denied"])(
+    "owns a cold vision CLI client through startup: %s",
+    async (scenario) => {
       const params = createParams(
         path.join(tempDir, "cold.jsonl"),
         path.join(tempDir, "workspace"),
@@ -186,8 +202,15 @@ describe("Codex one-shot cleanup receipts", () => {
       params.model = createCodexTestModel("codex", ["text", "image"]);
       params.runtimePlan = createCodexRuntimePlanFixture();
       setCodexTestModelSupportsTools(params, true);
+      const disconnected =
+        scenario === "disconnect"
+          ? localCatalogClient()
+          : scenario === "uncertain shutdown"
+            ? respondingHarness().client
+            : undefined;
       setCodexTestToolFactory(params, () => {
-        if (fails) {
+        disconnected?.close();
+        if (scenario === "setup failure") {
           throw new Error("tool setup failed");
         }
         return [createRuntimeDynamicTool("message")];
@@ -202,24 +225,42 @@ describe("Codex one-shot cleanup receipts", () => {
         "configRequirements/read": { requirements: null },
         "thread/backgroundTerminals/list": { data: [], nextCursor: null },
       });
-      const start = vi
-        .spyOn(CodexAppServerClient, "start")
+      const start = vi.spyOn(CodexAppServerClient, "start");
+      if (disconnected) {
+        start.mockResolvedValueOnce(disconnected);
+      } else if (scenario === "timeout") {
+        start.mockRejectedValueOnce(new CodexAppServerStartupError("timed_out"));
+      } else if (scenario === "denied") {
+        start.mockRejectedValueOnce(new Error("catalog access denied"));
+      }
+      start
         .mockResolvedValueOnce(harness.client)
-        .mockRejectedValue(new Error("unexpected second client"));
+        .mockRejectedValue(new Error("unexpected extra client"));
       const run = runCodexAppServerAttempt(params, {
         bindingStore: testCodexAppServerBindingStore,
       });
       try {
-        if (fails) {
+        if (scenario === "uncertain shutdown") {
+          await expect(run).rejects.toThrow("Codex isolated client cleanup could not be confirmed");
+          expect(start).toHaveBeenCalledOnce();
+          return;
+        }
+        if (scenario === "denied") {
+          await expect(run).rejects.toThrow("catalog access denied");
+          expect(start).toHaveBeenCalledOnce();
+          return;
+        }
+        if (scenario === "setup failure") {
           await expect(run).rejects.toThrow("tool setup failed");
         } else {
           await run.waitForTurnAccepted();
           completeTurn(harness);
           expectSuccessfulRun(await run);
         }
-        expect(start).toHaveBeenCalledOnce();
+        expect(start).toHaveBeenCalledTimes(scenario === "timeout" || disconnected ? 2 : 1);
         expect(harness.client.getCloseError()).toBeDefined();
       } finally {
+        await disconnected?.closeAndWait();
         harness.client.close();
         await run.catch(() => undefined);
       }
