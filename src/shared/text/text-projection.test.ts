@@ -145,6 +145,12 @@ it.each([
     "![label `a  b`][id]\n\n[id]: /url\n\nDone. More.",
   ],
   ["A\n\nA\n\n    code\n\n    code", "A\n\n    code\n\n    code"],
+  ["- Build\n\n  - Test\n\n- Test", "- Build\n\n  - Test\n\n- Test"],
+  ["- App\n\n  - Test\n\n    - Test\n\n    - Test", "- App\n\n  - Test\n\n    - Test"],
+  [
+    "Steps:\r\n\r\nSteps:\r\n\r\n1. Build\r\n\r\n\r\n   - Install\r\n   - Configure",
+    "Steps:\r\n\r\n1. Build\r\n\r\n   - Install\r\n   - Configure",
+  ],
   ["A\n\nA\n\n \n\nB", "A\n\n\n\nB"],
   ["\0\0\0\n\nA\n\nA\n\n`x`\0`y` `x`", "\0\0\0\n\nA\n\n`x`\0`y` `x`"],
   [`Ready.\n\nReady.\n\n${link}\n\n${link} more`, `Ready.\n\n${link}\n\n${link} more`],

@@ -65,8 +65,10 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
   let text = "";
   let completed = "";
   let lastNormalized: string | null = null;
+  let lastIndent = "";
   let pendingEmpty = 0;
   let paragraph = "";
+  let indent = "";
   let pending = "";
   let normalizedLength = 0;
   let equal = false;
@@ -109,11 +111,12 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
             if (lastNormalized !== null) {
               pendingEmpty++;
             }
-          } else if (normalized === lastNormalized) {
+          } else if (indent === lastIndent && normalized === lastNormalized) {
             hasDuplicate = true;
           } else {
             completed += (completed ? separator : "") + paragraph;
             lastNormalized = normalized;
+            lastIndent = indent;
           }
           paragraph = "";
           pending = "";
@@ -121,6 +124,8 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
           equal = Boolean(lastNormalized);
         } else if (newlines + part[0].length < 2 && paragraph) {
           pending += part[0];
+        } else if (!paragraph) {
+          pending = "";
         }
         newlines += part[0].length;
         continue;
@@ -128,7 +133,7 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       if (part[0] !== "\r") {
         newlines = 0;
       }
-      const raw = paragraph ? part[0] : part[0].trimStart();
+      const raw = paragraph || completed ? part[0] : part[0].trimStart();
       const content = raw.trimEnd();
       if (!content) {
         pending += raw;
@@ -137,6 +142,7 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       const piece = pending + content;
       pending = raw.slice(content.length);
       if (!paragraph) {
+        indent = piece.slice(0, piece.length - piece.trimStart().length);
         const empty = separator.repeat(pendingEmpty);
         if (pendingEmpty) {
           completed += empty;
@@ -182,7 +188,11 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
         !canReuseMarkdownOwnership("", probe.replaceAll("`", ""));
       codeProbeTail = probe.slice(-3);
     }
-    const duplicate = Boolean(paragraph) && equal && normalizedLength === lastNormalized?.length;
+    const duplicate =
+      Boolean(paragraph) &&
+      indent === lastIndent &&
+      equal &&
+      normalizedLength === lastNormalized?.length;
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
     if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {
