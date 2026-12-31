@@ -10,8 +10,10 @@ import {
   layout,
 } from "../../lib/board/grid.ts";
 import { isPluginPage } from "../../lib/board/plugin-page.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import "../../styles/board.css";
@@ -43,8 +45,16 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
   const [layoutRevision, setLayoutRevision] = createSignal(0, { ownedWrite: true });
   const invalidateLayout = () => setLayoutRevision((value) => value + 1);
   const entries = new Map<string, CellEntry>();
-  const owner = createBoardViewState(props, host, () =>
-    [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+  const context = useOptionalApplication();
+  const owner = createBoardViewState(
+    props,
+    host,
+    () => [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+    () => {
+      const key = props.snapshot?.sessionKey;
+      const row = context?.sessions?.state.result?.sessions.find((entry) => entry.key === key);
+      return key ? resolveSessionTitleText(key, row) : undefined;
+    },
   );
   views.set(host, owner);
   let disposed = false;
