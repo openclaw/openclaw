@@ -20,33 +20,6 @@ function writeFile(root: string, relativePath: string): void {
   fs.writeFileSync(target, "x\n");
 }
 
-function createRemoteWorkspaceRoot(params: {
-  rootReal: string;
-  readDirectory: (params: { filePath: string }) => Promise<DirectoryEntry[]>;
-  stat: (params: { filePath: string }) => Promise<{
-    type: "file" | "directory" | "other";
-    size: number;
-    mtimeMs: number;
-  } | null>;
-}): WorkspaceRoot {
-  const unsupported = async (): Promise<never> => {
-    throw new Error("unexpected bridge call in search test");
-  };
-  return {
-    rootReal: params.rootReal,
-    access: {
-      bridge: {
-        readDirectory: params.readDirectory,
-        stat: params.stat,
-        readFile: unsupported,
-        readFileWithSource: unsupported,
-        writeFile: unsupported,
-        createFileExclusive: unsupported,
-      },
-    },
-  };
-}
-
 afterEach(() => {
   for (const root of roots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true });
@@ -117,148 +90,142 @@ describe("searchWorkspaceEntries budget fairness", () => {
     ]);
   });
 
-  it("hydrates remote stats only for matching search entries", async () => {
-    const remoteRootReal = path.resolve(os.tmpdir(), "openclaw-remote-ws");
-    const alphaDir = path.join(remoteRootReal, "alpha");
-    const betaDir = path.join(remoteRootReal, "beta");
-    const needlePath = path.join(betaDir, "needle-file.ts");
-    const statPaths: string[] = [];
-    const readDirPaths: string[] = [];
-    const dirs = new Map<string, DirectoryEntry[]>([
-      [
-        remoteRootReal,
-        [
-          { name: "alpha", isDirectory: true },
-          { name: "beta", isDirectory: true },
-        ],
-      ],
-      [
-        alphaDir,
-        Array.from({ length: 40 }, (_, i) => ({
-          name: `noise-${i}.ts`,
-          isDirectory: false,
-          isFile: true,
-        })),
-      ],
-      [
-        betaDir,
-        [
-          ...Array.from({ length: 39 }, (_, i) => ({
-            name: `other-${i}.ts`,
-            isDirectory: false,
-            isFile: true,
-          })),
-          { name: "needle-file.ts", isDirectory: false, isFile: true },
-        ],
-      ],
-    ]);
+  const file = (name: string): DirectoryEntry => ({
+    name,
+    isDirectory: false,
+    isFile: true,
+    size: 1,
+    mtimeMs: 1,
+  });
+  const directory = (name: string): DirectoryEntry => ({
+    ...file(name),
+    isDirectory: true,
+    isFile: false,
+  });
+  function remoteRoot(
+    readDirectory: (relativePath: string) => Promise<DirectoryEntry[]>,
+    stat: () => Promise<{ type: "file"; size: number; mtimeMs: number }> = async () => {
+      throw new Error("unexpected stat");
+    },
+  ): WorkspaceRoot {
+    const rootReal = path.resolve(os.tmpdir(), "remote-search");
+    const unsupported = async (): Promise<never> => {
+      throw new Error("unexpected bridge call");
+    };
+    return {
+      rootReal,
+      access: {
+        bridge: {
+          readDirectory: ({ filePath }) =>
+            readDirectory(path.relative(rootReal, filePath).split(path.sep).join("/")),
+          stat,
+          readFile: unsupported,
+          readFileWithSource: unsupported,
+          writeFile: unsupported,
+          createFileExclusive: unsupported,
+        },
+      },
+    };
+  }
 
-    const remoteRoot = createRemoteWorkspaceRoot({
-      rootReal: remoteRootReal,
-      readDirectory: async ({ filePath }) => {
-        readDirPaths.push(filePath);
-        return dirs.get(filePath) ?? [];
-      },
-      stat: async ({ filePath }) => {
-        statPaths.push(filePath);
-        return { type: "file", size: 42, mtimeMs: 1_700_000_000_123 };
-      },
+  it("lists remote directories ahead while keeping breadth-first result order", async () => {
+    const names = Array.from({ length: 20 }, (_, index) => `d${String(index).padStart(2, "0")}`);
+    let active = 0;
+    let peak = 0;
+    const root = remoteRoot(async (dir) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      // Later siblings answer first.
+      await new Promise((resolve) => {
+        setTimeout(resolve, dir ? 20 - Number(dir.slice(1, 3)) : 0);
+      });
+      active -= 1;
+      if (!dir) {
+        return names.map(directory);
+      }
+      return dir.includes("/") ? [file("needle.txt")] : [directory("nested"), file("needle.txt")];
     });
 
-    const [res] = await searchWorkspaceEntries(remoteRoot, ["needle-file"]);
-    expect(res?.truncated).toBe(false);
-    expect(res?.entries).toEqual([
-      {
-        path: "beta/needle-file.ts",
-        name: "needle-file.ts",
-        kind: "file",
-        size: 42,
-        updatedAtMs: 1_700_000_000_123,
-      },
+    const [result] = await searchWorkspaceEntries(root, ["needle"]);
+
+    expect(peak).toBe(8);
+    expect(result).toMatchObject({ truncated: false });
+    expect(result?.entries.map((entry) => entry.path)).toEqual([
+      ...names.map((name) => `${name}/needle.txt`),
+      ...names.map((name) => `${name}/nested/needle.txt`),
     ]);
-    expect(readDirPaths.toSorted()).toEqual([remoteRootReal, alphaDir, betaDir].toSorted());
-    expect(statPaths).toEqual([needlePath]);
   });
 
-  it("counts only surviving validated entries toward the 500-result cap and defers speculative directory errors", async () => {
-    const remoteRootReal = path.resolve(os.tmpdir(), "openclaw-remote-cap");
-    const dirA = path.join(remoteRootReal, "a-matches");
-    const dirB = path.join(remoteRootReal, "b-broken");
-    const skippedSymlink = path.join(dirA, "item-000-symlink.ts");
-    const entriesA: DirectoryEntry[] = [
-      { name: "item-000-symlink.ts", isDirectory: false },
-      ...Array.from({ length: MAX_SEARCH_ENTRIES + 2 }, (_, i) => ({
-        name: `item-${String(i + 1).padStart(3, "0")}.ts`,
-        isDirectory: false,
-      })),
-    ];
-    let statCount = 0;
-
-    const remoteRoot = createRemoteWorkspaceRoot({
-      rootReal: remoteRootReal,
-      readDirectory: async ({ filePath }) => {
-        if (filePath === remoteRootReal) {
-          return [
-            { name: "a-matches", isDirectory: true },
-            { name: "b-broken", isDirectory: true },
-          ];
-        }
-        if (filePath === dirA) {
-          return entriesA;
-        }
-        if (filePath === dirB) {
-          throw new Error("corrupt directory listing");
-        }
-        return [];
-      },
-      stat: async ({ filePath }) => {
-        statCount += 1;
-        if (filePath === skippedSymlink) {
-          const error = Object.assign(new Error("symlink rejected"), { code: "SYMLINK_REDIRECT" });
-          throw error;
-        }
-        return { type: "file", size: 10, mtimeMs: 1_700_000_000_000 };
-      },
-    });
-
-    const [res] = await searchWorkspaceEntries(remoteRoot, ["item-"]);
-    expect(res?.truncated).toBe(true);
-    expect(res?.entries).toHaveLength(MAX_SEARCH_ENTRIES);
-    expect(res?.entries[0]?.path).toBe("a-matches/item-001.ts");
-    expect(res?.entries.at(-1)?.path).toBe(
-      `a-matches/item-${String(MAX_SEARCH_ENTRIES).padStart(3, "0")}.ts`,
+  it("reports a directory failure only when the walk reaches it", async () => {
+    const matches = Array.from({ length: MAX_SEARCH_ENTRIES }, (_, index) =>
+      file(`match-${index}`),
     );
-    expect(statCount).toBe(MAX_SEARCH_ENTRIES + 1);
+    const listing = (first: DirectoryEntry[]) =>
+      remoteRoot(async (dir) => {
+        if (dir === "broken") {
+          throw new Error("listing failed");
+        }
+        return dir ? first : [directory("a"), directory("broken")];
+      });
+
+    await expect(searchWorkspaceEntries(listing(matches), ["match"])).resolves.toMatchObject([
+      { truncated: true },
+    ]);
+    await expect(searchWorkspaceEntries(listing([file("other")]), ["match"])).rejects.toThrow(
+      "listing failed",
+    );
   });
 
-  it("ignores symlinked files and directories during local search while preserving directory relevance", async () => {
-    const root = makeRoot();
-    const outside = makeRoot();
-    writeFile(outside, "escaped-target.txt");
-    writeFile(root, "pkg/nested/target-match.ts");
-    writeFile(root, "pkg/nested/other.ts");
-    fs.symlinkSync(path.join(outside, "escaped-target.txt"), path.join(root, "target-link.txt"));
-    fs.symlinkSync(outside, path.join(root, "linked-dir"));
+  it("stops reading ahead once the search has its answer", async () => {
+    const matches = Array.from({ length: MAX_SEARCH_ENTRIES }, (_, index) =>
+      file(`match-${index}`),
+    );
+    const releases: Array<() => void> = [];
+    let stats = 0;
+    const root = remoteRoot(
+      async (dir) =>
+        dir === "a"
+          ? matches
+          : dir
+            ? Array.from({ length: 50 }, (_, index) => ({
+                name: `old-${index}`,
+                isDirectory: false,
+              }))
+            : [directory("a"), directory("old-node")],
+      async () => {
+        stats += 1;
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+        return { type: "file", size: 1, mtimeMs: 1 };
+      },
+    );
 
-    const relevance = new Map<string, "read" | "written" | "mixed">([
-      ["pkg/nested/target-match.ts", "read"],
-      ["pkg/nested/other.ts", "written"],
-    ]);
+    await searchWorkspaceEntries(root, ["match"]);
+    const finishedAt = stats;
+    releases.forEach((release) => release());
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
 
-    const [fileRes, dirRes] = await searchWorkspaceEntries(root, ["target", "nested"], relevance);
-    expect(
-      fileRes?.entries.map((entry) => ({ path: entry.path, sessionKind: entry.sessionKind })),
-    ).toEqual([{ path: "pkg/nested/target-match.ts", sessionKind: "read" }]);
-    expect(
-      dirRes?.entries.map((entry) => ({
-        path: entry.path,
-        kind: entry.kind,
-        sessionKind: entry.sessionKind,
-      })),
-    ).toEqual([
-      { path: "pkg/nested", kind: "directory", sessionKind: "mixed" },
-      { path: "pkg/nested/other.ts", kind: "file", sessionKind: "written" },
-      { path: "pkg/nested/target-match.ts", kind: "file", sessionKind: "read" },
-    ]);
+    expect(stats).toBe(finishedAt);
+  });
+
+  it("stops before using listings read ahead when access ends", async () => {
+    let current = true;
+    const root = remoteRoot(async (dir) => {
+      if (dir === "a") {
+        current = false;
+      }
+      return dir ? [file("needle.txt")] : [directory("a"), directory("b")];
+    });
+
+    await expect(
+      searchWorkspaceEntries(root, ["needle"], undefined, () => {
+        if (!current) {
+          throw new Error("access ended");
+        }
+      }),
+    ).rejects.toThrow("access ended");
   });
 });

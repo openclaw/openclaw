@@ -13,10 +13,8 @@ import {
   getAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "../../agents/workspace-access.js";
-import type { DirectoryEntry } from "../../infra/directory-entries.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -94,56 +92,6 @@ export async function statWorkspacePath(
   }
 }
 
-const WORKSPACE_STAT_CONCURRENCY = 16;
-
-export function hasCompleteWorkspaceDirEntry(entry: DirectoryEntry): entry is WorkspaceDirEntry {
-  return entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined;
-}
-
-export async function resolveWorkspaceDirEntry(
-  workspaceRoot: WorkspaceRoot,
-  browserPath: string,
-  entry: DirectoryEntry,
-  assertCurrent?: () => void,
-): Promise<WorkspaceDirEntry | undefined> {
-  if (hasCompleteWorkspaceDirEntry(entry)) {
-    return {
-      name: entry.name,
-      isFile: entry.isFile,
-      isDirectory: entry.isDirectory,
-      size: entry.size,
-      mtimeMs: entry.mtimeMs,
-    };
-  }
-  try {
-    const stat = await statWorkspacePath(workspaceRoot, browserPath, assertCurrent);
-    return stat ? { ...stat, name: entry.name } : undefined;
-  } catch (error) {
-    const code = extractErrorCode(error);
-    if (code === "SYMLINK_REDIRECT" || code === "UNSUPPORTED_FILE_TYPE") {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-export async function listWorkspaceSearchEntries(
-  workspaceRoot: WorkspaceRoot,
-  browserPath: string,
-  assertCurrent?: () => void,
-): Promise<DirectoryEntry[] | undefined> {
-  assertCurrent?.();
-  if ("access" in workspaceRoot) {
-    const list = workspaceRoot.access.bridge.readDirectory;
-    if (!list) {
-      throw new Error("Workspace host does not support directory browsing");
-    }
-    const filePath = remoteFilePath(workspaceRoot, browserPath);
-    return await list({ filePath });
-  }
-  return await listWorkspacePath(workspaceRoot, browserPath, assertCurrent);
-}
-
 export async function listWorkspacePath(
   rootDir: string | WorkspaceRoot,
   browserPath: string,
@@ -161,16 +109,36 @@ export async function listWorkspacePath(
     }
     const filePath = remoteFilePath(workspaceRoot, browserPath);
     const entries = await list({ filePath });
-    const { results } = await runTasksWithConcurrency({
-      tasks: entries.map((entry) => async () => {
-        const childPath = browserPath ? `${browserPath}/${entry.name}` : entry.name;
-        return await resolveWorkspaceDirEntry(workspaceRoot, childPath, entry, assertCurrent);
-      }),
-      limit: WORKSPACE_STAT_CONCURRENCY,
-      errorMode: "stop",
-      throwOnError: true,
-    });
-    return results.filter((entry): entry is WorkspaceDirEntry => entry !== undefined);
+    const result: WorkspaceDirEntry[] = [];
+    for (const entry of entries) {
+      let stat: WorkspacePathStat | undefined;
+      if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
+        stat = {
+          isFile: entry.isFile,
+          isDirectory: entry.isDirectory,
+          size: entry.size,
+          mtimeMs: entry.mtimeMs,
+        };
+      } else {
+        try {
+          stat = await statWorkspacePath(
+            workspaceRoot,
+            path.join(browserPath, entry.name),
+            assertCurrent,
+          );
+        } catch (error) {
+          const code = extractErrorCode(error);
+          if (code === "SYMLINK_REDIRECT" || code === "UNSUPPORTED_FILE_TYPE") {
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (stat) {
+        result.push({ ...stat, name: entry.name });
+      }
+    }
+    return result;
   }
   try {
     return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
@@ -446,30 +414,10 @@ export function toUpdatedAtMs(mtimeMs: number): number {
   return Math.floor(mtimeMs);
 }
 
-export function buildWorkspaceDirectoryRelevance(
-  relevance?: ReadonlyMap<string, SessionFileRelevance>,
-): ReadonlyMap<string, SessionFileRelevance> | undefined {
-  if (!relevance || relevance.size === 0) {
-    return undefined;
-  }
-  const byDir = new Map<string, SessionFileRelevance>();
-  for (const [filePath, fileKind] of relevance) {
-    let slash = filePath.lastIndexOf("/");
-    while (slash > 0) {
-      const dir = filePath.slice(0, slash);
-      const existing = byDir.get(dir);
-      byDir.set(dir, !existing || existing === fileKind ? fileKind : "mixed");
-      slash = filePath.lastIndexOf("/", slash - 1);
-    }
-  }
-  return byDir;
-}
-
 export function toWorkspaceBrowserEntry(
   browserPath: string,
   dirent: WorkspaceDirEntry,
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
-  directoryRelevance?: ReadonlyMap<string, SessionFileRelevance>,
 ): SessionFileBrowserEntry | undefined {
   const kind = dirent.isFile ? "file" : dirent.isDirectory ? "directory" : undefined;
   if (!kind) {
@@ -477,14 +425,10 @@ export function toWorkspaceBrowserEntry(
   }
   let sessionKind = kind === "file" ? relevance?.get(browserPath) : undefined;
   if (kind === "directory" && relevance) {
-    if (directoryRelevance) {
-      sessionKind = directoryRelevance.get(browserPath);
-    } else {
-      const prefix = browserPath ? `${browserPath}/` : "";
-      for (const [filePath, fileKind] of relevance) {
-        if (filePath.startsWith(prefix) && filePath !== browserPath) {
-          sessionKind = !sessionKind || sessionKind === fileKind ? fileKind : "mixed";
-        }
+    const prefix = browserPath ? `${browserPath}/` : "";
+    for (const [filePath, fileKind] of relevance) {
+      if (filePath.startsWith(prefix) && filePath !== browserPath) {
+        sessionKind = !sessionKind || sessionKind === fileKind ? fileKind : "mixed";
       }
     }
   }
@@ -498,10 +442,8 @@ export function toWorkspaceBrowserEntry(
   };
 }
 
-const defaultNameCollator = new Intl.Collator();
-
 export function sortDirents<T extends { name: string }>(dirents: readonly T[]): T[] {
-  return dirents.toSorted((a, b) => defaultNameCollator.compare(a.name, b.name));
+  return dirents.toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
 export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; name: string }>(
@@ -511,6 +453,6 @@ export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; nam
     if (a.kind !== b.kind) {
       return a.kind === "directory" ? -1 : 1;
     }
-    return defaultNameCollator.compare(a.name, b.name);
+    return a.name.localeCompare(b.name);
   });
 }
