@@ -300,6 +300,7 @@ struct GatewayNetworkPathRecoveryTests {
     @Test(arguments: ["chat.send", "agents.list", "sessions.branches.list"])
     func `a silent chat send reports socket loss without replaying the message`(method: String) async throws {
         try await withPathRecoveryFixture { fixture in
+            await fixture.channel.setKeepaliveSleep(PathRecoverySleep())
             try await fixture.channel.connect()
             let socket = try #require(fixture.session.latestTask())
             let generation = try #require(await fixture.channel.currentConnectionGeneration())

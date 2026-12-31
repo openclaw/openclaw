@@ -597,18 +597,23 @@ public actor GatewayChannelActor {
     }
 
     private func checkSilentSend(id: String, generation: UInt64) async {
-        let before = self.inboundFrameCount
-        guard await self.waitForRecovery(WebSocketTaskBox.pingTimeout / 2) else { return }
-        guard self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
-              self.inboundFrameCount == before, self.networkPathProbeGeneration != generation,
-              let task = self.task else { return }
-        do {
-            try await self.ping(task, generation: generation)
-        } catch {
+        while self.pending[id] != nil, self.isConnected(connectionGeneration: generation) {
+            let before = self.inboundFrameCount
+            guard await self.waitForRecovery(WebSocketTaskBox.pingTimeout / 2),
+                  self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
+                  let task = self.task else { return }
+            guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+            let deadline = ContinuousClock.now + WebSocketTaskBox.pingTimeout
+            do {
+                try await self.ping(task, generation: generation)
+                continue
+            } catch {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining > .zero, await !(self.waitForRecovery(remaining)) { return }
+            }
             guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
-                  self.inboundFrameCount == before, self.networkPathProbeGeneration != generation,
-                  self.shouldReconnect, !self.reconnectPausedForAuthFailure
-            else { return }
+                  self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
+            guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
             let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
             await self.transitionToDisconnected(
                 reason: failure.localizedDescription,
@@ -616,6 +621,7 @@ public actor GatewayChannelActor {
                 connectionGeneration: generation,
                 shouldReconnect: true,
                 recoveringFromKeepalive: true)
+            return
         }
     }
 
