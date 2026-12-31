@@ -1,6 +1,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatCliCommand } from "./command-format.js";
+import { formatGatewayRecoveryCommand } from "./gateway-command-format.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -169,4 +170,19 @@ describe("formatCliCommand", () => {
   ])("formats %s with %j", (cmd, env, expected = cmd) => {
     expect(formatCliCommand(cmd, env)).toBe(expected);
   });
+});
+
+describe("formatGatewayRecoveryCommand", () => {
+  it.each([
+    ["dev", { OPENCLAW_GATEWAY_PORT: "51080" }],
+    ["lab", { OPENCLAW_CONFIG_PATH: "/tmp/custom.json" }],
+  ] as const)(
+    "does not override an inherited %s profile after loading .env",
+    (profile, settings) => {
+      const env = inheritedEnv(profile, settings);
+      expect(formatGatewayRecoveryCommand("openclaw gateway stability", env)).toBe(
+        "openclaw gateway stability",
+      );
+    },
+  );
 });

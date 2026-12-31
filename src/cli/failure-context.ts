@@ -4,7 +4,10 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type FailureEvent = "uncaughtException" | "unhandledRejection";
 type FailureHandler = (reason: unknown) => void;
-type FailureContext = Partial<Record<FailureEvent, FailureHandler>> & { argv?: string[] };
+type FailureContext = Partial<Record<FailureEvent, FailureHandler>> & {
+  argv?: string[];
+  explicitProfile?: string | null;
+};
 type Invocation = { active?: FailureContext };
 
 const failureContext = resolveGlobalSingleton(
@@ -13,6 +16,13 @@ const failureContext = resolveGlobalSingleton(
 );
 
 export const getCliFailureContext = () => failureContext.getStore()?.active;
+
+export function setCliInvocationProfile(profile: string | null) {
+  const context = getCliFailureContext();
+  if (context) {
+    context.explicitProfile = profile;
+  }
+}
 
 export function installProcessFailureListener(event: FailureEvent, handle: FailureHandler) {
   const registration = resolveGlobalSingleton(

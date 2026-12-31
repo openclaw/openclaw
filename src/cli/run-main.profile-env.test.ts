@@ -11,6 +11,7 @@ import { ExitError } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { formatGatewayRecoveryCommand } from "./gateway-command-format.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 const startup = vi.hoisted(() => ({
@@ -243,12 +244,25 @@ describe("runCli environment and passive startup", () => {
     using _ = vi.spyOn(process, "cwd").mockReturnValue(workDir);
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     writeFileSync(path.join(stateDir, ".env"), "");
+    const retries: string[] = [];
+    const captureRetry = async () => {
+      retries.push(formatGatewayRecoveryCommand("openclaw gateway stability"));
+      return true;
+    };
+    startup.route.mockImplementationOnce(captureRetry);
     await runCli(["node", "openclaw", "--profile", "rawdog", "status"]);
 
     expect(startup.loadDotEnv).toHaveBeenCalledOnce();
     expect(startup.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
     expect(startup.loadDotEnv).toHaveReturnedWith("rawdog");
     expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
+
+    startup.route.mockImplementationOnce(captureRetry);
+    await runCli(["node", "openclaw", "status"]);
+    expect(retries).toEqual([
+      "openclaw --profile rawdog gateway stability",
+      "openclaw gateway stability",
+    ]);
   });
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {

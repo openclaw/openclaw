@@ -23,16 +23,6 @@ export function formatRecoveryCommand(
   return formatCommand(command, env, selected);
 }
 
-export function formatGatewayRecoveryCommand(
-  command: string,
-  env: Record<string, string | undefined> = process.env,
-): string {
-  if (env.OPENCLAW_PROFILE?.trim() === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim()) {
-    return formatCommand(command, env, null);
-  }
-  return formatRecoveryCommand(command, env);
-}
-
 export function formatNonDevRecoveryCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
