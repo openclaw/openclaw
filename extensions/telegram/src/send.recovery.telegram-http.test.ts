@@ -1327,6 +1327,49 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expect(requests).toEqual([]);
   });
 
+  it("keeps native reply text when remote media exceeds the read ceiling", async () => {
+    const bytes = Buffer.alloc(25 * 1024 * 1024);
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(new Uint8Array(bytes), {
+          headers: { "content-type": "video/mp4", "content-length": String(bytes.length) },
+        }),
+    );
+    let mediaFailure: unknown;
+    const result = await deliver(
+      [{ text: "The answer is ready.", mediaUrl: "https://93.184.216.34/oversized.mp4" }],
+      {
+        mediaMaxBytes: 16 * 1024 * 1024,
+        mediaLoader: async (url, options) => {
+          try {
+            return await webMedia.loadWebMedia(url, {
+              ...(typeof options === "number" ? { maxBytes: options } : options),
+              fetchImpl,
+            });
+          } catch (error) {
+            mediaFailure = error;
+            throw error;
+          }
+        },
+      },
+    ).then(
+      () => true,
+      (error: unknown) => error,
+    );
+    expect(mediaFailure).toMatchObject({
+      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+      retryable: false,
+      maxBytes: 24 * 1024 * 1024,
+      cause: { code: "max_bytes" },
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(result).toBe(true);
+    expectMethods("sendMessage");
+    expect(fieldValues("text")).toEqual([
+      "The answer is ready.\n⚠️ oversized.mp4: Delivery failed. Try sending this file again.",
+    ]);
+  });
+
   it("sends WAV media requested as voice using sendAudio", async () => {
     mockAudio("audio/wav", "note.wav");
     await sendMessageTelegram("123", "Caption", {

@@ -59,7 +59,7 @@ afterEach(() => {
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
   channel: "discord" | "slack" | "webchat" = "discord",
-  options: { originatingTurn?: boolean; accountId?: string; kind?: "image" | "video" } = {},
+  options: Parameters<typeof createMediaFixture>[2] = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
     const fixture = await createMediaFixture(state, channel, options);
@@ -74,9 +74,19 @@ async function withMediaSession(
 async function createMediaFixture(
   state: OpenClawTestState,
   channel: "discord" | "slack" | "webchat",
-  options: { originatingTurn?: boolean; accountId?: string; kind?: "image" | "video" },
+  options: {
+    originatingTurn?: boolean;
+    accountId?: string;
+    kind?: "image" | "video";
+    mediaMaxMb?: number;
+  },
 ) {
-  const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
+  const config = {
+    agents: { ownership: "explicit" as const, entries: { main: {} } },
+    ...(options.mediaMaxMb !== undefined
+      ? { channels: { [channel]: { mediaMaxMb: options.mediaMaxMb } } }
+      : {}),
+  };
   await state.writeConfig(config);
   await captureRuntimeConfigAsyncReader()();
   const scope = {
@@ -198,8 +208,9 @@ describe("original requester media handoff", () => {
   it.each([
     { name: "default-sized video", sizeMb: 6, rejected: false },
     { name: "oversized video", sizeMb: 17, rejected: true },
+    { name: "video above the source read ceiling", sizeMb: 25, rejected: true, capMb: 16 },
     { name: "legacy queued oversized video", sizeMb: 17, rejected: true, legacy: true },
-  ])("settles a Slack $name without competing retries", ({ sizeMb, rejected, legacy }) =>
+  ])("settles a Slack $name without competing retries", ({ sizeMb, rejected, legacy, capMb }) =>
     withMediaSession(
       async ({ state, scope, original, mediaPath, send, wake, pending, drain }) => {
         send.mockRestore();
@@ -309,7 +320,7 @@ describe("original requester media handoff", () => {
         });
       },
       "slack",
-      { kind: "video", accountId: "videos" },
+      { kind: "video", accountId: "videos", mediaMaxMb: capMb },
     ),
   );
 
