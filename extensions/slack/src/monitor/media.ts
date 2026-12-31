@@ -356,9 +356,10 @@ export async function resolveSlackAttachmentContent(params: {
   textByAttachment: Map<SlackAttachment, string>;
   media: SlackMediaResult[];
   files?: (SlackFile & { reason: string })[];
-  unavailableFilesForAttachments?: (
-    attachments: readonly SlackAttachment[],
-  ) => (SlackFile & { reason: string })[];
+  unavailableMediaForAttachments?: (attachments: readonly SlackAttachment[]) => {
+    files: (SlackFile & { reason: string })[];
+    unavailableMediaCount: number;
+  };
   unavailableMediaCount: number;
 } | null> {
   const forwardedAttachments = (params.attachments ?? [])
@@ -422,7 +423,7 @@ export async function resolveSlackAttachmentContent(params: {
       }),
     });
   const textByAttachment = new Map<SlackAttachment, string>();
-  let unavailableMediaCount = 0;
+  const unavailableImages: SlackAttachment[] = [];
   const govSlack = isGovSlackClient(params.client);
 
   const { results, hasError, firstError } = await runTasksWithConcurrency({
@@ -460,7 +461,7 @@ export async function resolveSlackAttachmentContent(params: {
               if (overLimit) {
                 textBlocks.push(`[Forwarded image unavailable (${overLimit})]`);
               }
-              unavailableMediaCount += 1;
+              unavailableImages.push(att);
               slackMediaLog.warn("slack: forwarded image unavailable");
             }
           }
@@ -487,7 +488,7 @@ export async function resolveSlackAttachmentContent(params: {
     const reason = unavailableFileReasons.get(file);
     return reason ? [{ ...file, reason }] : [];
   });
-  unavailableMediaCount += unavailableFiles.length;
+  const unavailableMediaCount = unavailableImages.length + unavailableFiles.length;
   if (
     textByAttachment.size === 0 &&
     allMedia.length === 0 &&
@@ -500,19 +501,29 @@ export async function resolveSlackAttachmentContent(params: {
     textByAttachment,
     media: allMedia,
     unavailableMediaCount,
-    ...(unavailableFiles.length > 0
+    ...(unavailableFiles.length > 0 ? { files: unavailableFiles } : {}),
+    ...(unavailableMediaCount > 0
       ? {
-          files: unavailableFiles,
-          unavailableFilesForAttachments: (attachments: readonly SlackAttachment[]) => {
-            const files = new Set(
+          unavailableMediaForAttachments: (attachments: readonly SlackAttachment[]) => {
+            const selected = new Set(attachments);
+            const fileKeys = new Set(
               forwardedAttachments
-                .filter((attachment) => attachments.includes(attachment))
+                .filter((attachment) => selected.has(attachment))
                 .flatMap((attachment) => attachment.files ?? [])
                 .map((file) => normalizeOptionalString(file.id) ?? file),
             );
-            return [...unavailableFileReasons].flatMap(([file, reason]) =>
-              files.has(normalizeOptionalString(file.id) ?? file) ? [{ ...file, reason }] : [],
-            );
+            const files = allFiles.flatMap((file) => {
+              const reason = unavailableFileReasons.get(file);
+              return reason && fileKeys.has(normalizeOptionalString(file.id) ?? file)
+                ? [{ ...file, reason }]
+                : [];
+            });
+            return {
+              files,
+              unavailableMediaCount:
+                files.length +
+                unavailableImages.filter((attachment) => selected.has(attachment)).length,
+            };
           },
         }
       : {}),

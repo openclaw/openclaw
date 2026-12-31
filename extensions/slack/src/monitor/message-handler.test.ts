@@ -17,6 +17,7 @@ import {
   type SlackIngressQueue,
   withQueue,
 } from "./ingress.test-support.js";
+import * as mediaRuntime from "./media.runtime.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { resolveSlackMessageContent } from "./message-handler/prepare-content.js";
@@ -371,17 +372,33 @@ describe("createSlackMessageHandler", () => {
     });
   });
 
-  it.each([0, 1, 2, "all"] as const)(
-    "keeps a queued batch's survivors in place after deleting %s",
-    async (deleted) => {
+  it.each([
+    [0, "file"],
+    [1, "file"],
+    [2, "file"],
+    ["all", "file"],
+    [1, "shared-file"],
+    [1, "image"],
+    [0, "image"],
+    [1, "image-present"],
+  ] as const)(
+    "keeps a queued batch's survivors in place after deleting %s (%s)",
+    async (deleted, media) => {
       await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
         const queued: PreparedSlackMessage[] = [];
         const texts = ["first", "middle", "last"];
         const missingFile = { id: "F12345678", name: "missing.pdf", mimetype: "application/pdf" };
-        const rendered = [
-          "first\n[Slack file: missing.pdf (application/pdf, fileId: F12345678) unavailable (no private download URL)]\n\n[slack attachment unavailable]",
-          ...texts.slice(1),
-        ];
+        if (media === "image") {
+          vi.spyOn(mediaRuntime, "saveRemoteMedia").mockRejectedValue(new Error("HTTP 404"));
+        } else if (media === "image-present") {
+          vi.spyOn(mediaRuntime, "saveRemoteMedia").mockResolvedValue({
+            id: "saved-image",
+            path: "proof-image.png",
+            size: 128,
+            contentType: "image/png",
+            fileName: "proof-image.png",
+          });
+        }
         const timestamps = ["1.0", "1.1", "1.2"];
         prepareMock.mockImplementation(prepareTextBatch);
         dispatchMock.mockImplementation(async (prepared) => {
@@ -392,7 +409,18 @@ describe("createSlackMessageHandler", () => {
           for (const [index, text] of texts.entries()) {
             await receiveDm(text, timestamps[index]!, {
               text,
-              ...(index === 0 ? { attachments: [{ is_share: true, files: [missingFile] }] } : {}),
+              ...(index === 0 || (index === 2 && media === "shared-file")
+                ? {
+                    attachments: [
+                      {
+                        is_share: true,
+                        ...(media.startsWith("image")
+                          ? { image_url: "https://files.slack.com/missing.png" }
+                          : { files: [missingFile] }),
+                      },
+                    ],
+                  }
+                : {}),
             });
           }
           await flush(...timestamps);
@@ -429,8 +457,23 @@ describe("createSlackMessageHandler", () => {
             await turnLifecycle.onAdopted();
             delivered.push(body);
           }
-          const survivors = rendered.filter((_, index) => deleted !== "all" && index !== deleted);
-          expect(delivered).toEqual([...(survivors.length ? [survivors.join("\n")] : []), "later"]);
+          const survivors = texts.filter((_, index) => deleted !== "all" && index !== deleted);
+          let expected = survivors.join("\n");
+          if (
+            survivors.includes("first") ||
+            (media === "shared-file" && survivors.includes("last"))
+          ) {
+            if (media === "image-present") {
+              expected += "\n[Forwarded image: proof-image.png]";
+            } else {
+              if (media !== "image") {
+                expected +=
+                  "\n[Slack file: missing.pdf (application/pdf, fileId: F12345678) unavailable (no private download URL)]";
+              }
+              expected += "\n\n[slack attachment unavailable]";
+            }
+          }
+          expect(delivered).toEqual([...(survivors.length ? [expected] : []), "later"]);
           expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
         } finally {
           dispatchMock.mockImplementation(async (prepared) => {

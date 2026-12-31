@@ -299,7 +299,7 @@ export function createSlackMessageHandler(params: {
                 releaseClaims();
                 return false;
               }
-              const parts: SlackMessageEvent[typeof slackBatch] =
+              const parts =
                 surviving.length === 1
                   ? undefined
                   : surviving.map((entry) => ({
@@ -308,6 +308,7 @@ export function createSlackMessageHandler(params: {
                       }),
                       attachments: entry.message.attachments,
                     }));
+              const content: SlackMessageEvent[typeof slackBatch] = parts ? { parts } : undefined;
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
                 ...last.message,
@@ -321,7 +322,7 @@ export function createSlackMessageHandler(params: {
                 attachments: parts
                   ? parts.flatMap((part) => part.attachments ?? [])
                   : last.message.attachments,
-                [slackBatch]: parts,
+                [slackBatch]: content,
                 [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
@@ -415,14 +416,14 @@ export function createSlackMessageHandler(params: {
                           original: prepared.ctxPayload.BodyForAgent.trim(),
                           read: async (signal) => {
                             signal.throwIfAborted();
-                            const text = surviving.flatMap((entry, index) =>
+                            const remaining = surviving.flatMap((entry, index) =>
                               isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)
                                 ? []
-                                : [parts[index]!.renderedText!],
+                                : [parts[index]!],
                             );
-                            return text.length === parts.length
+                            return remaining.length === parts.length
                               ? undefined
-                              : text.join("\n").trim();
+                              : content!.render!(remaining).trim();
                           },
                         }
                       : undefined,
