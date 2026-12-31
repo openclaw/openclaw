@@ -13,7 +13,11 @@ import {
   writeCallsToStore,
 } from "./manager.test-harness.js";
 import { MAX_CALL_REPLAY_KEYS } from "./manager/replay-keys.js";
-import { getCallHistoryFromStore, loadActiveCallsFromStore } from "./manager/store.js";
+import {
+  findCallInStore,
+  getCallHistoryFromStore,
+  loadActiveCallsFromStore,
+} from "./manager/store.js";
 import { PlivoProvider } from "./providers/plivo.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
 
@@ -232,6 +236,10 @@ it.each([
         id,
         timestamp: Date.now(),
       });
+    expect(await manager.wasRefusedForCapacity("refused")).toBe(true);
+    const offline = await findCallInStore(storePath, "refused", undefined, "status");
+    expect(offline?.metadata?.rejectionReason).toBe("inbound-capacity");
+    expect(await manager.getCallFromMemoryOrStore("refused")).toEqual(offline);
     await deliver("retry");
     expect(provider.hangupCalls).toHaveLength(0);
     await deliver("fresh");
@@ -242,34 +250,47 @@ it.each([
   },
 );
 
-it("restores only the remaining inbound ringing budget without inventing an answer", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  const storePath = createTestStorePath();
-  const provider = new FakeProvider();
-  await writeCallsToStore(storePath, [
-    makePersistedCall({
-      direction: "inbound",
-      state: "ringing",
-      answeredAt: undefined,
-      startedAt: Date.now() - 29000,
-    }),
-  ]);
-  const manager = await restoreManager(
-    storePath,
-    {
-      inboundPolicy: "open",
-      maxConcurrentInboundCalls: 1,
-      maxDurationSeconds: 30,
-      staleCallReaperSeconds: 0,
-    },
-    provider,
-  );
-  await vi.advanceTimersByTimeAsync(999);
-  expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
-  await vi.advanceTimersByTimeAsync(1);
-  await manager.stop();
-  await expectExpired(manager, provider, storePath);
-});
+it.each([false, true])(
+  "restores the remaining inbound ringing budget (first hangup fails: %s)",
+  async (failsOnce) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storePath = createTestStorePath();
+    const provider = new FakeProvider();
+    await writeCallsToStore(storePath, [
+      makePersistedCall({
+        direction: "inbound",
+        state: "ringing",
+        answeredAt: undefined,
+        startedAt: Date.now() - 29000,
+      }),
+    ]);
+    const manager = await restoreManager(
+      storePath,
+      {
+        inboundPolicy: "open",
+        maxConcurrentInboundCalls: 1,
+        maxDurationSeconds: 30,
+        staleCallReaperSeconds: 0,
+      },
+      provider,
+    );
+    const hangup = vi.spyOn(provider, "hangupCall");
+    if (failsOnce) {
+      hangup.mockRejectedValueOnce(new Error("temporary"));
+    }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(requireSingleActiveCall(manager).answeredAt).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    if (failsOnce) {
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(manager.getActiveCalls()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hangup).toHaveBeenCalledTimes(2);
+    }
+    await manager.stop();
+    await expectExpired(manager, provider, storePath);
+  },
+);
 
 it.each([
   ["expired brief", 20_000, 19_000, 10, 0, 0],
@@ -570,8 +591,16 @@ it("restores open calls under new settings only after publication admits the cal
   expect(provider.hangupCalls).toEqual([]);
   expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(1);
 
+  const refusal = manager.wasRefusedForCapacity("ordinary");
+  const beforePublication = await Promise.race([
+    refusal,
+    new Promise<string>((resolve) => {
+      setImmediate(() => resolve("blocked"));
+    }),
+  ]);
   admitted = true;
   publish();
+  expect(beforePublication).toBe(false);
   await initializing;
   await expectExpired(manager, provider, storePath);
 });

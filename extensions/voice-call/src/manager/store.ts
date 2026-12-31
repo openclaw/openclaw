@@ -402,12 +402,20 @@ export async function findCallInStore(
   storePath: string,
   callId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  purpose?: "status",
 ): Promise<CallRecord | undefined> {
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
   const match =
     calls.findLast((call) => call.callId === callId) ??
     calls.findLast((call) => call.providerCallId === callId);
-  return match ? calls.findLast((call) => call.callId === match.callId) : undefined;
+  const latest = match && calls.findLast((call) => call.callId === match.callId);
+  if (purpose === "status" && (!latest || latest.metadata?.rejectionReason === "inbound-policy")) {
+    return (
+      (await findCapacityRefusal(storePath, latest?.providerCallId ?? callId, stateRuntime)) ??
+      latest
+    );
+  }
+  return latest;
 }
 
 export async function getCallHistoryFromStore(

@@ -666,9 +666,15 @@ export class CallManager {
   }
 
   async wasRefusedForCapacity(providerCallId: string): Promise<boolean> {
-    return this.runOperation(async () => {
+    // An uncapped webhook can serve media before the replacement runtime owns state.
+    try {
       return Boolean(await findCapacityRefusal(this.storePath, providerCallId, this.stateRuntime));
-    });
+    } catch (error) {
+      if (this.config.maxConcurrentInboundCalls !== undefined) {
+        throw error;
+      }
+      return false;
+    }
   }
 
   async getCallFromMemoryOrStore(callId: CallId): Promise<CallRecord | undefined> {
@@ -676,13 +682,9 @@ export class CallManager {
     if (active) {
       return active;
     }
-    return this.runOperation(async () => {
-      const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
-      if (call) {
-        return call;
-      }
-      return findCapacityRefusal(this.storePath, callId, this.stateRuntime);
-    });
+    return this.runOperation(() =>
+      findCallInStore(this.storePath, callId, this.stateRuntime, "status"),
+    );
   }
 
   async getCallHistory(limit = 50): Promise<CallRecord[]> {

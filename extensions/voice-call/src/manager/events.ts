@@ -247,7 +247,6 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    // A policy rejection can be reconsidered; it must not mask a later capacity refusal.
     if (
       (!retained || retained.metadata?.rejectionReason === "inbound-policy") &&
       providerCallId &&
@@ -301,7 +300,6 @@ async function processEventInQueue(
         event.type !== "call.ended" &&
         !(event.type === "call.error" && !event.retryable) &&
         inboundCapacityReached(ctx));
-    // Busy transport cannot accept a new call, but a full cap still requires durable refusal.
     if (transport === "busy" && !full) {
       return { kind: "ignored" };
     }
