@@ -4,7 +4,6 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
-import { markFailedReplySettlement } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import {
   assertSessionWriterDeliveryAuthorized,
   prepareSessionWriterDeliveryAuthority,
@@ -45,23 +44,16 @@ export function resolvePendingFinalCompletion(payload: ReplyPayload) {
 export async function createDirectPendingFinalCustody(
   payload: ReplyPayload,
   fallbackStorePath?: string,
-  attempt?: ChannelDeliveryInfo,
 ): Promise<DirectPendingFinalCustody | undefined> {
   const completion = resolvePendingFinalCompletion(payload);
   const originalAuthority = getReplyPayloadMetadata(payload)?.sessionWriterDeliveryAuthority;
   if (!completion && !originalAuthority) {
     return undefined;
   }
-  const writeFailed = (error: unknown): never => {
-    if (attempt) {
-      markFailedReplySettlement(attempt);
-    }
-    throw error;
-  };
   const { authority, release } = await prepareSessionWriterDeliveryAuthority(
     originalAuthority,
     fallbackStorePath,
-  ).catch(writeFailed);
+  );
   const identity = completion ? (({ kind: _kind, ...value }) => value)(completion) : undefined;
   let admission: Promise<void> | undefined;
   return {
@@ -78,7 +70,7 @@ export async function createDirectPendingFinalCustody(
         () => false,
       );
       if (completion && admitted) {
-        await settlePendingFinalDelivery(completion, "prepared", ["unknown"]).catch(writeFailed);
+        await settlePendingFinalDelivery(completion, "prepared", ["unknown"]);
         admission = undefined;
       }
     },
@@ -90,7 +82,7 @@ export async function createDirectPendingFinalCustody(
         const result = await settlePendingFinalDelivery(completion, "unknown", [
           "prepared",
           "queued",
-        ]).catch(writeFailed);
+        ]);
         if (result.state !== "unknown") {
           throw new PendingFinalDeliveryNotOwnedError(result.state);
         }

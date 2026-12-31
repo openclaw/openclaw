@@ -396,6 +396,9 @@ export async function deliverOutboundPayloadsCore(
               ...delivery,
               errorCategory: diagnosticErrorCategory(result.error),
             },
+        typeof result === "number"
+          ? { deliveryConfirmed: result > 0 && !payloadEvidence.suppressionReason }
+          : undefined,
       );
     };
     try {

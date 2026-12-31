@@ -70,7 +70,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
-  - Group turns include a child processing span for each participant. Check those spans for individual outcomes; the parent reports the overall turn outcome.
+  - Group replies share a turn trace. Each participant’s processing span stays separate from the delivery parent.
 - `openclaw.harness.run`
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
@@ -123,7 +123,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
-  - Channel replies appear under their turn when its span is available. A delivery error does not necessarily mean the whole turn failed.
+  - Channel replies use the exported turn as their parent when available. Delivery status is `OK` for a confirmed send, `ERROR` for a failed send, and unset when the result is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

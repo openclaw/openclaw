@@ -3,10 +3,6 @@ import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  classifyReplySettlementError,
-  noteDispatchSettlementFailure,
-} from "./reply/dispatch-processed-outcome.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
 type ReplyDispatcherSettledTask = () => Promise<void> | void;
@@ -63,41 +59,28 @@ export async function runReplyDispatcherSettledTasks(dispatcher: ReplyDispatcher
   }
 }
 
-type SettlementParams = {
+export async function settleReplyDispatcher(params: {
   dispatcher: ReplyDispatcher;
   onSettled?: () => void | Promise<void>;
-};
-
-export function settleReplyDispatcher(
-  params: SettlementParams,
-): Promise<ReplyDispatchReceipt | undefined> {
-  return settle(params);
-}
-
-async function settle(
-  params: SettlementParams,
-  onDeliverySettled?: () => void,
-): Promise<ReplyDispatchReceipt | undefined> {
+}): Promise<ReplyDispatchReceipt | undefined> {
   params.dispatcher.markComplete();
   let receipt: ReplyDispatchReceipt | void = undefined;
-  let failure: { error: unknown } | undefined;
+  const failures: unknown[] = [];
   try {
     receipt = await params.dispatcher.waitForIdle();
-    onDeliverySettled?.();
   } catch (error) {
-    failure = { error };
+    failures.push(error);
   }
   const tasks = settledTasksByDispatcher.get(params.dispatcher) ?? [];
-  const onSettled = params.onSettled;
-  for (const task of [...Array.from(tasks, (pending) => pending.run), onSettled]) {
+  for (const task of [...Array.from(tasks, (pending) => pending.run), params.onSettled]) {
     try {
       await task?.();
     } catch (error) {
-      failure ??= { error };
+      failures.push(error);
     }
   }
-  if (failure) {
-    throw failure.error;
+  if (failures.length > 0) {
+    throw failures[0];
   }
   return receipt || undefined;
 }
@@ -114,17 +97,11 @@ export async function withReplyDispatcher<T>(params: {
   } catch (error) {
     run = { error };
   }
-  let deliverySettled = false;
   try {
-    const receipt = await settle(params, () => {
-      deliverySettled = true;
-    });
+    const receipt = await settleReplyDispatcher(params);
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
-      noteDispatchSettlementFailure(
-        deliverySettled ? classifyReplySettlementError(error) : "CHANNEL_DELIVERY_FAILED",
-      );
       throw error;
     }
   }

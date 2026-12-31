@@ -27,10 +27,6 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
-import {
-  classifyReplySettlementError,
-  noteDispatchSettlementFailure,
-} from "./reply/dispatch-processed-outcome.js";
 import type {
   InternalGetReplyFromConfig,
   InternalGetReplyOptions,
@@ -349,10 +345,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
     });
   } finally {
     try {
-      await settledDeliveries.catch((error: unknown) => {
-        noteDispatchSettlementFailure(classifyReplySettlementError(error));
-        throw error;
-      });
+      await settledDeliveries;
     } finally {
       foregroundReplyLease?.release();
       markRunComplete();

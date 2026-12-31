@@ -2,31 +2,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import {
-  createAgentRunDirectAbortError,
-  createAgentRunRestartAbortError,
-} from "../agents/run-termination.js";
 import * as outcome from "../channels/turn/agent-run-terminal-outcome.js";
-import { dispatchAssembledChannelTurn } from "../channels/turn/lifecycle.js";
-import { createChannelPartialDeliveryError } from "../channels/turn/partial-delivery-error.js";
-import {
-  createCtx,
-  expectDispatched,
-} from "../channels/turn/run-channel-turn.delivery.test-helpers.js";
 import type { OpenClawConfig as Config } from "../config/types.openclaw.js";
-import {
-  onInternalDiagnosticEvent,
-  waitForDiagnosticEventsDrained,
-  type PublicDiagnosticEventPayload,
-} from "../infra/diagnostic-events.js";
-import {
-  OutboundDeliveryError,
-  PlatformMessageNotDispatchedError,
-} from "../infra/outbound/deliver-types.js";
 import * as payloads from "../infra/outbound/payloads.js";
 import * as bindings from "../infra/outbound/session-binding-service.js";
 import type { PluginHookReplyPayloadSendingEvent } from "../plugins/hook-types.js";
-import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
 import { dispatchInboundMessage } from "./dispatch.js";
 import { resolveGroupThreadConfig } from "./group-thread-config.js";
 import { buildThreadingToolContext } from "./reply/agent-runner-utils.js";
@@ -35,19 +15,9 @@ import type {
   DispatchFromConfigParams as Turn,
   DispatchFromConfigResult as Result,
 } from "./reply/dispatch-from-config.types.js";
-import {
-  withDispatchProcessedOutcomeSink,
-  noteDispatchProcessedOutcome,
-  readDispatchProcessedOutcome,
-} from "./reply/dispatch-processed-outcome.js";
 import { createReplyDispatcher } from "./reply/reply-dispatcher.js";
-import type {
-  ReplyDispatchRuntimeInfo,
-  ReplyDispatcherOptions,
-} from "./reply/reply-dispatcher.types.js";
-import { prepareReplySourceInput } from "./reply/reply-source-binding.js";
+import type { ReplyDispatchRuntimeInfo } from "./reply/reply-dispatcher.types.js";
 import { resolveRoutedDeliveryThreadId } from "./reply/routed-delivery-thread.js";
-import { ReplySessionInitConflictError } from "./reply/session-init-conflict-retry.js";
 import * as sourceIds from "./reply/source-turn-id.js";
 import type { MsgContext } from "./templating.js";
 import type { ReplyPayload } from "./types.js";
@@ -128,7 +98,7 @@ function dispatch(
     cfg?: Config;
     enableHooks?: boolean;
     prepared?: boolean;
-    deliver?: ReplyDispatcherOptions["deliver"];
+    deliveryFinalization?: Promise<{ visibleReplySent: true }>;
     text?: string;
     context?: Partial<MsgContext>;
     replyOptions?: Turn["replyOptions"];
@@ -145,7 +115,9 @@ function dispatch(
   const deliver = async (payload: ReplyPayload, info: ReplyDispatchRuntimeInfo) => {
     delivered.push({ text: payload.text, participant: info.participant });
     deliveredPayloads.push(payload);
-    return params.deliver?.(payload, info);
+    return params.deliveryFinalization
+      ? { visibleReplySent: false, finalization: params.deliveryFinalization }
+      : undefined;
   };
   const dispatcher = createReplyDispatcher({
     deliver: async (payload, info) => {
@@ -245,10 +217,7 @@ describe("agent group thread dispatch", () => {
       cfg: continuationConfig(),
       enableHooks: true,
       prepared,
-      deliver: async () => ({
-        visibleReplySent: false,
-        finalization: deliveryFinalization.promise,
-      }),
+      deliveryFinalization: deliveryFinalization.promise,
       reply: (_turn, index) => (index === 0 ? ["Bob, draft."] : ["NO_REPLY"]),
     });
     try {
@@ -459,22 +428,15 @@ describe("agent group thread dispatch", () => {
     const abortSignal = controller.signal;
     const lifecycle = { abortSignal, onAdopted: async () => {} };
     const participantSignals: (AbortSignal | undefined)[] = [];
-    const { result: run, processedOutcome } = await withDispatchProcessedOutcomeSink(() =>
-      completed({
-        cfg,
-        replyOptions:
-          source === "ordinary" ? { abortSignal } : { turnAdoptionLifecycle: lifecycle },
-        reply: ({ replyOptions }) => {
-          participantSignals.push(replyOptions?.abortSignal);
-          controller.abort();
-          return ["This turn completed."];
-        },
-      }),
-    );
-    expect(run.delivered.map(({ text }) => text)).toEqual(
-      beforeStart ? [] : ["This turn completed."],
-    );
-    expect(processedOutcome?.outcome).toBe(beforeStart ? "skipped" : "completed");
+    const run = await completed({
+      cfg,
+      replyOptions: source === "ordinary" ? { abortSignal } : { turnAdoptionLifecycle: lifecycle },
+      reply: ({ replyOptions }) => {
+        participantSignals.push(replyOptions?.abortSignal);
+        controller.abort();
+        return ["This turn completed."];
+      },
+    });
     expect(run.turns).toHaveLength(beforeStart ? 0 : 1);
     expect(participantSignals.every((signal) => signal?.aborted)).toBe(true);
   });
@@ -505,21 +467,12 @@ describe("agent group thread dispatch", () => {
 
   it("shares an in-flight root budget across equivalent thread ids, while isolating accounts and other threads", async () => {
     const first = await held({ context: { AccountId: "work", MessageThreadId: 7 } }, async () => {
-      const duplicate = withDispatchProcessedOutcomeSink(() =>
-        completed({ context: { AccountId: "work", MessageThreadId: "7" } }),
-      );
+      const duplicate = dispatch({ context: { AccountId: "work", MessageThreadId: "7" } });
       const otherAccount = dispatch({ context: { AccountId: "personal", MessageThreadId: 7 } });
       const otherThread = dispatch({ context: { AccountId: "work", MessageThreadId: 8 } });
-      const [{ result, processedOutcome }] = await Promise.all([
-        duplicate,
-        otherAccount.done,
-        otherThread.done,
-      ]);
-      expect(result.turns).toHaveLength(0);
-      expect(result.delivered).toHaveLength(0);
-      expect(processedOutcome?.outcome).toBe("skipped");
-      expect(otherAccount.delivered).toHaveLength(2);
-      expect(otherThread.delivered).toHaveLength(2);
+      await Promise.all([duplicate.done, otherAccount.done, otherThread.done]);
+      expect(duplicate.turns).toHaveLength(0);
+      expect(duplicate.delivered).toHaveLength(0);
       expect(otherAccount.turns).toHaveLength(2);
       expect(otherThread.turns).toHaveLength(2);
     });
@@ -582,239 +535,11 @@ describe("agent group thread dispatch", () => {
     expect(run.delivered).toHaveLength(0);
   });
 
-  it.each(["deliver", "finalization"] as const)(
-    "keeps a participant's partial delivery from %s",
-    async (phase) => {
-      const partial = createChannelPartialDeliveryError(new Error("second part failed"), {
-        visibleReplySent: true,
-      });
-      const { processedOutcome, result } = await withDispatchProcessedOutcomeSink(
-        () =>
-          dispatch({
-            cfg: config(["alice"]),
-            deliver: async () => {
-              if (phase === "deliver") {
-                throw partial;
-              }
-              return { finalization: Promise.reject(partial) };
-            },
-          }).done,
-      );
-      expect(result.settledReceipt?.counts.final.failedAfterSend).toBe(1);
-      expect(processedOutcome).toEqual({
-        outcome: "error",
-        agentId: "alice",
-        errorType: "CHANNEL_PARTIAL_DELIVERY",
-      });
-    },
-  );
-
-  it.each(["confirmed", "identityless", "other-payload"] as const)(
-    "uses only the failed payload's confirmed chunks: %s",
-    async (evidence) => {
-      const cause = new Error("second chunk failed");
-      const prefix = { channel: "telegram", messageId: "confirmed-prefix" };
-      const failure = new OutboundDeliveryError(cause.message, {
-        cause,
-        stage: "platform_send",
-        results: evidence === "identityless" ? [] : [prefix],
-        payloadOutcomes: [
-          {
-            index: 1,
-            status: "failed",
-            stage: "platform_send",
-            error: cause,
-            sentBeforeError: evidence !== "other-payload",
-            results: evidence === "confirmed" ? [prefix] : [],
-          },
-        ],
-      });
-      const { processedOutcome, result } = await withDispatchProcessedOutcomeSink(
-        () =>
-          dispatch({
-            cfg: config(["alice"]),
-            deliver: async () => {
-              throw failure;
-            },
-          }).done,
-      );
-      expect(result.settledReceipt?.counts.final.failedAfterSend).toBe(1);
-      expect(processedOutcome?.errorType).toBe(
-        evidence === "confirmed" ? "CHANNEL_PARTIAL_DELIVERY" : "CHANNEL_DELIVERY_FAILED",
-      );
-    },
-  );
-
-  it("reports a group send held for recovery without retrying it", async () => {
-    const error = new OutboundDeliveryError("queued for retry", {
-      cause: new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),
-    });
-    error.queueCustody = "held";
-    const deliver = vi.fn(async () => {
-      throw error;
-    });
-    const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-      () => dispatch({ cfg: config(["alice"]), deliver }).done,
-    );
-    expect(deliver).toHaveBeenCalledOnce();
-    expect(result.settledReceipt).toMatchObject({
-      hasPendingDelivery: true,
-      counts: { final: { failedBeforeSend: 1, delivered: 0 } },
-    });
-    expect(processedOutcome).toEqual({
-      outcome: "error",
-      agentId: "alice",
-      errorType: "CHANNEL_DELIVERY_FAILED",
-    });
-  });
-
-  it.each([
-    [["sent"], ["ok"], "alice", "REPLY_SETTLEMENT_FAILED"],
-    [["processing"], ["sent"], "bob", "REPLY_SETTLEMENT_FAILED"],
-    [["sent"], ["processing"], "alice", "REPLY_SETTLEMENT_FAILED"],
-    [["sent"], ["failed"], "bob", "CHANNEL_DELIVERY_FAILED"],
-    [["failed"], ["sent"], "alice", "CHANNEL_DELIVERY_FAILED"],
-    [["sent", "failed"], ["ok"], "alice", "CHANNEL_DELIVERY_FAILED"],
-    [["failed", "sent"], ["ok"], "alice", "CHANNEL_DELIVERY_FAILED"],
-    [["sent"], ["partial"], "bob", "CHANNEL_PARTIAL_DELIVERY"],
-  ] as const)("classifies settled group sends %j / %j", async (alice, bob, agentId, errorType) => {
-    const cfg = config();
-    cfg.broadcast = { ...cfg.broadcast, strategy: "sequential" };
-    let processed: ReturnType<typeof readDispatchProcessedOutcome>;
-    const sent: string[] = [];
-    const observerError = new Error("could not record a sent reply");
-    const turn = await dispatchAssembledChannelTurn({
-      cfg,
-      agentId: "routed",
-      channel: "telegram",
-      routeSessionKey: routedSession,
-      storePath: "unused",
-      ctxPayload: createCtx({ SessionKey: routedSession }),
-      recordInboundSession: async () => {},
-      dispatchReplyWithBufferedBlockDispatcher: async ({ dispatcherOptions }) => {
-        const result = await dispatch({
-          cfg,
-          deliver: dispatcherOptions.deliver,
-          reply: ({ ctx }) => {
-            const replies = ctx.AgentId === "alice" ? alice : bob;
-            if (replies[0] === "processing") {
-              throw new Error("participant preparation failed");
-            }
-            return [...replies];
-          },
-        }).done;
-        processed = readDispatchProcessedOutcome();
-        return result;
-      },
-      delivery: {
-        deliver: async ({ text }) => {
-          if (text === "failed") {
-            throw new Error("adapter failed");
-          }
-          if (text === "partial") {
-            throw createChannelPartialDeliveryError(new Error("second part failed"), {
-              visibleReplySent: true,
-            });
-          }
-          sent.push(expectDefined(text, "expected outbound text"));
-          return { visibleReplySent: true };
-        },
-        onDelivered: async ({ text }) => {
-          if (text === "sent") {
-            throw observerError;
-          }
-        },
-      },
-    });
-    expectDispatched(turn);
-    expect(observerError).toMatchObject({ deliveredInFull: true });
-    const replies = [...alice, ...bob].filter((text) => text !== "processing");
-    expect(sent).toEqual(replies.filter((text) => text === "sent" || text === "ok"));
-    expect(turn.dispatchResult.settledReceipt?.counts.final).toMatchObject({
-      failedAfterSend: replies.filter((text) => text !== "ok").length,
-      delivered: replies.filter((text) => text === "ok").length,
-    });
-    expect(processed).toEqual({ outcome: "error", agentId, errorType });
-  });
-
-  it.each(["alice", "bob"])("keeps an unreported completion when %s skips", async (skipped) => {
-    const cfg = config();
-    cfg.broadcast = { ...cfg.broadcast, strategy: "sequential" };
-    const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-      () =>
-        dispatch({
-          cfg,
-          reply: ({ ctx }) => {
-            if (ctx.AgentId === skipped) {
-              noteDispatchProcessedOutcome({ outcome: "skipped", reason: "duplicate" });
-              return [];
-            }
-            return ["Done."];
-          },
-        }).done,
-    );
-    expect(result.settledReceipt?.counts.final.delivered).toBe(1);
-    expect(processedOutcome).toEqual({ outcome: "completed" });
-  });
-
-  it.each([
-    ["reset", createAgentRunDirectAbortError("reset")],
-    ["restart", createAgentRunRestartAbortError()],
-  ] as const)(
-    "reports a typed %s during participant source preparation as skipped",
-    async (_kind, reason) => {
-      const events: PublicDiagnosticEventPayload[] = [];
-      const unsubscribe = onInternalDiagnosticEvent((event) => {
-        if (event.type === "message.processed") {
-          events.push(event);
-        }
-      });
-      const controller = new AbortController();
-      try {
-        const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-          () =>
-            dispatch({
-              cfg: config(["alice"]),
-              replyOptions: { abortSignal: controller.signal },
-              reply: async ({ ctx, cfg, replyOptions }) => {
-                await withAgentDatabasePreparationContext(
-                  () => ({
-                    hasPendingAgents: true,
-                    registerInputRecovery: () => {},
-                    isAgentInputRecoveryPending: () => false,
-                    waitForAgentPreparation: async () => {
-                      controller.abort(reason);
-                    },
-                  }),
-                  () => prepareReplySourceInput(ctx, cfg, replyOptions),
-                );
-                return ["Unexpected completion."];
-              },
-            }).done,
-        );
-        expect(result.queuedFinal).toBe(false);
-        expect(outcome.readAgentRunTerminalOutcome(result)).toBe("failed");
-        await waitForDiagnosticEventsDrained();
-        const expected = {
-          agentId: "alice",
-          outcome: "skipped",
-          reason: "reply_operation_aborted",
-        };
-        expect.soft(events).toMatchObject([expected]);
-        expect(processedOutcome).toEqual(expected);
-      } finally {
-        unsubscribe();
-      }
-    },
-  );
-
-  it("contains an exhausted session-init conflict while delivering its sibling's reply", async () => {
+  it("reports a failed participant while delivering its sibling's reply", async () => {
     const run = dispatch({
       reply: ({ ctx }) => {
         if (ctx.AgentId === "alice") {
-          throw new ReplySessionInitConflictError(
-            expectDefined(ctx.SessionKey, "participant missing a session key"),
-          );
+          throw new Error("Participant run failed.");
         }
         return ["Bob completed the review."];
       },

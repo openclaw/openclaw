@@ -27,15 +27,7 @@ import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
-type ChannelTurn = {
-  attributes?: Record<string, string | number>;
-  error?: string;
-};
-
-type TurnOutcome = Pick<
-  Extract<DiagnosticEventPayload, { type: "message.processed" }>,
-  "outcome" | "reason"
-> & { errorType?: string; agentId?: string };
+type ChannelTurn = { finishProcessing?: () => void };
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -467,41 +459,11 @@ export function createDiagnosticsTraceRuntime(
     channelTurnSpans.set(span, turn);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
-    return (failed: boolean, note?: TurnOutcome, aborted?: boolean) => {
-      if (activeTrustedSpans.get(id) !== span) {
-        return;
+    return () => {
+      if (activeTrustedSpans.get(id) === span) {
+        turn.finishProcessing?.();
+        completeTurnSpan(scope, span, Date.now());
       }
-      const agentId = note?.agentId && normalizeDiagnosticValue(note.agentId);
-      const attrs = agentId ? {} : (turn.attributes ?? {});
-      const reported = note?.outcome ?? attrs["openclaw.outcome"];
-      const reportedReason = note ? note.reason : attrs["openclaw.reason"];
-      const interrupted =
-        aborted &&
-        (reported === undefined ||
-          (reported === "skipped" && reportedReason === "reply_operation_aborted"));
-      const outcome =
-        failed && !interrupted ? "error" : interrupted ? "skipped" : (reported ?? "completed");
-      const reason =
-        interrupted && reported === undefined ? "reply_operation_aborted" : reportedReason;
-      attrs["openclaw.outcome"] = outcome;
-      if ((outcome === reported || interrupted) && typeof reason === "string" && reason) {
-        attrs["openclaw.reason"] = normalizeDiagnosticValue(reason);
-      } else {
-        delete attrs["openclaw.reason"];
-      }
-      const errorType = note?.errorType && normalizeDiagnosticValue(note.errorType);
-      if (errorType) {
-        attrs["error.type"] = errorType;
-      }
-      setSpanAttrs(span, attrs);
-      if (outcome === "error") {
-        const message = errorType ?? (agentId ? undefined : turn.error);
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          ...(message ? { message } : {}),
-        });
-      }
-      completeTurnSpan(scope, span, Date.now());
     };
   };
 

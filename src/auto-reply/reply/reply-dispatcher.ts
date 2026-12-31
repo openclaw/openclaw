@@ -22,12 +22,6 @@ import {
 } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
-import {
-  classifyReplySettlementError,
-  noteSettledReplyFailure,
-  takeFailedReplySettlement,
-  type DispatchProcessedNote,
-} from "./dispatch-processed-outcome.js";
 import { registerDispatcher } from "./dispatcher-registry.js";
 import { normalizeReplyPayloadOutcome, type NormalizeReplyOutcome } from "./normalize-reply.js";
 import {
@@ -85,17 +79,12 @@ function getHumanDelayMax(config: HumanDelayConfig | undefined): number {
   return range ? Math.max(range.min, range.max) : 0;
 }
 
-type ReplyDispatchFailure = {
-  errorType: NonNullable<DispatchProcessedNote["errorType"]>;
-  needsNotice: boolean;
-};
-
 type ReplyDispatchDeliveryOutcomeTracker = {
   promise: Promise<ReplyDispatchDeliveryOutcome>;
   resolve: (outcome: ReplyDispatchDeliveryOutcome) => void;
   tracked: boolean;
   pending: boolean;
-  failure?: ReplyDispatchFailure;
+  needsFailureNotice?: boolean;
   deliveredPayload?: ReplyPayload;
   attemptedPayload?: ReplyPayload;
 };
@@ -145,7 +134,6 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   isTracked: () => boolean;
   hasPendingDelivery: () => boolean;
   needsFailureNotice: () => boolean;
-  getFailureType: () => DispatchProcessedNote["errorType"];
   getDeliveredPayload: () => ReplyPayload | undefined;
   getAttemptedPayload: () => ReplyPayload | undefined;
 } {
@@ -162,8 +150,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     promise: tracker.promise,
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
-    needsFailureNotice: () => tracker.failure?.needsNotice === true,
-    getFailureType: () => tracker.failure?.errorType,
+    needsFailureNotice: () => tracker.needsFailureNotice === true,
     getDeliveredPayload: () => tracker.deliveredPayload,
     getAttemptedPayload: () => tracker.attemptedPayload,
   };
@@ -336,17 +323,15 @@ export function createReplyDispatcher(
     settlement: Promise<ReplyDispatchDeliveryOutcome>;
     deferred?: boolean;
     pendingDelivery?: boolean;
-    getFailure?: () => ReplyDispatchFailure | undefined;
+    needsFailureNotice?: () => boolean;
     payload?: ReplyPayload;
   }> => {
     const payload = input.kind === "prepared" ? input.plan.payload : input.payload;
     let deliveryInput: ReplyDispatchOperation | null = input;
     let deliveryStarted = false;
-    let deliveryInfo = info;
     let pendingDelivery = false;
-    let failure: ReplyDispatchFailure | undefined;
+    let needsFailureNotice = false;
     let deliveredInFull = false;
-    let custodyWriteFailed = false;
     const metadata = getReplyPayloadMetadata(payload);
     const custody = metadata?.pendingFinalDeliveryCompletion;
     const settleCustody =
@@ -354,11 +339,7 @@ export function createReplyDispatcher(
       ((
         state: Parameters<typeof settleReplyPendingFinalDelivery>[1],
         expectedStates: Parameters<typeof settleReplyPendingFinalDelivery>[2] = ["queued"],
-      ) =>
-        settleReplyPendingFinalDelivery(payload, state, expectedStates).catch((error: unknown) => {
-          custodyWriteFailed = true;
-          throw error;
-        }));
+      ) => settleReplyPendingFinalDelivery(payload, state, expectedStates));
     const settleFailure = async (error: unknown): Promise<ReplyDispatchDeliveryOutcome> => {
       const retryableNoSend = isRetryableDeliveryNotSentError(error);
       const queueHeld = isDeliveryRecoveryOwnedRetry(error);
@@ -374,21 +355,13 @@ export function createReplyDispatcher(
         deliveryStarted && !rejectedBlock
           ? resolveReplyDispatchErrorOutcome(error)
           : "failed-before-deliver";
-      const partialDelivery = isChannelPartialDeliveryError(error);
-      const fullyDelivered = deliveredInFull || (isRecord(error) && error.deliveredInFull === true);
-      const settlementFailed = takeFailedReplySettlement(deliveryInfo);
-      failure = {
-        errorType:
-          fullyDelivered || settlementFailed || custodyWriteFailed
-            ? "REPLY_SETTLEMENT_FAILED"
-            : classifyReplySettlementError(error, "CHANNEL_DELIVERY_FAILED"),
-        needsNotice:
-          info.kind === "final" &&
-          outcome === "failed-deliver" &&
-          !options.handlesFinalDeliveryFailure &&
-          !fullyDelivered &&
-          (partialDelivery || !queueHeld),
-      };
+      needsFailureNotice =
+        info.kind === "final" &&
+        outcome === "failed-deliver" &&
+        !options.handlesFinalDeliveryFailure &&
+        !deliveredInFull &&
+        !(isRecord(error) && error.deliveredInFull === true) &&
+        (isChannelPartialDeliveryError(error) || !queueHeld);
       if (retryableNoSend) {
         retryableNoSendError ??= toErrorObject(error, "reply delivery failed before dispatch");
       }
@@ -443,9 +416,9 @@ export function createReplyDispatcher(
         info.kind === "final"
           ? getReplyPayloadMetadata(deliveredPayload)?.progressContinuation
           : undefined;
-      if (continuation) {
-        deliveryInfo = { ...info, adoptProgressDraft: continuation.adopt };
-      }
+      const deliveryInfo = continuation
+        ? { ...info, adoptProgressDraft: continuation.adopt }
+        : info;
       const result =
         deliveryInput.kind === "prepared" && options.deliverPrepared
           ? await options.deliverPrepared(deliveryInput.plan, deliveryInfo)
@@ -461,7 +434,7 @@ export function createReplyDispatcher(
         get pendingDelivery() {
           return pendingDelivery;
         },
-        getFailure: () => failure,
+        needsFailureNotice: () => needsFailureNotice,
         settlement: (async (): Promise<ReplyDispatchDeliveryOutcome> => {
           try {
             const finalized = finalization ? await finalization : undefined;
@@ -500,7 +473,7 @@ export function createReplyDispatcher(
             : undefined,
         settlement: Promise.resolve(outcome),
         pendingDelivery,
-        getFailure: () => failure,
+        needsFailureNotice: () => needsFailureNotice,
       };
     }
   };
@@ -587,14 +560,9 @@ export function createReplyDispatcher(
           await invokeReplyDispatcherObserver(() => options.onError?.(err, dispatchInfo));
           deliveryOutcome = "failed-before-deliver";
         } finally {
-          const failure = attempt?.getFailure?.();
-          const count = REPLY_DISPATCH_OUTCOME_COUNTS[deliveryOutcome];
-          if (count === "failedBeforeSend" || count === "failedAfterSend") {
-            noteSettledReplyFailure(failure?.errorType ?? "CHANNEL_DELIVERY_FAILED");
-          }
           if (deliveryOutcomeTracker) {
             deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
-            deliveryOutcomeTracker.failure = failure;
+            deliveryOutcomeTracker.needsFailureNotice = attempt?.needsFailureNotice?.();
             deliveryOutcomeTracker.attemptedPayload = attempt?.payload;
             deliveryOutcomeTracker.deliveredPayload =
               deliveryOutcome === "delivered" ? attempt?.payload : undefined;

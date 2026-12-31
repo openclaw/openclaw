@@ -5,12 +5,7 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
-import { isChannelPartialDeliveryError } from "../channels/turn/partial-delivery-error.js";
-import {
-  hasParticipantProcessingReported,
-  runWithParticipantProcessingTrace,
-} from "../infra/diagnostic-trace-context.js";
-import { logMessageProcessed } from "../logging/diagnostic.js";
+import { runWithParticipantProcessingTrace } from "../infra/diagnostic-trace-context.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -32,20 +27,12 @@ import {
 } from "./group-thread-context.js";
 import { runGroupThread } from "./group-thread.js";
 import { isReplyPayloadTerminalContent } from "./reply-payload.js";
-import { isDispatchInterrupted } from "./reply/dispatch-from-config.abort.js";
 import { resolveBoundAcpDispatchSessionKey } from "./reply/dispatch-from-config.context.js";
 import type {
   DispatchFromConfigParams,
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
-import {
-  deliveryFailurePriority,
-  noteDispatchProcessedOutcome,
-  withDispatchProcessedOutcomeSink,
-  type DispatchProcessedNote,
-  type DispatchProcessedOutcomeSink,
-} from "./reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
 import {
   createReplyDispatchSettledCounts,
@@ -64,12 +51,7 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-type ReportDeliveryFailure = (errorType: NonNullable<DispatchProcessedNote["errorType"]>) => void;
-
-function participantDispatcher(
-  parent: ReplyDispatcher,
-  onDeliveryFailure?: ReportDeliveryFailure,
-): ReplyDispatcher {
+function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
   const queued = { tool: 0, block: 0, final: 0 };
   const counts = mapReplyDispatchCounts(queued, createReplyDispatchSettledCounts);
   const pending: Promise<void>[] = [];
@@ -88,11 +70,7 @@ function participantDispatcher(
       queued[kind]++;
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
-      const count = REPLY_DISPATCH_OUTCOME_COUNTS[result];
-      counts[kind][count]++;
-      if (count === "failedBeforeSend" || count === "failedAfterSend") {
-        onDeliveryFailure?.(outcome.getFailureType() ?? "CHANNEL_DELIVERY_FAILED");
-      }
+      counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
         recordGroupThreadReply(delivered);
@@ -132,7 +110,6 @@ function participantDispatcher(
 function prepareParticipant(
   params: DispatchFromConfigParams,
   sessionKey: string,
-  onDeliveryFailure?: ReportDeliveryFailure,
 ): DispatchFromConfigParams {
   const turn = getGroupThreadTurn();
   if (!turn) {
@@ -188,7 +165,7 @@ function prepareParticipant(
   return {
     ...params,
     ctx,
-    dispatcher: participantDispatcher(params.dispatcher, onDeliveryFailure),
+    dispatcher: participantDispatcher(params.dispatcher),
     replyOptions: withReplySystemEventContext(
       clearReplySourceInput({
         ...original,
@@ -275,9 +252,6 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
-  let participantFailure: DispatchProcessedNote | undefined;
-  let interrupted: DispatchProcessedNote | undefined;
-  let lastOutcome: DispatchProcessedNote | undefined;
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -290,108 +264,39 @@ export async function dispatchGroupThread(
     mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
     abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
-    runTurn: (turn) =>
-      runWithParticipantProcessingTrace(async () => {
-        const startedAt = Date.now();
-        let sessionKey: string | undefined;
-        const sink: DispatchProcessedOutcomeSink = {};
-        const recordFailure = (note?: DispatchProcessedNote) => {
-          if (
-            participantFailure &&
-            deliveryFailurePriority(note?.errorType) <=
-              deliveryFailurePriority(participantFailure.errorType)
-          ) {
-            return;
-          }
-          participantFailure = {
-            ...(note?.outcome === "error" ? note : {}),
-            outcome: "error",
+    runTurn: async (turn) => {
+      await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
+      const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
+      let sessionKey = resolvedDirectKey
+        ? toAgentStoreSessionKey({
             agentId: turn.agentId,
-          };
-        };
-        const reportMissing = (note: DispatchProcessedNote) => {
-          if (!hasParticipantProcessingReported()) {
-            logMessageProcessed({
-              channel,
-              sessionKey,
-              agentId: turn.agentId,
-              durationMs: Date.now() - startedAt,
-              outcome: note.outcome,
-              reason: note.reason,
-            });
-          }
-        };
-        try {
-          await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-          const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
-          sessionKey = resolvedDirectKey
-            ? toAgentStoreSessionKey({
-                agentId: turn.agentId,
-                requestKey: toAgentRequestSessionKey(resolvedDirectKey),
-              })
-            : buildAgentSessionKey({
-                agentId: turn.agentId,
-                channel,
-                accountId,
-                peer: { kind, id: peerId },
-                dmScope: ctx.DmScope ?? cfg.session?.dmScope,
-                identityLinks: cfg.session?.identityLinks,
-              });
-          if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
-            sessionKey = resolveThreadSessionKeys({
-              baseSessionKey: sessionKey,
-              threadId: `${channel}-account-${accountId}`,
-            }).sessionKey;
-          }
-          if (!resolvedDirectKey) {
-            sessionKey = resolveThreadSessionKeys({
-              baseSessionKey: sessionKey,
-              threadId: ctx.MessageThreadId?.toString(),
-            }).sessionKey;
-          }
-          const child = prepareParticipant(params, sessionKey, (errorType) =>
-            recordFailure({ outcome: "error", errorType }),
-          );
-          const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-            () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
-            sink,
-          );
-          const runFailed = readAgentRunTerminalOutcome(result) === "failed";
-          const participantOutcome: DispatchProcessedNote = processedOutcome ?? {
-            outcome: runFailed ? "error" : "completed",
-          };
-          if (participantOutcome.outcome === "error" || runFailed) {
-            recordFailure(participantOutcome);
-          }
-          if (lastOutcome?.outcome !== "completed") {
-            lastOutcome = participantOutcome;
-          }
-          reportMissing(participantOutcome);
-          return result;
-        } catch (error) {
-          if (
-            isDispatchInterrupted(error) &&
-            (!sink.current ||
-              (sink.current.outcome === "skipped" &&
-                sink.current.reason === "reply_operation_aborted"))
-          ) {
-            const note: DispatchProcessedNote = {
-              outcome: "skipped",
-              reason: "reply_operation_aborted",
-            };
-            interrupted ??= { ...note, agentId: turn.agentId };
-            reportMissing(note);
-          } else {
-            recordFailure(
-              isChannelPartialDeliveryError(error)
-                ? { outcome: "error", errorType: error.code }
-                : sink.current,
-            );
-            reportMissing(sink.current?.outcome === "error" ? sink.current : { outcome: "error" });
-          }
-          throw error;
-        }
-      }),
+            requestKey: toAgentRequestSessionKey(resolvedDirectKey),
+          })
+        : buildAgentSessionKey({
+            agentId: turn.agentId,
+            channel,
+            accountId,
+            peer: { kind, id: peerId },
+            dmScope: ctx.DmScope ?? cfg.session?.dmScope,
+            identityLinks: cfg.session?.identityLinks,
+          });
+      if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
+        sessionKey = resolveThreadSessionKeys({
+          baseSessionKey: sessionKey,
+          threadId: `${channel}-account-${accountId}`,
+        }).sessionKey;
+      }
+      if (!resolvedDirectKey) {
+        sessionKey = resolveThreadSessionKeys({
+          baseSessionKey: sessionKey,
+          threadId: ctx.MessageThreadId?.toString(),
+        }).sessionKey;
+      }
+      const child = prepareParticipant(params, sessionKey);
+      return runWithParticipantProcessingTrace(() =>
+        withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
+      );
+    },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
     run.results.length > 0 && run.results.every(test);
@@ -430,15 +335,6 @@ export async function dispatchGroupThread(
   }
   if (outcome) {
     recordAgentRunTerminalOutcome(result, outcome);
-  }
-  const processed =
-    participantFailure ??
-    (interrupted && lastOutcome?.outcome === "completed" ? lastOutcome : interrupted) ??
-    (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
-  if (processed) {
-    noteDispatchProcessedOutcome(processed);
-  } else if (run.turnsStarted === 0) {
-    noteDispatchProcessedOutcome({ outcome: "skipped" });
   }
   return result;
 }

@@ -42,7 +42,6 @@ const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_S
 const messageProcessingTrace = new AsyncContext<{
   parent?: DiagnosticTraceContext;
   trace?: DiagnosticTraceContext;
-  processed: boolean;
 }>(Symbol.for("openclaw.messageProcessingTrace"));
 const spanParent = new AsyncContext<{
   caller: DiagnosticTraceContext;
@@ -267,35 +266,15 @@ export function runWithDiagnosticTraceContext<T>(
 export function runWithParticipantProcessingTrace<T>(run: () => T): T {
   const parent = getActiveDiagnosticTraceContext();
   return messageProcessingTrace.run(
-    {
-      parent,
-      trace: parent ? createChildDiagnosticTraceContext(parent) : undefined,
-      processed: false,
-    },
+    { parent, trace: parent ? createChildDiagnosticTraceContext(parent) : undefined },
     run,
   );
 }
 
-function getParticipantProcessingScope() {
+export function getParticipantProcessingTrace(): DiagnosticTraceContext | undefined {
   const scope = messageProcessingTrace.getStore();
   const active = getActiveDiagnosticTraceContext();
   return scope?.parent?.traceId === active?.traceId && scope?.parent?.spanId === active?.spanId
-    ? scope
+    ? scope?.trace
     : undefined;
-}
-
-export function getParticipantProcessingTrace(): DiagnosticTraceContext | undefined {
-  return getParticipantProcessingScope()?.trace;
-}
-
-export function markParticipantProcessingReported(): DiagnosticTraceContext | undefined {
-  const scope = getParticipantProcessingScope();
-  if (scope) {
-    scope.processed = true;
-  }
-  return scope?.trace;
-}
-
-export function hasParticipantProcessingReported(): boolean {
-  return getParticipantProcessingScope()?.processed === true;
 }

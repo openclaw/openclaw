@@ -59,10 +59,9 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       },
     );
     if (evt.type === "message.delivery.error") {
-      span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: redactSensitiveText(evt.errorCategory),
-      });
+      span.setStatus({ code: SpanStatusCode.ERROR });
+    } else if (privateData.deliveryConfirmed) {
+      span.setStatus({ code: SpanStatusCode.OK });
     }
     span.end(evt.ts);
   }
@@ -297,18 +296,18 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
+      const finishProcessing = () => {
+        runtime.setSpanAttrs(span, spanAttrs);
+        if (evt.outcome === "error" && evt.error) {
+          span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
+        }
+      };
       const turn = runtime.channelTurnSpans.get(span);
-      const error =
-        evt.outcome === "error" && evt.error ? redactSensitiveText(evt.error) : undefined;
       if (turn) {
-        turn.attributes = spanAttrs;
-        turn.error = error;
+        turn.finishProcessing = finishProcessing;
         return;
       }
-      runtime.setSpanAttrs(span, spanAttrs);
-      if (evt.outcome === "error") {
-        span.setStatus({ code: SpanStatusCode.ERROR, ...(error ? { message: error } : {}) });
-      }
+      finishProcessing();
       runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
     },
     "message.delivery.started"(evt) {

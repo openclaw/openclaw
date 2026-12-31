@@ -11,7 +11,6 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { registerGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime-context.js";
 import { createMockGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime.test-support.js";
-import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
@@ -23,9 +22,7 @@ import {
   expectDispatched,
 } from "./run-channel-turn.delivery.test-helpers.js";
 
-const custodyWrite = vi.hoisted(
-  (): { failAt?: "queued" | "delivered" | "suppressed" | "unknown" } => ({}),
-);
+const savingDelivered = vi.hoisted(() => ({ fails: false }));
 
 vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) => {
   const actual =
@@ -35,7 +32,7 @@ vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) =>
     settlePendingFinalDelivery: (
       ...args: Parameters<typeof actual.settlePendingFinalDelivery>
     ): ReturnType<typeof actual.settlePendingFinalDelivery> =>
-      custodyWrite.failAt === args[1] && (args[1] !== "unknown" || args[2]?.includes("prepared"))
+      savingDelivered.fails && args[1] === "delivered"
         ? Promise.reject(new Error("database is locked"))
         : actual.settlePendingFinalDelivery(...args),
   };
@@ -44,103 +41,7 @@ vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) =>
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-channel-settlement-");
 
 afterEach(() => {
-  custodyWrite.failAt = undefined;
-});
-
-it.each([
-  ["queued", 0, "failed-before-deliver"],
-  ["suppressed", 0, "failed-before-deliver"],
-  ["delivered", 1, "failed-deliver"],
-] as const)(
-  "reports a failed %s write without changing the dispatch receipt",
-  async (state, sends, outcome) => {
-    const storePath = path.join(sessionDirs.make(), "sessions.json");
-    const sessionKey = "agent:main:slack:direct:example";
-    const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
-      text: "answer",
-      context: { channel: "slack", to: "example", accountId: "default" },
-    });
-    await replaceSessionEntry({ sessionKey, storePath }, entry);
-    const payload = setReplyPayloadMetadata(
-      { text: "answer" },
-      { pendingFinalDeliveryCompletion: completion },
-    );
-    const capture = captureReplyDispatchDeliveryOutcome(payload);
-    const deliver = vi.fn(async () => ({
-      visibleReplySent: false,
-      finalization: Promise.resolve({ visibleReplySent: false }),
-    }));
-    const dispatcher = createReplyDispatcher({
-      deliver,
-      beforeDeliver: (reply) => (state === "suppressed" ? null : reply),
-    });
-    custodyWrite.failAt = state;
-    expect(dispatcher.sendFinalReply(payload)).toBe(true);
-    dispatcher.markComplete();
-    const receipt = await dispatcher.waitForIdle();
-    expect(deliver).toHaveBeenCalledTimes(sends);
-    await expect(capture.promise).resolves.toBe(outcome);
-    expect(receipt?.counts.final).toMatchObject({
-      delivered: 0,
-      failedBeforeSend: 1 - sends,
-      failedAfterSend: sends,
-    });
-    expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
-  },
-);
-
-it("classifies a direct admission write failure without attempting the platform send", async () => {
-  const storePath = path.join(sessionDirs.make(), "sessions.json");
-  const sessionKey = "agent:main:telegram:direct:chat-1";
-  const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
-    text: "answer",
-    context: { channel: "telegram", to: "chat-1", accountId: "default" },
-  });
-  await replaceSessionEntry({ sessionKey, storePath }, entry);
-  const payload = setReplyPayloadMetadata(
-    { text: "answer" },
-    { pendingFinalDeliveryCompletion: completion },
-  );
-  const capture = captureReplyDispatchDeliveryOutcome(payload);
-  const deliver = vi.fn(async () => ({ visibleReplySent: true }));
-  const onError = vi.fn();
-  custodyWrite.failAt = "unknown";
-  const endTurn = vi.fn();
-  const stop = registerDiagnosticTracePropagationBridge({
-    resolveTraceContext: () => undefined,
-    startChannelTurn: () => endTurn,
-  });
-  const turn = await dispatchAssembledChannelTurn({
-    cfg: { session: { store: storePath } },
-    agentId: "main",
-    storePath,
-    channel: "telegram",
-    routeSessionKey: sessionKey,
-    ctxPayload: createCtx({ SessionKey: sessionKey, Provider: "telegram", Surface: "telegram" }),
-    recordInboundSession: async () => {},
-    dispatchReplyWithBufferedBlockDispatcher: createDispatcherBackedDispatch(
-      () => {},
-      () => payload,
-    ),
-    delivery: { deliver, onError },
-  }).finally(stop);
-  expectDispatched(turn);
-  expect(deliver).not.toHaveBeenCalled();
-  expect(onError).toHaveBeenCalledWith(
-    expect.objectContaining({ message: "database is locked" }),
-    expect.objectContaining({ kind: "final" }),
-  );
-  await expect(capture.promise).resolves.toBe("failed-deliver");
-  expect(turn.dispatchResult.settledReceipt?.counts.final).toMatchObject({
-    failedAfterSend: 1,
-    delivered: 0,
-  });
-  expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
-  expect(endTurn).toHaveBeenCalledExactlyOnceWith(
-    false,
-    { outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" },
-    false,
-  );
+  savingDelivered.fails = false;
 });
 
 it.each(["channel turn", "dispatcher"])(
@@ -195,9 +96,9 @@ it.each(["channel turn", "dispatcher"])(
         delivery: { deliver },
       });
     };
-    custodyWrite.failAt = "delivered";
+    savingDelivered.fails = true;
     await run();
-    custodyWrite.failAt = undefined;
+    savingDelivered.fails = false;
 
     const record = (await readSessionEntryReadOnlyInWorker(scope))?.pendingFinalDelivery;
     expect(record?.deliveries).toEqual([{ id: completion.deliveryId, state: "unknown" }]);

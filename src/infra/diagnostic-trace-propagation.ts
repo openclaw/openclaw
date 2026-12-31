@@ -1,4 +1,3 @@
-import type { DispatchProcessedNote } from "../auto-reply/reply/dispatch-processed-outcome.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -21,7 +20,6 @@ type McpRequest = {
 };
 
 type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
-type EndDiagnosticSpan = (failed: boolean, note?: DispatchProcessedNote, aborted?: boolean) => void;
 
 type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
@@ -44,10 +42,7 @@ export function isBackgroundCompletionPurpose(
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
-  startChannelTurn?: (
-    trace: DiagnosticTraceContext,
-    channel: string,
-  ) => EndDiagnosticSpan | undefined;
+  startChannelTurn?: (trace: DiagnosticTraceContext, channel: string) => (() => void) | undefined;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -101,43 +96,26 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-async function withDiagnosticSpan<T>(
-  start: () => EndDiagnosticSpan | undefined,
-  run: () => Promise<T>,
-  readOutcome?: (failure: unknown) => DispatchProcessedNote | undefined,
-  isInterrupted?: (error: unknown) => boolean,
-): Promise<T> {
-  let end: ReturnType<typeof start>;
-  try {
-    end = start();
-  } catch {}
-  let failed = true;
-  let failure: unknown;
-  try {
-    const result = await run();
-    failed = false;
-    return result;
-  } catch (error) {
-    failure = error;
-    throw error;
-  } finally {
-    try {
-      end?.(failed, readOutcome?.(failure), failed && isInterrupted?.(failure));
-    } catch {}
-  }
-}
-
-export function runWithChannelTurnTrace<T>(
+export async function runWithChannelTurnTrace<T>(
   channel: string,
   run: () => Promise<T>,
-  readOutcome: (failure: unknown) => DispatchProcessedNote | undefined,
-  isInterrupted: (error: unknown) => boolean,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
   const trace = getActiveDiagnosticTraceContext();
-  return start && trace
-    ? withDiagnosticSpan(() => start(trace, channel), run, readOutcome, isInterrupted)
-    : run();
+  if (!start || !trace) {
+    return run();
+  }
+  let end: (() => void) | undefined;
+  try {
+    end = start(trace, channel);
+  } catch {}
+  try {
+    return await run();
+  } finally {
+    try {
+      end?.();
+    } catch {}
+  }
 }
 
 type DashboardTurn = {

@@ -797,6 +797,7 @@ export function runWithCronJobDiagnostics<T>(
 }
 
 export type DiagnosticEventPrivateData = Readonly<{
+  deliveryConfirmed?: boolean;
   errorMessage?: string;
   modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;

@@ -1,6 +1,4 @@
-import { isDispatchInterrupted } from "../../auto-reply/reply/dispatch-from-config.abort.js";
 import {
-  readDispatchProcessedOutcome,
   withDispatchProcessedOutcomeSink,
   type DispatchProcessedNote,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
@@ -21,7 +19,6 @@ import {
   hasVisibleChannelTurnDispatch,
   type ChannelTurnDispatchResultLike,
 } from "./dispatch-result.js";
-import { isChannelPartialDeliveryError } from "./partial-delivery-error.js";
 import type {
   ChannelTurnAdmission,
   ChannelTurnHistoryFinalizeOptions,
@@ -32,12 +29,6 @@ import type {
 } from "./types.js";
 
 const log = createSubsystemLogger("channels/turn/execution");
-
-function readTurnOutcome(failure: unknown) {
-  return isChannelPartialDeliveryError(failure)
-    ? { outcome: "error" as const, errorType: failure.code }
-    : readDispatchProcessedOutcome();
-}
 
 function emit(
   params: Pick<
@@ -263,13 +254,7 @@ export async function runPreparedChannelTurnCore<
           }) as TDispatchResult;
         } else {
           ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
-            () =>
-              runWithChannelTurnTrace(
-                params.channel,
-                () => params.runDispatch(),
-                readTurnOutcome,
-                isDispatchInterrupted,
-              ),
+            () => runWithChannelTurnTrace(params.channel, () => params.runDispatch()),
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {

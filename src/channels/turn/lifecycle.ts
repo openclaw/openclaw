@@ -8,11 +8,6 @@ import {
   settleReplyPendingFinalDelivery,
   suppressPendingFinalDelivery,
 } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
-import {
-  markFailedReplySettlement,
-  noteDispatchSettlementFailure,
-  readDispatchProcessedOutcome,
-} from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { isReplyDispatchDeliveryPending } from "../../auto-reply/reply/reply-dispatch-outcome.js";
 import { runWithSessionInitConflictRetry } from "../../auto-reply/reply/session-init-conflict-retry.js";
@@ -209,11 +204,9 @@ async function runChannelDeliveryObserver(params: {
   try {
     await params.onDelivered(params.payload, params.info, params.result);
   } catch (error: unknown) {
-    if (params.result?.visibleReplySent === false) {
-      markFailedReplySettlement(params.info);
-      throw error;
-    }
-    throw markChannelDeliveryErrorVisible(error);
+    throw params.result?.visibleReplySent === false
+      ? error
+      : markChannelDeliveryErrorVisible(error);
   }
 }
 
@@ -228,16 +221,14 @@ function resolveChannelDeliveryMessageId(
 async function settleChannelDeliveryAttempts(
   attempts: readonly PendingChannelDeliveryAttempt[],
   delivery: AnyChannelDeliveryAdapter,
-) {
+): Promise<void> {
   let preferredSettlementError: unknown;
-  let sendFailed = false;
 
   for (const attempt of attempts) {
     try {
-      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered, (error) => {
-        sendFailed ||= !isRecord(error) || error.deliveredInFull !== true;
-        return delivery.onError?.(error, attempt.info);
-      });
+      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered, (error) =>
+        delivery.onError?.(error, attempt.info),
+      );
     } catch (error: unknown) {
       if (
         preferredSettlementError === undefined ||
@@ -249,12 +240,9 @@ async function settleChannelDeliveryAttempts(
     }
   }
 
-  return preferredSettlementError === undefined
-    ? undefined
-    : {
-        error: toErrorObject(preferredSettlementError, "channel delivery settlement failed"),
-        sendFailed,
-      };
+  if (preferredSettlementError !== undefined) {
+    throw toErrorObject(preferredSettlementError, "channel delivery settlement failed");
+  }
 }
 
 async function settleFailedPendingFinalDelivery(
@@ -441,12 +429,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
     reason: NonNullable<ChannelDeliveryResult["suppression"]>["reason"],
   ): Promise<ChannelDeliveryResult> => {
     const result = createSuppressedChannelDeliveryResult({ reason });
-    try {
-      await suppressPendingFinalDelivery(payload);
-    } catch (error) {
-      markFailedReplySettlement(info);
-      throw error;
-    }
+    await suppressPendingFinalDelivery(payload);
     await runChannelDeliveryObserver({ onDelivered: delivery.onDelivered, payload, info, result });
     return result;
   };
@@ -530,11 +513,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
       : undefined;
     try {
       if (ownership === "routed-delivery" && operation.deliverWithProviderMessageSending) {
-        const custody = await createDirectPendingFinalCustody(
-          effectivePayload,
-          params.storePath,
-          info,
-        );
+        const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
         releaseCustody = custody?.release;
         const providerInfo = {
           ...info,
@@ -565,11 +544,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
           if (!operation.deliver) {
             throw new Error("channel delivery adapter is missing a direct deliverer");
           }
-          const custody = await createDirectPendingFinalCustody(
-            effectivePayload,
-            params.storePath,
-            info,
-          );
+          const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
           releaseCustody = custody?.release;
           await custody?.onPlatformSendDispatch();
           result = await operation.deliver(
@@ -603,12 +578,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
       void result.finalization.catch(() => undefined);
       pendingAttempts.push(attempt);
     } else {
-      try {
-        await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);
-      } catch (error) {
-        markFailedReplySettlement(info);
-        throw error;
-      }
+      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);
     }
     return result;
   }
@@ -707,26 +677,23 @@ async function dispatchChannelTurnWithDeliveryOwner(
           dispatchError = error;
         }
 
-        const settlement = await settleChannelDeliveryAttempts(
-          [...suppressedAttempts, ...pendingAttempts],
-          delivery,
-        );
-        if (settlement && isChannelPartialDeliveryError(settlement.error)) {
-          throw settlement.error;
-        }
-        if (
-          settlement &&
-          (dispatchError === undefined || readDispatchProcessedOutcome()?.errorType)
-        ) {
-          noteDispatchSettlementFailure(
-            settlement.sendFailed ? "CHANNEL_DELIVERY_FAILED" : "REPLY_SETTLEMENT_FAILED",
+        let settlementError: unknown;
+        try {
+          await settleChannelDeliveryAttempts(
+            [...suppressedAttempts, ...pendingAttempts],
+            delivery,
           );
+        } catch (error: unknown) {
+          settlementError = error;
+        }
+        if (settlementError !== undefined && isChannelPartialDeliveryError(settlementError)) {
+          throw toErrorObject(settlementError, "channel delivery settlement failed");
         }
         if (dispatchError !== undefined) {
           throw toErrorObject(dispatchError, "channel dispatch failed");
         }
-        if (settlement) {
-          throw settlement.error;
+        if (settlementError !== undefined) {
+          throw toErrorObject(settlementError, "channel delivery settlement failed");
         }
         return dispatchResult!;
       },

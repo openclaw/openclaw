@@ -6,7 +6,6 @@ import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { FinalizedMsgContext } from "../templating.js";
 import type { FastAbortResolver, FormatAbortReplyText } from "./abort.types.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
-import type { DispatchProcessedNote } from "./dispatch-processed-outcome.js";
 import type { InternalGetReplyFromConfig, InternalGetReplyOptions } from "./get-reply.types.js";
 import type {
   ReplyDispatchKind,
@@ -14,7 +13,7 @@ import type {
   ReplyDispatcher,
 } from "./reply-dispatcher.types.js";
 
-export type DispatchProcessedOutcome = DispatchProcessedNote["outcome"];
+export type DispatchProcessedOutcome = "completed" | "skipped" | "error";
 
 export type DispatchProcessedOptions = {
   reason?: string;
