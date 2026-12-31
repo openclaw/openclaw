@@ -1190,7 +1190,7 @@ export function createAgentEventHandler({
         broadcastChatDelta(chatDelivery, "");
       } else if (run.deltaSentAt !== undefined && !input.replace) {
         const growth =
-          input.delta && !run.assistantScopeOffset
+          input.delta && run.assistantItems?.size === 1 && !run.assistantScopeOffset
             ? { deltaChars: input.delta.length, textChars: run.rawBuffer?.length ?? 0 }
             : undefined;
         scheduleLiveTextFlush(run, "chat", run.deltaSentAt, growth, () => {

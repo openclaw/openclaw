@@ -1078,6 +1078,33 @@ describe("agent event handler", () => {
     await h.end(runId, 5);
   });
 
+  it("keeps a later replacement item on the ordinary chat deadline", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("replacement");
+    const runId = "run-replacement";
+    const delta = "x".repeat(192);
+    const text = "Next" + delta;
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    await h.emit(
+      runId,
+      "assistant",
+      { itemId: "b", text: "Next", replace: true, replaceable: true },
+      { seq: 2 },
+    );
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.chat()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
   it("restores the ordinary chat deadline if a second item joins an accelerated batch", async () => {
     vi.useFakeTimers();
     const h = createHarness();
