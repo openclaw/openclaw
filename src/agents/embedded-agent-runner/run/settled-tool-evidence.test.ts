@@ -325,6 +325,47 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   );
 
   it.each([
+    ["missing", null],
+    ["placeholder", null],
+    ["early", CONTINUATION],
+    ["late", CONTINUATION],
+    ["failed", `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}`],
+    ["other response", CONTINUATION],
+  ] as const)("checks the streamed write before finishing a read (%s)", (kind, instruction) => {
+    const failed = kind === "failed";
+    const write = textAssistant(undefined, {
+      stopReason: "toolUse",
+      turnId: "turn",
+      ...(kind === "other response" ? { responseId: "previous" } : {}),
+      content: [{ type: "toolCall", id: "save", name: "write", arguments: {}, async: true }],
+    });
+    const read = { ...toolAssistant(["lookup", "read"]), turnId: "turn", responseId: "response" };
+    const result = makeTextToolResult("save", "write", "Result", failed, 2);
+    const attempt = makeAttempt({
+      lastAssistant: read,
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+      toolMetas: [
+        { toolName: "write", toolCallId: "save", replaySafe: false, isError: failed },
+        { toolName: "read", toolCallId: "lookup" },
+      ],
+      messagesSnapshot: [
+        write,
+        ...(kind === "early" ? [result] : []),
+        read,
+        makeTextToolResult("lookup", "read", "Read", false, 1),
+        ...(kind === "late" || failed ? [result] : []),
+        ...(kind === "placeholder" || kind === "other response"
+          ? [makeMissingToolResult({ toolCallId: "save", toolName: "write", timestamp: 2 })]
+          : []),
+      ],
+    });
+    expect(continuation(attempt)).toEqual(instruction ? { instruction, disableTools: true } : null);
+    expect(resolveSettledToolBatchEvidence(attempt).allToolCallsRecorded).toBe(
+      instruction !== null,
+    );
+  });
+
+  it.each([
     ["success", [false], "toolUse"],
     ["failure", [true], "toolUse"],
     ["success followed by failure", [false, true], "toolUse"],

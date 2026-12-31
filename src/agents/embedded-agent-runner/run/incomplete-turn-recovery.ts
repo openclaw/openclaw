@@ -476,17 +476,22 @@ export function resolveSettledToolBatchEvidence(
     const candidate = assistantIndex >= 0 ? snapshot[assistantIndex] : undefined;
     assistant = candidate?.role === "assistant" ? candidate : undefined;
   }
-  const requestedToolCalls = readSettledToolCalls(assistant);
+  const streamedCalls: SettledToolCall[] = [];
   const unresolvedAsync = createToolCallOccurrenceQueue<SettledToolCall>();
   for (let i = latestUserIndex + 1; i < assistantIndex; i++) {
     const message = snapshot[i];
     if (message?.role === "assistant" && Array.isArray(message.content)) {
-      if (assistant && sameToolResponse(message, assistant) === false) {
+      const sameResponse = assistant && sameToolResponse(message, assistant);
+      if (sameResponse === false) {
         continue;
       }
       for (const block of message.content) {
         if (block?.type === "toolCall" && block.async && block.id && block.name) {
-          unresolvedAsync.add(toolOccurrenceKey(block.id, block.name), block);
+          const call = { id: block.id, name: block.name };
+          unresolvedAsync.add(toolOccurrenceKey(call.id, call.name), call);
+          if (sameResponse) {
+            streamedCalls.push(call);
+          }
         }
       }
     } else if (
@@ -494,9 +499,14 @@ export function resolveSettledToolBatchEvidence(
       unresolvedAsync.size > 0 &&
       !isSyntheticMissingToolResult(message)
     ) {
-      unresolvedAsync.claim(toolOccurrenceKey(message.toolCallId, message.toolName));
+      const call = unresolvedAsync.claim(toolOccurrenceKey(message.toolCallId, message.toolName));
+      if (call) {
+        call.result = message;
+      }
     }
   }
+  const currentCalls = readSettledToolCalls(assistant);
+  const requestedToolCalls = [...streamedCalls, ...currentCalls];
   const pending = createToolCallOccurrenceQueue<SettledToolCall>();
   for (const call of requestedToolCalls.toReversed()) {
     if (call.id && call.name) {
@@ -515,12 +525,17 @@ export function resolveSettledToolBatchEvidence(
   }
   const hasTerminalCall = requestedToolCalls.some(isSuccessfulTerminalCall);
   pending.clear();
-  for (const call of requestedToolCalls) {
+  for (const call of currentCalls) {
     if (call.id && call.name) {
       const key = toolOccurrenceKey(call.id, call.name);
       if (!unresolvedAsync.claim(key)) {
         pending.add(key, call);
       }
+    }
+  }
+  for (const call of streamedCalls) {
+    if (!call.result && call.id && call.name) {
+      pending.add(toolOccurrenceKey(call.id, call.name), call);
     }
   }
   for (let i = assistantIndex + 1; pending.size > 0 && i < snapshot.length; i++) {
