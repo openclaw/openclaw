@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual as same } from "node:util";
+import JSZip from "jszip";
+import { satisfies } from "semver";
+import { it, vi } from "vitest";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+
+const TITLE="rejects an incompatible local plugin archive without changing installed records or the active registry";
+const candidate="folio-test-dial", control="talk-voice", tool="talk_voice";
+const min=">=2026.1.0",apiRange=">=9999.1.0",pkgVersion="1.0.0";
+const hash=(x:string|Buffer)=>createHash("sha256").update(x).digest("hex");
+function need(v:unknown):asserts v{if(!v)throw Error("Incomplete plugin lifecycle evidence");}
+function inside(dir:string,file:string){const rest=path.relative(dir,file);return !!rest && !rest.startsWith(".."+path.sep) && rest!==".." && !path.isAbsolute(rest);}
+async function absent(file:string){try{await fs.lstat(file);return false;}catch(e){if(e && typeof e==="object" && "code" in e && e.code==="ENOENT")return true;throw e;}}
+function mapDigest(map:object){
+  const canonical=(v:unknown):unknown=>Array.isArray(v)?v.map(canonical):v && typeof v==="object"?
+    Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,canonical(x)])):v;
+  return hash(JSON.stringify(canonical(map)));
+}
+it(TITLE,{timeout:180000,retry:0},async()=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  let stage="home",attempts=0,outcome="unobserved",indexReads=0,registryReads=0;
+  const proof:Record<string,unknown>={...bind};
+  try{
+    await withOpenClawTestState({label:"folio-plugin-boundary",layout:"home",env:{
+      OPENCLAW_BUNDLED_PLUGINS_DIR:path.resolve("extensions"),OPENCLAW_DISABLE_BUNDLED_PLUGINS:undefined,
+      OPENCLAW_COMPATIBILITY_HOST_VERSION:undefined,
+    }},async state=>{
+      need(process.env.HOME===state.home && process.env.OPENCLAW_STATE_DIR===state.stateDir && inside(state.root,state.workspaceDir));
+      const cfg={agents:{defaults:{workspace:state.workspaceDir}},plugins:{enabled:true,entries:{[control]:{enabled:true}},slots:{memory:"none"}}};
+      await state.writeConfig(cfg);
+      stage="archive";
+      const packageFile={name:candidate,version:pkgVersion,private:true,openclaw:{extensions:["./dist/index.cjs"],install:{minHostVersion:min},compat:{pluginApi:apiRange}}};
+      const manifest={id:candidate,name:"Folio dial",version:pkgVersion,configSchema:{type:"object",additionalProperties:false,properties:{}}};
+      const code='module.exports = { id: "folio-test-dial", name: "Folio dial", register() {} };\n';
+      const contents={"package/package.json":JSON.stringify(packageFile)+"\n","package/openclaw.plugin.json":JSON.stringify(manifest)+"\n","package/dist/index.cjs":code};
+      const archive=state.path("folio-plugin.zip"),zip=new JSZip();
+      for(const [name,data] of Object.entries(contents))zip.file(name,data,{createFolders:false,date:new Date("2020-01-01T00:00:00Z")});
+      await fs.writeFile(archive,await zip.generateAsync({type:"nodebuffer",compression:"STORE"}),{flag:"wx"});
+      const bytes=await fs.readFile(archive);need(bytes.length>0 && bytes.length<=8192);
+      const reopened=await JSZip.loadAsync(bytes,{checkCRC32:true});need(same(Object.keys(reopened.files).sort(),Object.keys(contents).sort()));
+      for(const [name,data] of Object.entries(contents))need((await reopened.file(name)?.async("nodebuffer"))?.equals(Buffer.from(data)));
+      const {loadPluginManifest}=await import("./manifest.js");
+      const inspection=state.path("manifest-readback");await fs.mkdir(inspection);
+      const entry=reopened.file("package/openclaw.plugin.json");need(entry);
+      await fs.writeFile(path.join(inspection,"openclaw.plugin.json"),await entry.async("nodebuffer"),{flag:"wx"});
+      const parsed=loadPluginManifest(inspection);
+      need(parsed.ok && parsed.manifest.id===candidate && same(parsed.manifest.configSchema,manifest.configSchema));
+      const {resolveCompatibilityHostVersion}=await import("../version.js"),host=resolveCompatibilityHostVersion();
+      const shipped=JSON.parse(await fs.readFile(path.resolve("package.json"),"utf8"));
+      need(host===shipped.version && /^\d/.test(host) && satisfies(host,min,{includePrerelease:true}) && !satisfies(host,apiRange,{includePrerelease:true}));
+      proof.archive={id:candidate,sha256:hash(bytes),bytes:bytes.length,files:3,readable:true,validManifest:true,dependencies:0,host,min,apiRange,hostAllowed:true,apiAllowed:false};
+      const {readConfigFileSnapshot}=await import("../config/config.js");
+      const {refreshPluginRegistry}=await import("./plugin-registry-refresh.js");
+      const {readCurrentInstalledPluginIndex,resolveInstalledPluginIndexStorePath}=await import("./installed-plugin-index-store.js");
+      const {resolveDefaultPluginExtensionsDir,resolvePluginInstallDir}=await import("./install-paths.js");
+      const {loadAndActivateRootPluginRegistry}=await import("./loader.js");
+      const runtime=await import("./runtime.js"),installer=await import("./install.js");
+      const {ManagedPluginLifecycleError}=await import("./management-lifecycle-error.js");
+      const {installManagedPlugin}=await import("./management-mutations.js");
+      const options={stateDir:state.stateDir,env:process.env},db=resolveInstalledPluginIndexStorePath(options);
+      const dest=resolvePluginInstallDir(candidate,resolveDefaultPluginExtensionsDir()),bundled=await fs.realpath(path.resolve("extensions",control));
+      need(inside(state.stateDir,db) && inside(state.stateDir,dest) && !inside(state.stateDir,archive));
+      // Real manual discovery initializes the metadata row; never supply installRecords, candidates, or index bytes.
+      stage="index-init";await refreshPluginRegistry({...options,config:cfg,workspaceDir:state.workspaceDir,reason:"manual"});
+      const imports=vi.spyOn(runtime,"recordImportedPluginId"),install=vi.spyOn(installer,"installPluginFromPath");
+      try{
+        stage="activate";
+        const active=await loadAndActivateRootPluginRegistry({config:cfg,workspaceDir:state.workspaceDir,env:process.env,cache:false,mode:"full"});
+        need(active===runtime.getActivePluginRegistry());
+        async function observe(){
+          const disk=await readCurrentInstalledPluginIndex({...options,requireValidIfPresent:true});
+          need(disk!==null && disk.installRecords && typeof disk.installRecords==="object" && !Array.isArray(disk.installRecords));
+          const stat=await fs.stat(db);need(stat.isFile() && stat.size>0);
+          need(disk.plugins.some(r=>r.pluginId===control && r.origin==="bundled") && !disk.plugins.some(r=>r.pluginId===candidate));
+          const records=disk.installRecords;
+          need(!Object.hasOwn(records,candidate) && Object.values(records).every(r=>!r.installPath || path.resolve(r.installPath)!==dest));
+          indexReads++;
+          const config=await readConfigFileSnapshot();
+          need(config.exists && config.valid && path.resolve(config.path)===path.resolve(state.configPath) && !Object.hasOwn(config.sourceConfig.plugins?.entries??{},candidate));
+          need(await absent(dest));
+          const registry=runtime.getActivePluginRegistry();need(registry && registry===active);
+          const owned=registry.plugins.filter(r=>r.id===control),matches=registry.tools.filter(x=>x.names.includes(tool));
+          need(owned.length===1 && owned[0]!.origin==="bundled" && owned[0]!.enabled===true && owned[0]!.status==="loaded" && owned[0]!.rootDir);
+          const plugin=owned[0]!;
+          need((await fs.realpath(plugin.rootDir!))===bundled && inside(bundled,await fs.realpath(plugin.source)));
+          need(matches.length===1 && matches[0]!.pluginId===plugin.id && matches[0]!.source===plugin.source &&
+            typeof matches[0]!.factory==="function" && plugin.toolNames.includes(tool));
+          need(imports.mock.calls.some(([id])=>id===control) && runtime.listImportedRuntimePluginIds().includes(control));
+          need(!imports.mock.calls.some(([id])=>id===candidate) && !runtime.listImportedRuntimePluginIds().includes(candidate) &&
+            !registry.plugins.some(r=>r.id===candidate) && !registry.tools.some(x=>x.pluginId===candidate));
+          registryReads++;
+          return {records,physical:[stat.dev,stat.ino],facts:{database:hash(db),records:mapDigest(records),recordCount:Object.keys(records).length,
+            valid:true,indexCandidate:false,destination:hash(dest),destinationExists:false,configEntry:false,registered:false,
+            control:plugin.id,origin:plugin.origin,status:plugin.status,enabled:plugin.enabled,imported:true,tool:matches[0]!.names.find(n=>n===tool),
+            toolOwner:matches[0]!.pluginId,toolCount:matches.length,source:hash(plugin.source)}};
+        }
+        stage="before";const before=await observe();need(install.mock.calls.slice().length===0);
+        stage="install";attempts++;
+        try{await installManagedPlugin({request:{source:"local",mode:"install",path:archive}});outcome="accepted";}
+        catch(e){
+          if(!(e instanceof ManagedPluginLifecycleError)){outcome="other";throw Error("Unclassified management outcome");}
+          if(e.capabilityConsent || e.installPolicyWarning){outcome="consent-or-policy";throw Error("Review required");}
+          need(e.installRejected===true && e.kind==="invalid-request" && e.code===installer.PLUGIN_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API);
+          outcome="incompatible_plugin_api";
+        }
+        stage="installer-result";need(outcome==="incompatible_plugin_api" && install.mock.calls.length===1);
+        const [arg]=install.mock.calls[0]!,ret=install.mock.results[0];need(arg.path===archive && arg.mode==="install" && ret?.type==="return");
+        const raw=await ret.value;
+        need(!raw.ok && raw.code===installer.PLUGIN_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API && raw.code===outcome &&
+          raw.error==='plugin "'+candidate+'" requires plugin API '+apiRange+', but this OpenClaw runtime exposes '+host+'. Upgrade OpenClaw or install a compatible plugin version and retry.');
+        need(hash(await fs.readFile(archive))===hash(bytes));proof.rejection={attempts,source:"local-archive",managed:outcome,stock:raw.code,sameArchive:true};
+        // No repair, rebuild or reload between the failure and these independent current-state reads.
+        stage="after";const after=await observe();
+        need(indexReads===2 && registryReads===2 && same(before.records,after.records) && same(before.physical,after.physical) && same(before.facts,after.facts));
+        proof.before=before.facts;proof.after=after.facts;proof.fence={indexReads,registryReads,sameRecords:true,sameDatabase:true};
+        const json=JSON.stringify(proof);need(Buffer.byteLength(json)<=6000);
+        await fs.writeFile("/evidence/case.tmp",json,{flag:"wx"});await fs.rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+      }finally{install.mockRestore();imports.mockRestore();await runtime.clearActivePluginRegistry();}
+    });
+  }finally{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,outcome,attempts,indexReads,registryReads}),{flag:"wx"});}
+});
