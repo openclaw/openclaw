@@ -4,10 +4,8 @@ import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { prepareActiveNodeContext } from "../../infra/active-node-context.js";
 import {
-  createChildDiagnosticTraceContext,
-  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -24,10 +22,11 @@ import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered
 import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
-  assertOperatorAccessProgramAllowed,
-  assertOperatorModelAllowed,
+  assertRunAccessProgramAllowed,
+  assertRunModelAllowed,
   bindOperatorModelExecution,
   readRunExecutionGrant,
+  readRunAccessProgramPolicy,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -93,6 +92,7 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
+import { runWithAgentHarnessThinkLevelClamp } from "./think-level-clamp-scope.js";
 import {
   hasAgentHarnessThinkingLevel,
   isAgentHarnessV3,
@@ -240,7 +240,7 @@ export async function runAgentHarnessAttempt(
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
   if (!nativeOwnsAccessProgram) {
-    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+    assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
   }
   let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
@@ -248,7 +248,7 @@ export async function runAgentHarnessAttempt(
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   } else {
-    assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+    assertRunModelAllowed(params, {
       provider: params.provider,
       model: params.modelId,
     });
@@ -410,7 +410,7 @@ export async function runAgentHarnessAttempt(
     if (nativeSessionRuntime) {
       await nativeSessionRuntime.assertCurrent();
     } else {
-      assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+      assertRunModelAllowed(params, {
         provider: params.provider,
         model: params.modelId,
       });
@@ -470,10 +470,7 @@ export async function runAgentHarnessAttempt(
           }
           attempt.hostCapabilities?.assertActive();
           if (!nativeOwnsAccessProgram) {
-            assertOperatorAccessProgramAllowed(
-              readRunOperatorAuthority(params),
-              params.cyberAccessProgram,
-            );
+            assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
@@ -730,9 +727,13 @@ export async function runAgentHarnessAttempt(
                     },
                 (prepared) =>
                   pluginAttempt.runWithHostScope(() =>
-                    runWithScheduledOwnerToolPolicyRestricted(
-                      preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
-                      () => execute(prepared),
+                    runWithAgentHarnessThinkLevelClamp(
+                      internalParams.allowThinkLevelClamp === true,
+                      () =>
+                        runWithScheduledOwnerToolPolicyRestricted(
+                          preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
+                          () => execute(prepared),
+                        ),
                     ),
                   ),
               );
@@ -810,7 +811,7 @@ function assertHarnessModelPolicySupport(
   const authority = readRunOperatorAuthority(params);
   assertParticipationRuntime(authority?.participationCeiling, harness.id);
   const error = !isBuiltInOpenClawAgentHarness(harness)
-    ? resolveAgentHarnessOperatorPolicyError(harness, authority)
+    ? resolveAgentHarnessOperatorPolicyError(harness, readRunAccessProgramPolicy(params))
     : undefined;
   if (error) {
     throw new AgentHarnessPreflightError(error);
@@ -828,10 +829,7 @@ async function runAgentHarnessOperation<T>(
     await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
   }
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
-  const activeTrace = getActiveDiagnosticTraceContext();
-  const harnessTrace = freezeDiagnosticTraceContext(
-    activeTrace ? createChildDiagnosticTraceContext(activeTrace) : createDiagnosticTraceContext(),
-  );
+  const harnessTrace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
   try {
     return await runWithDiagnosticTraceContext(harnessTrace, execute);
   } catch (error) {
@@ -873,6 +871,7 @@ function withoutPluginHarnessPrivateState(
     inputAttachmentMedia: _inputAttachmentMedia,
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    allowThinkLevelClamp: _allowThinkLevelClamp,
     typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams

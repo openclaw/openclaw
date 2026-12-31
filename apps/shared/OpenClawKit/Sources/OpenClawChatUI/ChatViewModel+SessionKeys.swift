@@ -137,6 +137,14 @@ extension OpenClawChatViewModel {
         self.currentSessionEntry() ?? self.retainedActiveSession
     }
 
+    func adoptOpenedRow() {
+        guard let row = self.openedRow, ChatComposerReplacement.replacesComposer(row),
+              !self.hasAppliedLiveHistory, self.activeSessionEntry() == nil,
+              self.matchesCurrentSessionKey(incoming: row.key, current: self.sessionKey)
+        else { return }
+        self.retainedActiveSession = row
+    }
+
     /// Session opt-in; hosts also apply their local trace preference.
     public var currentSessionReasoningVisible: Bool {
         (self.currentSessionEntry() ?? self.retainedActiveSession)?.reasoningLevel == "on"
@@ -438,6 +446,7 @@ extension OpenClawChatViewModel {
             updated.thinkingLevels = nil
             updated.thinkingOptions = nil
             updated.thinkingDefault = nil
+            updated.effectiveThinkingLevel = nil
         }
         if let index = existingIndex {
             self.sessions[index] = updated

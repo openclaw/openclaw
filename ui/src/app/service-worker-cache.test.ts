@@ -612,6 +612,10 @@ describe("Control UI offline app shell", () => {
       await vi.runAllTimersAsync();
       await resumed;
       expect(worker.cache.has(worker.scope + corrupt!.path)).toBe(true);
+      expect(worker.fetch).toHaveBeenLastCalledWith(
+        worker.scope + corrupt!.path,
+        expect.objectContaining({ cache: "reload", integrity: corrupt!.integrity }),
+      );
       expect(worker.fetch).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
@@ -689,6 +693,7 @@ describe("Control UI offline app shell", () => {
       [
         worker.scope + offlineBootFixture.assets[1].path,
         {
+          cache: "reload",
           credentials: "same-origin",
           redirect: "error",
           priority: "low",

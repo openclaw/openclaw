@@ -52,6 +52,29 @@ test.each`
   });
 });
 
+test.each([
+  { command: ["pwsh", "-NoProfile", "-File", "report.ps1", ""] },
+  { command: ["env", "pwsh", "-NoProfileLoadTime", "/file", "report.ps1", ""] },
+])("retains the complete PowerShell file request for $command", ({ command }) => {
+  expect(extractShellCommandFromArgv(command)).toBeNull();
+  expect(resolveSystemRunCommandRequest({ command, rawCommand: "report.ps1" })).toMatchObject({
+    ok: true,
+    shellPayload: null,
+    previewText: null,
+    commandText: formatExecCommand(command),
+  });
+});
+
+test("does not extract script data as a command after uncertain startup", () => {
+  const command = ["pwsh", "-conf", "value", "-File", "report.ps1", "-Command", "data"];
+  expect(resolveSystemRunCommandRequest({ command })).toMatchObject({
+    ok: true,
+    shellPayload: null,
+    previewText: null,
+    commandText: formatExecCommand(command),
+  });
+});
+
 test("keeps PowerShell command-with-args payloads bound", () => {
   expect(
     resolveSystemRunCommandRequest({

@@ -39,9 +39,12 @@ it.each([
   { provider: "google", maxRetries: undefined, expected: 27, recover: false },
   { provider: "google", maxRetries: 1, expected: 1, recover: true },
   { provider: "openai", maxRetries: 1, expected: 2, recover: true },
+  { provider: "openai", maxRetries: 1, expected: 1, recover: false, maxRetryWindowMs: 4000 },
 ] as const)(
   "reads $provider retry settings from disk (maxRetries=$maxRetries, recover=$recover)",
-  async ({ provider, maxRetries, expected, recover }) => {
+  async (scenario) => {
+    const { provider, maxRetries, expected, recover } = scenario;
+    const maxRetryWindowMs = "maxRetryWindowMs" in scenario ? scenario.maxRetryWindowMs : undefined;
     await withOpenClawTestState(
       {
         label: "provider-settings-retry",
@@ -122,7 +125,7 @@ it.each([
           ? maxRetries === undefined
             ? undefined
             : { maxRetries }
-          : { maxRetries, maxRetryDelayMs: 1000 };
+          : { maxRetries, maxRetryDelayMs: 1000, maxRetryWindowMs };
         await writeFile(
           path.join(state.agentDir(), "settings.json"),
           JSON.stringify(retrySettings ? { retry: { provider: retrySettings } } : {}),
@@ -188,7 +191,9 @@ it.each([
               outcome.kind === "error" ? String(outcome.error) : JSON.stringify(outcome.result),
             ).toMatch(/503|Synthetic unavailable/);
           }
-          if (!google) {
+          if (maxRetryWindowMs !== undefined) {
+            expect(sleepWithAbort).not.toHaveBeenCalled();
+          } else if (!google) {
             expect(vi.mocked(sleepWithAbort).mock.calls.map(([delay]) => delay)).toContain(5000);
             expect(onAgentEvent).toHaveBeenCalledWith(
               expect.objectContaining({

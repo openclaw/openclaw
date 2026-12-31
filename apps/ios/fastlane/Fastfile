@@ -2433,7 +2433,8 @@ platform :ios do
       release_version: context[:version],
       app_store_revision: context[:app_store_revision],
       build_number: context[:build_number],
-      destination: context[:destination]
+      destination: context[:destination],
+      after_upload: true
     )
     UI.success("Uploaded iOS #{context[:destination]} build: version=#{build[:version]} short=#{build[:short_version]} build=#{build[:build_number]}")
     UI.important("App Review submission remains manual in App Store Connect.")
@@ -2462,7 +2463,8 @@ platform :ios do
     if ios_release_destination(options[:destination]) == "testflight"
       stage_ios_testflight_release!(
         api_key: api_key, short_version: version[:short_version], build_number: build_number,
-        notes: notes, processing_timeout: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS
+        notes: notes, processing_timeout: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS,
+        after_upload: options[:after_upload] == true
       )
     else
       notes_staged = stage_ios_app_store_release!(short_version: version[:short_version], build_number: build_number, notes: notes)

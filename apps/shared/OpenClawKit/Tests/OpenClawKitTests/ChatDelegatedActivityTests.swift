@@ -53,6 +53,33 @@ struct ChatDelegatedActivityTests {
         #expect(!rows.contains { $0.workMessage?.content.contains { $0.type == "subagent_completion" } == true })
     }
 
+    @Test func `a saved notice never joins the line of the subagent that woke the turn`() throws {
+        let rows = try Self.rows(Self.messages(#"""
+        [
+          {"role":"user","timestamp":1000,"content":"Check it","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":2000,"content":"Checking.","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","phase":"commentary","timestamp":20000,
+           "content":[{"type":"subagent_completion"}],
+           "subagentCompletions":[{"runId":"a","sessionKey":"agent:main:subagent:docs","label":"docs"}],
+           "__openclaw":{"runId":"run-1","continuation":{"source":"subagent"}}},
+          {"role":"custom","customType":"subagent-completion-notice","display":true,"content":"Task update saved.",
+           "timestamp":21000,"__openclaw":{"id":"same"},"details":{"waiting":false,"completions":[
+             {"runId":"a","sessionKey":"agent:main:subagent:docs","label":"docs"}]}},
+          {"role":"custom","customType":"subagent-completion-notice","display":true,"content":"Task update saved.",
+           "timestamp":22000,"__openclaw":{"id":"other"},"details":{"waiting":false,"completions":[
+             {"runId":"b","sessionKey":"agent:main:subagent:tests","label":"tests"}]}}
+        ]
+        """#))
+        let lines = Self.activities(rows)
+        #expect(lines.map(\.elapsed) == [18000, nil])
+        #expect(lines.map(\.kind) == [
+            .completion([ChatSubagentCompletion(
+                runId: "a", sessionKey: "agent:main:subagent:docs", label: "docs", outcome: nil)]),
+            .completion([ChatSubagentCompletion(
+                runId: "b", sessionKey: "agent:main:subagent:tests", label: "tests", outcome: nil)]),
+        ])
+    }
+
     @Test func `a Gateway wake names its source once and times it only from recorded times`() throws {
         let rows = try Self.rows(Self.messages(#"""
         [
@@ -215,6 +242,27 @@ struct ChatDelegatedActivityTests {
             isWakeRunning: true,
             isVisible: { _ in true }))
         #expect(lines.map(\.kind) == [.resumed(yieldedAt: 2000, resumedAt: 62000)])
+    }
+
+    @Test(arguments: ["", #","continuation":{"source":"exec"}"#])
+    func `a woken run that waits again without a word shows only what woke it`(mark: String) throws {
+        let messages = try Self.messages(#"""
+        [
+          {"role":"user","timestamp":1000,"content":"Build and report","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":2000,"content":"The build is running.","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":62000,"stopReason":"toolUse","__openclaw":{"runId":"run-2"\#(mark)},
+           "content":[{"type":"toolCall","id":"y1","name":"sessions_yield","arguments":{}}]},
+          {"role":"toolResult","toolCallId":"y1","toolName":"sessions_yield","timestamp":63000,"content":"Yielded.",
+           "details":{"status":"yielded"},"__openclaw":{"runId":"run-2"}}
+        ]
+        """#)
+        let lines = Self.activities(ChatDelegatedActivity.inserting(
+            in: ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(
+                in: messages.flatMap(\.ingestedMessages))),
+            liveWake: ChatLiveWake(runID: "run-2", source: "exec", at: 60000),
+            isWakeRunning: true,
+            isVisible: { !$0.hasConfirmedSessionsYield }))
+        #expect(lines.map(\.kind) == [.wake("exec")])
     }
 
     @Test func `a woken run that waits again is resumed by the next run only`() throws {

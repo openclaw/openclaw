@@ -157,7 +157,6 @@ struct ChatToolGroupRow: View {
         Button(action: self.open) {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .font(OpenClawChatTypography.callout)
             }
             .chatActionRow()
             .contentShape(Rectangle())
@@ -460,7 +459,7 @@ struct ToolSheetStep {
     var status: String {
         if let launch = self.item.sessionLaunch {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
-            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
+            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0) } ?? launch.verb)"
         }
         if let review = self.unapprovedReview {
             let title = String(localized: review.title)

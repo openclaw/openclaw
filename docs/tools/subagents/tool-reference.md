@@ -51,7 +51,7 @@ own sandboxed work, under their own permissions and model restrictions. See [Ope
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model       | `agents.entries.*.subagents.model` or `agents.defaults.subagents.model`, else the caller's active model (same agent, ID kept exactly) or the target agent's configured model (cross-agent) | The same configured sub-agent model when present, else the ACP harness default                                                                                            |
 | Thinking    | Hidden children use [spawn precedence](/gateway/config-agents/entries-and-multi-agent#sub-agents-and-other-agents). For `visible: true`, set `thinking` explicitly.                        | Also the target agent's `thinkingDefault`, then `agents.entries.*.models["provider/model"].params.thinking` or `agents.defaults.models["provider/model"].params.thinking` |
-| Run timeout | `agents.defaults.subagents.runTimeoutSeconds`, else `0` (no timeout)                                                                                                                       | Same                                                                                                                                                                      |
+| Run timeout | `agents.defaults.subagents.runTimeoutSeconds`, else `0` (no timeout)                                                                                                                       | Same, but `0` uses `agents.defaults.timeoutSeconds` for ACP turns.                                                                                                        |
 
 - **Account:** native children do not inherit the caller's selected account (a `/model ...@profile` pin or personal account), including with `context="fork"`. An `@<profile>` suffix on the resolved child model pins a shared auth profile; without one, the child uses its target agent's [auth order](/tools/subagents/nesting#authentication). Personal accounts cannot be selected this way, and `visible: true` creation rejects them. Pin fallback follows the [pin rules](/concepts/multi-user#pin-and-default-rules). ACP spawns reject an `@<profile>` suffix on `model`.
 - **Fast mode:** with swarm enabled, `sessions_spawn.fastMode` (`true`, `false`, `"auto"`, or `"ultrafast"`) applies to native children from their first turn. When omitted, hidden children inherit the requester's setting only if the resolved provider and model match.
@@ -169,7 +169,7 @@ uses `suggest`.
   Override the sub-agent model. Invalid values are skipped and the sub-agent runs on the default model with a warning in the tool result.
 </ParamField>
 <ParamField path="runTimeoutSeconds" type="integer">
-  Run timeout for this child (native, ACP, or visible). Non-negative; `0` disables the timeout.
+  Workers see the initial limit and can return partial work. `0` disables the native timeout.
 </ParamField>
 <ParamField path="thinking" type="string">
   Override the thinking level, from the first turn.
@@ -202,13 +202,13 @@ uses `suggest`.
   Blind trial: the child's prompt omits its model identity, the default model, its agent and session identities, and the agent workspace path, which appears as `<workspace>`. The requester still sees the real model. Hidden `runtime: "subagent"` children with `context: "isolated"` only; hidden native descendants stay blind. See [Blind native children](/plugins/sdk-runtime/background-work#blind-native-children).
 </ParamField>
 <ParamField path="visible" type="boolean" default="false">
-  Create a persistent dashboard session. Use it only when the user requests a separate session or needs to revisit and steer the work; a PR, report, long runtime, or worktree alone does not justify one. `runtime: "subagent"` only. See [Visible sessions](#visible-sessions).
+  For [sub-threads](#visible-sessions), set `visible: true`, use `label` for the title and omit `group` and `thread`. Home children appear at the top level. `runtime: "subagent"` only.
 </ParamField>
 <ParamField path="placement" type="object">
   Omit for local execution, or pass `{ kind: "local" }`, `{ kind: "profile", profileId, os?, machineClass? }`, or `{ kind: "device", deviceId }`. Omitted selectors use the profile defaults. See [Cloud placement](#cloud-placement).
 </ParamField>
 <ParamField path="group" type="string">
-  Custom sidebar group for a visible session; a new name creates the group. Empty values mean ungrouped. A nonempty group requires `visible: true`.
+  In Custom groups, a name places the child at that group's top level. Requires `visible: true`. Blank means omitted.
 </ParamField>
 <ParamField path="worktree" type="boolean" default="false">
   Provision a managed git worktree for a hidden or visible native sub-agent. The spawn returns before checkout finishes; the first turn waits for the workspace. [Repository setup](/concepts/managed-worktrees#run-repository-setup) is skipped. Without `cwd`, `projectId`, or `projectGitUrl`, the child inherits the same-agent parent's managed repository or registered project, otherwise the target agent workspace.
@@ -307,14 +307,11 @@ and `acknowledgment` text. Resume the child with one of:
 
 ### Pending children from earlier turns
 
-When children from an earlier turn are still running, yield returns
-`status: "already_pending"` with those children and their state (`running`,
-`completing`, or `paused`). End the turn
-normally; their completions arrive later. Do not re-spawn, re-send, or poll. A `paused`
-child waits for a continuation; send one with `sessions_send` if this session owns it.
-
-A non-subagent requester with nothing for the user yet may end the turn with exactly
-`NO_REPLY`; each remaining result wakes it again.
+For earlier children, `status: "already_pending"` lists each child's state and whether
+a wake is registered. End the turn normally without re-spawning or polling. A wake
+does not confirm a parent turn; a result may be [saved to history](/tools/subagents/announce)
+instead. A paused child waits for a continuation from its owner. A non-subagent
+requester with nothing to report may end the turn with exactly `NO_REPLY`.
 
 ## Tool: `subagents`
 
@@ -324,6 +321,8 @@ status, debugging, and cancellation. It has no wait action. To wait in this turn
 [`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`.
 
 List entries include `runId`, child `sessionKey`, status, outcome, and delivery status.
+A settled [private parent completion](/tools/subagents/announce#private-parent-completion)
+reports `consumed_privately` or `delivered`; the linked section explains the difference.
 A yielded child stays `waiting` until its continuation. A child waiting on an external
 message also reports `pausedForMs`.
 

@@ -4,7 +4,7 @@
 packages/ai/src/env-api-keys.ts	3
 packages/ai/src/host.ts	2
 packages/ai/src/internal/google-model-family.ts	3
-packages/ai/src/model-utils.ts	3
+packages/ai/src/model-utils.ts	1
 packages/ai/src/openai-completions-messages.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	4
 packages/ai/src/providers/anthropic-auth-headers.ts	1

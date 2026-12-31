@@ -13,7 +13,6 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const readSessionEntryInWorker = vi.fn<(params: { sessionKey: string }) => Promise<unknown>>();
@@ -35,6 +34,7 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
 
 const { admitScheduledOccurrence, resolveCronJobToolPolicyContext } =
   await import("./execution-context-admission.js");
+const { resolveCronOwnerSender } = await import("./scheduled-owner-sender.js");
 const { markCronJobActive, resetCronActiveJobs } = await import("./active-jobs.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
@@ -208,7 +208,7 @@ describe("admitScheduledOccurrence", () => {
         expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
           status: "ready",
           facts: {
-            authority: { owner, basis: owner ? "channel-owner" : "none" },
+            authority: { owner, basis: "channel-owner" },
             resources: { memory: { source: "parent", owner } },
           },
         });
@@ -258,7 +258,11 @@ describe("admitScheduledOccurrence", () => {
           { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
         ],
         ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
-        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          cfg,
+          { status: "ready", facts: { authority: { owner: false, basis: "profile-role" } } },
+        ],
         [
           "member",
           {},
@@ -325,47 +329,29 @@ describe("admitScheduledOccurrence", () => {
         ownerProfileId: id,
         createdActor: { type: "human", source: "profile", id } as const,
       });
-      const signedInAsAdmin = (profileId: string) => {
-        const operatorSource = createTestCronOperatorSource(PARENT_KEY);
-        Object.assign(operatorSource.source.snapshot, { profileId, scopes: ["operator.admin"] });
-        return { operatorSource };
-      };
-      const restored = (owner: boolean) => ({
-        ...RESTORED_OPERATOR,
-        profileId: alice,
-        grant: decideTurnGrant(owner ? ["operator.admin"] : ["operator.write"]),
-      });
-      const cases: [
-        string,
-        OpenClawConfig,
-        "admin" | "member",
-        Partial<CronStoredJob>,
-        AdmittedRunOperatorAuthority | undefined,
-        boolean,
-      ][] = [
-        ["named member", withRoles, "member", madeBy(bob), undefined, false],
-        ["member under the wildcard", withRoles, "member", madeBy(alice), undefined, false],
-        ["administrator", withRoles, "admin", madeBy(alice), undefined, true],
+      const cases: [string, OpenClawConfig, "admin" | "member", Partial<CronStoredJob>, boolean][] =
         [
-          "sign-in saved as an administrator, now a member",
-          withRoles,
-          "member",
-          { ...madeBy(alice), ...signedInAsAdmin(alice) },
-          restored(false),
-          false,
-        ],
-        [
-          "sign-in restored as an administrator",
-          withRoles,
-          "admin",
-          { ...madeBy(alice), ...signedInAsAdmin(alice) },
-          restored(true),
-          true,
-        ],
-        ["Gateway without roles", limits, "member", madeBy(bob), undefined, true],
-        ["no limits", {}, "member", madeBy(bob), undefined, true],
-      ];
-      for (const [name, cfg, assigned, recorded, operatorAuthority, allowed] of cases) {
+          ["named member", withRoles, "member", madeBy(bob), false],
+          ["member under the wildcard", withRoles, "member", madeBy(alice), false],
+          ["administrator", withRoles, "admin", madeBy(alice), true],
+          [
+            "administrator's limited job",
+            withRoles,
+            "admin",
+            { ...madeBy(alice), scopeLimit: ["operator.write"] },
+            false,
+          ],
+          ["Gateway without roles", limits, "member", madeBy(bob), true],
+          [
+            "limited job on a Gateway without roles",
+            limits,
+            "member",
+            { ...madeBy(bob), scopeLimit: ["operator.write"] },
+            false,
+          ],
+          ["no limits", {}, "member", madeBy(bob), true],
+        ];
+      for (const [name, cfg, assigned, recorded, allowed] of cases) {
         setUserProfileRole(alice, assigned);
         setRuntimeConfigSnapshot(cfg);
         const stored = job({
@@ -384,7 +370,6 @@ describe("admitScheduledOccurrence", () => {
             ...RUN,
             cfg,
             toolsAllow: ["exec", "read"],
-            operatorAuthority,
           });
           expect(minted.result.status, name).toBe("ready");
           const profile = resolveConversationCapabilityProfile({
@@ -406,6 +391,42 @@ describe("admitScheduledOccurrence", () => {
         }
       }
     }));
+
+  it.each(["id:profile-bob", "channel:telegram:4242"])(
+    "limits a job made in a linked chat by the owner's entry %s",
+    (entry) => {
+      const cfg: OpenClawConfig = {
+        tools: { toolsBySender: { [entry]: { deny: ["exec"] }, "*": {} } },
+      };
+      const stored = job({
+        ownerProfileId: "profile-bob",
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "4242",
+          },
+        },
+      });
+      const profile = resolveConversationCapabilityProfile({
+        config: cfg,
+        agentId: "main",
+        sessionKey: RUN.runSessionKey,
+        scheduledToolPolicy: resolveCronJobToolPolicyContext(
+          stored,
+          ["exec", "read"],
+          resolveCronOwnerSender(cfg, stored),
+        ),
+      });
+      expect(["exec", "read"].filter((tool) => isConversationToolAllowed(profile, tool))).toEqual([
+        "read",
+      ]);
+    },
+  );
 
   it("applies linked channel restrictions and preserves configured owners", () =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -626,32 +647,6 @@ describe("admitScheduledOccurrence", () => {
     expect(retry.result).toMatchObject({
       status: "ready",
       facts: { occurrence: { runId: "run-2" } },
-    });
-    occurrence.release();
-  });
-
-  it("checks a restored operator source per run", async () => {
-    readSessionEntryInWorker.mockResolvedValue({
-      sessionId: "parent-session",
-      lifecycleRevision: "rev-1",
-    });
-    const occurrence = await admit(
-      job({
-        sessionTarget: `session:${PARENT_KEY}`,
-        operatorSource: createTestCronOperatorSource(PARENT_KEY),
-      }),
-    );
-    const runSessionKey = PARENT_KEY;
-    expect((await occurrence.mint({ ...RUN, runSessionKey })).result).toMatchObject({
-      status: "ready",
-      facts: { authority: { owner: false, basis: "operator-source" } },
-    });
-    expect(
-      (await occurrence.mint({ ...RUN, runSessionKey, operatorAuthority: RESTORED_OPERATOR }))
-        .result,
-    ).toMatchObject({
-      status: "ready",
-      facts: { authority: { owner: true, basis: "operator-source" } },
     });
     occurrence.release();
   });
