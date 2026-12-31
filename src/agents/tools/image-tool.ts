@@ -302,6 +302,82 @@ export function createImageTool(options?: {
   const mediaMaxMb = asPositiveFiniteNumber(options?.config?.agents?.defaults?.mediaMaxMb);
   const byteLimit = (mb = mediaMaxMb) =>
     mb === undefined ? undefined : Math.floor(mb * 1024 * 1024);
+  const captureOperator = async (
+    onAcquired: (resources: { release: () => void }) => void,
+    suppliedSignal?: AbortSignal,
+  ) => {
+    const capturedOperator = await captureAmbientGatewayOperatorAuthority({
+      missingBindingError: () => new Error("Image analysis requires its current Gateway binding."),
+      retainInherited: true,
+    });
+    if (capturedOperator.release) {
+      onAcquired({ release: capturedOperator.release });
+    }
+    const operatorAuthority = capturedOperator.authority;
+    const signal = operatorAuthority?.signal
+      ? suppliedSignal
+        ? AbortSignal.any([suppliedSignal, operatorAuthority.signal])
+        : operatorAuthority.signal
+      : suppliedSignal;
+    const assertCurrent = () => {
+      capturedOperator.assertInvocationCurrent?.();
+      signal?.throwIfAborted();
+    };
+    assertCurrent();
+    return { operatorAuthority, signal, assertCurrent };
+  };
+  const prepareRoute = async (
+    { operatorAuthority, signal, assertCurrent }: Awaited<ReturnType<typeof captureOperator>>,
+    imageCount: number,
+    modelOverride?: string,
+  ) => {
+    let imageRoute:
+      | { kind: "native" }
+      | {
+          kind: "fallback";
+          imageModelConfig: ImageModelConfig;
+          imageCompression: ImageCompressionPolicy;
+        };
+    if (modelHasVision) {
+      imageRoute = { kind: "native" };
+    } else {
+      let imageModelConfig =
+        explicitImageModelConfig ??
+        resolveImageModelConfigForOverride({
+          cfg: options?.config,
+          modelOverride,
+        });
+      if (!imageModelConfig) {
+        const authStore = await prepareToolAuthProfileStore(options);
+        assertCurrent();
+        imageModelConfig = resolveImageModelConfigForTool({
+          cfg: options?.config,
+          workspaceDir: options?.workspaceDir,
+          authStore,
+          preparedModelRuntime: options?.preparedModelRuntime,
+        });
+      }
+      if (!imageModelConfig) {
+        throw new Error(
+          "No image model is configured. Set agents.defaults.imageModel or configure an image-capable provider.",
+        );
+      }
+      const imageCompression = await prepareImageCompressionPolicy({
+        abortSignal: signal,
+        cfg: options?.config,
+        imageModelConfig,
+        modelOverride,
+        imageCount,
+        agentDir,
+        workspaceDir: options?.workspaceDir,
+        preparedModelRuntime: options?.preparedModelRuntime,
+        operatorAuthority,
+      });
+      assertCurrent();
+      imageRoute = { kind: "fallback", imageModelConfig, imageCompression };
+    }
+    return imageRoute;
+  };
   const tool: AnyAgentTool = {
     label: "View Image",
     name: "view_image",
@@ -311,25 +387,8 @@ export function createImageTool(options?: {
     execute: async (_toolCallId, args, suppliedSignal) =>
       runWithAsyncWorkResources(async (onAcquired) => {
         const record = asRecord(args);
-        const capturedOperator = await captureAmbientGatewayOperatorAuthority({
-          missingBindingError: () =>
-            new Error("Image analysis requires its current Gateway binding."),
-          retainInherited: true,
-        });
-        if (capturedOperator.release) {
-          onAcquired({ release: capturedOperator.release });
-        }
-        const operatorAuthority = capturedOperator.authority;
-        const signal = operatorAuthority?.signal
-          ? suppliedSignal
-            ? AbortSignal.any([suppliedSignal, operatorAuthority.signal])
-            : operatorAuthority.signal
-          : suppliedSignal;
-        const assertCurrent = () => {
-          capturedOperator.assertInvocationCurrent?.();
-          signal?.throwIfAborted();
-        };
-        assertCurrent();
+        const context = await captureOperator(onAcquired, suppliedSignal);
+        const { operatorAuthority, signal, assertCurrent } = context;
         const pathInputs = normalizeMediaReferenceList([
           ...(typeof record.path === "string" ? [record.path] : []),
           ...filterStringEntries(record.paths),
@@ -352,51 +411,7 @@ export function createImageTool(options?: {
           maxBytesMb,
         } = resolveMediaAnalysisParams(record, DEFAULT_PROMPT);
         const maxBytes = byteLimit(maxBytesMb);
-        let imageRoute:
-          | { kind: "native" }
-          | {
-              kind: "fallback";
-              imageModelConfig: ImageModelConfig;
-              imageCompression: ImageCompressionPolicy;
-            };
-        if (modelHasVision) {
-          imageRoute = { kind: "native" };
-        } else {
-          let imageModelConfig =
-            explicitImageModelConfig ??
-            resolveImageModelConfigForOverride({
-              cfg: options?.config,
-              modelOverride,
-            });
-          if (!imageModelConfig) {
-            const authStore = await prepareToolAuthProfileStore(options);
-            assertCurrent();
-            imageModelConfig = resolveImageModelConfigForTool({
-              cfg: options?.config,
-              workspaceDir: options?.workspaceDir,
-              authStore,
-              preparedModelRuntime: options?.preparedModelRuntime,
-            });
-          }
-          if (!imageModelConfig) {
-            throw new Error(
-              "No image model is configured. Set agents.defaults.imageModel or configure an image-capable provider.",
-            );
-          }
-          const imageCompression = await prepareImageCompressionPolicy({
-            abortSignal: signal,
-            cfg: options?.config,
-            imageModelConfig,
-            modelOverride,
-            imageCount: pathInputs.length,
-            agentDir,
-            workspaceDir: options?.workspaceDir,
-            preparedModelRuntime: options?.preparedModelRuntime,
-            operatorAuthority,
-          });
-          assertCurrent();
-          imageRoute = { kind: "fallback", imageModelConfig, imageCompression };
-        }
+        const imageRoute = await prepareRoute(context, pathInputs.length, modelOverride);
         const imageCompression =
           imageRoute.kind === "fallback" ? imageRoute.imageCompression : undefined;
         const sandboxConfig = resolveMediaToolSandboxConfig(
@@ -618,17 +633,18 @@ export function createImageTool(options?: {
     if (!media.passthroughImageType(buffer, contentType)) {
       return true;
     }
-    const imageCompression = modelHasVision
-      ? undefined
-      : await prepareImageCompressionPolicy({
-          cfg: options?.config,
-          imageModelConfig: explicitImageModelConfig,
-          imageCount: 1,
-          agentDir,
-          workspaceDir: options?.workspaceDir,
-          preparedModelRuntime: options?.preparedModelRuntime,
-        });
-    await media.optimizeImageBufferForWebMedia({ buffer, contentType, maxBytes, imageCompression });
-    return true;
+    return runWithAsyncWorkResources(async (onAcquired) => {
+      const context = await captureOperator(onAcquired);
+      const route = await prepareRoute(context, 1);
+      const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
+      await media.optimizeImageBufferForWebMedia({
+        buffer,
+        contentType,
+        maxBytes,
+        imageCompression,
+      });
+      context.assertCurrent();
+      return true;
+    });
   });
 }

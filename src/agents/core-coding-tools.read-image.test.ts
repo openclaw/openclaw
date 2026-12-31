@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { encodePngRgba } from "../media/png-encode.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
@@ -24,33 +26,42 @@ function imageTools(
   root: string,
   bridge?: ReturnType<typeof createHostSandboxFsBridge>,
   mediaMaxMb?: number,
-  modelBytes?: number,
+  model?: { maxBytes: number; auto?: boolean; fallbackBytes?: number },
 ) {
   const config: import("../config/config.js").OpenClawConfig = {
-    agents: { defaults: { imageModel: { primary: "openai/gpt-4o" }, mediaMaxMb } },
-    models:
-      modelBytes === undefined
-        ? undefined
-        : {
-            providers: {
-              openai: {
-                baseUrl: "https://example.invalid",
-                api: "openai-completions",
-                models: [
-                  {
-                    id: "gpt-4o",
-                    name: "Test vision",
-                    reasoning: false,
-                    input: ["text", "image"],
-                    contextWindow: 128000,
-                    maxTokens: 4096,
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    mediaInput: { image: { maxBytes: modelBytes } },
-                  },
-                ],
-              },
+    agents: {
+      defaults: {
+        model: { primary: "proof/text" },
+        imageModel: model?.auto
+          ? undefined
+          : { primary: "proof/vision", fallbacks: model?.fallbackBytes ? ["proof/strict"] : [] },
+        mediaMaxMb,
+      },
+    },
+    models: !model
+      ? undefined
+      : {
+          providers: {
+            proof: {
+              baseUrl: "https://example.invalid",
+              apiKey: "test-provider",
+              api: "openai-completions",
+              models: [
+                { id: "vision", maxBytes: model.maxBytes },
+                ...(model.fallbackBytes ? [{ id: "strict", maxBytes: model.fallbackBytes }] : []),
+              ].map(({ id, maxBytes }) => ({
+                id,
+                name: "Test vision",
+                reasoning: false,
+                input: ["text", "image"],
+                contextWindow: 128000,
+                maxTokens: 4096,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                mediaInput: { image: { maxBytes } },
+              })),
             },
           },
+        },
   };
   const tools = createCoreCodingTools({
     ...prepareCoreToolPolicy({ config }),
@@ -146,17 +157,42 @@ it("keeps the default source cap for a PNG the viewer can shrink", async () => {
   expect(await notice("padded.png")).toContain('view_image with {"path":"./padded.png"}');
 });
 
-it("checks the image model byte limit even when there is no media override", async () => {
-  const root = tempDirs.make("openclaw-read-image-");
-  const file = path.join(root, "model.gif");
+it.each([false, true])(
+  "checks the image model byte limit without a media override (auto=%s)",
+  async (auto) => {
+    const root = tempDirs.make("openclaw-read-image-");
+    const file = path.join(root, "model.gif");
+    const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+    await fs.writeFile(file, gif);
+    const limited = imageTools(root, undefined, undefined, { auto, maxBytes: gif.length - 1 });
+    finalizeAgentToolAvailability(limited.withViewer);
+    expect(await limited.notice("model.gif")).not.toContain("view_image");
+    const allowed = imageTools(root, undefined, undefined, { auto, maxBytes: gif.length });
+    finalizeAgentToolAvailability(allowed.withViewer);
+    expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
+  },
+);
+
+it("excludes a stricter fallback that the viewer cannot use for this operator", async () => {
+  const root = tempDirs.make("read-fallback-");
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
-  await fs.writeFile(file, gif);
-  const limited = imageTools(root, undefined, undefined, gif.length - 1);
-  finalizeAgentToolAvailability(limited.withViewer);
-  expect(await limited.notice("model.gif")).not.toContain("view_image");
-  const allowed = imageTools(root, undefined, undefined, gif.length);
-  finalizeAgentToolAvailability(allowed.withViewer);
-  expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
+  await fs.writeFile(path.join(root, "fallback.gif"), gif);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    maxBytes: gif.length,
+    fallbackBytes: gif.length - 1,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("fallback.gif")).not.toContain("view_image");
+  const operatorRunAuthority = createTestOperatorAuthority({
+    profileId: "image-reader",
+    scopes: ["operator.write"],
+    modelPolicy: { models: [], allows: (candidate) => candidate.model === "vision" },
+  });
+  const hint = await runWithOperatorToolGatewayAuthority(
+    { scopes: ["operator.write"], operatorRunAuthority, signal: new AbortController().signal },
+    () => notice("fallback.gif"),
+  );
+  expect(hint).toContain('view_image with {"path":"./fallback.gif"}');
 });
 
 it("only suggests a GIF within the viewer's configured byte limit", async () => {
