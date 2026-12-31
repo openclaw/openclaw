@@ -12,7 +12,8 @@ function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
 }
 
 export class TranscriptGrowth {
-  #tail: { row: Element; height: number; streaming: boolean } | null = null;
+  #tail: { row: Element; height: number; screen: number; streaming: boolean } | null = null;
+  #travel = 0;
   #column: Animation | undefined;
   #companions: Animation[] = [];
   #offset = 0;
@@ -50,20 +51,27 @@ export class TranscriptGrowth {
     const previous = this.#tail;
     const reply = [...content.children].find((child) => child.matches("[data-streaming-row]"));
     const row = reply ?? content.lastElementChild;
-    this.#tail = row ? { row, height: heightFrom(row), streaming: Boolean(reply) } : null;
+    this.#tail = row ? { row, height: heightFrom(row), screen, streaming: Boolean(reply) } : null;
     const grown = previous?.row.isConnected ? heightFrom(previous.row) - previous.height : 0;
+    const reclaimed = previous ? Math.max(0, screen - previous.screen) : 0;
     if (grown !== 0 && grown < 8) {
       this.cancel();
+    } else if (reclaimed && this.running) {
+      this.#travel -= reclaimed;
+      if (this.#travel < this.#offset) {
+        this.#ease(content, Math.min(this.offset(content), this.#travel * 0.85), appeared);
+      }
     }
     if (
-      grown >= 8 &&
+      grown - reclaimed >= 8 &&
       grown < screen &&
       travel > 0 &&
       (previous?.streaming || this.arriving.size > 0) &&
       resolveScrollBehavior() === "smooth" &&
       document.getSelection()?.isCollapsed
     ) {
-      this.#ease(content, Math.min(grown, travel), appeared);
+      this.#travel = Math.min(grown - reclaimed, travel);
+      this.#ease(content, this.offset(content) + this.#travel * 0.85, appeared);
     }
   }
 
@@ -91,9 +99,12 @@ export class TranscriptGrowth {
     return appeared;
   }
 
-  #ease(content: HTMLElement, grown: number, appeared: ReadonlySet<HTMLElement>): void {
-    let offset = Math.min(120, this.offset(content) + grown * 0.85);
+  #ease(content: HTMLElement, distance: number, appeared: ReadonlySet<HTMLElement>): void {
     this.cancel();
+    if (distance <= 0) {
+      return;
+    }
+    let offset = Math.min(120, distance);
     const revealed: HTMLElement[] = [];
     for (const indicator of this.indicators) {
       const row = indicator.closest(".chat-virtual-row");
