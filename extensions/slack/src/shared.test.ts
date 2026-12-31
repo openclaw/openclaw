@@ -1,6 +1,9 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
+import { mergeSlackAccountConfig } from "./accounts.js";
+import { mergeSlackBoundChannelEntries } from "./channel-policy-state.js";
 import { slackSetupPlugin } from "./channel.setup.js";
+import { resolveSlackChannelConfig } from "./monitor/channel-config.js";
 import { setSlackChannelAllowlist } from "./setup-shared.js";
 import { slackPluginBase as plugin, slackConfigAdapter } from "./shared.js";
 type SlackConfig = NonNullable<OpenClawConfig["channels"]>["slack"];
@@ -52,6 +55,43 @@ it("keeps saved channel rules and hidden disables when adding a channel", () => 
   expect(reenabled.channels?.slack?.channels?.["#quiet"]).toEqual({
     enabled: true,
     systemPrompt: "Keep these instructions.",
+  });
+});
+
+it("keeps account-owned rules out of an inheriting workspace", () => {
+  const channels = {
+    "#staff": {
+      enabled: true,
+      requireMention: false,
+      systemPrompt: "Account A instructions only.",
+      tools: { deny: ["exec"] },
+    },
+  };
+  const cfg = config({
+    enabled: true,
+    groupPolicy: "allowlist",
+    channels: { CROOT0001: { enabled: true } },
+    accounts: { default: { channels }, sibling: {} },
+  });
+  const added = setSlackChannelAllowlist(cfg, "default", ["#staff", "CNEW00001"], channels);
+  const siblingChannels = mergeSlackBoundChannelEntries(
+    mergeSlackAccountConfig(added, "sibling").channels,
+    new Map([["#staff", "CSTAFFB01"]]),
+  );
+  expect(
+    resolveSlackChannelConfig({
+      teamId: "T22222222",
+      channelId: "CSTAFFB01",
+      channelName: "staff",
+      allowUnscoped: true,
+      allowNameMatching: false,
+      channels: siblingChannels,
+    })?.allowed,
+  ).toBe(false);
+  expect(added.channels?.slack?.channels).toEqual(cfg.channels?.slack?.channels);
+  expect(added.channels?.slack?.accounts?.default?.channels).toEqual({
+    ...channels,
+    CNEW00001: { enabled: true },
   });
 });
 

@@ -1,4 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  resolveAccountKey,
+} from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createSetupTranslator,
@@ -153,11 +158,17 @@ export function setSlackChannelAllowlist(
       ];
     }),
   ]);
+  const accounts = cfg.channels?.slack?.accounts;
+  const accountKey = resolveAccountKey(accounts, accountId);
+  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
   return patchChannelConfigForAccount({
     cfg,
     channel: SLACK_CHANNEL,
     accountId,
-    patch: { channels },
+    patch:
+      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID && accountKey && account?.channels
+        ? { accounts: { ...accounts, [accountKey]: { ...account, channels } } }
+        : { channels },
   });
 }
 
