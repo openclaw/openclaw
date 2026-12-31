@@ -2,15 +2,20 @@ import { expect, it, vi } from "vitest";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 
 vi.mock("../state/user-channel-identity-operations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-channel-identity-operations.js")>()),
-  listCanonicalUserChannelIdentities: async (profileId: string) =>
-    profileId === "ana"
+  listCanonicalUserChannelIdentities: async (profileId: string) => {
+    if (profileId === "deleted") {
+      throw new UserProfileNotFoundError(profileId);
+    }
+    return profileId === "ana"
       ? [{ profileId, identity: { channelId: "synology-chat", accountId: "home", senderId: "5" } }]
-      : [],
+      : [];
+  },
 }));
 
 const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {}) => ({
@@ -93,6 +98,11 @@ it.each([
     },
     expected: owners,
   },
+  {
+    name: "the owner after a former participant's profile was deleted",
+    chat: { participants: [profile("gateway-owner"), profile("deleted"), telegram("1")] },
+    expected: undefined,
+  },
   { name: "a teammate", chat: { participants: [profile("teammate")] }, expected: teammates },
   {
     name: "a group",
@@ -137,6 +147,16 @@ it.each([
     expect((await listed(jobs, chat))?.split("\n").slice(2)).toEqual(expected);
   },
 );
+
+it("marks the chat shared when a cron actor encounters a deleted participant", async () => {
+  const audience = await preparePrivateChatAudience({
+    chatType: "direct",
+    config,
+    actorProfileId: "gateway-owner",
+    readParticipants: async () => [profile("gateway-owner"), profile("deleted"), telegram("1")],
+  });
+  expect(audience?.size).toBe(0);
+});
 
 it("previews long tasks and descriptions without crowding out other automations", async () => {
   const prefix = "Weekly garden notes".padEnd(318, ".");

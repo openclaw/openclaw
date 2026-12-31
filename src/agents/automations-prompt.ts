@@ -8,6 +8,8 @@ import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
+import type { UserChannelIdentityLink } from "../state/user-profiles.types.js";
 import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "./sanitize-for-prompt.js";
 import { AUTOMATION_END_GUIDANCE } from "./tools/cron-tool-description.js";
 import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
@@ -55,13 +57,19 @@ export async function preparePrivateChatAudience(params: {
           identities.some((other) => other !== identity && other.id === identity.id))
       ),
   );
-  const links = senders.length
-    ? (
-        await Promise.all(
-          [...named].map(async (id) => await listCanonicalUserChannelIdentities(id)),
-        )
-      ).flat()
-    : [];
+  let links: UserChannelIdentityLink[] = [];
+  if (senders.length) {
+    try {
+      links = (
+        await Promise.all([...named].map((id) => listCanonicalUserChannelIdentities(id)))
+      ).flat();
+    } catch (error) {
+      if (error instanceof UserProfileNotFoundError) {
+        return new Set();
+      }
+      throw error;
+    }
+  }
   const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
   const ownerSenders = new Map<string | null | undefined, string>();
   const strangers = new Set<string>();
