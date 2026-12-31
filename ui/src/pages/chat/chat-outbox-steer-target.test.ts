@@ -15,7 +15,11 @@ import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-supp
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
-import { resumeStoredChatOutboxes, steerQueuedChatMessage } from "./chat-send-actions.ts";
+import {
+  resumeStoredChatOutboxes,
+  retryQueuedChatMessage,
+  steerQueuedChatMessage,
+} from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -155,6 +159,21 @@ it.each(["session", "branch", "sibling", "unbound", "unknown", "replay"] as cons
         expect.objectContaining({ expectedSessionId: "original", queueMode: "steer" }),
       );
       expect(host.chatQueue[0]).toMatchObject({ text: "Correction", sendState: "failed" });
+      await retryQueuedChatMessage(host, row.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        expectedSessionId: "original",
+        queueMode: "steer",
+      });
+      expect(host.chatQueue[0]).toMatchObject({
+        id: row.id,
+        text: "Correction",
+        sendState: "failed",
+      });
+    } else if (change === "unknown") {
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "Correction", queueMode: "steer" }),
+      );
     } else if (change === "replay") {
       expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
       await vi.advanceTimersByTimeAsync(500);
