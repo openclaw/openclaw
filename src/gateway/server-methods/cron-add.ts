@@ -182,8 +182,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
-  const validatePreparedDelivery =
-    jobCreate.declarationKey && jobCreate.delivery?.failureDestination?.mode === "announce";
   let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
@@ -212,7 +210,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       cfg,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
-    if (!validatePreparedDelivery) {
+    if (!jobCreate.declarationKey) {
       await assertValidCronCreateDelivery(
         cfg,
         {
@@ -348,7 +346,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
-            return validatePreparedDelivery
+            return jobCreate.declarationKey
               ? assertValidCronCreateDelivery(cfg, job, defaultAgentId, configuredChannels)
               : undefined;
           },

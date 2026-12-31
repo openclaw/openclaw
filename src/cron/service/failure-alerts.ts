@@ -539,7 +539,9 @@ export function resolveFailureReportSnapshotPlan(
     destination.to ||
     (destination.channel && destination.channel !== "last") ||
     (next.failureAlert &&
-      (next.failureAlert.mode || next.failureAlert.channel || next.failureAlert.to)) ||
+      (next.failureAlert.mode === "announce" ||
+        next.failureAlert.channel ||
+        next.failureAlert.to)) ||
     resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook" ||
     nestedFailureMode(state, previous) !== "webhook"
   ) {
@@ -557,10 +559,8 @@ export function resolveFailureReportSnapshotPlan(
     !Object.hasOwn(destination, "to") &&
     ((inherited.channel && !Object.hasOwn(destination, "channel")) ||
       (inherited.threadId !== undefined && !Object.hasOwn(destination, "threadId")));
-  if (
-    !staleSelectors &&
-    resolveFailureAlertRoute(state, next, undefined, false)?.mode !== "webhook"
-  ) {
+  const keepsWebhook = resolveFailureAlertRoute(state, next, undefined, false)?.mode === "webhook";
+  if (keepsWebhook ? next.failureAlert && next.failureAlert.mode === "webhook" : !staleSelectors) {
     return undefined;
   }
   const report = resolveCronDeliveryPlan(next, defaults);

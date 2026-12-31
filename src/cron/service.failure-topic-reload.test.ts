@@ -747,13 +747,16 @@ const cases: TopicCase[] = [
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: { to: "https://example.test/job" },
   },
-  {
-    name: "discard an unroutable webhook channel after switching the only URL to chat",
-    initial: { delivery: nestedWebhook },
+  ...[undefined, { mode: "webhook" } as const].map((failureAlert): TopicCase => ({
+    name: failureAlert
+      ? "discard stale selectors when a job-level webhook loses its nested URL"
+      : "discard an unroutable webhook channel after switching the only URL to chat",
+    initial: { delivery: nestedWebhook, failureAlert },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: { ...primary, accountId: "default" },
-  },
+    destination: { ...primary, accountId: "default" },
+  })),
   {
     name: "discard unusable webhook selectors beneath an already-announcing job alert",
     initial: { delivery: nestedWebhook, failureAlert: { mode: "announce" } },

@@ -2179,6 +2179,32 @@ describe("cron method validation", () => {
     return { cron, storePath, invoke };
   }
 
+  it("validates a redeclared report against its retained job alert instead of a bare global recipient", async () => {
+    setRuntimeConfig({ ...telegramSlackConfig(), cron: { failureAlert: { to: "456" } } });
+    const { cron, storePath, invoke } = await storedCronGateway();
+    const params = agentTurnCronParams({
+      agentId: "main",
+      enabled: false,
+      declarationKey: "retained-alert",
+      delivery: { mode: "none" },
+    });
+    const failureAlert = { channel: "telegram", to: "123" };
+    try {
+      expectResponseError(await invoke("cron.add", params), failureAlertChannelError);
+      expectCronReply(
+        await invoke("cron.add", { ...params, failureAlert }),
+        expect.objectContaining({ created: true }),
+      );
+      expectCronReply(
+        await invoke("cron.add", params),
+        expect.objectContaining({ created: false, updated: false }),
+      );
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([{ failureAlert }]);
+    } finally {
+      cron.stop();
+    }
+  });
+
   it("validates the saved declaration after replacing its only failure webhook URL", async () => {
     setRuntimeConfig({
       ...telegramSlackConfig(),
