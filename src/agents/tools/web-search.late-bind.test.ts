@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   getActiveSecretsRuntimeConfigSnapshot: vi.fn(),
 }));
 
-vi.mock("../isolated-completion.js", () => ({
+vi.mock("../isolated-completion.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../isolated-completion.js")>()),
   runIsolatedCompletion: mocks.runIsolatedCompletion,
 }));
 
