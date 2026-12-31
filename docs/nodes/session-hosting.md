@@ -72,7 +72,13 @@ If the plugin is installed but disabled, run `openclaw plugins enable codex` bef
 
 ### Start a session on a paired device from the CLI
 
-Use a session with its own workspace. You cannot dispatch an ordinary session that uses the agent's folder. This example uses the OpenClaw harness and assumes you can choose the device.
+Use a session with its own workspace. You cannot dispatch an ordinary session that uses the agent's folder. This example assumes the `main` agent uses the OpenClaw harness and you can choose the device.
+
+Find the device you want to use. In `nodes`, copy the exact `nodeId` of a device with `paired`, `connected`, and `sessionHost` all set to `true`.
+
+```bash
+openclaw gateway call node.list --json
+```
 
 Create an empty workspace for the `main` agent. Save the returned `key` and leave the first message until the device is ready.
 
@@ -81,7 +87,7 @@ openclaw gateway call sessions.create \
   --params '{"agentId":"main","worktree":true,"worktreeSource":"empty"}'
 ```
 
-Replace `<session-key>` with that key and `<device-id>` with the paired device ID from [`openclaw devices list`](/cli/devices). To let the Gateway pick a device, replace `"deviceId":"<device-id>"` with `"autoDevice":true`. The longer timeout gives the device time to start.
+Replace `<session-key>` with that key and `<device-id>` with the `nodeId` you copied. To let the Gateway pick a device, replace `"deviceId":"<device-id>"` with `"autoDevice":true`. The longer timeout gives the device time to start.
 
 ```bash
 openclaw gateway call sessions.dispatch --timeout 1500000 \
@@ -93,6 +99,8 @@ If the CLI times out, check the session before you retry. The timeout tells you 
 ```bash
 openclaw gateway call sessions.describe --params '{"key":"<session-key>"}'
 ```
+
+If `session.placement.state` is `failed`, check `session.placement.recoveryError` and follow [placement troubleshooting](/gateway/cloud-workers/troubleshooting) before retrying.
 
 Wait for `placement.state` in the dispatch response or `session.placement.state` in the description to show `active`. Then send the first message with [the same session key](/cli/agent).
 
