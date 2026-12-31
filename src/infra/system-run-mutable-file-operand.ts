@@ -423,7 +423,8 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
-function nodeOptionEnd(argv: string[], index: number): number {
+function nodeOptionEnd(argv: string[], startIndex: number): number {
+  let index = startIndex;
   let next = argv[index] ?? "";
   while (next.startsWith("-")) {
     const option = parseInlineOptionToken(next);
