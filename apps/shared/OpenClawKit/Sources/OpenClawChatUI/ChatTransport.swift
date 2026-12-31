@@ -1074,7 +1074,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
-    func loadProfileAvatar(id: String, revision: Int) async -> CGImage?
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage?
     #if os(iOS)
     func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
     #endif
@@ -1116,7 +1116,7 @@ extension OpenClawChatTransport {
         false
     }
 
-    public func loadProfileAvatar(id _: String, revision _: Int) async -> CGImage? {
+    public func loadProfileAvatar(id _: String, revision _: String) async -> CGImage? {
         nil
     }
 

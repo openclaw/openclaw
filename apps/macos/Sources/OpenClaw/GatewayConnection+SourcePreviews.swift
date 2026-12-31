@@ -8,7 +8,7 @@ extension GatewayConnection {
         await self.sourceResourceLoader()?.loadContext()
     }
 
-    func loadProfileAvatar(id: String, revision: Int) async -> CGImage? {
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
         await self.sourceResourceLoader()?.loadProfileAvatar(id: id, revision: revision)
     }
 

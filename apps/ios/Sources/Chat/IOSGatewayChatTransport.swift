@@ -898,7 +898,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadEmbedScriptsPermission(ifCurrentRoute: route) ?? false
     }
 
-    func loadProfileAvatar(id: String, revision: Int) async -> CGImage? {
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.sourceResourceLoader?.loadProfileAvatar(id: id, revision: revision, ifCurrentRoute: route)
     }

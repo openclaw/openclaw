@@ -2,10 +2,12 @@ import Foundation
 
 enum ChatReplyAvatarSource: Equatable, Sendable {
     case assistant
-    case profile(id: String, revision: Int)
+    case profile(id: String, revision: String)
 
     init?(_ message: OpenClawChatMessage) {
-        if message.role.lowercased() == "assistant", !message.isForwardedTurnBoundary {
+        if message.role.lowercased() == "assistant" {
+            guard message.senderSession == nil, !message.isForwardedTurnBoundary,
+                  message.provenance?.sourceSessionKey == nil else { return nil }
             self = .assistant
             return
         }
@@ -16,7 +18,7 @@ enum ChatReplyAvatarSource: Equatable, Sendable {
               let source = message.sourceMetadata?.senderProfileAvatarUrl,
               let url = URLComponents(string: source), url.scheme == nil, url.host == nil,
               url.path.hasSuffix("/api/users/\(id)/avatar"),
-              let value = url.queryItems?.first(where: { $0.name == "v" })?.value, let revision = Int(value)
+              let revision = url.queryItems?.first(where: { $0.name == "v" })?.value, !revision.isEmpty
         else { return nil }
         self = .profile(id: id, revision: revision)
     }

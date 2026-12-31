@@ -37,7 +37,7 @@ struct ChatReplyAttributionTests {
         let more = try self.agent("Clearing it fixes the run.")
         let lines = self.lines([victor, reply, obviyus, answer, more])
         #expect(lines[reply.presentationID] == ChatReplyLine(
-            name: "Victor", targetID: victor.presentationID, avatar: .profile(id: "victor", revision: 3)))
+            name: "Victor", targetID: victor.presentationID, avatar: .profile(id: "victor", revision: "3")))
         #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: obviyus.presentationID))
         // One line per turn, over its first answer.
         #expect(lines[more.presentationID] == nil)
@@ -75,13 +75,15 @@ struct ChatReplyAttributionTests {
     func `an explicit reply names its original and links to it while it is loaded`() throws {
         let original = try self.person(
             "obviyus", "obviyus", "Check the cache key", messageID: "m-1",
-            extra: #","senderProfileAvatarUrl":"/api/users/obviyus/avatar?v=7""#)
+            extra: #","senderProfileAvatarUrl":"/api/users/obviyus/avatar?v=abc123-png""#)
         let answer = try self.person(
             "victor", "Victor", "Done",
-            extra: #","replyToId":"m-1","replyToPreview":{"text":"Check the cache key","senderLabel":"obviyus"}"#)
+            extra: #","replyToId":"m-1","replyToPreview":{"text":"Check the cache key","senderLabel":"Victor"}"#)
         let lines = self.lines([original, answer])
         #expect(lines[answer.presentationID] == ChatReplyLine(
-            name: "obviyus", targetID: original.presentationID, avatar: .profile(id: "obviyus", revision: 7)))
+            name: "obviyus", targetID: original.presentationID, avatar: .profile(
+                id: "obviyus",
+                revision: "abc123-png")))
     }
 
     @Test
@@ -102,6 +104,11 @@ struct ChatReplyAttributionTests {
         #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "josh", targetID: nil))
         let agent = try self.agent("Earlier", extra: #","__openclaw":{"id":"gone"}"#)
         #expect(self.lines([agent, reply])[reply.presentationID]?.avatar == .assistant)
+        let forwarded = try self.message(#"""
+        {"role":"assistant","content":"Daily report","__openclaw":{"id":"gone"},
+        "provenance":{"kind":"internal_system","sourceTool":"cron","sourceSessionKey":"agent:other:cron:1"}}
+        """#)
+        #expect(self.lines([forwarded, reply])[reply.presentationID]?.avatar == nil)
     }
 
     @Test

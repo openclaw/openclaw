@@ -515,7 +515,7 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatMediaKind,
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
-    var loadProfileAvatar: @MainActor @Sendable (String, Int) async -> CGImage? = { _, _ in nil }
+    var loadProfileAvatar: @MainActor @Sendable (String, String) async -> CGImage? = { _, _ in nil }
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
     var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }

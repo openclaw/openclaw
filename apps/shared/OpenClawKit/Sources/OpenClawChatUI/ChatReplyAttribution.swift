@@ -82,9 +82,15 @@ enum ChatReplyAttribution {
         original: OpenClawChatMessage?) -> ChatReplyLine?
     {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
-        guard let name = recorded ?? original?.chatSender?.name else { return nil }
-        return ChatReplyLine(
-            name: name, targetID: original?.presentationID, avatar: original.flatMap(ChatReplyAvatarSource.init))
+        let avatar = original.flatMap(ChatReplyAvatarSource.init)
+        let sender = original?.chatSender?.name
+        let name = if case .profile = avatar {
+            sender ?? recorded
+        } else {
+            recorded ?? sender
+        }
+        guard let name else { return nil }
+        return ChatReplyLine(name: name, targetID: original?.presentationID, avatar: avatar)
     }
 }
 
@@ -186,13 +192,13 @@ private struct ChatReplyProfileAvatar: View {
     @Environment(\.openClawChatGateway) private var gateway
     @State private var portrait: (request: Request, image: CGImage)?
     let id: String
-    let revision: Int
+    let revision: String
     let name: String
 
     private struct Request: Hashable {
         let owner: ObjectIdentifier?
         let id: String
-        let revision: Int
+        let revision: String
         let ready: Bool
     }
 

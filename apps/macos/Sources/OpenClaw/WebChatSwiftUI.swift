@@ -644,7 +644,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return await self.connection.loadSourceContext()
     }
 
-    func loadProfileAvatar(id: String, revision: Int) async -> CGImage? {
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
         guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
         return await self.connection.loadProfileAvatar(id: id, revision: revision)
     }
