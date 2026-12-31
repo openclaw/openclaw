@@ -9013,7 +9013,6 @@ class ChatController internal constructor(
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
       usage = parseChatMessageUsage(obj),
       cost = parseChatMessageCost(obj),
-      sourceTools = parseChatSourceTools(obj, role),
     )
   }
 
