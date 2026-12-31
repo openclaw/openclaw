@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveStateDir } from "../config/state-dir.js";
+import { resolveStateDir } from "../config/paths.js";
+import { isMissingPathError } from "./errno.js";
 import {
   packageReleaseGlobalRoot,
   packageReleasePrefixOfRoot,
@@ -13,8 +14,7 @@ const GIT_RELEASE_DIR = "git-install";
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
 export const GIT_RELEASE_TRIAL = ".trial";
 
-export async function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
-  const { isMissingPathError } = await import("./errno.js");
+export function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   return fs.promises
     .lstat(launcher)

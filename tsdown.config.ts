@@ -1183,29 +1183,6 @@ const configs: UserConfig[] = [
     },
     false,
   ),
-  nodeBuildConfig(
-    {
-      name: TSDOWN_UNIFIED_CONFIG_GROUP,
-      entry: { "cli/profile-launcher-bootstrap": "src/cli/profile-launcher-bootstrap.ts" },
-      deps: unifiedDeps,
-      outputOptions: { codeSplitting: false },
-      plugins: [
-        {
-          name: "openclaw:profile-launcher-shared-resolution",
-          resolveId: {
-            order: "pre",
-            handler(id, importer) {
-              return id === "./profile-launcher.js" &&
-                importer?.replaceAll("\\", "/").endsWith("/src/cli/profile-launcher-bootstrap.ts")
-                ? { id, external: true }
-                : null;
-            },
-          },
-        },
-      ],
-    },
-    false,
-  ),
   ...(sharedWorkerDeployEntries.length > 0
     ? [
         workerDeployBuildConfig(
