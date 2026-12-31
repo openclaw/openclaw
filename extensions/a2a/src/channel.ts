@@ -51,7 +51,7 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
-import { dropSendIdWithoutContent, filterA2aReplyPayload } from "./reply-payload.js";
+import { dropSendIdWithoutContent, filterA2aReplyPayload, isSendIdOnly } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
 import {
   claimTaskReceipts,
@@ -164,7 +164,7 @@ async function sendA2aMessage(params: Parameters<typeof sendA2aChannelText>[0]) 
 
 const a2aChannelMessageAdapter = defineChannelMessageAdapter({
   id: A2A_CHANNEL_ID,
-  durableFinal: { capabilities: { text: true } },
+  durableFinal: { capabilities: { text: true }, isTextOnlyChannelData: isSendIdOnly },
   send: {
     text: ({ cfg, accountId, to, text, assertDirectAdapterHandoff }) =>
       sendA2aMessage({ cfg, accountId, to, text, assertDirectAdapterHandoff }),

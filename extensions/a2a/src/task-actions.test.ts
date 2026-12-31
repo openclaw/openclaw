@@ -612,6 +612,19 @@ describe("A2A task reads", () => {
     },
   );
 
+  it("marks only its own send ID as part of plain text", () => {
+    const isTextOnly = a2aChannelPlugin.message!.durableFinal!.isTextOnlyChannelData!;
+    expect(isTextOnly({ a2a: { sendId: "prepared" } })).toBe(true);
+    for (const channelData of [
+      { a2a: { sendId: "prepared", card: {} } },
+      { a2a: { sendId: "prepared" }, other: {} },
+      { a2a: {} },
+      { other: { sendId: "prepared" } },
+    ]) {
+      expect(isTextOnly(channelData)).toBe(false);
+    }
+  });
+
   it("changes only the send ID of a payload that has nothing to say", () => {
     const f = fixture();
     const normalize = (payload: ReplyPayload) =>
@@ -641,15 +654,60 @@ describe("A2A task reads", () => {
     const held = heldAnswers(f);
     f.methods.length = 0;
     let send: Promise<unknown> | undefined;
-    f.assertCurrent.mockImplementationOnce(() => {
-      const request = { cfg: f.cfg, to: "alpha", text: "second" };
-      send = Promise.resolve(a2aChannelPlugin.message!.send!.text!(request));
-    });
+    f.assertCurrent
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        const request = { cfg: f.cfg, to: "alpha", text: "second" };
+        send = Promise.resolve(a2aChannelPlugin.message!.send!.text!(request));
+      });
     const refused = expect(f.read()).rejects.toThrow("requires the readId");
     (await held.answerTo("second")).resolve(held.reassigned);
     await Promise.all([refused, send]);
     expect(f.methods).toEqual(["SendMessage"]);
   });
+
+  it.each(["before", "after"])(
+    "withholds an answer when the task moves to another session %s the answer arrives",
+    async (order) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      const asked = createDeferred<void>();
+      const answer = createDeferred<void>();
+      const accepted = createDeferred<void>();
+      let answered = false;
+      f.fetchMock.mockImplementation(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; method: string };
+        const task = { id: "task-1", contextId: "ctx-oc-alpha" };
+        if (rpc.method === "SendMessage") {
+          await accepted.promise;
+          return reply(rpc.id, { task });
+        }
+        asked.resolve();
+        await answer.promise;
+        answered = true;
+        const artifacts = [{ parts: [{ text: "Another session's answer" }] }];
+        return reply(rpc.id, { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts });
+      });
+      const read = f.read().then(
+        (result) => JSON.stringify(result),
+        (error: unknown) => String(error),
+      );
+      await asked.promise;
+      const send = handleA2aTaskAction({ ...f.context, sessionId: "incarnation-2" });
+      if (order === "before") {
+        accepted.resolve();
+        await send;
+        answer.resolve();
+      } else {
+        answer.resolve();
+        await vi.waitFor(() => expect(answered).toBe(true));
+        accepted.resolve();
+      }
+      expect(await read).toContain("requires the readId");
+      expect(await read).not.toContain("Another session");
+      expect((await send).details).toMatchObject({ readAvailable: false });
+    },
+  );
 
   it.each(["expires", "is withdrawn"])(
     "does not repeat a read by the older method once its receipt %s",

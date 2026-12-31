@@ -17,6 +17,7 @@ import {
 import { extractA2aMessageText } from "./protocol.js";
 import {
   getTaskReceipt,
+  isKeptReceipt,
   isSettledReceipt,
   isTaskOwner,
   settlePeerReports,
@@ -76,22 +77,26 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     A2A_OUTBOUND_TIMEOUT_MS;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
+  const refusal = () =>
+    new Error(
+      "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
+    );
+  const settle = () =>
+    settlePeerReports(peer.scope, signal).catch((error: unknown) => {
+      throw readFailure(error, ctx.abortSignal);
+    });
   const ownReceipt = () => {
     const receipt = getTaskReceipt(messageId);
     assertAuthority?.();
     ctx.assertDirectAdapterHandoff?.();
     if (!assertAuthority || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
-      throw new Error(
-        "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
-      );
+      throw refusal();
     }
     return receipt;
   };
   const admit = async () => {
     ownReceipt();
-    await settlePeerReports(peer.scope, signal).catch((error: unknown) => {
-      throw readFailure(error, ctx.abortSignal);
-    });
+    await settle();
     return ownReceipt();
   };
   let receipt = await admit();
@@ -124,6 +129,10 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       }
       receipt = await admit();
     }
+  }
+  await settle();
+  if (!isKeptReceipt(messageId, receipt)) {
+    throw refusal();
   }
   const task = TaskSchema.safeParse(response.result);
   if (

@@ -27,11 +27,14 @@ const log = createSubsystemLogger("outbound/deliver");
 export function deliveryKindForPayload(
   payload: ReplyPayload,
   payloadSummary: NormalizedOutboundPayload,
+  isTextOnlyChannelData?: ChannelHandler["isTextOnlyChannelData"],
 ): OutboundPayloadDeliveryKind {
   if (payloadSummary.mediaUrls.length > 0 || payload.mediaUrl || payload.mediaUrls?.length) {
     return "media";
   }
-  if (payload.presentation || payload.interactive || payload.channelData || payload.audioAsVoice) {
+  const hasChannelContent =
+    payload.channelData !== undefined && isTextOnlyChannelData?.(payload.channelData) !== true;
+  if (payload.presentation || payload.interactive || hasChannelContent || payload.audioAsVoice) {
     return "other";
   }
   return "text";

@@ -217,6 +217,10 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
   });
 }
 
+export function isKeptReceipt(readId: string, receipt: TaskReceipt): boolean {
+  return receipts.get(readId) === receipt;
+}
+
 export function isSettledReceipt(readId: string, receipt: TaskReceipt): boolean {
   return getTaskReceipt(readId) === receipt && !unsettledPeers.has(receipt.peerScope);
 }
