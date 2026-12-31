@@ -452,39 +452,68 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
-        let openedMessageUrl: string | undefined;
+        const messageRoute = createMemo(() =>
+          runtime.routeMessageId
+            ? projectOwner(
+                context.router,
+                (router) => router.getState().matches[0]?.location,
+                Object.is,
+              )
+            : undefined,
+        );
+        const selection = createMemo(() => {
+          const location = messageRoute()?.read();
+          if (!location) {
+            return undefined;
+          }
+          const search = new URLSearchParams(location.search);
+          const id = search.get("message");
+          if (!id || id !== runtime.routeMessageId) {
+            return undefined;
+          }
+          const fragment = new URLSearchParams(location.hash.slice(1));
+          return {
+            id,
+            transcript: search.get("transcript"),
+            passage: fragment.has("hit") ? fragment.getAll("line").join(",") : undefined,
+          };
+        });
+        let opened: ReturnType<typeof selection>;
         createEffect(
           () => {
             const layout = frame();
             const presented = runtime.presented;
-            const messageId =
-              presented &&
-              runtime.routeMessageId &&
-              state &&
-              getChatHistoryLoadState(state).phase === "committed"
-                ? runtime.routeMessageId
+            const selected =
+              presented && state && getChatHistoryLoadState(state).phase === "committed"
+                ? selection()
                 : undefined;
+            const followingPassage = selected && runtime.replyNavigationId === selected.id;
             return {
               frame: layout,
               presented,
-              messageId,
-              positionReady:
-                messageId &&
-                (transcriptPosition.read() ||
-                  !state?.chatMessages.length ||
-                  runtime.replyNavigationId === messageId),
+              selected,
+              followingPassage,
+              ready:
+                selected &&
+                (transcriptPosition.read() || !state?.chatMessages.length || followingPassage),
             };
           },
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
-            if (next.messageId !== previous?.messageId) {
-              openedMessageUrl = undefined;
-            }
-            if (next.messageId && next.positionReady && openedMessageUrl !== window.location.href) {
-              openedMessageUrl = window.location.href;
-              void runtime.openReplyMessage(next.messageId, new URL(openedMessageUrl));
+            const target = next.selected;
+            if (!target) {
+              opened = undefined;
+            } else if (next.ready) {
+              if (
+                target.id !== opened?.id ||
+                target.transcript !== opened.transcript ||
+                (!next.followingPassage && target.passage !== opened.passage)
+              ) {
+                void runtime.openReplyMessage(target.id, new URL(window.location.href));
+              }
+              opened = target;
             }
             if (next.presented) {
               minutePoll.start();

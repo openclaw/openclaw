@@ -1,7 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sameRouteLocation } from "../../app-route-paths.ts";
+import { selectShellRouteState } from "../../app/app-host-route-state.ts";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
@@ -59,23 +62,41 @@ export async function revealOriginalMessage(
   ownsNavigation: () => boolean,
   loadOlder: () => Promise<boolean>,
 ) {
-  const current = () =>
-    ownsNavigation() &&
-    (!route ||
-      (pane.active &&
-        pane.presented &&
-        pane.routeMessageId === messageId &&
-        window.location.href === route.href));
-  const currentPassage = () => {
-    if (route && window.location.hash.startsWith("#hit=")) {
-      route.hash = window.location.hash;
+  const transcript = route?.searchParams.get("transcript");
+  const current = (followPassage = false) => {
+    if (
+      !ownsNavigation() ||
+      (route && (!pane.active || !pane.presented || pane.routeMessageId !== messageId))
+    ) {
+      return false;
     }
-    return current();
+    if (!route || route.href === window.location.href) {
+      return true;
+    }
+    const next = new URL(window.location.href);
+    if (
+      (!followPassage && next.hash !== route.hash) ||
+      next.searchParams.get("message") !== messageId ||
+      next.searchParams.get("transcript") !== transcript
+    ) {
+      return false;
+    }
+    const { committedLocation, committedSessionKey } = selectShellRouteState(
+      pane.context.router.getState(),
+    );
+    if (
+      !sameRouteLocation(committedLocation, next) ||
+      !areUiSessionKeysEquivalent(committedSessionKey, state.sessionKey)
+    ) {
+      return false;
+    }
+    route.href = next.href;
+    return true;
   };
+  const currentPassage = () => current(true);
   if (!currentPassage() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }
-  const transcript = route?.searchParams.get("transcript");
   const currentTranscript = !transcript || transcript === state.currentSessionId;
   let waitingForHistoryRetry = false;
   try {
