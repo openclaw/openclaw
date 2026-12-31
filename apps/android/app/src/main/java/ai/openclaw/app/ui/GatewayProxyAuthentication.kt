@@ -6,7 +6,6 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.gateway.formatGatewayAuthority
-import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalGatewayProxyDestination
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
@@ -22,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
+import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalGatewayProxyDestination
 
 internal fun gatewayProxyAccountLockedMessage(): String = nativeString("To use a different proxy account, forget this Gateway and add it again.")
 
