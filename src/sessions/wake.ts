@@ -423,6 +423,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
+            execResultRetriedByWakeLoop: true,
             execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,

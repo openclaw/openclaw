@@ -146,6 +146,8 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
+  /** The delivery owner retries this stored result itself; consumers must not re-derive that from the session key. */
+  execResultRetriedByWakeLoop?: true;
   execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;

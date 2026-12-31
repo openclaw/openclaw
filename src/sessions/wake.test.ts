@@ -165,6 +165,17 @@ test("results that finish close together share one turn", async () => {
   expect(turns()).toEqual(["a\nb\nc", "d"]);
 });
 
+test("the wake loop tells the handoff it owns retries for the stored result", async () => {
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+  expect(mocks.enqueue.mock.calls[0]?.[1]).toMatchObject({
+    execResultStored: true,
+    execResultRetriedByWakeLoop: true,
+  });
+  await expect(result.settled).resolves.toBe(true);
+});
+
 test("a result stays owed through any number of failed wakes", async () => {
   const failures = [
     () => turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),

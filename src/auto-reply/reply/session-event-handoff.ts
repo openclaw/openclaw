@@ -66,7 +66,6 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
-import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -388,7 +387,7 @@ export function enqueueSessionEventForHost(
     };
     const retryPending =
       options.execResultStored === true
-        ? !isCronRunSessionKey(sessionKey) &&
+        ? options.execResultRetriedByWakeLoop === true &&
           inspectStoredInputRetention(inputRecorder).retainable &&
           admissionPolicy.changed &&
           !signal.aborted &&
