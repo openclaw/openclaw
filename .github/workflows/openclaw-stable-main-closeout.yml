@@ -42,6 +42,9 @@ on:
         description: Verify completed GitHub activation separately while duplicate Docker approval waits
         type: boolean
         default: false
+      closeout_pr:
+        description: Initial resumed activation only — merged main closeout PR number
+        type: string
       resume_original:
         description: Resumed activation only — original run_id/attempt
         type: string
@@ -69,6 +72,10 @@ concurrency:
 jobs:
   resolve:
     name: Resolve stable release closeout inputs
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -122,6 +129,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          CLOSEOUT_PR: ${{ inputs.closeout_pr }}
+          RECOVER_RESUMED_ACTIVATION: ${{ inputs.recover_resumed_activation }}
           MANUAL_TAG: ${{ inputs.tag }}
           ROLLBACK_DRILL_DATE: ${{ inputs.rollback_drill_date || vars.RELEASE_ROLLBACK_DRILL_DATE }}
           ROLLBACK_DRILL_ID: ${{ inputs.rollback_drill_id || vars.RELEASE_ROLLBACK_DRILL_ID }}
@@ -279,6 +288,27 @@ jobs:
               echo "should_closeout=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          elif [[ "$RECOVER_RESUMED_ACTIVATION" == "true" ]]; then
+            if [[ "$EVENT_NAME" != workflow_dispatch || "$GITHUB_REPOSITORY" != openclaw/openclaw ||
+              "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true ||
+              ! "$CLOSEOUT_PR" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Initial resumed activation requires protected main and a merged closeout_pr number." >&2
+              exit 1
+            fi
+            # The PR identifies release data only. Never run tooling from its head.
+            main_ref="$(gh_with_retry api "repos/$GITHUB_REPOSITORY/pulls/$CLOSEOUT_PR" |
+              jq -er --arg repo "$GITHUB_REPOSITORY" --arg pr "$CLOSEOUT_PR" --arg version "$release_asset_version" '
+                select((.number | tostring) == $pr and .merged == true and
+                  .base.repo.full_name == $repo and .base.ref == "main" and
+                  .head.repo.full_name == $repo and .head.ref == "release/\($version)-main-closeout" and
+                  .title == "chore(release): close out \($version) on main") |
+                .merge_commit_sha | select(type == "string" and test("^[0-9a-f]{40}\\z"))
+              ')" || { echo "Expected a merged main closeout PR for $tag." >&2; exit 1; }
+            gh_with_retry api "repos/$GITHUB_REPOSITORY/compare/$main_ref...$TRIGGER_SHA?per_page=1" |
+              jq -e --arg sha "$main_ref" '
+                (.status == "ahead" or .status == "identical") and
+                .base_commit.sha == $sha and .merge_base_commit.sha == $sha
+              ' >/dev/null || { echo "Closeout merge is not on dispatch main." >&2; exit 1; }
           else
             main_ref="main"
           fi
@@ -762,6 +792,7 @@ jobs:
           node .closeout-tooling/scripts/verify-stable-main-closeout.mjs \
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
+            --dispatch-dir "$GITHUB_WORKSPACE/.closeout-tooling" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
             --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \
