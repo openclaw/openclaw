@@ -122,7 +122,12 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           }
           if (clicked) {
             if (!rows?.length) {
-              result.blankFrames += 1;
+              const outgoing = document.querySelector(
+                "[data-switching] > [data-outgoing] [data-virtual-row-key]",
+              );
+              if (!outgoing || !readable(outgoing)) {
+                result.blankFrames += 1;
+              }
             } else if (!first) {
               first = new Map(
                 rows.map((row) => [

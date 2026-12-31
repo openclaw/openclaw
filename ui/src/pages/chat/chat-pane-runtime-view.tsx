@@ -216,15 +216,23 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       }),
     );
     const bootComposer = bootComposerElement();
-    const splitColdBoot =
-      !initialCachedSession &&
-      !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposer &&
-      splitChatConstruction;
+    const covered = runtime.element.closest("[data-switching]") !== null;
+    const splitConstruction =
+      covered ||
+      (!initialCachedSession &&
+        !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
+        bootComposer &&
+        splitChatConstruction);
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
+    if (covered) {
+      pendingLayout = yieldChatTask();
+    } else if (
+      !splitConstruction &&
+      (!initialCachedSession || i18n.getLocale() !== "en") &&
+      bootComposer
+    ) {
       pendingLayout = yieldAfterLayout(runtime);
     }
     const draft = runtime.chatState.composerPersistence.initialRead;
@@ -430,7 +438,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         () => sessionFrame().sessionChat ?? null,
         () => frame().layout?.primary.chat.transcriptVisible,
       );
-      if (!splitColdBoot) {
+      if (!splitConstruction) {
         return <MountedPane />;
       }
       const [constructed, setConstructed] = createSignal(false);
