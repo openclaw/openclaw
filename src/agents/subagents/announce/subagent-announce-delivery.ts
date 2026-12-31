@@ -223,12 +223,13 @@ async function deliverSubagentAnnouncementBound(
         const limitMessage = formatChannelMediaLimitExceeded(
           limit.source === "default" ? { ...limit, maxBytes: failureData.maxBytes } : limit,
         );
+        const preparationLimit = formatExactMediaSize(failureData.maxBytes);
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
           mediaUrls: undefined,
           attachments: undefined,
           result: [
-            `The generated file was not uploaded because it exceeded a media preparation limit of ${formatExactMediaSize(failureData.maxBytes)}.`,
+            `The generated file was not uploaded because it exceeded a media preparation limit of ${preparationLimit}.`,
             `${limit.source === "default" ? "Preparation" : "Outbound"} guidance: ${limitMessage}.`,
           ].join(" "),
           replyInstruction: [
