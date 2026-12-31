@@ -2243,6 +2243,7 @@ describe("cron method validation", () => {
         expect(jobs[0]?.id).toBe(original.id);
         expect(jobs[0]?.delivery?.failureDestination).toStrictEqual({
           ...report,
+          to: "123:topic:33",
           accountId: "default",
         });
       }

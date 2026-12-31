@@ -1,8 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import type { CronConfig } from "../config/types.cron.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { resolveCronReportDestination } from "./delivery-preview.js";
 import {
   cronTestDeps,
@@ -17,6 +20,27 @@ import { loadCronStore, saveCronStore } from "./store.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite();
+
+beforeEach(() => {
+  setActivePluginRegistry(
+    createTestRegistry(
+      [["telegram", "tg"], ["slack"]].map(([id, ...aliases]) => {
+        const channelId = expectDefined(id, "channel id");
+        const plugin = expectDefined(getLoadedChannelPlugin(channelId), "channel fixture");
+        return {
+          pluginId: channelId,
+          source: "test",
+          plugin: {
+            ...plugin,
+            messaging: { ...plugin.messaging, targetPrefixes: [channelId, ...aliases] },
+          },
+        };
+      }),
+    ),
+  );
+});
+
+afterEach(resetPluginRuntimeStateForTest);
 const a = "-1001111111111";
 const b = "-1002222222222";
 const c = "-1003333333333";
@@ -62,6 +86,7 @@ type TopicCase = {
     config?: CronConfig;
   };
   config?: CronConfig;
+  configuredChannels?: boolean;
   expected: { to: string; threadId?: number; accountId?: string } | "repair" | "disabled";
   destination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
   alertDestination?: CronStoredJob["failureAlert"];
@@ -75,6 +100,7 @@ function snapshotConfig(cronConfig: CronConfig): OpenClawConfig {
       telegram: {
         botToken: "test-telegram-token",
         accounts: {
+          default: { botToken: "test-default-token" },
           "report-account": { botToken: "test-report-token" },
           "shared-account": { botToken: "test-shared-token" },
         },
@@ -332,6 +358,7 @@ const cases: TopicCase[] = [
   },
   {
     name: "prefer the default report topic over the global webhook after switching to chat",
+    configuredChannels: true,
     initial: {
       delivery: { mode: "announce", failureDestination: nestedWebhook.failureDestination },
     },
@@ -650,6 +677,7 @@ const cases: TopicCase[] = [
   },
   {
     name: "clear the primary account before snapshotting a simultaneous report and failure switch",
+    configuredChannels: true,
     initial: {
       delivery: {
         ...slack,
@@ -698,6 +726,7 @@ const cases: TopicCase[] = [
   })),
   {
     name: "ignore a webhook topic when its last URL is removed",
+    configuredChannels: true,
     initial: { delivery: nestedWebhook },
     config: { failureAlert: { mode: "webhook", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
@@ -772,6 +801,7 @@ const cases: TopicCase[] = [
     name: failureAlert
       ? "discard stale selectors when a job-level webhook loses its nested URL"
       : "discard an unroutable webhook channel after switching the only URL to chat",
+    configuredChannels: true,
     initial: { delivery: nestedWebhook, failureAlert },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
@@ -789,6 +819,7 @@ const cases: TopicCase[] = [
   },
   {
     name: "save the report after clearing both the job webhook and the nested chat recipient",
+    configuredChannels: true,
     initial: {
       delivery: {
         mode: "announce",
@@ -953,7 +984,9 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
   const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
   const cronConfig: CronConfig = { failureAlert: { enabled: true, after: 1 }, ...scenario.config };
-  const cfg = snapshotConfig(cronConfig);
+  const cfg: OpenClawConfig = scenario.configuredChannels
+    ? snapshotConfig(cronConfig)
+    : { cron: cronConfig };
   const service = () =>
     new CronService(
       cronTestDeps({
