@@ -2,11 +2,13 @@ import {
   buildAgentRunTerminalOutcomeFromWaitResult,
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import { isSoleYieldCommand } from "../../agents/bash-process-registry.js";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { hasSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
@@ -15,7 +17,7 @@ import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
 export function prepareSourceReplyContinuation(
-  params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts">,
+  params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts" | "replyOperation">,
   runId: string,
 ) {
   const { followupRun } = params;
@@ -46,6 +48,11 @@ export function prepareSourceReplyContinuation(
       release: () => undefined,
     },
     getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
+    holdsCommandWait: () =>
+      source.deliver.holdsCommandWait === true &&
+      !suppressReply &&
+      isSoleYieldCommand(runId) &&
+      !hasSteeredUserInput(params.replyOperation),
   });
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
     using resources = new DisposableStack();
@@ -59,7 +66,10 @@ export function prepareSourceReplyContinuation(
       const reply = await completion.take();
       const terminal = buildAgentRunTerminalOutcomeFromWaitResult(reply);
       const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
-      if (classification === "success") {
+      if (reply?.yielded && !reply.preparedReply) {
+        // The command gave no answer, so the original run's own reply stays the last word.
+        outcome = { kind: "completed", stopReason: "yielded" };
+      } else if (classification === "success") {
         const prepared = reply?.preparedReply;
         if (!prepared) {
           throw new Error("The resumed answer has no current session.");

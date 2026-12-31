@@ -10,7 +10,7 @@ import { logInfo } from "../../../logger.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
-import { isSoleYieldCommand, waitForExecYieldWake } from "../../bash-process-registry.js";
+import { waitForExecYieldWake } from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -90,7 +90,6 @@ export class SessionFollowupCompletion<
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
-  private heldForCommand = false;
   private readonly revoked: () => void;
 
   private constructor(readonly request: Request) {
@@ -133,11 +132,6 @@ export class SessionFollowupCompletion<
     ) {
       owner.execution.preparedReply = prepare();
     }
-  }
-
-  static commandReplyMode(yieldedRunId: string | undefined) {
-    const owner = yieldedRunId === undefined ? undefined : state.executions.get(yieldedRunId);
-    return owner?.heldForCommand ? owner.request.getSourceReplyDeliveryMode?.() : undefined;
   }
 
   assertCurrent() {
@@ -270,25 +264,25 @@ export class SessionFollowupCompletion<
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
-      const source = this.request.getSourceReplyDeliveryMode !== undefined;
+      const heldForSource = this.request.holdsCommandWait?.() === true;
       const command =
         !this.cohort &&
-        (source
-          ? isSoleYieldCommand(runId)
-          : "requesterSessionKey" in this.request &&
-            this.request.requesterSessionKey === this.request.targetSessionKey) &&
+        (("requesterSessionKey" in this.request &&
+          this.request.requesterSessionKey === this.request.targetSessionKey) ||
+          heldForSource) &&
         waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
           logInfo(
             `followup: yielded run ${runId} resolved (${completed ? "command result adopted" : this.signal.aborted ? "aborted" : "commands ended without resuming"}).`,
           );
-          if (this.ownsExecution(runId)) {
+          if (heldForSource && this.ownsExecution(runId)) {
+            const { preparedReply } = this.execution;
+            this.result.resolve({ status: "ok", yielded: true, preparedReply });
+          } else if (this.ownsExecution(runId)) {
             this.result.resolve(
               completed
-                ? source
-                  ? { status: "ok", preparedReply: this.execution.preparedReply }
-                  : { status: "ok", terminalReply: { disposition: "silent" } }
+                ? { status: "ok", terminalReply: { disposition: "silent" } }
                 : {
                     status: "error",
                     error:
@@ -299,7 +293,6 @@ export class SessionFollowupCompletion<
         });
       }
       if (this.cohort || command) {
-        this.heldForCommand = source && Boolean(command);
         this.execution.yielded = true;
         return { kind: "yielded" };
       }

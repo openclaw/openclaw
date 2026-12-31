@@ -41,6 +41,7 @@ export type FollowupRequest = {
 export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
+  holdsCommandWait?: () => boolean;
 };
 export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
 export type FollowupSuccessor = {

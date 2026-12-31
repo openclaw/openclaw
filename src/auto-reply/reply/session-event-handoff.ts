@@ -60,7 +60,10 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
-import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import {
+  hasSteeredUserInput,
+  hasUnansweredSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
@@ -104,7 +107,6 @@ import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { attachSessionEventReplyMedia } from "./session-event-media.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
-  allowsSessionEventReply,
   assertSessionEventTargetCurrent,
   assertSessionEventSettingsCurrent,
   captureSessionEventTargetForHost,
@@ -692,6 +694,7 @@ export function enqueueSessionEventForHost(
       finish();
     }
   };
+  const undeliveredAnswers: ReplyPayload[] = [];
   const delivery = createSessionEventReplyDelivery({
     options,
     agentId,
@@ -708,6 +711,20 @@ export function enqueueSessionEventForHost(
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
+    onUndeliveredAnswer: (payload) => {
+      const binding = preparedBinding ?? target;
+      const answersOriginalInput =
+        getReplyPayloadMetadata(payload)?.precedingInputAnswer || !hasSteeredUserInput(operation);
+      if (options.resumesRunId && binding && payload.text && answersOriginalInput) {
+        undeliveredAnswers.push(payload);
+        SessionFollowupCompletion.recordPreparedReply(options.resumesRunId, sessionKey, () => ({
+          chat: chatRef({ agentId, storePath, sessionKey }),
+          sessionId: binding.sessionId,
+          lifecycleRevision: binding.lifecycleRevision,
+          payloads: undeliveredAnswers,
+        }));
+      }
+    },
   });
   const deliveredReplies: ReplyPayload[] = [];
   let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;
@@ -721,24 +738,19 @@ export function enqueueSessionEventForHost(
       log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
     }
   };
-  const heldReplyMode = () => SessionFollowupCompletion.commandReplyMode(options.resumesRunId);
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    const result = await deliver(payload, kind);
+    await deliver(payload, kind);
     deliveredReplies.push(payload);
-    return result;
   };
-  const deliver = async (payload: ReplyPayload, kind: "tool" | "block" | "final") => {
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return undefined;
+      return;
     }
-    if (heldReplyMode()) {
-      return { visibleReplySent: false };
-    }
-    return await delivery.deliver(payload, kind);
+    await delivery.deliver(payload, kind);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -972,7 +984,6 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
-        ...(heldReplyMode() && { sourceReplyDeliveryMode: heldReplyMode() }),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority,
         admittedSessionSettings: settings,
@@ -1108,26 +1119,6 @@ export function enqueueSessionEventForHost(
           onTerminal: async (runId, outcome, deliveryEvidence) => {
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
-            }
-            const held = heldReplyMode() ? (preparedBinding ?? target) : undefined;
-            if (held && outcome === "completed" && target) {
-              const allowed = await allowsSessionEventReply(
-                target,
-                route?.channel,
-                assertCurrent,
-              ).catch(() => undefined);
-              if (allowed !== undefined) {
-                SessionFollowupCompletion.recordPreparedReply(
-                  options.resumesRunId!,
-                  sessionKey,
-                  () => ({
-                    chat: chatRef({ agentId, storePath, sessionKey }),
-                    sessionId: held.sessionId,
-                    lifecycleRevision: held.lifecycleRevision,
-                    payloads: allowed ? (deliveryEvidence?.payloads ?? []) : [],
-                  }),
-                );
-              }
             }
             if (
               outcome === "completed" &&

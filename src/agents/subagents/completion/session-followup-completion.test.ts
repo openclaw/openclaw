@@ -2,16 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
-import { chatRef } from "../../../sessions/chat-ref.js";
 import { expectCollected } from "../../../test-utils/retention.js";
 import {
   addSession,
   deleteSession,
   getSession,
   markExited,
-  markExitNoticeAdopted,
   markProcessAwaitedByYield,
-  settleNotifyOnExit,
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -134,56 +131,6 @@ it("logs the run id and reason when a yielded self-followup's command ends witho
     deleteSession(command.id);
   }
 });
-
-it.each(["one command", "no resumed turn", "two commands", "another run's command"] as const)(
-  "holds a source request for the command that its run awaits: %s",
-  async (mode) => {
-    const source = SessionFollowupCompletion.bind({
-      runId: "first",
-      targetAgentId: "main",
-      targetSessionKey: "B",
-      getSourceReplyDeliveryMode: () => "automatic",
-      custody: { ...owner.request.custody, release: noop },
-    });
-    source.markAccepted("first");
-    const commands = (mode === "two commands" ? [0, 1] : [0]).map((index) => {
-      const command = createProcessSessionFixture({ id: `source-${index}`, backgrounded: true });
-      command.notifySessionTarget = { sessionId: "s", generation: "g", sessionKey: "B" };
-      command.resumeOwnerRunId = mode === "another run's command" ? "earlier" : "first";
-      addSession(command);
-      return command;
-    });
-    try {
-      await Promise.all(commands.map((command) => markProcessAwaitedByYield(command, "first")));
-      if (mode === "two commands" || mode === "another run's command") {
-        expect(await source.settle("first", yielded)).toMatchObject({ kind: "terminal" });
-        expect(SessionFollowupCompletion.commandReplyMode("first")).toBeUndefined();
-        return;
-      }
-      expect(await source.settle("first", yielded)).toEqual({ kind: "yielded" });
-      expect(SessionFollowupCompletion.commandReplyMode("first")).toBe("automatic");
-      source.finishExecution("first");
-      const preparedReply = {
-        chat: chatRef({ agentId: "main", sessionKey: "B", storePath: "/tmp/store" }),
-        sessionId: "s",
-        payloads: [{ text: "answer" }],
-      };
-      if (mode === "one command") {
-        SessionFollowupCompletion.recordPreparedReply("first", "B", () => preparedReply);
-        markExitNoticeAdopted(commands[0]!);
-      }
-      settleNotifyOnExit(commands[0]!);
-      await expect(source.take()).resolves.toEqual(
-        mode === "one command"
-          ? { status: "ok", preparedReply }
-          : expect.objectContaining({ status: "error" }),
-      );
-    } finally {
-      source.close();
-      commands.forEach((command) => deleteSession(command.id));
-    }
-  },
-);
 
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {

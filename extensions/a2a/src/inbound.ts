@@ -126,6 +126,7 @@ export async function dispatchA2aInbound(params: {
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
+  let waitingText: string | undefined;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -137,12 +138,17 @@ export async function dispatchA2aInbound(params: {
     batch,
   ) => {
     if (batch.completion.kind !== "progress") {
-      run.finals.push(...batch.payloads);
-      await settle(batch.payloads, batch.completion);
+      const unanswered =
+        batch.completion.kind === "completed" && batch.completion.stopReason === "yielded";
+      const payloads = unanswered ? [{ text: waitingText }] : batch.payloads;
+      run.finals.push(...payloads);
+      await settle(payloads, batch.completion);
       await finishRun(batch.completion);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
+  // The resumed answer of a peer without a url has no other way back than its task.
+  deliverQueuedReply.holdsCommandWait = !params.account.config.peers?.[params.peerName]?.url;
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
@@ -167,7 +173,9 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && !completionRetained) {
+          if (info.kind === "final" && completionRetained) {
+            waitingText ??= payload.text;
+          } else if (info.kind === "final") {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
@@ -229,6 +237,7 @@ export async function dispatchA2aInbound(params: {
       }
     } else if (dispatch.dispatchResult.deferredToActiveRun === "followup") {
       queuedAsFollowup = true;
+      deliverQueuedReply.holdsCommandWait = false;
       if (!runStarted && activeRuns.get(route.sessionKey) === run) {
         activeRuns.delete(route.sessionKey);
       }

@@ -110,6 +110,10 @@ export function noteReplyOperationSourceReply(operation: object | undefined): vo
   }
 }
 
+export function hasSteeredUserInput(operation: object | undefined): boolean {
+  return Boolean(operation && steeredInputByOperation.get(operation)?.steers);
+}
+
 export function hasUnansweredSteeredUserInput(operation: object | undefined): boolean {
   const state = operation ? steeredInputByOperation.get(operation) : undefined;
   return (
