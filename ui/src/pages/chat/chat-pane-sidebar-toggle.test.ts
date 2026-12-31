@@ -145,6 +145,7 @@ describe("chat pane sidebar toggles", () => {
           },
           navigate: vi.fn(),
           close: vi.fn(),
+          discard: () => {},
         });
       },
     );

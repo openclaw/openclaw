@@ -131,6 +131,8 @@ struct ChatProTab: View {
     @State private var sideChatRequest: UUID?
     /// Side chats the Gateway found that the loaded session list leaves out.
     @State private var foundSideChats: ChatSideChatLookup?
+    /// Side chats whose archive the Gateway has not answered yet. It still lists them as open.
+    @State private var archivingSideChats: Set<String> = []
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -181,7 +183,12 @@ struct ChatProTab: View {
     {
         guard !self.areSessionActionsDisabled else { return }
         self.foundSideChats?.remove(chat.key)
-        model.setSessionArchived(chat, archived: true)
+        self.archivingSideChats.insert(chat.key)
+        let archive = model.setSessionArchived(chat, archived: true)
+        Task { @MainActor in
+            await archive?.value
+            self.archivingSideChats.remove(chat.key)
+        }
         self.sideChat = nil
         self.appModel.toasts.post(OpenClawToast(
             String(localized: "Side chat archived"),
@@ -201,7 +208,9 @@ struct ChatProTab: View {
         let loaded = Set(model.sessions.map(\.key))
         let found = self.foundSideChats?.rows(for: self.sideChatOwner) ?? []
         return ChatSideChat.existing(
-            in: model.sessions + found.filter { !loaded.contains($0.key) }, parentKey: parentKey)
+            in: model.sessions + found.filter { !loaded.contains($0.key) },
+            parentKey: parentKey,
+            except: self.archivingSideChats)
     }
 
     private func resumeSideChatDraft(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner) -> Bool {
@@ -281,7 +290,9 @@ struct ChatProTab: View {
                         self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
                     }
                 }
-                if let latest = ChatSideChat.existing(in: model.sessions, parentKey: row.key).first {
+                if let latest = ChatSideChat.existing(
+                    in: model.sessions, parentKey: row.key, except: self.archivingSideChats).first
+                {
                     self.foundSideChats = nil
                     show(latest)
                     return
@@ -299,7 +310,7 @@ struct ChatProTab: View {
                             parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
                         guard isCurrent() else { return }
                         self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
-                        show(found.first)
+                        show(found.first { !self.archivingSideChats.contains($0.key) })
                     } catch {
                         guard isCurrent() else { return }
                         self.appModel.toasts.post(

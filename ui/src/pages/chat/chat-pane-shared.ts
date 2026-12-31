@@ -57,7 +57,14 @@ export type SplitPanePage = {
   routeSessionKey: () => string;
   persist: (layout: ChatSplitLayout) => void;
   navigate: (sessionKey: string) => void;
-  close: (layout: ChatSplitLayout, paneId: string, provisional: boolean) => void;
+  /** `keepStaged` leaves the pane's attachments for a later pane with the same id, until `discard`. */
+  close: (
+    layout: ChatSplitLayout,
+    paneId: string,
+    provisional: boolean,
+    keepStaged?: boolean,
+  ) => void;
+  discard: (paneId: string) => void;
 };
 export type PaneSessionChangeOptions = {
   replace?: boolean;

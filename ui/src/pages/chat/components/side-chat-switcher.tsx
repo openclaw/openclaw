@@ -19,11 +19,11 @@ export function SideChatSwitcher(props: {
   const currentKey = () => props.model?.currentKey;
   const controls = createMenuControls();
   const canArchiveCurrent = () =>
-    !props.mobile && items().some((item) => item.key === currentKey() && item.archivable);
+    items().some((item) => item.key === currentKey() && item.archivable);
   return (
     <Show when={props.model}>
       <div class="row side-chat-switcher" style={{ gap: "2px", flex: "none" }}>
-        <Show when={canArchiveCurrent()}>
+        <Show when={!props.mobile && canArchiveCurrent()}>
           <IconButton
             class="side-chat-switcher__archive"
             icon="archive"
@@ -36,7 +36,12 @@ export function SideChatSwitcher(props: {
             }}
           />
         </Show>
-        <Show when={items().some((item) => item.key !== currentKey())}>
+        <Show
+          when={
+            items().some((item) => item.key !== currentKey()) ||
+            (props.mobile && canArchiveCurrent())
+          }
+        >
           <Menu
             lazy
             controls={controls}

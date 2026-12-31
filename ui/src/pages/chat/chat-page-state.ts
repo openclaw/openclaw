@@ -611,6 +611,7 @@ export function createChatPageState(
           requestAnimationFrame(() => retainedSessions.findPane(id, key)?.focusComposerInput?.()),
         navigate: (key) => updateRoute(key, true),
         close: closeSplitPane,
+        discard: (id) => retainedSessions.discardPane(id),
       });
     }
     if (
@@ -682,7 +683,12 @@ export function createChatPageState(
   const handleSplitRight = (paneId: string) => handleSplit(paneId, "right");
   const handleSplitDown = (paneId: string) => handleSplit(paneId, "down");
 
-  function closeSplitPane(layout: ChatSplitLayout, paneId: string, provisional = false): void {
+  function closeSplitPane(
+    layout: ChatSplitLayout,
+    paneId: string,
+    provisional = false,
+    keepStaged = false,
+  ): void {
     const single = singleBoundPane();
     if (single) {
       if (single.id === paneId && (provisional || paneCreating(single))) {
@@ -693,7 +699,9 @@ export function createChatPageState(
     }
     const source = closeFocus.capture(paneId);
     const survivingPane = panesOf(layout).find((candidate) => candidate.id !== paneId);
-    retainedSessions.discardPane(paneId);
+    if (!keepStaged) {
+      retainedSessions.discardPane(paneId);
+    }
     const closing = findPane(layout, paneId)?.pane;
     let next =
       closing && (provisional || paneCreating(closing))

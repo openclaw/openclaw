@@ -213,6 +213,15 @@ struct ChatSideChatTests {
         #expect(found.rows(for: owner).map(\.key) == ["two"])
     }
 
+    @Test func `a side chat still being archived does not reopen`() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [{"key":"new","createdSurface":"side-chat","parentSessionKey":"main","createdAt":2},
+         {"key":"old","createdSurface":"side-chat","parentSessionKey":"main","createdAt":1}]
+        """#.utf8))
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main").map(\.key) == ["new", "old"])
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main", except: ["new"]).map(\.key) == ["old"])
+    }
+
     @Test func `only a saved side chat that is not archived can be archived`() throws {
         func canArchive(_ json: String) throws -> Bool {
             try ChatSideChat.canArchive(

@@ -624,13 +624,14 @@ extension OpenClawChatViewModel {
             })
     }
 
+    @discardableResult
     private func mutateSessionOptimistically(
         target: OpenClawChatSessionTarget,
         field: OpenClawChatSessionSidebarData.Field,
         incarnation: String? = nil,
         update: @escaping (inout OpenClawChatSessionEntry) -> Void,
         mutation: @escaping @MainActor (OpenClawChatSessionMutationRouteLease) async throws
-            -> OpenClawChatSessionPatchReceipt?)
+            -> OpenClawChatSessionPatchReceipt?) -> Task<Void, Never>
     {
         let transport = self.transport
         let presentation = self.currentSessionSnapshot()
@@ -653,7 +654,7 @@ extension OpenClawChatViewModel {
             }
             if field == .pinned { self.sessions = OpenClawChatSessionListOrganizer.organize(self.sessions) }
         }
-        Task {
+        return Task {
             do {
                 guard let routeLease = await transport.acquireSessionMutationRouteLease() else {
                     throw OpenClawChatTransportSendError.notDispatched
@@ -1194,18 +1195,19 @@ extension OpenClawChatViewModel {
             })
     }
 
-    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) {
+    /// The returned task ends once the Gateway has answered, whether or not the change was accepted.
+    @discardableResult
+    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) -> Task<Void, Never>? {
         let key = session.key
         let target = self.sessionMutationTarget(key: key, agentID: session.agentId)
         guard archived else {
-            Task { await self.restoreSession(session) }
-            return
+            return Task { await self.restoreSession(session) }
         }
         guard let expectedSessionID = ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) else {
             self.errorText = String(localized: "Couldn’t archive this chat.")
-            return
+            return nil
         }
-        self.mutateSessionOptimistically(
+        return self.mutateSessionOptimistically(
             target: target,
             field: .archived,
             incarnation: session.sessionId,

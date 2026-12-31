@@ -136,4 +136,97 @@ suite.define(() => {
       expect(page.url()).toContain("older");
     });
   });
+
+  it("keeps an attached file when the archive is undone", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest] });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await page
+        .locator(".agent-chat__file-input")
+        .last()
+        .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Notes") });
+      const file = page.getByText("notes.txt").filter({ visible: true });
+      await file.first().waitFor();
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      expect(await file.count()).toBe(0);
+      await undo(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await file.first().waitFor();
+    });
+  });
+
+  it("keeps a side chat you started after archiving one opened on its own", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest] });
+      await page.goto(new URL(controlUiSessionPath(latest.key), suite.server.baseUrl).href);
+      await archiveCurrent(page).click();
+      await expect.poll(() => page.url()).not.toContain("latest");
+      await openChatSidePanelType(page, "Side chat");
+      const input = sideDraftPane(page).getByRole("textbox", {
+        name: "Chat composer",
+        exact: true,
+      });
+      await input.fill("A new question");
+      await undo(page).click();
+      await openMenu(page);
+      await page.locator(".oc-menu-item:visible", { hasText: "Latest question" }).waitFor();
+      expect(await input.inputValue()).toBe("A new question");
+      expect(page.url()).not.toContain("latest");
+    });
+  });
+
+  it("returns to the main chat, not to an unrelated chat open between them", async () => {
+    await suite.withPage({ viewport: { width: 1800, height: 900 } }, async ({ page }) => {
+      const other = {
+        ...parent,
+        key: "agent:main:other",
+        sessionId: "session-other",
+        label: "Other",
+      };
+      const pane = (id: string, sessionKey: string) => ({
+        id: `column-${id}`,
+        panes: [{ id, sessionKey }],
+        paneWeights: [1],
+      });
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, other, latest] });
+      await page.goto(new URL(controlUiSessionPath(latest.key), suite.server.baseUrl).href);
+      await archiveCurrent(page).waitFor();
+      await page.evaluate(
+        (chatSplitLayout) => {
+          for (const key of Object.keys(localStorage)) {
+            if (key.startsWith("openclaw.control.settings.v1")) {
+              const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
+              localStorage.setItem(key, JSON.stringify({ ...settings, chatSplitLayout }));
+            }
+          }
+        },
+        {
+          columns: [pane("main", parentKey), pane("other", other.key), pane("side", latest.key)],
+          columnWeights: [1, 1, 1],
+          activePaneId: "side",
+        },
+      );
+      await page.reload();
+      await expect.poll(() => visibleChats(page).count()).toBe(3);
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      expect(page.url()).not.toContain("other");
+      await undo(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(3);
+      expect(page.url()).toContain("latest");
+    });
+  });
+
+  it("can archive the only side chat at phone width", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 760 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest] });
+      await page.goto(new URL(controlUiSessionPath(latest.key), suite.server.baseUrl).href);
+      await openMenu(page);
+      await rowArchive(page, "Latest question").click();
+      await expect.poll(() => page.url()).not.toContain("latest");
+    });
+  });
 });

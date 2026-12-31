@@ -344,10 +344,15 @@ struct ChatSideChatSwitcher {
 extension ChatSideChat {
     /// A chat's side chats, most recently used first.
     static func existing(
-        in sessions: [OpenClawChatSessionEntry], parentKey: String) -> [OpenClawChatSessionEntry]
+        in sessions: [OpenClawChatSessionEntry],
+        parentKey: String,
+        except archiving: Set<String> = []) -> [OpenClawChatSessionEntry]
     {
         sessions
-            .filter { $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey }
+            .filter {
+                $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey &&
+                    !archiving.contains($0.key)
+            }
             .sorted { self.lastUsed($0) > self.lastUsed($1) }
     }
 
