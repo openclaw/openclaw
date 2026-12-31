@@ -2928,7 +2928,7 @@ class ChatController internal constructor(
   internal fun isUnsentLocalChat(): Boolean =
     synchronized(gatewayScopeApplyLock) {
       val key = _sessionKey.value
-      isLocalChatKey(key) && _messages.value.isEmpty() && _outboxItems.value.none { it.sessionKey == key } && _sessions.value.none { it.key == key }
+      isUnsavedLocalChat(key, currentSelectedSession()) && _messages.value.isEmpty() && _outboxItems.value.none { it.sessionKey == key }
     }
 
   internal fun openLocalChat(agentId: String): Boolean =

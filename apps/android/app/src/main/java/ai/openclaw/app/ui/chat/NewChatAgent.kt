@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.R
 import ai.openclaw.app.ui.AgentPicker
 import ai.openclaw.app.ui.AgentPickerAvatar
@@ -36,7 +37,7 @@ internal fun NewChatAgent(
   onSelectAgent: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val agent = state.selected ?: return
+  val agent = state.selected ?: state.selectedAgentId?.let { GatewayAgentSummary(id = it, name = null, emoji = null) } ?: return
   Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     AgentPickerAvatar(agent, size = 64)
     if (canChange && state.agents.size > 1) {

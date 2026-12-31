@@ -350,7 +350,8 @@ class ChatControllerOutboxTest {
             buildJsonObject {
               put("key", JsonPrimitive(requestedKey))
               put("agentId", JsonPrimitive(requestedAgentId))
-              put("sessionId", JsonPrimitive("session-1"))
+              val saved = requestedKey == null || !isLocalChatKey(requestedKey) || deliveredSends.any { it.sessionKey == requestedKey }
+              if (saved) put("sessionId", JsonPrimitive("session-1"))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
           val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
@@ -564,6 +565,8 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
 
       assertTrue(chat.startNewChat())
+      advanceUntilIdle()
+      assertTrue(chat.isUnsentLocalChat())
       assertTrue(chat.openLocalChat("scout"))
       advanceUntilIdle()
       assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))

@@ -25,7 +25,7 @@ import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
-import ai.openclaw.app.chat.isLocalChatKey
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -667,7 +667,7 @@ internal fun ChatMessageList(
             }
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = session == null && isLocalChatKey(sessionKey))
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = isUnsavedLocalChat(sessionKey, session))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(
                   state = empty,

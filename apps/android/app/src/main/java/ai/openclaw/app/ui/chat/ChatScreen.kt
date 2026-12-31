@@ -32,8 +32,8 @@ import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.draftAccess
-import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -991,7 +991,7 @@ internal fun ChatScreen(
       }
     }
   }
-  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId) }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1080,7 +1080,7 @@ internal fun ChatScreen(
     newChat = { modifier ->
       NewChatAgent(
         state = newChatAgents,
-        canChange = activeSession == null && isLocalChatKey(sessionKey),
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
         onSelectAgent = viewModel::changeNewChatAgent,
         modifier = modifier,
       )
