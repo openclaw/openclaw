@@ -86,6 +86,9 @@ export function extractTranscriptIndexEntry(
   if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
+  if (role === "assistant" && message.display === false) {
+    return undefined;
+  }
   const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
   if (!text) {
     return undefined;

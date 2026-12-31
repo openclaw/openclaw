@@ -6,11 +6,11 @@ import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
-  matchesCwdBoundArgPattern,
-  isInstalledGitShell,
+  isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
   isVerifiedShellApplet,
+  matchesCwdBoundArgPattern,
   realpathForExec,
   resolveCommandResolutionFromArgv,
   resolveExternalLauncher,
@@ -25,6 +25,7 @@ import {
   sanitizeHostExecEnv,
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
+import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   resolveMutableFileOperandSnapshot,
@@ -185,9 +186,10 @@ export async function hardenApprovedExecutionPaths(params: {
   if (applet && !(await isVerifiedShellApplet(execution))) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  const pinnedExecutable = applet
-    ? execution.resolvedPath
-    : (execution?.resolvedRealPath ?? execution?.resolvedPath);
+  const pinnedExecutable =
+    applet || resolvePowerShellFileOperand(params.argv)
+      ? execution?.resolvedPath
+      : (execution?.resolvedRealPath ?? execution?.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -230,7 +232,12 @@ export async function buildSystemRunApprovalPlan(
   if (assignmentError) {
     return { ok: false, message: assignmentError };
   }
-  if (bindApproval && command.shellPayload === null && isBlockedShellWrapperCommand(command.argv)) {
+  if (
+    bindApproval &&
+    command.shellPayload === null &&
+    isBlockedShellWrapperCommand(command.argv) &&
+    !resolvePowerShellFileOperand(unwrapArgvForMutableOperand(command.argv).argv)
+  ) {
     return {
       ok: false,
       reason: "unsupported-command-shape",
@@ -288,7 +295,7 @@ export async function buildSystemRunApprovalPlan(
           continue;
         }
         if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitShell(execution)) {
+          if (await isInstalledGitExecutable(execution, "shell")) {
             continue;
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);

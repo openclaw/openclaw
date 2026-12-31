@@ -767,6 +767,14 @@ extension OpenClawChatViewModel {
             // original run completed while the menu was open.
             return await .finished(self.enqueueOutboxDraft(draft))
         }
+        if outbox != nil, draft.attachments.isEmpty, draft.mentionPicks.isEmpty,
+           !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
+        {
+            guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
+                return .finished(false)
+            }
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
         return .live
     }
 
@@ -804,6 +812,9 @@ extension OpenClawChatViewModel {
               outbox != nil
         else {
             return draft.attachments.isEmpty ? .liveOnly : .persistIfAvailable
+        }
+        if await transport.supportsLocalOutboxCapture() {
+            return isCurrentSession(draft.session) ? .persistIfAvailable : .stop
         }
         let routeResult = await transport.acquireOutboxRouteLease()
         guard isCurrentSession(draft.session) else { return .stop }
