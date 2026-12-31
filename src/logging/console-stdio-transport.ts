@@ -83,6 +83,9 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   let queuedBytes = 0;
   let droppedCount = 0;
   let writing = false;
+  let writeInFlight = false;
+  let activeBuffer: Buffer | null = null;
+  let activeOffset = 0;
   let scheduled: NodeJS.Immediate | null = null;
   let exiting = false;
   const flushWaiters: Array<() => void> = [];
@@ -155,13 +158,22 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   };
 
   const writeSlice = (buffer: Buffer, offset: number) => {
+    activeBuffer = buffer;
+    activeOffset = offset;
+    const chunkLength = Math.min(buffer.length - offset, maxBatchBytes);
     try {
-      writeAsync(fd, buffer, offset, buffer.length - offset, null, (err, bytesWritten) => {
+      writeInFlight = true;
+      writeAsync(fd, buffer, offset, chunkLength, null, (err, bytesWritten) => {
+        writeInFlight = false;
         if (err) {
           if (err.code === "EINTR") {
-            writeSlice(buffer, offset);
+            if (!exiting) {
+              writeSlice(buffer, offset);
+            }
             return;
           }
+          activeBuffer = null;
+          activeOffset = 0;
           writing = false;
           if (err.code === "EBADF" || err.code === "EPIPE") {
             clearQueue();
@@ -173,10 +185,15 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
           return;
         }
         const nextOffset = offset + bytesWritten;
+        activeOffset = nextOffset;
         if (bytesWritten > 0 && nextOffset < buffer.length) {
-          writeSlice(buffer, nextOffset);
+          if (!exiting) {
+            writeSlice(buffer, nextOffset);
+          }
           return;
         }
+        activeBuffer = null;
+        activeOffset = 0;
         writing = false;
         if (!exiting && (queuedLength() > 0 || droppedCount > 0)) {
           startWrite();
@@ -185,6 +202,9 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         resolveWaitersIfIdle();
       });
     } catch {
+      writeInFlight = false;
+      activeBuffer = null;
+      activeOffset = 0;
       writing = false;
       resolveWaitersIfIdle();
     }
@@ -224,6 +244,11 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         return;
       }
       const bytes = Buffer.byteLength(chunk, "utf8");
+      if (bytes > maxQueuedBytes) {
+        droppedCount += 1;
+        scheduleWrite();
+        return;
+      }
       for (;;) {
         if (
           queuedLength() === 0 ||
@@ -262,6 +287,12 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         clearImmediate(scheduled);
         scheduled = null;
       }
+      if (activeBuffer && !writeInFlight && activeOffset < activeBuffer.length) {
+        writeBufferSync(fd, activeBuffer.subarray(activeOffset), writeSync);
+      }
+      activeBuffer = null;
+      activeOffset = 0;
+      writing = false;
       for (;;) {
         const batch = claimBatch(maxBatchBytes);
         if (!batch) {
@@ -282,9 +313,14 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
 
 type StdioTarget = "stdout" | "stderr";
 
+type RegularFileTarget = {
+  fd: number;
+  fileKey: string;
+};
+
 type StdioTransportState = {
-  regularFileCache: WeakMap<object, { fd: number; isFile: boolean }>;
-  writers: Map<number, AsyncFdWriter>;
+  regularFileCache: WeakMap<object, { fd: number; target?: RegularFileTarget }>;
+  writers: Map<string, AsyncFdWriter>;
   hooksInstalled: boolean;
 };
 
@@ -312,7 +348,7 @@ function installProcessHooks(): void {
   });
 }
 
-function getRegularFileStdioFd(stream: NodeJS.WriteStream): number | undefined {
+function getRegularFileStdioTarget(stream: NodeJS.WriteStream): RegularFileTarget | undefined {
   if (stream.isTTY || Object.hasOwn(stream, "write")) {
     return undefined;
   }
@@ -322,22 +358,25 @@ function getRegularFileStdioFd(stream: NodeJS.WriteStream): number | undefined {
   }
   const cached = transportState.regularFileCache.get(stream);
   if (cached && cached.fd === fd) {
-    return cached.isFile ? fd : undefined;
+    return cached.target;
   }
-  let isFile = false;
+  let target: RegularFileTarget | undefined;
   try {
-    isFile = fs.fstatSync(fd).isFile();
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (stat.isFile()) {
+      target = { fd, fileKey: `${stat.dev}:${stat.ino}` };
+    }
   } catch {}
-  transportState.regularFileCache.set(stream, { fd, isFile });
-  return isFile ? fd : undefined;
+  transportState.regularFileCache.set(stream, { fd, target });
+  return target;
 }
 
-function getWriterForFd(fd: number): AsyncFdWriter {
-  let writer = transportState.writers.get(fd);
+function getWriterForTarget(target: RegularFileTarget): AsyncFdWriter {
+  let writer = transportState.writers.get(target.fileKey);
   if (!writer) {
     installProcessHooks();
-    writer = createAsyncFdWriter(fd);
-    transportState.writers.set(fd, writer);
+    writer = createAsyncFdWriter(target.fd);
+    transportState.writers.set(target.fileKey, writer);
   }
   return writer;
 }
@@ -351,11 +390,11 @@ export function tryWriteAsyncRegularFileConsoleLine(
     return false;
   }
   const stream = target === "stderr" ? process.stderr : process.stdout;
-  const fd = getRegularFileStdioFd(stream);
-  if (fd === undefined) {
+  const resolved = getRegularFileStdioTarget(stream);
+  if (!resolved) {
     return false;
   }
-  getWriterForFd(fd).enqueue(`${line}\n`);
+  getWriterForTarget(resolved).enqueue(`${line}\n`);
   return true;
 }
 
