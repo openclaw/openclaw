@@ -104,15 +104,15 @@ Check logs anytime with `tail -20 /tmp/gateway.log`.
 
 In the Microsandbox dashboard, open your `openclaw` sandbox, add your SSH public key under its **SSH Keys** tab (admins and owners can also add org-wide keys in [SSH Keys](https://dashboard.microsandbox.dev/ssh-keys)), and copy the sandbox slug shown in its SSH command (`<sandbox-slug>@msb.run`).
 
-From a local terminal, forward port `18789` over [Hosted SSH](https://docs.microsandbox.dev/sandboxes/ssh#hosted-ssh):
+From a local terminal, forward port `18789` strictly on local loopback over [Hosted SSH](https://docs.microsandbox.dev/sandboxes/ssh#hosted-ssh):
 
 ```bash
-ssh -N -L 18789:127.0.0.1:18789 <sandbox-slug>@msb.run
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18789:127.0.0.1:18789 <sandbox-slug>@msb.run
 ```
 
-Pass `-i ~/.ssh/id_ed25519` if your key is not your default SSH identity.
+`ExitOnForwardFailure=yes` makes SSH exit instead of leaving a session open if port `18789` is already bound locally. If `18789` is in use on your computer, pick a free local port (for example `-L 127.0.0.1:18790:127.0.0.1:18789`) and open `http://127.0.0.1:18790/` instead. Pass `-i ~/.ssh/id_ed25519` if your key is not your default SSH identity.
 
-While the tunnel stays open, open `http://127.0.0.1:18789/` and sign in with the token from `openclaw gateway auth-token --show`. If the first browser connection queues a device pairing request, check pending requests inside `msb ssh openclaw` and approve only the browser request you recognize:
+While the tunnel stays open, open `http://127.0.0.1:18789/` (or your chosen local port) and sign in with the token from `openclaw gateway auth-token --show`. If the first browser connection queues a device pairing request, check pending requests inside `msb ssh openclaw` and approve only the browser request you recognize:
 
 ```bash
 openclaw devices list
@@ -139,15 +139,23 @@ Stopping ends running processes and stops CPU and memory billing while keeping t
 setsid openclaw gateway run </dev/null >/tmp/gateway.log 2>&1 &
 ```
 
-Before deleting anything, back up state you want to keep; see [Backups](/install/backups). Remove the sandbox and volume when you no longer need them (`msb volume rm openclaw-data` permanently deletes your saved OpenClaw workspace, sessions, and credentials):
+Before deleting anything, create a backup ([Backups](/install/backups)) and copy the archive off the VM before removing the sandbox or volume. Running `openclaw backup create --output ~/Backups/openclaw --verify` inside the VM writes to `/root/Backups/openclaw` on the root disk, which is deleted when you remove the sandbox:
 
 ```bash
+# Copy backups off the VM to your computer and verify the local copy first
+msb copy openclaw:/root/Backups/openclaw ./openclaw-backups
+```
+
+Once your backup is verified outside the sandbox, stop the sandbox and remove both resources (`msb volume rm openclaw-data` permanently deletes your saved OpenClaw workspace, sessions, and credentials):
+
+```bash
+msb stop openclaw
 msb rm openclaw
 msb volume rm openclaw-data
 ```
 
 <Note>
-  You can also run OpenClaw locally with the `msb` CLI. Microsandbox publishes a separate local-only walkthrough in the [Microsandbox OpenClaw guide](https://docs.microsandbox.dev/how-to/agents/openclaw) (its published-port flags and token steps apply only to local sandboxes, not the hosted workflow above).
+  You can also run the same VM locally with the `msb` CLI by setting `MSB_BACKEND=local` (no cloud account required) and forwarding port `18789` over [Microsandbox SSH](https://docs.microsandbox.dev/sandboxes/ssh#external-clients) instead of Hosted SSH.
 </Note>
 
 ## Related
