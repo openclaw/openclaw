@@ -308,18 +308,15 @@ export function resolveExistingSessionActTimeouts(
       (request.kind === "wait" && !hasCondition
         ? resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg)
         : resolveActDefaultMs(request.kind, "existing-session", cfg)),
+    hasCondition && requestedTimeoutMs === undefined
+      ? { minMs: resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg) }
+      : undefined,
   );
   let actionTimeoutMs = timeoutMs;
   if (request.kind === "wait") {
     const timeMs = resolveNonNegativeTimerMs(request.timeMs);
     actionTimeoutMs = hasCondition
-      ? addExecutionBudgetMs(
-          timeMs,
-          Math.max(
-            resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg),
-            timeoutMs,
-          ),
-        )
+      ? addExecutionBudgetMs(timeMs, timeoutMs)
       : Math.max(timeMs, timeoutMs);
   }
   const verificationTimeoutMs =

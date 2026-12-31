@@ -899,6 +899,28 @@ describe("existing-session interaction navigation guard", () => {
     },
   );
 
+  it.each([
+    { timeoutMs: undefined, expectedMs: 5_000 },
+    { timeoutMs: 1_000, expectedMs: 1_000 },
+  ])("uses one deadline for the condition and its probe: %j", async ({ timeoutMs, expectedMs }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.browser.existing-session.wait": 1_000,
+        "plugin.browser.existing-session.wait-min": 5_000,
+      }),
+    );
+    withDocument.mockImplementationOnce(delayed(6_000, false));
+    const request = await startClientAction({ kind: "wait", text: "ready", timeoutMs });
+    const probe = withDocument.mock.calls[0]?.[0];
+    await vi.advanceTimersByTimeAsync(expectedMs - 1);
+    expect(probe?.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probe).toMatchObject({ timeoutMs: expectedMs });
+    expect(probe?.signal?.aborted).toBe(true);
+    await expectClientError(request, "Timed out waiting for condition");
+  });
+
   it("rejects a condition that finishes after its deadline before the timer runs", async () => {
     withDocument.mockImplementationOnce(async () => {
       vi.spyOn(performance, "now").mockReturnValue(performance.now() + 251);

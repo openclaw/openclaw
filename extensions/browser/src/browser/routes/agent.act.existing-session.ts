@@ -1,5 +1,4 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS } from "../act-policy.js";
 import type { ChromeMcpTargetOperation } from "../chrome-mcp-contracts.js";
 import {
@@ -189,12 +188,8 @@ export async function waitForExistingSessionCondition(
   if (!predicate && !params.url) {
     return;
   }
-  const timeoutMs = Math.max(
-    resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250),
-    params.timeoutMs,
-  );
   const timeoutError = new Error("Timed out waiting for condition");
-  const deadline = createExistingSessionDeadline(timeoutMs, params.signal, timeoutError);
+  const deadline = createExistingSessionDeadline(params.timeoutMs, params.signal, timeoutError);
   const { signal } = deadline;
   try {
     while (deadline.remainingMs() > 0) {

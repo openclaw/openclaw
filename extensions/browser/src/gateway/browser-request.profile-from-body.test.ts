@@ -436,6 +436,20 @@ it.each([
   }
 });
 
+it.each([undefined, 5_000])(
+  "preserves the node action error with request timeout %s",
+  async (timeoutMs) => {
+    const body = { error: "evaluate requires fn", code: "ACT_INVALID_REQUEST" };
+    const { respond, nodeRegistry } = await runRequest(
+      "/act",
+      { ...click, body: { kind: "evaluate" }, timeoutMs },
+      { ok: true, payload: { error: { status: 400, body } } },
+    );
+    expectFailure(respond, { code: "INVALID_REQUEST", message: body.error, details: body });
+    expect(nodeRegistry.invoke).toHaveBeenCalledOnce();
+  },
+);
+
 const errorBody = {
   error: "headed mode needs a display",
   reason: "no_display_for_headed_profile",

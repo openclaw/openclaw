@@ -722,9 +722,8 @@ export async function handleBrowserGatewayRequest({
       try {
         const action = normalizeActRequest(asNullableRecord(body) ?? {});
         requestTimeoutMs = resolveOptionalBrowserActRequestTimeoutMs(action, cfg);
-      } catch (error) {
-        reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
-        return;
+      } catch {
+        requestTimeoutMs = undefined;
       }
     }
     const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(
