@@ -1681,11 +1681,18 @@ describe("talk realtime gateway relay", () => {
             expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
           );
         },
-        ask: async (id: string, question: string, nativeCall = true) => {
+        ask: async (
+          id: string,
+          question: string,
+          call: "at once" | "before the update" | "after the update" = "before the update",
+        ) => {
           request?.onTranscript?.("user", question, true);
+          if (call === "at once") {
+            consultCall(request, id, id, question);
+          }
           await vi.advanceTimersByTimeAsync(250);
           const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
-          if (nativeCall) {
+          if (call === "before the update") {
             consultCall(request, id, id, question);
           }
           request?.onResponseDone?.({ status: "completed" });
@@ -2005,21 +2012,22 @@ describe("talk realtime gateway relay", () => {
     );
 
     it.each([
-      ["the run fails", true],
-      ["the run fails", false],
-      ["the user says stop", true],
-      ["the user says stop", false],
-      ["the turn is cancelled", true],
-      ["the turn is cancelled", false],
-    ])(
-      "closes a forced follow-up silently after an update when %s (provider call before it=%s)",
-      async (end, callFirst) => {
+      ["the run fails", "before the update"],
+      ["the run fails", "after the update"],
+      ["the user says stop", "before the update"],
+      ["the user says stop", "after the update"],
+      ["the turn is cancelled", "at once"],
+      ["the turn is cancelled", "before the update"],
+      ["the turn is cancelled", "after the update"],
+    ] as const)(
+      "closes a follow-up silently after an update when %s (provider call %s)",
+      async (end, call) => {
         const submitToolResult = vi.fn();
         const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
         const question = "What is the guest network called?";
-        await fixture.ask("older-native", question, callFirst);
+        await fixture.ask("older-native", question, call);
         fixture.reply("Checking the disks");
-        if (!callFirst) {
+        if (call === "after the update") {
           await vi.advanceTimersByTimeAsync(0);
           consultCall(fixture.request, "older-native", "older-native", question);
         }
@@ -2041,6 +2049,28 @@ describe("talk realtime gateway relay", () => {
         const reasons = submitToolResult.mock.calls.map(([id, result]) => [id, result.reason]);
         expect(reasons).toContainEqual(["older-native", "steered_follow_up"]);
         expect(reasons).toContainEqual(["newest-native", undefined]);
+      },
+    );
+
+    it.each([true, false])(
+      "closes a provider call that arrives after the answer (update before it=%s)",
+      async (updated) => {
+        const submitToolResult = vi.fn();
+        const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
+        const question = "What is the guest network called?";
+        await fixture.ask("late", question, "after the update");
+        if (updated) {
+          fixture.reply("Checking the disks");
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "end" } });
+        await vi.advanceTimersByTimeAsync(0);
+        submitToolResult.mockClear();
+        consultCall(fixture.request, "late", "late", question);
+
+        expect(submitToolResult.mock.calls.map(([id, result]) => [id, result])).toEqual([
+          ["late", { ...DELIVERED_RESULT, ...(updated ? { reason: "steered_follow_up" } : {}) }],
+        ]);
       },
     );
 
