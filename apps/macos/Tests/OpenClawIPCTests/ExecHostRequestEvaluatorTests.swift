@@ -137,7 +137,10 @@ struct ExecHostRequestEvaluatorTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("report.sh")
         let shell = dir.appendingPathComponent("bash")
-        try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
+        if mode == "inline" {
+            try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        }
         let command = switch mode {
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
         case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]
