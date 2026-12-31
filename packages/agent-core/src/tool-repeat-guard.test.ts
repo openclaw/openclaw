@@ -1475,6 +1475,34 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("starts the read count over when Stop precedes the first denial", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+      [makeCall("read", "fresh")],
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe((event) => {
+      if (
+        event.type === "turn_end" &&
+        event.toolResults.some((result) => result.toolCallId === "18")
+      ) {
+        agent.abort();
+      }
+    });
+    await agent.prompt("Read.");
+    expect(executed).toHaveLength(19);
+    expect(agent.state.messages.at(-1)).toMatchObject({ customType: "openclaw:turn-aborted" });
+    await agent.prompt(customPrompt);
+    expect(executed).toHaveLength(20);
+    expect(requests.at(-1)?.at(-1)).toMatchObject({
+      role: "toolResult",
+      toolCallId: "fresh",
+      isError: false,
+    });
+  });
+
   it.each([1, 2])(
     "respects Stop before another model request and starts a fresh custom task with %i attempts",
     async (attempts) => {

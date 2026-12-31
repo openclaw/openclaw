@@ -133,9 +133,12 @@ export async function runAgentLoop(
         );
   const pendingRecovery = boundary?.role === "toolResult" && boundary.openclawRecoveryPending;
   const missingRecovery = pendingRecovery && !repeatState.recovery;
+  const attempts = config.toolRepeatRecoveryAttempts;
+  const recoveryAttempts = attempts === 1 || attempts === 2 ? attempts : undefined;
   const freshCustomPrompt = Boolean(
     customPrompt &&
-    repeatState.recovery &&
+    recoveryAttempts &&
+    config.toolRepeatGuard !== false &&
     boundary &&
     boundary.role !== "user" &&
     !pendingRecovery,
@@ -162,14 +165,13 @@ export async function runAgentLoop(
     await emit({ type: "agent_end", messages: newMessages });
     return newMessages;
   }
-  const attempts = config.toolRepeatRecoveryAttempts;
   return runLoop(
     state,
     newMessages,
     {
       ...config,
       toolRepeatState: repeatState,
-      toolRepeatRecoveryAttempts: attempts === 1 || attempts === 2 ? attempts : undefined,
+      toolRepeatRecoveryAttempts: recoveryAttempts,
     },
     signal,
     emit,
