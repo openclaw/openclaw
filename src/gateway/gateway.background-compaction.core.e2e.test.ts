@@ -48,6 +48,7 @@ const {
   compact,
   fillWithSummary,
   runEditedLaterMessageCase,
+  expectReusedPrefix,
 } = createBackgroundCompactionHarness();
 
 describe("shared default gateway (200k)", () => {
@@ -211,7 +212,7 @@ describe("shared default gateway (200k)", () => {
     const reply = (await SessionManager.openAsync(target))
       .getEntries()
       .findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-    if (reply?.type !== "message") {
+    if (reply?.type !== "message" || reply.message.role !== "assistant") {
       throw new Error("The chat has no reply");
     }
     const size = 590;

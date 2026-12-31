@@ -789,7 +789,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return firstKeptIndex >= 0 ? firstKeptIndex : Math.max(0, boundaryIndex);
   }
 
-  /** Stored bytes from `start` on, without images that a marker there omits after `liveStart`. */
   private countModelBytes(
     branch: readonly Readonly<SessionEntry>[],
     start: number,

@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "../../types.js";
 
-/** Marks earlier images that the model no longer receives. The stored messages keep them. */
 export const IMAGE_OMISSION_CUSTOM_TYPE = "openclaw.image-omission";
 
 export type ImageOmission = {
