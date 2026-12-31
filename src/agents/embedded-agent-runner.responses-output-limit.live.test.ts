@@ -52,6 +52,11 @@ function createResponseTrace() {
     stream: "not-started",
     done: false,
     terminal: false,
+    usage: "missing",
+    call: "none",
+    argumentsSize: "none",
+    message: false,
+    reasoning: false,
     outputLimited: false,
   };
 }
@@ -87,8 +92,8 @@ function observeTerminalResponse(
       while ((separator = /\r?\n\r?\n/.exec(buffered))) {
         const frame = buffered.slice(0, separator.index);
         buffered = buffered.slice(separator.index + separator[0].length);
-        const data = frame
-          .split(/\r?\n/)
+        const lines = frame.split(/\r?\n/);
+        const data = lines
           .filter((line) => line.startsWith("data:"))
           .map((line) => line.slice(5).trimStart())
           .join("\n");
@@ -98,15 +103,53 @@ function observeTerminalResponse(
         }
         trace.lastEvent = "invalid";
         const event = JSON.parse(data) as ResponseStreamEvent;
-        trace.lastEvent = observedEvents.find((type) => type === event.type) ?? "other";
+        const eventName = lines
+          .findLast((line) => line.startsWith("event:"))
+          ?.slice(6)
+          .trim();
+        trace.lastEvent =
+          eventName === "error" ||
+          (!eventName?.startsWith("thread.") &&
+            event &&
+            typeof event === "object" &&
+            "error" in event &&
+            event.error)
+            ? "error"
+            : (observedEvents.find((type) => type === event?.type) ?? "other");
         if (
-          event.type === "response.completed" ||
-          event.type === "response.incomplete" ||
-          event.type === "response.failed"
+          event?.type === "response.completed" ||
+          event?.type === "response.incomplete" ||
+          event?.type === "response.failed"
         ) {
           trace.terminal = true;
           trace.outputLimited ||=
             event.response?.incomplete_details?.reason === "max_output_tokens";
+          const tokens = event.response.usage?.output_tokens;
+          trace.usage =
+            typeof tokens !== "number"
+              ? "missing"
+              : tokens < 256
+                ? "under-256"
+                : tokens <= 288
+                  ? "256-288"
+                  : "over-288";
+          const output = event.response.output ?? [];
+          trace.message = output.some((item) => item.type === "message");
+          trace.reasoning = output.some((item) => item.type === "reasoning");
+          const call = output.find((item) => item.type === "function_call");
+          if (call) {
+            trace.call =
+              call.status === "incomplete"
+                ? "incomplete"
+                : call.status === "completed"
+                  ? "completed"
+                  : "other";
+            trace.argumentsSize = !call.arguments
+              ? "empty"
+              : call.arguments.length < 256
+                ? "short"
+                : "long";
+          }
           onTerminal(event.response);
         }
       }
@@ -116,11 +159,21 @@ function observeTerminalResponse(
       trace.stream = trace.eventStream && buffered.trim() ? "partial-frame" : "eof";
     },
     cancel() {
-      trace.stream = "cancel-or-abort";
+      if (trace.stream === "open") {
+        trace.stream = "cancelled";
+      }
     },
   };
   const observer = new TransformStream<Uint8Array, Uint8Array>(transformer);
-  return new Response(response.body.pipeThrough(observer), {
+  void response.body
+    .pipeTo(observer.writable, { preventAbort: true })
+    .catch(async (error: unknown) => {
+      if (trace.stream === "open") {
+        trace.stream = trace.lastEvent === "invalid" ? "invalid-frame" : "body-error";
+        await observer.writable.abort(error);
+      }
+    });
+  return new Response(observer.readable, {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
@@ -353,7 +406,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
               ...trace,
               recoveryInput:
                 index === 2 &&
-                JSON.stringify(requests[index]?.input)?.includes(recoveryInstruction) === true,
+                JSON.stringify(requests[index]?.input ?? null).includes(recoveryInstruction),
             })}`,
           );
         }
