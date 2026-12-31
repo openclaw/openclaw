@@ -26,7 +26,10 @@ import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
-import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
@@ -43,7 +46,7 @@ import {
   formatError,
   readErrorCode,
   resolveOtelHttpTransport,
-  resolveSignalOtelUrl,
+  resolveSignalOtelRoute,
 } from "./service-exporter.js";
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsMetrics } from "./service-metrics.js";
@@ -435,6 +438,9 @@ export function createDiagnosticsOtelService(
       const sharedEnvEndpoint = hasOwnedOtlpSignal
         ? process.env[OTEL_EXPORTER_OTLP_ENDPOINT_ENV]
         : undefined;
+      const endpoint = hasOwnedOtlpSignal
+        ? normalizeOptionalString(otel.endpoint ?? sharedEnvEndpoint)
+        : undefined;
       const headers = otel.headers ?? undefined;
       const serviceName =
         otel.serviceName?.trim() || process.env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME;
@@ -449,23 +455,23 @@ export function createDiagnosticsOtelService(
       const resolveSignal = (
         signal: TelemetryExporterDiagnosticEvent["signal"],
         enabled: boolean,
-      ): { url?: string } & ReturnType<typeof resolveOtelHttpTransport> => {
+      ): { url?: string; effectiveUrl?: string } & ReturnType<typeof resolveOtelHttpTransport> => {
         if (!enabled) {
           return {};
         }
         const signalIdentifier = ({ logs: "LOGS", traces: "TRACES", metrics: "METRICS" } as const)[
           signal
         ];
-        const url = resolveSignalOtelUrl({
+        const route = resolveSignalOtelRoute({
           signalEndpoint: otel[`${signal}Endpoint`],
           signalEnvEndpoint: process.env[`OTEL_EXPORTER_OTLP_${signalIdentifier}_ENDPOINT`],
           sharedEnvEndpoint,
-          endpoint: otel.endpoint,
+          endpoint,
           path: `v1/${signal}`,
         });
         return {
-          url,
-          ...resolveOtelHttpTransport({ url, signalIdentifier }),
+          ...route,
+          ...resolveOtelHttpTransport({ ...route, signalIdentifier }),
         };
       };
       const { url: logUrl, httpAgentOptions: logHttpAgentOptions } = resolveSignal(
@@ -474,6 +480,7 @@ export function createDiagnosticsOtelService(
       );
       const {
         url: traceUrl,
+        effectiveUrl: effectiveTraceUrl,
         httpAgentOptions: traceHttpAgentOptions,
         clientIdentity,
       } = resolveSignal("traces", tracesToOtlp);
@@ -615,7 +622,7 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         const traceRoute = sdkPreloaded
           ? "external"
-          : traceRouteKey(traceUrl, headers, clientIdentity);
+          : traceRouteKey(effectiveTraceUrl, headers, clientIdentity);
         if (previousTraceRoute !== traceRoute) {
           for (const key of interruptedChannelTurns.keys()) {
             interruptedChannelTurns.set(key, undefined);

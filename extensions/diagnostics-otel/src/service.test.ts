@@ -1812,6 +1812,25 @@ describe("diagnostics-otel service", () => {
     },
   );
 
+  test("preserves the inherited shared collector for blank overrides when both environment URLs exist", async () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://shared.example.test";
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace.example.test/custom";
+    process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = "https://logs.example.test/custom";
+    process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "https://metrics.example.test/custom";
+    await startServiceFixture(["traces", "logs", "metrics"], (ctx) => {
+      const otel = ctx.config.diagnostics!.otel!;
+      delete otel.endpoint;
+      otel.tracesEndpoint = "";
+      otel.logsEndpoint = "";
+      otel.metricsEndpoint = "";
+    });
+    for (const signal of ["traces", "logs", "metrics"] as const) {
+      expect
+        .soft(firstExporterOptions(exporters[signal].ctor).url)
+        .toBe("https://shared.example.test/v1/" + signal);
+    }
+  });
+
   test("ignores malformed shared OTLP env when valid signal endpoints shadow it", async () => {
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://operator:qa-ignored-shared-password@[";
     process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace-env.example.com/v1/traces";

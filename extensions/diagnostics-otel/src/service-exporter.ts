@@ -42,20 +42,15 @@ function resolveSharedOtelUrl(endpoint: string, path: string): string {
   return appendOrReplaceSignalPath(endpoint, path);
 }
 
-export function resolveSignalOtelUrl(params: {
+export function resolveSignalOtelRoute(params: {
   signalEndpoint?: string;
   signalEnvEndpoint?: string;
   sharedEnvEndpoint?: string;
   endpoint?: string;
   path: string;
-}): string | undefined {
-  const configuredEndpoint = normalizeOptionalString(params.endpoint);
-  const signalEndpoint = configuredEndpoint
-    ? normalizeOptionalString(params.signalEndpoint ?? params.signalEnvEndpoint)
-    : (normalizeOptionalString(params.signalEndpoint) ??
-      normalizeOptionalString(params.signalEnvEndpoint));
-  const endpoint =
-    signalEndpoint ?? normalizeOptionalString(params.endpoint ?? params.sharedEnvEndpoint);
+}) {
+  const signalEndpoint = normalizeOptionalString(params.signalEndpoint ?? params.signalEnvEndpoint);
+  const endpoint = signalEndpoint ?? params.endpoint;
   const signalEnvEndpoint = readNonBlankString(params.signalEnvEndpoint);
   const sharedEnvEndpoint = readNonBlankString(params.sharedEnvEndpoint);
   const consumedSharedEnvEndpoint = signalEnvEndpoint ? undefined : sharedEnvEndpoint;
@@ -80,7 +75,10 @@ export function resolveSignalOtelUrl(params: {
     }
   }
 
-  return resolvedEndpoint ?? appendedSharedEnvEndpoint;
+  return {
+    url: resolvedEndpoint,
+    effectiveUrl: resolvedEndpoint ?? signalEnvEndpoint ?? appendedSharedEnvEndpoint,
+  };
 }
 
 function readOtelEnvFile(params: {
@@ -109,6 +107,7 @@ function readOtelEnvFile(params: {
 
 export function resolveOtelHttpTransport(params: {
   url: string | undefined;
+  effectiveUrl: string | undefined;
   signalIdentifier: OtelSignalIdentifier;
 }): { httpAgentOptions?: OtelHttpAgentFactory | OtelHttpAgentOptions; clientIdentity?: string } {
   const { url, signalIdentifier } = params;
@@ -135,11 +134,12 @@ export function resolveOtelHttpTransport(params: {
       "Configured OpenTelemetry mTLS requires both a client certificate and private key; refusing insecure export",
     );
   }
+  const secure = params.effectiveUrl && new URL(params.effectiveUrl).protocol === "https:";
+  const clientIdentity =
+    secure && cert && signalIdentifier === "TRACES" ? sha256Hex(cert) : undefined;
   if (!url) {
-    return {};
+    return { clientIdentity };
   }
-  const secure = new URL(url).protocol === "https:";
-  const clientIdentity = secure && cert ? sha256Hex(cert) : undefined;
   const agentOptions: OtelHttpAgentOptions = {
     keepAlive: true,
     ...(ca !== undefined ? { ca } : {}),
