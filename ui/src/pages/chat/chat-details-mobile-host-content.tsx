@@ -128,8 +128,8 @@ function MobileHostContent(
       )
     : () => undefined;
   const processPresentation = createProcessesPresentation(processes, true);
-  const detailsProcesses = createDetailsProcessesPresentation(
-    () => processes()?.snapshot.rows ?? [],
+  const detailsProcesses = createDetailsProcessesPresentation(() =>
+    (processes()?.snapshot.rows ?? []).filter((row) => row.request === undefined),
   );
   const processData = createMemo(() => {
     const data = processes();

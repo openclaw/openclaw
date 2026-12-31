@@ -4,7 +4,6 @@ import type { SessionProcessSummary } from "../../../../packages/gateway-protoco
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-session-optional.ts";
-import { registerProcessesEnglish } from "../../i18n/locales/en-processes.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { BackgroundRequestControls } from "./chat-background-request-controls.ts";
@@ -13,7 +12,6 @@ import { createProcessesPresentation } from "./components/chat-processes-present
 import type { ProcessesPanelData } from "./processes-panel-data.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
-registerEnglishCatalog(registerProcessesEnglish);
 
 async function moveRequest(controls: BackgroundRequestControls, runId: string) {
   const { state, sessionId, agentId } = controls;
@@ -110,7 +108,7 @@ export function RunningRequests(props: { processes: () => ProcessesPanelData | u
                   type="button"
                   class="chat-inline-disclosure chat-details-desktop-section__metadata"
                   disabled={stop().stopping()}
-                  aria-label={t("chat.processesPanel.stop", { name: label() })}
+                  aria-label={t("chat.background.stop", { name: label() })}
                   onClick={() => void stop().stop()}
                 >
                   <span class="chat-activity-group__icon" aria-hidden="true">

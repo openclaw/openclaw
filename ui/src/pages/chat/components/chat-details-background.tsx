@@ -310,8 +310,8 @@ function DetailsProcesses(
   },
 ) {
   const presentation = createProcessesPresentation(() => props.processes(), true);
-  const processRows = createDetailsProcessesPresentation(
-    () => props.processes()?.snapshot.rows ?? [],
+  const processRows = createDetailsProcessesPresentation(() =>
+    (props.processes()?.snapshot.rows ?? []).filter((row) => row.request === undefined),
   );
   const visibleRows = createMemo(() => processRows().slice(0, 2));
   const hidden = () => processRows().length - visibleRows().length;

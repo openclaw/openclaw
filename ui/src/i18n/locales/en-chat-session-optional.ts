@@ -8,6 +8,7 @@ const catalog = {
     background: {
       action: "Run in background",
       request: "Request {number}",
+      stop: "Stop {name}",
       denied:
         "You don’t have permission to move this request. Wait for the reply or queue your message.",
       unavailable:
