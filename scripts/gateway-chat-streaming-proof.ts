@@ -413,6 +413,7 @@ function buildLaneSource(
       const continuationChars = options.benchmarkChars ?? TTS_CONTINUATION_CHARS;
       source = [
         startMarker,
+        "[[audio_as_voice]]",
         mediaLine,
         makeProse(continuationChars),
         `\` ${mediaLine} \``,
