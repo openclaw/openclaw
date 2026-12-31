@@ -1,6 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, streamSimple } from "openclaw/plugin-sdk/llm";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createQueuedWizardPrompter,
+  createRuntimeEnv,
+  registerSingleProviderPlugin,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -486,6 +490,22 @@ describe("ClawRouter plugin", () => {
       "X-ClawRouter-Client": "openclaw",
       Authorization: "Bearer runtime-proxy-key",
     });
+  });
+
+  it("returns the granted chat model to Quick start after key confirmation", async () => {
+    mockCatalogAuth();
+    const { prompter } = createQueuedWizardPrompter();
+    const result = await provider.auth[0]!.run({
+      config: {},
+      env: {},
+      opts: { clawrouterApiKey: "test-proxy-key" },
+      prompter,
+      runtime: createRuntimeEnv(),
+      isRemote: false,
+      openUrl: vi.fn(),
+      oauth: { createVpsAwareHandlers: vi.fn() },
+    });
+    expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
   });
 
   it("resolves managed secret refs before scoped discovery", async () => {
