@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
 import {
   loadUtilityCompletion,
+  runWithWorkshopTrace,
   type WorkshopChange,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import {
@@ -558,14 +559,16 @@ export async function runWorkshopSkillDiet(params: {
   const complete =
     params.complete ??
     (await createSkillDietCompletion(config, agentId, params.abortSignal, assertLive));
-  return await dietWorkshopSkill({
-    config,
-    agentId,
-    name,
-    complete: async (request) => {
-      assertLive();
-      return await complete(request);
-    },
-    assertLive,
-  });
+  return await runWithWorkshopTrace(config, "skill-diet", () =>
+    dietWorkshopSkill({
+      config,
+      agentId,
+      name,
+      complete: async (request) => {
+        assertLive();
+        return await complete(request);
+      },
+      assertLive,
+    }),
+  );
 }

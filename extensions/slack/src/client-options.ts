@@ -34,7 +34,7 @@ export const SLACK_WRITE_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
 };
 
-function resolveSlackReadTimeoutMs(cfg?: OpenClawConfig) {
+export function resolveSlackReadTimeoutMs(cfg?: OpenClawConfig) {
   return resolveTimeoutMs("plugin.slack.web-api.read", 30_000, cfg);
 }
 
