@@ -91,7 +91,7 @@ function snapshotParent(temporary = isTemporaryStateRead()): string {
         : fs.realpathSync.native(resolved);
     assertSafeTempAncestors(
       path.join(parent, SQLITE_SNAPSHOT_PREFIX),
-      { purpose: "worker" },
+      { purpose: "worker", requireTrustedOwner: true },
       undefined,
     );
     return parent;

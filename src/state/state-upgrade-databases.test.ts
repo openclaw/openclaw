@@ -361,6 +361,24 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
 
     fs.chmodSync(parent, 0o1770);
     const allocate = vi.spyOn(fs, "mkdtempSync");
+    const lstatSync = fs.lstatSync;
+    const foreignUid = process.geteuid?.() === 1 ? 2 : 1;
+    const foreign = vi.spyOn(fs, "lstatSync").mockImplementation(((
+      ...args: Parameters<typeof lstatSync>
+    ) => {
+      const stat = lstatSync(...args);
+      if (stat && args[0] === parent) {
+        Object.assign(stat, { uid: foreignUid });
+      }
+      return stat;
+    }) as typeof lstatSync);
+    const ownership = /owned by root or the current user.*set TMPDIR/s;
+    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(ownership);
+    await expect(withArtifactPreservingStateReads(prepare, options)).rejects.toThrow(ownership);
+    expect(allocate).not.toHaveBeenCalledWith(path.join(parent, SQLITE_SNAPSHOT_PREFIX));
+    expect(fs.readdirSync(parent)).toEqual([]);
+    expectUnchanged();
+    foreign.mockRestore();
     for (const preview of [discover, prepare]) {
       allocate.mockClear();
       await withArtifactPreservingStateReads(async () => {
