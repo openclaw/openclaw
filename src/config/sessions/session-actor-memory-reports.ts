@@ -3,6 +3,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { TranscriptAppendRefusal } from "./session-accessor.sqlite-contract.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
+import { readTranscriptReportTimestampMs } from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import type {
   AbortedSessionTranscriptPartialResult,
   TranscriptReportCommit,
@@ -38,7 +39,24 @@ import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { selectVisibleTranscriptEvents } from "./transcript-visible-events.js";
+import type { InternalSessionEntry } from "./types.js";
 import { SessionWorkStartChangedError } from "./work-start-error.js";
+
+function advanceMemoryUnreadActivity(
+  state: SessionActorMemoryStorageContext["state"],
+  event: unknown,
+): InternalSessionEntry | undefined {
+  const current = state.hot.entry;
+  const noticeAt = readTranscriptReportTimestampMs(isRecord(event) ? event.timestamp : undefined);
+  if (!current || current.incognito || noticeAt === undefined) {
+    return undefined;
+  }
+  if (noticeAt <= (current.lastActivityAt ?? 0)) {
+    return undefined;
+  }
+  state.hot.entry = { ...current, lastActivityAt: noticeAt };
+  return state.hot.entry;
+}
 
 type Operations = SessionActorMemoryReportsReads & SessionActorMemoryReportsWrites;
 export function executeSessionActorMemoryReportCommand<Key extends keyof Operations>(
@@ -171,10 +189,23 @@ export function executeSessionActorMemoryReportCommand(
         events.writeEvent(createSessionTranscriptHeader({ sessionId: entry.sessionId }));
       }
       const { eventJson } = command.input.report;
-      if (!events.appendRaw(JSON.parse(eventJson), {}, eventJson).appended) {
+      const event: unknown = JSON.parse(eventJson);
+      if (!events.appendRaw(event, {}, eventJson).appended) {
         throw new Error("Session transcript report was not appended");
       }
+      if (command.input.report.advanceUnreadActivity) {
+        const updated = advanceMemoryUnreadActivity(state, event);
+        if (updated) {
+          return commit(true, { entry: updated, fullEntry: updated, sessionEntryChanged: true });
+        }
+      }
       return commit(true);
+    }
+    case "session.report.repairUnreadActivity": {
+      const updated = advanceMemoryUnreadActivity(state, { timestamp: command.input.noticeAt });
+      return updated
+        ? commit(true, { entry: updated, fullEntry: updated, sessionEntryChanged: true })
+        : commit(false);
     }
     case "session.report.assistant": {
       const { report } = command.input;

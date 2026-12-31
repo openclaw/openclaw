@@ -165,7 +165,16 @@ export function findLatestCustomReport(
       (selection.customRunId === undefined ||
         readCustomReportRunId(record) === selection.customRunId)
     ) {
-      return { seq, report: { customType, content: record.content, details: record.details } };
+      return {
+        seq,
+        report: {
+          customType,
+          content: record.content,
+          details: record.details,
+          display: record.display,
+          timestamp: record.timestamp,
+        },
+      };
     }
   }
   return undefined;

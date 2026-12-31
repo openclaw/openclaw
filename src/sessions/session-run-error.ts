@@ -14,8 +14,6 @@ import {
   appendSessionTranscriptReport,
   type SessionTranscriptWriteScope,
 } from "../config/sessions/session-accessor.js";
-import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import type { CustomMessageReportAppend } from "../config/sessions/session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
@@ -38,7 +36,6 @@ import {
   RUN_FAILURE_FALLBACK_SUMMARY,
 } from "../shared/run-failure-notice.js";
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
-import { getRpcSource, listRpcSourceEntries } from "./session-controller.rpc-sources.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import {
   projectSessionRunFailurePresentation,
@@ -47,20 +44,6 @@ import {
 } from "./session-run-error-presentation.js";
 
 const RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE = "run-failed-before-reply";
-const quietUnreadSessions = new Map<string, number>();
-
-export function retainQuietUnreadSession(sessionKey: string): void {
-  quietUnreadSessions.set(sessionKey, (quietUnreadSessions.get(sessionKey) ?? 0) + 1);
-}
-
-export function releaseQuietUnreadSession(sessionKey: string): void {
-  const next = (quietUnreadSessions.get(sessionKey) ?? 1) - 1;
-  if (next <= 0) {
-    quietUnreadSessions.delete(sessionKey);
-    return;
-  }
-  quietUnreadSessions.set(sessionKey, next);
-}
 
 type GatewaySessionRunFailure = {
   target: SessionTranscriptWriteScope & { sessionId: string };
@@ -195,8 +178,8 @@ export async function recordGatewaySessionRunFailure(
       ...(cause ? { cause } : {}),
     },
   };
-  let appended = false;
-  const noticeAt = Date.now();
+  const advanceUnreadActivity =
+    report.display && isFailureNoticeUnreadVisible(params) ? (true as const) : undefined;
   const result = await withSessionTranscriptWriteAssertion(
     params.target,
     () => params.assertCommitAllowed?.(),
@@ -206,86 +189,32 @@ export async function recordGatewaySessionRunFailure(
         {
           kind: "custom",
           customTypes: [RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE],
+          customRunId: runId,
           selectReport: (latest) => {
             params.assertCommitAllowed?.();
-            if (isRecord(latest?.details) && latest.details.runId === runId) {
-              return undefined;
-            }
-            appended = true;
-            return report;
+            return isRecord(latest?.details) && latest.details.runId === runId ? undefined : report;
           },
         },
-        { sessionEntryCurrent: params.sessionEntryCurrent },
+        {
+          sessionEntryCurrent: params.sessionEntryCurrent,
+          ...(advanceUnreadActivity ? { advanceUnreadActivity } : {}),
+        },
       ),
   );
   if (!result.ok) {
     throw new Error(`Failed run notice could not be appended: ${result.error.code}`);
   }
-  if (appended && report.display && isFailureNoticeUnreadVisible(params)) {
-    await advanceUnreadActivityForFailureNotice(
-      params.target,
-      noticeAt,
-      params.assertCommitAllowed,
-    );
-  }
 }
 
 function isFailureNoticeUnreadVisible(params: GatewaySessionRunFailure): boolean {
-  if (
-    params.preserveSessionActivity ||
-    params.controlUiVisible === false ||
-    (params.target.sessionKey !== undefined && quietUnreadSessions.has(params.target.sessionKey))
-  ) {
+  if (params.preserveSessionActivity || params.controlUiVisible === false) {
     return false;
   }
   const runContext = getAgentRunContext(params.runId);
-  if (
+  return !(
     runContext?.preserveSessionActivity ||
     runContext?.unreadVisible === false ||
     runContext?.isControlUiVisible === false ||
     runContext?.projectSessionMessages === false
-  ) {
-    return false;
-  }
-  const sources = listRpcSourceEntries().filter(
-    ([sourceRunId, ref]) =>
-      sourceRunId === params.runId ||
-      ref.input.protocolRunId === params.runId ||
-      ref.input.target?.sessionKey === params.target.sessionKey,
   );
-  if (sources.some(([, ref]) => ref.adapter.unreadVisible === false)) {
-    return false;
-  }
-  const source = getRpcSource(params.runId) ?? sources[0]?.[1];
-  return source?.adapter.controlUiVisible !== false;
-}
-
-async function advanceUnreadActivityForFailureNotice(
-  target: GatewaySessionRunFailure["target"],
-  noticeAt: number,
-  assertCommitAllowed?: () => void,
-): Promise<void> {
-  if (!target.sessionKey) {
-    return;
-  }
-  const scope = {
-    agentId: target.agentId,
-    sessionKey: target.sessionKey,
-    storePath: target.storePath,
-    env: target.env,
-  };
-  let current;
-  try {
-    current = loadSessionEntryReadOnly(scope);
-  } catch {
-    return;
-  }
-  if (!current || current.sessionId !== target.sessionId || current.incognito) {
-    return;
-  }
-  if (noticeAt <= (current.lastActivityAt ?? 0)) {
-    return;
-  }
-  assertCommitAllowed?.();
-  await patchSessionEntryCore(scope, () => ({ lastActivityAt: noticeAt }));
 }

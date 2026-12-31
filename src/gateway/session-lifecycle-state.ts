@@ -330,7 +330,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       assertCommitAllowed: params.assertCommitAllowed,
       controlUiVisible:
         params.event.controlUiVisible ??
-        (getAgentRunContext(runId)?.unreadVisible === false ? false : undefined),
+        (getAgentRunContext(runId)?.unreadVisible === false ||
+        getAgentRunContext(runId)?.isControlUiVisible === false
+          ? false
+          : undefined),
       preserveSessionActivity:
         params.event.preserveSessionActivity ?? getAgentRunContext(runId)?.preserveSessionActivity,
     };

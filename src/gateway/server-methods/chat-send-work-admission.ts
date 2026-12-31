@@ -452,7 +452,10 @@ export function createChatSendWorkAdmission(params: {
         storePath: terminal.target.storePath,
         sessionKey: terminal.target.storeKey,
         sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
-        expectedOwner: { lifecycleRevision: expectedLifecycleRevision },
+        expectedOwner: {
+          lifecycleRevision: expectedLifecycleRevision,
+          activeWriterRunId: terminal.sourceRef.input.protocolRunId,
+        },
       };
       const assertCommitAllowed = () => {
         if (references === 0 || !terminal.isActive()) {

@@ -35,7 +35,10 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { prepareTranscriptMessageAppend } from "./session-accessor.sqlite-transcript-message-append.js";
-import { prepareCustomTranscriptReport } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import {
+  prepareCustomTranscriptReport,
+  readTranscriptReportTimestampMs,
+} from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import type {
   CustomMessageReport,
   AbortedSessionTranscriptPartial,
@@ -475,6 +478,7 @@ export async function appendSessionTranscriptReport(
   report: TranscriptReport,
   options?: {
     sessionEntryCurrent?: SessionEntryCurrentCheck;
+    advanceUnreadActivity?: true;
   },
 ): Promise<Result<void, TranscriptAppendRefusal>> {
   if (report.kind === "assistant") {
@@ -536,9 +540,27 @@ export async function appendSessionTranscriptReport(
         const selected = selectReport(prepared.value.latest);
         assertCurrent();
         if (!selected) {
+          if (options?.advanceUnreadActivity) {
+            const noticeAt = readTranscriptReportTimestampMs(prepared.value.latest?.timestamp);
+            if (noticeAt !== undefined && prepared.value.latest?.display !== false) {
+              const repaired = await operation.execute({
+                type: "repairUnreadActivity",
+                input: { noticeAt },
+              });
+              if (!repaired.ok) {
+                return repaired;
+              }
+              if (repaired.value.sessionEntryChanged) {
+                publish(repaired.value);
+              }
+            }
+          }
           return ok(undefined);
         }
-        const input = prepareCustomTranscriptReport(selected, prepared.value.appendParentId);
+        const input = {
+          ...prepareCustomTranscriptReport(selected, prepared.value.appendParentId),
+          ...(options?.advanceUnreadActivity ? { advanceUnreadActivity: true as const } : {}),
+        };
         assertCurrent();
         const result = await operation.execute({ type: "append", input });
         if (!result.ok) {

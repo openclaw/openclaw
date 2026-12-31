@@ -1,17 +1,18 @@
-import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
-  upsertSessionEntryCore,
+  readLatestSessionTranscriptReport,
 } from "../../config/sessions/session-accessor.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.transcript.js";
+import { claimAgentRunContext } from "../../infra/agent-run-registry.js";
+import { isGoalContinuationInputProvenance } from "../../sessions/input-provenance.js";
 import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { deriveSessionUnread } from "../../shared/session-unread.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
+import * as sessionLifecycleState from "../session-lifecycle-state.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { handleSessionGoalContinuationChat } from "./chat-send-handler.js";
@@ -92,49 +93,126 @@ it("keeps hidden Goal settlement read when it fails before agent takeover", asyn
   }
 });
 
-it("marks a retained-admission failure notice unread when lifecycle settlement skipped it", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    setRuntimeConfigSnapshot({});
-    const readAt = Date.now() - 5_000;
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:retained-admission",
-      sessionId: "retained-admission-session",
-      storePath: path.join(state.sessionsDir(), "sessions.json"),
-    };
-    await upsertSessionEntryCore(target, {
-      sessionId: target.sessionId,
-      createdAt: readAt - 1_000,
-      updatedAt: readAt,
-      lastActivityAt: readAt - 500,
-      lastReadAt: readAt,
-      startedAt: readAt,
-      lifecycleRunId: "retained-admission-run",
+it("marks a retained-admission dispatch fallback unread when lifecycle settlement skipped the notice", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({ active: false });
+  const seeded = await seedReadSession(fixture);
+  dispatchInboundMessageMock.mockReset();
+  dispatchInboundMessageMock.mockRejectedValue(new Error("retained admission fallback"));
+  fixture.params.idempotencyKey = "retained-admission-fallback";
+  const persistSpy = vi
+    .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
+    .mockResolvedValue(undefined);
+  try {
+    await fixture.send();
+    await settleFailedSend(fixture, signal);
+    expect(persistSpy).toHaveBeenCalled();
+    const notice = await readLatestSessionTranscriptReport(fixture.scope, [
+      "run-failed-before-reply",
+    ]);
+    const entry = loadSessionEntry(fixture.scope);
+    expect(notice).toMatchObject({ ok: true, value: { customType: "run-failed-before-reply" } });
+    expect(entry?.lastActivityAt).toBeGreaterThan(seeded.readAt);
+    expect(deriveSessionUnread(entry)).toBe(true);
+  } finally {
+    persistSpy.mockRestore();
+    await fixture.cleanup();
+  }
+});
+
+it("keeps lastActivityAt at the committed notice timestamp across a concurrent read acknowledgement", async () => {
+  const fixture = await createFixture({ active: false });
+  const seeded = await seedReadSession(fixture);
+  try {
+    const pending = recordGatewaySessionRunFailure({
+      target: fixture.scope,
+      runId: "atomic-notice-run",
+      error: "atomic notice commit",
     });
+    const readAt = Date.now();
+    await patchSessionEntryCore(fixture.scope, () => ({ lastReadAt: readAt }));
+    await pending;
+    const events = await loadTranscriptEvents(fixture.scope);
+    const notice = [...events]
+      .toReversed()
+      .find(
+        (event) =>
+          event &&
+          typeof event === "object" &&
+          "customType" in event &&
+          event.customType === "run-failed-before-reply",
+      );
+    const noticeAt =
+      notice && typeof notice === "object" && "timestamp" in notice
+        ? Date.parse(String(notice.timestamp))
+        : Number.NaN;
+    const entry = loadSessionEntry(fixture.scope);
+    expect(noticeAt).toBeGreaterThanOrEqual(readAt);
+    expect(entry?.lastActivityAt).toBe(noticeAt);
+    expect(entry?.lastActivityAt).toBeGreaterThan(seeded.readAt);
+    expect(deriveSessionUnread(entry)).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it("keeps a visible failure unread when a Goal resume arrives during settlement", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({ active: false });
+  const seeded = await seedReadSession(fixture, {
+    goal: createSessionGoalFixture("goal-overlap", "Finish the requested work"),
+  });
+  dispatchInboundMessageMock.mockReset();
+  dispatchInboundMessageMock.mockRejectedValue(new Error("visible failure during goal resume"));
+  fixture.params.idempotencyKey = "visible-failure-during-goal-resume";
+  try {
+    await fixture.send();
+    fixture.params.idempotencyKey = "goal-resume-during-visible-settlement";
+    fixture.params.message = "Continue pursuing the current goal.";
+    await fixture.send(vi.fn(), undefined, fixture.params, handleSessionGoalContinuationChat);
+    await settleFailedSend(fixture, signal);
+    const entry = loadSessionEntry(fixture.scope);
+    expect(entry?.lastActivityAt).toBeGreaterThan(seeded.readAt);
+    expect(deriveSessionUnread(entry)).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it("keeps an automatic session_goal_continue failure read", async () => {
+  const fixture = await createFixture({ active: false });
+  const seeded = await seedReadSession(fixture, {
+    goal: createSessionGoalFixture("goal-auto", "Finish the requested work"),
+  });
+  const provenance = { kind: "internal_system" as const, sourceTool: "session_goal_continue" };
+  expect(isGoalContinuationInputProvenance(provenance)).toBe(true);
+  claimAgentRunContext("automatic-goal-continue", {
+    sessionKey: fixture.scope.sessionKey,
+    sessionId: fixture.scope.sessionId,
+    unreadVisible: isGoalContinuationInputProvenance(provenance) ? false : undefined,
+  });
+  try {
     await persistGatewaySessionLifecycleEvent({
-      sessionKey: target.sessionKey,
-      agentId: target.agentId,
-      recordFailureNotice: false,
+      sessionKey: fixture.scope.sessionKey,
+      agentId: fixture.scope.agentId,
       event: {
-        runId: "retained-admission-run",
-        sessionId: target.sessionId,
+        runId: "automatic-goal-continue",
+        sessionId: fixture.scope.sessionId,
         ts: Date.now(),
         data: {
           phase: "error",
-          startedAt: readAt,
+          startedAt: seeded.readAt,
           endedAt: Date.now(),
-          error: "retained admission fallback",
+          error: "automatic goal continuation failed",
         },
       },
     });
-    expect(deriveSessionUnread(loadSessionEntry(target))).toBe(false);
-    await recordGatewaySessionRunFailure({
-      target,
-      runId: "retained-admission-run",
-      error: "retained admission fallback",
-    });
-    const entry = loadSessionEntry(target);
-    expect(entry?.lastActivityAt).toBeGreaterThan(readAt);
-    expect(deriveSessionUnread(entry)).toBe(true);
-  });
+    const entry = loadSessionEntry(fixture.scope);
+    expect(entry?.lastActivityAt).toBe(seeded.lastActivityAt);
+    expect(deriveSessionUnread(entry)).toBe(false);
+  } finally {
+    await fixture.cleanup();
+  }
 });
