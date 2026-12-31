@@ -3,10 +3,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import type {
-  ProviderRequestObservation,
-  SnapshotTextProjection,
-} from "../provider-options.js";
+import type { ProviderRequestObservation, SnapshotTextProjection } from "../provider-options.js";
 import type {
   AzureResponsesTextContentPart,
   AzureResponsesTextDeltaEvent,

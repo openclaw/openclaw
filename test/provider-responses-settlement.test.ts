@@ -6668,7 +6668,6 @@ it.each(caseProduct({ seed: [false, true], malformed: [false, true] }))(
         async () => {
           throw new Error("ordinary calls cannot run before the reply settles");
         },
-        (message) => message,
         wrapStreamFnWithDiagnosticModelCallEvents(
           () =>
             streamGoogleInteractions(
@@ -8159,7 +8158,6 @@ it.each(runnerScenarios)(
         executions.push(calls.map((call) => call.id));
         return { messages: [], terminalToolCallIds: [], steeringMessages: [], terminate: false };
       },
-      (fragment) => fragment,
       invoke,
     );
     if (failedDelivery) {

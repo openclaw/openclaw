@@ -618,7 +618,7 @@ function createResponsesTransportExecutor(config: {
               }),
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
-                      requestObservation,
+              requestObservation,
               projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },

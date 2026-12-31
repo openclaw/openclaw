@@ -736,9 +736,7 @@ export function createResponsesOutputTracker(
   message: Pick<AssistantMessage, "content" | "stopReason">,
   options?: Pick<
     ResponsesStreamOptions,
-    | "canRetryIdentityConflict"
-    | "projectSnapshotText"
-    | "requestObservation"
+    "canRetryIdentityConflict" | "projectSnapshotText" | "requestObservation"
   >,
 ) {
   const outputs = new Map<string | number, ResponsesOutputState>();
