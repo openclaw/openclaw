@@ -21,8 +21,13 @@ export function forkCliHistoryBoundary(
   parent: InternalSessionEntry | undefined,
   sessionId: string,
 ): CliHistoryBoundary | undefined {
-  const boundary = parent?.cliHistoryBoundary;
-  return boundary && boundary.sessionId === parent.sessionId
-    ? { ...boundary, sessionId }
-    : undefined;
+  const boundary = readCliHistoryBoundary(parent);
+  return boundary ? { ...boundary, sessionId } : undefined;
+}
+
+export function readCliHistoryBoundary(
+  entry: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary"> | undefined,
+): CliHistoryBoundary | undefined {
+  const boundary = entry?.cliHistoryBoundary;
+  return boundary && boundary.sessionId === entry?.sessionId ? boundary : undefined;
 }

@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   isKnownCliHistoryBoundary,
+  readCliHistoryBoundary,
   type CliHistoryBoundary,
 } from "../../config/sessions/cli-history-boundary.js";
 import {
@@ -46,8 +47,7 @@ function cliHistoryAccountDecision(
   entry: Pick<SessionEntryWithForkRequesterInput, "sessionId" | "cliHistoryBoundary">,
   accountFingerprint: string | undefined,
 ) {
-  const stored =
-    entry.cliHistoryBoundary?.sessionId === entry.sessionId ? entry.cliHistoryBoundary : undefined;
+  const stored = readCliHistoryBoundary(entry);
   const known = isKnownCliHistoryBoundary(stored);
   const replaysHistory = !stored || (known && stored.authFingerprint === accountFingerprint);
   const next: CliHistoryBoundary | undefined =
