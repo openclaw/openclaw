@@ -327,25 +327,27 @@ test("sessions.create fails alone when its connection drops while it reads sessi
     });
     const databases: Promise<PromiseSettledResult<unknown>[]>[] = [];
     const prepareDatabases = entryMutation.prepareSessionEntryMutationDatabases;
-    vi.spyOn(entryMutation, "prepareSessionEntryMutationDatabases").mockImplementation(
-      (...args) => {
+    const preparationSpy = vi
+      .spyOn(entryMutation, "prepareSessionEntryMutationDatabases")
+      .mockImplementation((...args) => {
         const custody = prepareDatabases(...args);
         databases.push(Promise.allSettled(custody.preparations));
         return custody;
-      },
-    );
+      });
+    onTestFinished(() => preparationSpy.mockRestore());
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const readInventory = storeTargetRuntime.prepareSessionStorePointInventory;
-    vi.spyOn(storeTargetRuntime, "prepareSessionStorePointInventory").mockImplementation(
-      async (...args) => {
+    const inventorySpy = vi
+      .spyOn(storeTargetRuntime, "prepareSessionStorePointInventory")
+      .mockImplementation(async (...args) => {
         if (databases.length > 0) {
           entered.resolve();
           await release.promise;
         }
         return readInventory(...args);
-      },
-    );
+      });
+    onTestFinished(() => inventorySpy.mockRestore());
     const request = fixture.send({ key: undefined, model });
     try {
       await Promise.race([entered.promise, request]);
