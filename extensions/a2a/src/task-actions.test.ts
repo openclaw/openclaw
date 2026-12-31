@@ -2,12 +2,18 @@ import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
+import { hasOutboundReplyContent, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
 import { a2aMessageActions, describeMessageTool } from "./message-actions.js";
 import { handleA2aTaskAction as handleRead } from "./task-actions.js";
-import { endTaskOwner, startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
+import {
+  endSessionTasks,
+  prepareTaskSend,
+  startTaskReceipts,
+  stopTaskReceipts,
+} from "./task-receipts.js";
 import type { A2aCoreConfig } from "./types.js";
 
 const readIds = new Map<string, string>();
@@ -355,12 +361,12 @@ describe("A2A task reads", () => {
       if (order === "during") {
         const answer = f.fetchMock.getMockImplementation()!;
         f.fetchMock.mockImplementationOnce(async (...request) => {
-          endTaskOwner("incarnation-1");
+          endSessionTasks("incarnation-1");
           return await answer(...request);
         });
       }
       await handleA2aTaskAction(f.context);
-      endTaskOwner("incarnation-1");
+      endSessionTasks("incarnation-1");
       f.fetchMock.mockClear();
       await expect(f.read()).rejects.toThrow("requires the readId");
       await handleA2aTaskAction(f.context);
@@ -390,6 +396,43 @@ describe("A2A task reads", () => {
     expect(await deliver({ text, channelData: { a2a: { sendId: "guessed" } } })).toBeUndefined();
     expect(await deliver(prepared)).toMatch(/^read-/);
     expect(await deliver(prepared)).toBeUndefined();
+  });
+
+  it("keeps read IDs and prepared sends when 500 other sessions prepare sends that fail", async () => {
+    const f = fixture();
+    const failOtherSends = () => {
+      for (let index = 0; index <= 500; index += 1) {
+        prepareTaskSend({ agentId: "main", sessionId: `other-${index}` });
+      }
+    };
+    const answer = f.fetchMock.getMockImplementation()!;
+    f.fetchMock.mockImplementationOnce(async (...request) => {
+      failOtherSends();
+      return await answer(...request);
+    });
+    await handleA2aTaskAction(f.context);
+    failOtherSends();
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+  });
+
+  it("runs reads beside the read IDs, where no Gateway result can be replayed", () => {
+    expect(a2aMessageActions.resolveExecutionMode?.({ action: "read", args: {} }) ?? "local").toBe(
+      "local",
+    );
+  });
+
+  it("leaves nothing to deliver when a hook clears the text of a prepared send", async () => {
+    const f = fixture();
+    const prepared = (await a2aMessageActions.prepareSendPayload!({
+      ctx: f.context,
+      to: "alpha",
+      payload: { text: "Synthetic task" },
+    }))!;
+    const normalize = (payload: ReplyPayload) =>
+      a2aChannelPlugin.outbound!.normalizePayload!({ payload, cfg: f.cfg });
+    expect(normalize(prepared)).toEqual(prepared);
+    const cleared = normalize({ ...prepared, text: " \n " })!;
+    expect(hasOutboundReplyContent(cleared, { trimText: true })).toBe(false);
   });
 
   it("accepts neither a task ID nor caller-authored identity as read authority", async () => {

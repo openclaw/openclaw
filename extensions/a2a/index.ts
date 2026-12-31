@@ -17,10 +17,13 @@ export default defineBundledChannelEntry({
     exportName: "setA2aChannelRuntime",
   },
   registerFull(api) {
-    const endTaskOwner = loadBundledEntryExportSync<(sessionId: string) => void>(import.meta.url, {
-      specifier: "./channel-plugin-api.js",
-      exportName: "endTaskOwner",
-    });
-    api.on("session_end", ({ sessionId }) => endTaskOwner(sessionId));
+    const endSessionTasks = loadBundledEntryExportSync<(sessionId: string) => void>(
+      import.meta.url,
+      {
+        specifier: "./channel-plugin-api.js",
+        exportName: "endSessionTasks",
+      },
+    );
+    api.on("session_end", ({ sessionId }) => endSessionTasks(sessionId));
   },
 });

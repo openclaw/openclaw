@@ -3,7 +3,7 @@ import type {
   ChannelMessageActionDiscoveryContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import { DEFAULT_ACCOUNT_ID, resolveA2aChannelAccount } from "./accounts.js";
-import { registerSendOwner } from "./task-receipts.js";
+import { prepareTaskSend } from "./task-receipts.js";
 
 export function describeMessageTool({ cfg, accountId }: ChannelMessageActionDiscoveryContext) {
   const account = resolveA2aChannelAccount({ cfg, accountId });
@@ -22,11 +22,10 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   providerOwnedReadGates: ["read"],
   readAuthorityActions: ["read"],
   writeAuthorityActions: ["send"],
-  resolveExecutionMode: ({ action }) => (action === "read" ? "gateway" : "local"),
   supportsAction: ({ action }) => action === "read",
   prepareSendPayload: ({ ctx, payload: { text, mediaUrl, mediaUrls } }) => {
     const sendId =
-      !ctx.dryRun && text && !mediaUrl && !mediaUrls?.length ? registerSendOwner(ctx) : undefined;
+      !ctx.dryRun && text && !mediaUrl && !mediaUrls?.length ? prepareTaskSend(ctx) : undefined;
     return sendId ? { text, channelData: { a2a: { sendId } } } : undefined;
   },
   handleAction: async (ctx) => {

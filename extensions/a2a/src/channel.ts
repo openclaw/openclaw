@@ -51,7 +51,7 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
-import { filterA2aReplyPayload } from "./reply-payload.js";
+import { dropEmptyTaskSend, filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
 import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
@@ -607,7 +607,10 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
     message: a2aChannelMessageAdapter,
   },
   outbound: {
-    base: { deliveryMode: "direct" },
+    base: {
+      deliveryMode: "direct",
+      normalizePayload: ({ payload }) => dropEmptyTaskSend(payload),
+    },
     attachedResults: {
       channel: A2A_CHANNEL_ID,
       sendText: sendA2aChannelText,

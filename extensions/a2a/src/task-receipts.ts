@@ -3,7 +3,8 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
-type TaskOwner = { readonly agentId: string };
+type TaskOwner = { readonly agentId: string; readonly sessionId: string };
+type PendingSend = { readonly owner: TaskOwner; readonly createdAt: number; started: boolean };
 
 type TaskReceipt = {
   peerScope: string;
@@ -14,16 +15,23 @@ type TaskReceipt = {
 };
 
 const receipts = new Map<string, TaskReceipt>();
-const owners = new Map<string, TaskOwner>();
-const sendOwners = new Map<string, TaskOwner>();
+const pendingSends = new Map<string, PendingSend>();
 const pendingReports = new Map<string, Set<Promise<void>>>();
-const MAX_ENTRIES = 500;
+const MAX_RECEIPTS = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PEER_ID_BYTES = 512;
 let generation: symbol | undefined;
 
-function isExpired(receipt: TaskReceipt): boolean {
-  return Date.now() - receipt.createdAt >= RECEIPT_TTL_MS;
+function isExpired({ createdAt }: { createdAt: number }): boolean {
+  return Date.now() - createdAt >= RECEIPT_TTL_MS;
+}
+
+function dropExpired(entries: Map<string, { createdAt: number }>): void {
+  for (const [id, entry] of entries) {
+    if (isExpired(entry)) {
+      entries.delete(id);
+    }
+  }
 }
 
 export function isStorablePeerId(value: unknown): value is string {
@@ -49,15 +57,13 @@ export function a2aPeerScope(parts: {
 
 export function startTaskReceipts(): void {
   receipts.clear();
-  owners.clear();
-  sendOwners.clear();
+  pendingSends.clear();
   generation = Symbol("a2a-task-receipts");
 }
 
 export function stopTaskReceipts(): void {
   receipts.clear();
-  owners.clear();
-  sendOwners.clear();
+  pendingSends.clear();
   generation = undefined;
 }
 
@@ -65,48 +71,57 @@ export function currentReceiptGeneration(): symbol | undefined {
   return generation;
 }
 
-function dropOldest(entries: Map<string, unknown>): void {
-  for (const oldest of entries.keys()) {
-    if (entries.size <= MAX_ENTRIES) {
-      break;
-    }
-    entries.delete(oldest);
-  }
-}
-
 type SessionIdentity = Pick<ChannelMessageActionContext, "agentId" | "sessionId">;
 
-export function findTaskOwner({ agentId, sessionId }: SessionIdentity): TaskOwner | undefined {
-  const owner = sessionId ? owners.get(sessionId) : undefined;
-  return agentId && owner?.agentId === normalizeAgentId(agentId) ? owner : undefined;
+function resolveTaskOwner({ agentId, sessionId }: SessionIdentity): TaskOwner | undefined {
+  return agentId && sessionId ? { agentId: normalizeAgentId(agentId), sessionId } : undefined;
 }
 
-export function endTaskOwner(sessionId: string): void {
-  owners.delete(sessionId);
+export function isTaskOwner(owner: TaskOwner, session: SessionIdentity): boolean {
+  const current = resolveTaskOwner(session);
+  return owner.sessionId === current?.sessionId && owner.agentId === current.agentId;
 }
 
-export function registerSendOwner(session: SessionIdentity): string | undefined {
-  const { agentId, sessionId } = session;
-  if (!generation || !agentId || !sessionId) {
+export function prepareTaskSend(session: SessionIdentity): string | undefined {
+  const owner = resolveTaskOwner(session);
+  if (!generation || !owner) {
     return undefined;
   }
-  const owner = findTaskOwner(session) ?? { agentId: normalizeAgentId(agentId) };
-  owners.delete(sessionId);
-  owners.set(sessionId, owner);
-  dropOldest(owners);
+  dropExpired(pendingSends);
   const sendId = randomUUID();
-  sendOwners.set(sendId, owner);
-  dropOldest(sendOwners);
+  pendingSends.set(sendId, { owner, createdAt: Date.now(), started: false });
   return sendId;
 }
 
-export function takeSendOwner(sendId: unknown): TaskOwner | undefined {
+export function startTaskSend(sendId: unknown): string | undefined {
   if (typeof sendId !== "string") {
     return undefined;
   }
-  const owner = sendOwners.get(sendId);
-  sendOwners.delete(sendId);
+  const send = pendingSends.get(sendId);
+  if (!send || send.started) {
+    return undefined;
+  }
+  send.started = true;
+  return sendId;
+}
+
+export function finishTaskSend(startedSendId: string | undefined): TaskOwner | undefined {
+  if (!startedSendId) {
+    return undefined;
+  }
+  const owner = pendingSends.get(startedSendId)?.owner;
+  pendingSends.delete(startedSendId);
   return owner;
+}
+
+export function endSessionTasks(sessionId: string): void {
+  for (const entries of [receipts, pendingSends]) {
+    for (const [id, { owner }] of entries) {
+      if (owner.sessionId === sessionId) {
+        entries.delete(id);
+      }
+    }
+  }
 }
 
 export function getTaskReceipt(readId: string): TaskReceipt | undefined {
@@ -156,15 +171,11 @@ export function issueTaskReadId(input: {
   generation: symbol | undefined;
 }): string | undefined {
   const { peerScope, taskId, contextId, owner } = input;
-  for (const [readId, receipt] of receipts) {
-    if (isExpired(receipt)) {
-      receipts.delete(readId);
-    }
-  }
+  dropExpired(receipts);
   const reported = [...receipts.values()].filter(
     (receipt) => receipt.peerScope === peerScope && receipt.taskId === taskId,
   );
-  if (!owner || reported.some((receipt) => receipt.owner !== owner)) {
+  if (!owner || reported.some((receipt) => !isTaskOwner(receipt.owner, owner))) {
     revokeTaskReceipts(peerScope, taskId);
     return undefined;
   }
@@ -179,6 +190,11 @@ export function issueTaskReadId(input: {
     owner,
     createdAt: Date.now(),
   });
-  dropOldest(receipts);
+  for (const oldest of receipts.keys()) {
+    if (receipts.size <= MAX_RECEIPTS) {
+      break;
+    }
+    receipts.delete(oldest);
+  }
   return readId;
 }

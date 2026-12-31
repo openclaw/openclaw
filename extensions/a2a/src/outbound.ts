@@ -17,11 +17,12 @@ import { resolveA2aChannelAccount } from "./accounts.js";
 import {
   a2aPeerScope,
   currentReceiptGeneration,
+  finishTaskSend,
   isStorablePeerId,
   issueTaskReadId,
   revokePeerReceipts,
   revokeTaskReceipts,
-  takeSendOwner,
+  startTaskSend,
   trackPeerReport,
 } from "./task-receipts.js";
 
@@ -263,11 +264,11 @@ export async function sendA2aChannelText(params: {
   contextId?: string;
   readId?: string;
 }> {
-  const owner = takeSendOwner(params.sendId);
   const peer = resolveA2aOutboundPeer(params);
   const messageId = randomUUID();
   const sentContextId = `ctx-oc-${peer.name}`;
   const generation = currentReceiptGeneration();
+  const sendId = startTaskSend(params.sendId);
   const { result, correlated } = await requestA2aPeer({
     peer,
     method: "SendMessage",
@@ -290,7 +291,11 @@ export async function sendA2aChannelText(params: {
       },
       onUnreadResult: () => revokePeerReceipts(peer.scope),
     },
+  }).catch((error: unknown) => {
+    finishTaskSend(sendId);
+    throw error;
   });
+  const owner = finishTaskSend(sendId);
   const accepted = A2aSendResultSchema.safeParse(result);
   if (!accepted.success) {
     throw new Error(`peer ${peer.name} returned an invalid A2A JSON-RPC response`);
