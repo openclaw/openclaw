@@ -1788,7 +1788,6 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.9c5064f82cf67ebb","source":"${added} lines added, ${removed} lines removed"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.f807a25cba66150c","source":"${count} files"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.f12e244666bbeec1","source":"${count} passed"},
-    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.741e74e42c9b2a59","source":"${pullRequest.owner}/${pullRequest.repo} #${pullRequest.number}"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.c75fa2fea11f713f","source":"1 file"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.6c518e635695ea1f","source":"Add to this draft"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt","kind":"ui-call","surface":"android","id":"native.android.076939aac9fed335","source":"Checks"},
