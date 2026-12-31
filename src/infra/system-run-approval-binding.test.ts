@@ -1207,6 +1207,10 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --inspect ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --inspect=127.0.0.1:0 report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --node-memory-debug report.js input.txt >out'", "report.js"],
+          ["bash -lc 'php ./report.php -- -c ./input.txt >report.log'", "report.php"],
           [
             "bash -lc 'node --experimental-transform-types ./report.ts ./input.txt >report.log'",
             "report.ts",
@@ -2137,6 +2141,7 @@ describe("mutable file operand binding", () => {
           [["ruby", "--require=loader.rb", "app.rb"], null],
           [["ruby", "-Csub", "app.rb"], null],
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
+          ["bash -lc 'php -c input.ini app.php -- -c input.txt >out'", runtime],
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
           [["env", "-C", "sub", "sh", "script.sh"], dispatch],

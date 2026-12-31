@@ -108,6 +108,12 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--use-largepages",
   "--v8-pool-size",
 ]);
+const NODE_INSPECT_OPTIONS = new Set([
+  "inspect",
+  "inspect-brk",
+  "inspect-brk-node",
+  "inspect-wait",
+]);
 const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-abortcontroller",
   "--experimental-fetch",
@@ -119,6 +125,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-top-level-await",
   "--experimental-wasm-modules",
   "--experimental-worker",
+  "--node-memory-debug",
   "--trace-events-enabled",
   ...[
     "abort-on-uncaught-exception",
@@ -129,6 +136,10 @@ const NODE_RUNTIME_FLAGS = new Set([
     "jitless",
     "lazy",
     "opt",
+    "perf-basic-prof",
+    "perf-basic-prof-only-functions",
+    "perf-prof",
+    "perf-prof-unwinding-info",
     "predictable",
     "trace-gc",
     "turbo-inlining",
@@ -139,6 +150,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "addons",
     "async-context-frame",
     "cpu-prof",
+    "debug-arraybuffer-allocations",
     "deprecation",
     "disable-sigusr1",
     "disable-wasm-trap-handler",
@@ -150,10 +162,13 @@ const NODE_RUNTIME_FLAGS = new Set([
     "experimental-global-navigator",
     "experimental-import-meta-resolve",
     "experimental-import-text",
+    "experimental-inspector-network-resource",
+    "experimental-network-inspection",
     "experimental-print-required-tla",
     "experimental-repl-await",
     "experimental-require-module",
     "experimental-sqlite",
+    "experimental-storage-inspection",
     "experimental-stream-iter",
     "experimental-strip-types",
     "experimental-transform-types",
@@ -161,6 +176,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "experimental-web-worker",
     "experimental-websocket",
     "experimental-webstorage",
+    "experimental-worker-inspection",
     "extra-info-on-fatal-exception",
     "force-async-hooks-checks",
     "force-context-aware",
@@ -168,6 +184,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "frozen-intrinsics",
     "global-search-paths",
     "heap-prof",
+    ...NODE_INSPECT_OPTIONS,
     "network-family-autoselection",
     "node-snapshot",
     "openssl-legacy-provider",
@@ -977,7 +994,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           index += option.hasInlineValue ? 1 : 2;
         } else if (
           option.hasInlineValue
-            ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
+            ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
+              (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
             : NODE_RUNTIME_FLAGS.has(name)
         ) {
           index++;

@@ -17,7 +17,8 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
 }
 
 function hasPhpUnbindableOption(argv: string[]): boolean {
-  return argv.slice(1).some((token) => {
+  const separator = argv[1]?.startsWith("-") ? -1 : argv.indexOf("--", 2);
+  return argv.slice(1, separator === -1 ? undefined : separator).some((token) => {
     const normalized = token.trim().toLowerCase();
     return (
       normalized === "-c" ||
