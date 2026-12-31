@@ -151,6 +151,12 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
+If you close a tab while sending a microphone recording, reopen the same chat in
+the same browser. **Saved on this device** lets you play or delete the recording.
+Choose **Send** to send it yourself. If the conversation has moved on, the clip
+stays on your device and **Send** is unavailable. If browser storage is full,
+download the recording before leaving the tab.
+
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
