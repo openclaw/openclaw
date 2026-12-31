@@ -15,6 +15,7 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
+import { buildAllowlistEntryMatchKey } from "../infra/exec-approvals-allow-always.js";
 import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
@@ -227,7 +228,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const requestedSessionKey = normalizeOptionalString(opts.params.sessionKey);
   const sessionKey = requestedSessionKey ?? "node";
   const runId = normalizeOptionalString(opts.params.runId) ?? crypto.randomUUID();
-  const cwd = readNonBlankString(opts.params.cwd);
   const suppressNotifyOnExit = opts.params.suppressNotifyOnExit === true;
   const approvalSource = opts.params.approvalSource;
   if (
@@ -247,13 +247,17 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const explicitApproval = approved || approvalDecision !== null;
   const forwardedDelayedApproval = approvalSource === "auto-review" || explicitApproval;
+  const requiresExplicitCwd = approvalSource != null || explicitApproval;
+  const cwd =
+    readNonBlankString(opts.params.cwd) ??
+    (approvalPlan?.cwd && !requiresExplicitCwd ? process.cwd() : undefined);
   if (
     approvalPlan &&
     (!argvArraysMatch(approvalPlan.argv, command.argv) || approvalPlan.cwd !== (cwd ?? null))
   ) {
     return invalid("command and cwd must match systemRunPlan");
   }
-  if (approvalSource != null || explicitApproval) {
+  if (requiresExplicitCwd) {
     const planMatchesRequest =
       approvalPlan !== null &&
       approvalPlan.cwd !== null &&
@@ -718,7 +722,7 @@ async function revalidateSystemRunApprovedPathBindings(
       expected?.path !== files.snapshot?.path ||
       expected?.sha256 !== files.snapshot?.sha256)
   ) {
-    if (files.receiver) {
+    if (files.shellBound) {
       return phase.deny(
         "SYSTEM_RUN_DENIED: the shell or script changed before execution or the plan lacks its identity. Prepare the command again with the intended absolute executable path and working directory.",
       );
@@ -755,6 +759,7 @@ async function executeSystemRunPhase(
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
   }
+  let requiredReceiverKey: string | undefined;
   if (
     files.receiver &&
     phase.shellPayload !== null &&
@@ -766,6 +771,7 @@ async function executeSystemRunPhase(
       phase.approvals.allowlist.filter(
         (entry) =>
           entry.pattern === execution.resolvedRealPath &&
+          path.basename(entry.pattern) === path.basename(execution.rawExecutable) &&
           !phase.segmentAllowlistEntries.some(
             (child) => child?.pattern === entry.pattern && child.argPattern === entry.argPattern,
           ),
@@ -777,13 +783,16 @@ async function executeSystemRunPhase(
     );
     if (!match) {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Approve the exact shell and arguments or review the command once.",
+        "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Use the approved shell name and arguments or review the command once.",
         "allowlist-miss",
       );
       return;
     }
     const receiverMatch = { ...match, resolvedPath: execution.resolvedRealPath };
     phase.allowlistMatches.push(receiverMatch);
+    if (phase.durableApprovalRequirement === "exact-command") {
+      requiredReceiverKey = buildAllowlistEntryMatchKey(match);
+    }
   }
 
   if (opts.preferMacAppExecHost) {
@@ -923,6 +932,7 @@ async function executeSystemRunPhase(
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
+    requiredReceiverKey,
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };
 

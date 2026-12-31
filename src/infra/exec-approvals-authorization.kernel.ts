@@ -13,6 +13,7 @@ import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import {
+  classifyExecAllowlistScope,
   isGeneratedHashedArgPattern,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
@@ -82,11 +83,19 @@ export function assertCurrentUsageAuthorization(params: {
     return;
   }
   if (params.authorization.requireExactCommandApproval) {
+    const { requiredReceiverKey } = params.authorization;
     if (
       !hasExactCommandDurableExecApproval({
         allowlist: current.allowlist,
         commandText: params.command,
-      })
+      }) ||
+      (requiredReceiverKey !== undefined &&
+        !current.allowlist.some(
+          (entry) =>
+            buildAllowlistEntryMatchKey(entry) === requiredReceiverKey &&
+            !requiresExecApprovalRenewal(entry) &&
+            classifyExecAllowlistScope(entry) !== "inactive",
+        ))
     ) {
       throw new Error("Exec approval changed before execution");
     }

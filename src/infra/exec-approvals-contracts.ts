@@ -32,6 +32,7 @@ export type ExecApprovalUsageAuthorization = {
   policySnapshot?: ExecApprovalPolicySnapshot;
   requireAutoAllowSkills?: boolean;
   requireExactCommandApproval?: boolean;
+  requiredReceiverKey?: string;
   requireDurableAllowlistApproval?: boolean;
 };
 

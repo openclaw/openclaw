@@ -234,6 +234,7 @@ export async function resolveSystemRunFiles(params: {
   | {
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
+      shellBound?: true;
       receiver?: { execution: ExecutableResolution; argvIndex: number };
     }
 > {
@@ -301,6 +302,7 @@ export async function resolveSystemRunFiles(params: {
   }
   return {
     ok: true as const,
+    shellBound: true,
     receiver,
     snapshot: {
       ...(operand.snapshot ?? file.snapshot),

@@ -886,7 +886,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     "checks the outer shell and child independently against the actual invocation",
     async () => {
       const cwd = fixtureDir("shell-policy-");
-      const shell = executable(cwd, "sh");
+      const shell = executable(cwd, "bash");
       const child = { pattern: fs.realpathSync("/usr/bin/printf") };
       const command = [shell, "-c", "/usr/bin/printf ok"];
       const receiver = {
@@ -912,13 +912,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       });
       expectWriteDenied(revoked);
       expect(revoked.runCommand).not.toHaveBeenCalled();
-      const alias = path.join(fixtureDir("linked-shell-"), "sh");
+      const alias = path.join(fixtureDir("linked-shell-"), "bash");
       const linked = [alias, ...command.slice(1)];
       fs.symlinkSync(shell, alias);
       expect(runArgv((await invoke(linked, both)).runCommand)).toEqual(linked);
+      const otherName = path.join(cwd, "sh");
+      fs.symlinkSync(shell, otherName);
+      const otherMode = [otherName, ...command.slice(1)];
+      const reviewed = await runLocal({ command: otherMode, cwd, approvalDecision: "allow-once" });
+      expect(runArgv(reviewed.runCommand)).toEqual(otherMode);
       fs.unlinkSync(alias);
       fs.symlinkSync(child.pattern, alias);
       for (const result of [
+        await invoke(otherMode, both),
         await invoke(linked, both),
         await invoke(command, [child]),
         await invoke(command, [receiver]),
@@ -928,6 +934,35 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ]) {
         expect(result.runCommand.mock.calls).toHaveLength(0);
         expectError(result.sendInvokeResult, "allowlist miss");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the current directory when ordinary prepared execution omits cwd",
+    async () => {
+      const printf = "/usr/bin/printf";
+      const command = [printf, "ok"];
+      const prepared = await buildSystemRunApprovalPlan({ command });
+      requireApprovalPlan(prepared);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern: fs.realpathSync(printf) }] },
+        }),
+      );
+      const request = { command, systemRunPlan: prepared.plan };
+      const result = await runLocal(request);
+      expectOk(result.sendInvokeResult);
+      expect(runArgv(result.runCommand)).toEqual(command);
+      const elsewhere = await prepareCwd(command, fixtureDir("other-dir-"));
+      requireApprovalPlan(elsewhere);
+      for (const denied of [
+        await runLocal({ command, systemRunPlan: elsewhere.plan }),
+        await runLocal({ ...request, approvalDecision: "allow-once" }),
+        await runLocal({ ...request, approvalSource: "ask-fallback" }),
+      ]) {
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "systemRunPlan");
       }
     },
   );
@@ -957,6 +992,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expectError(result.sendInvokeResult, "changed before execution");
       const fresh = await runLocal({ command, cwd, approvalDecision: "allow-once" });
       expect(runArgv(fresh.runCommand)).toEqual(command);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requests fresh preparation for a shell selected by name without a saved identity",
+    async () => {
+      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+        const command = ["sh", "-c", "/usr/bin/printf ok"];
+        const prepared = await prepareCwd(command, fixtureDir("shell-name-"));
+        requireApprovalPlan(prepared);
+        const pending = { ...prepared.plan };
+        delete pending.mutableFileOperand;
+        const old = await runLocal({ preparedPlan: pending, approvalDecision: "allow-once" });
+        expect(old.runCommand).not.toHaveBeenCalled();
+        expectError(old.sendInvokeResult, "Prepare the command again");
+        const fresh = await runLocal({
+          preparedPlan: prepared.plan,
+          approvalDecision: "allow-once",
+        });
+        expect(runArgv(fresh.runCommand)).toEqual(command);
+      });
     },
   );
 
@@ -2968,6 +3024,58 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "exec approval policy changed; request approval again");
   });
+
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "requires both the shell and the exact command at commit (fallback=%s)",
+    async (fallback) => {
+      const cwd = fixtureDir("shell-command-");
+      const shell = executable(cwd, "sh");
+      const command = [shell, "-c", "/bin/ls"];
+      const prepared = await prepareCwdSession(command, cwd, "agent:main:main");
+      requireApprovalPlan(prepared);
+      const exact = {
+        pattern: createExactCommandPattern(prepared.plan.commandText),
+        source: "allow-always" as const,
+      };
+      const receiver = {
+        pattern: shell,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      const invoke = (keep: execApprovals.ExecAllowlistEntry[]) => {
+        const ask = fallback ? "always" : "on-miss";
+        const security = fallback ? "full" : "allowlist";
+        approvalsStore.saveExecApprovals(
+          policy(security, ask, "allowlist", {
+            main: { allowlist: [exact, receiver] },
+          }),
+        );
+        return runLocal({
+          preparedPlan: prepared.plan,
+          ask,
+          security,
+          approvalSource: fallback ? "ask-fallback" : undefined,
+          commitExecAuthorization: mutatePolicyOnCommit((current) => {
+            current.agents = { main: { allowlist: keep } };
+          }),
+        });
+      };
+      for (const keep of [[exact], [receiver]]) {
+        const denied = await invoke(keep);
+        expect(denied.runCommand.mock.calls).toHaveLength(0);
+        expectWriteDenied(denied);
+        expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
+      }
+      const allowed = await invoke([exact, receiver]);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      expect(loadExecApprovals().agents?.main?.allowlist).toContainEqual(
+        expect.objectContaining({
+          pattern: shell,
+          lastResolvedPath: shell,
+          lastUsedAt: expect.any(Number),
+        }),
+      );
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([false, true])(
     "revalidates durable exact-command timeout fallback (revoked=%s)",
