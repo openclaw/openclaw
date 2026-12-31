@@ -17,6 +17,7 @@ import {
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { waitForSessionTranscriptRebuild } from "./session-transcript-projection-recovery.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => {
   useMixedAgentPair("postgres", "postgres");
@@ -78,6 +79,10 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => 
         },
         { agentId: "main" },
       ),
+    );
+    await waitForSessionTranscriptRebuild(
+      { agentId: "main", sessionId, sessionKey, storePath },
+      () => {},
     );
     const fork = await prepareSessionForkTranscript({
       agentId: "main",

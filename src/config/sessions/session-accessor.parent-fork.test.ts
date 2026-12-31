@@ -36,6 +36,7 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
 import { waitForSessionTranscriptRebuild } from "./session-transcript-projection-recovery.js";
+import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as reconcile from "./session-transcript-reconcile.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
 import {
@@ -1003,6 +1004,10 @@ it.each<{
           "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
         )
         .run(sessionId);
+      await waitForSessionTranscriptRebuild(
+        { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+        () => {},
+      );
     }
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);
@@ -1173,13 +1178,21 @@ it("does not start an index rebuild for a side chat whose access ended", async (
     .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
     .run(sessionId);
   const start = vi.spyOn(reconcile, "startSessionTranscriptIndexReconcile");
-  let checks = 0;
+  const readStatus = readiness.readSessionTranscriptProjectionStatus;
+  let accessEnded = false;
+  const status = vi
+    .spyOn(readiness, "readSessionTranscriptProjectionStatus")
+    .mockImplementation(async (...args) => {
+      const pending = await readStatus(...args);
+      accessEnded = true;
+      return pending;
+    });
   try {
     await expect(
       waitForSessionTranscriptRebuild(
         { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
         () => {
-          if (++checks > 1) {
+          if (accessEnded) {
             throw new Error("operator access ended");
           }
         },
@@ -1188,6 +1201,7 @@ it("does not start an index rebuild for a side chat whose access ended", async (
     expect(start).not.toHaveBeenCalled();
   } finally {
     start.mockRestore();
+    status.mockRestore();
   }
 });
 

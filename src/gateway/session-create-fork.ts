@@ -10,7 +10,7 @@ import {
   isExplicitChatFork,
   type SessionEntryWithForkRequesterInput,
 } from "../config/sessions/session-entry-lineage.js";
-import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
+import { isRebuildingSessionTranscript } from "../config/sessions/session-transcript-projection-unavailable.js";
 import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
 import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type {
@@ -66,7 +66,6 @@ export async function prepareGatewaySessionFork(params: {
       storePath: parent.target.storePath,
       ...admission,
       contextOnly: request.creation?.surface === "side-chat",
-      failWhileRebuilding: request.creation?.surface === "side-chat",
       targetStorePath: target.storePath,
       ...(request.forkFrom ? { forkFrom: request.forkFrom } : {}),
     });
@@ -80,7 +79,10 @@ export async function prepareGatewaySessionFork(params: {
   try {
     fork = params.withCommit ? await params.withCommit(forkWithCreation) : await forkWithCreation();
   } catch (error) {
-    if (isSessionTranscriptProjectionUnavailableError(error) && error.reason === "rebuilding") {
+    if (
+      request.creation?.surface === "side-chat" &&
+      isRebuildingSessionTranscript(error, parent.entry)
+    ) {
       return {
         ok: false as const,
         error: errorShape(

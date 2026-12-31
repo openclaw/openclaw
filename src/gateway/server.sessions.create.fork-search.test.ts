@@ -10,7 +10,6 @@ import {
   loadTranscriptEvents,
   resolveSessionTranscriptDatabasePath,
 } from "../config/sessions/session-accessor.js";
-import * as readiness from "../config/sessions/session-transcript-reconcile-readiness.js";
 import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import {
@@ -135,7 +134,7 @@ async function holdParentRebuild(parentOverrides: Parameters<typeof sessionStore
     timestamp: 2,
   });
   await parent.appendCompactionAsync("Launch planned", requireNonEmptyString(kept, "kept"), 100);
-  openOpenClawAgentDatabase({
+  const database = {
     agentId: "main",
     path: resolveSessionTranscriptDatabasePath({
       agentId: "main",
@@ -143,9 +142,15 @@ async function holdParentRebuild(parentOverrides: Parameters<typeof sessionStore
       sessionId,
       sessionKey: parentSessionKey,
     }),
-  })
-    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
-    .run(sessionId);
+  };
+  const markRebuild = () =>
+    openOpenClawAgentDatabase(database)
+      .db.prepare(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+      )
+      .run(sessionId);
+  markRebuild();
+  let afterRebuild: (() => Promise<void>) | undefined;
   const waiting = Promise.withResolvers<void>();
   const rebuilt = Promise.withResolvers<void>();
   const waitForProjection = reconcile.waitForPreparedSessionTranscriptProjection;
@@ -161,7 +166,10 @@ async function holdParentRebuild(parentOverrides: Parameters<typeof sessionStore
         );
         void rebuilt.promise.then(resolve);
       });
-      return await waitForProjection(id, options, signal);
+      await waitForProjection(id, options, signal);
+      const rebuildAgain = afterRebuild;
+      afterRebuild = undefined;
+      await rebuildAgain?.();
     });
   onTestFinished(() => {
     rebuilt.resolve();
@@ -169,7 +177,19 @@ async function holdParentRebuild(parentOverrides: Parameters<typeof sessionStore
   });
   const { ws } = await openClient();
   onTestFinished(() => closeGatewayTestWebSocket(ws));
-  return { storePath, parentSessionKey, ws, waiting, finishRebuild: () => rebuilt.resolve() };
+  return {
+    storePath,
+    parentSessionKey,
+    ws,
+    waiting,
+    finishRebuild: () => rebuilt.resolve(),
+    rebuildAgainAfterWait: () => {
+      afterRebuild = async () => {
+        await reconcile.waitForSessionTranscriptIndexReconcile(database);
+        markRebuild();
+      };
+    },
+  };
 }
 
 async function openSideChatWhileParentRebuilds() {
@@ -214,16 +234,12 @@ test("a side chat waits for its parent's index rebuild without holding the paren
 });
 
 test("a side chat whose parent starts rebuilding after the wait fails fast and can retry", async () => {
-  const { parentSessionKey, ws, finishRebuild } = await holdParentRebuild();
-  const status = vi
-    .spyOn(readiness, "readSessionTranscriptProjectionStatus")
-    .mockResolvedValue(false);
-  onTestFinished(() => status.mockRestore());
+  const { parentSessionKey, ws, finishRebuild, rebuildAgainAfterWait } = await holdParentRebuild();
+  rebuildAgainAfterWait();
+  finishRebuild();
   const request = { agentId: "main", parentSessionKey, surface: "side-chat", fork: true };
   const refused = await rpcReq(ws, "sessions.create", request, 10_000);
   expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
-  status.mockRestore();
-  finishRebuild();
   const retried = await rpcReq<{ key: string }>(ws, "sessions.create", request, 30_000);
   expect(retried.ok, JSON.stringify(retried.error)).toBe(true);
 });

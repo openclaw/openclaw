@@ -111,8 +111,7 @@ export type SessionForkAdmission =
   | { enforceTokenLimit: true; maxTokens?: number };
 
 export async function prepareSessionForkFromParent(
-  params: ForkSessionFromParentParams &
-    SessionForkAdmission & { contextOnly?: boolean; failWhileRebuilding?: boolean },
+  params: ForkSessionFromParentParams & SessionForkAdmission & { contextOnly?: boolean },
 ) {
   const { commitGuard, ...source } = resolveParentForkParams(params);
   const decision = params.enforceTokenLimit
@@ -130,7 +129,6 @@ export async function prepareSessionForkFromParent(
     ...source,
     commitGuard,
     contextOnly: params.contextOnly,
-    failWhileRebuilding: params.failWhileRebuilding,
     enforceTokenLimit: params.enforceTokenLimit,
     ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });
