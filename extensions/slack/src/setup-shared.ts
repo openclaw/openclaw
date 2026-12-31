@@ -145,19 +145,39 @@ export function buildSlackSetupLines(): string[] {
 export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
-  channelKeys: string[],
+  channelKeys: SlackChannelSelection[],
   existingChannels: NonNullable<SlackAccountConfig["channels"]> = {},
 ): OpenClawConfig {
+  const selections = channelKeys.map((entry) =>
+    typeof entry === "string" ? { input: entry, id: entry } : entry,
+  );
+  const selectedInputs = new Set(selections.map((entry) => entry.input));
   const channels = Object.fromEntries([
-    ...Object.entries(existingChannels).filter(([, rule]) => rule.enabled === false),
-    ...channelKeys.map((key) => {
-      const saved = Object.hasOwn(existingChannels, key) ? existingChannels[key] : undefined;
+    ...Object.entries(existingChannels).filter(
+      ([key, rule]) => rule.enabled === false && !selectedInputs.has(key),
+    ),
+    ...selections.map(({ input, id: key }) => {
+      const saved = Object.hasOwn(existingChannels, key)
+        ? existingChannels[key]
+        : Object.hasOwn(existingChannels, input)
+          ? existingChannels[input]
+          : undefined;
       return [
         key,
         saved?.enabled === false ? { ...saved, enabled: true } : (saved ?? { enabled: true }),
       ];
     }),
   ]);
+  return patchSlackChannelAccess(cfg, accountId, { channels });
+}
+
+export type SlackChannelSelection = string | { input: string; id: string };
+
+export function patchSlackChannelAccess(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Pick<SlackAccountConfig, "channels" | "groupPolicy">,
+): OpenClawConfig {
   const accounts = cfg.channels?.slack?.accounts;
   const accountKey = resolveAccountKey(accounts, accountId);
   const account = accountKey === undefined ? undefined : accounts?.[accountKey];
@@ -166,9 +186,12 @@ export function setSlackChannelAllowlist(
     channel: SLACK_CHANNEL,
     accountId,
     patch:
-      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID && accountKey && account?.channels
-        ? { accounts: { ...accounts, [accountKey]: { ...account, channels } } }
-        : { channels },
+      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+      accountKey &&
+      account &&
+      Object.keys(patch).every((field) => Object.hasOwn(account, field))
+        ? { accounts: { ...accounts, [accountKey]: { ...account, ...patch } } }
+        : patch,
   });
 }
 

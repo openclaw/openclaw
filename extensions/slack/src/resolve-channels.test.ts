@@ -1,5 +1,13 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  createQueuedWizardPrompter,
+  createSetupWizardAdapter,
+  runSetupWizardConfigure,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
+import { slackSetupPlugin } from "./channel.setup.js";
 import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
+import { slackSetupWizard } from "./setup-surface.js";
 
 const { list, createClient } = vi.hoisted(() => ({
   list: vi.fn(),
@@ -7,7 +15,10 @@ const { list, createClient } = vi.hoisted(() => ({
 }));
 
 // mock-isolation: channel lookup uses the fixture client instead of real Slack network clients.
-vi.mock("./client.js", () => ({ createSlackLookupClient: createClient }));
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
+  createSlackLookupClient: createClient,
+}));
 
 function channel(id: string, name: string) {
   return { id, name, is_archived: false };
@@ -24,6 +35,76 @@ function lookup(entries: string[], channels: ReturnType<typeof channel>[] = []) 
 beforeEach(() => {
   list.mockReset();
   createClient.mockReset().mockReturnValue({ conversations: { list } });
+});
+
+async function configureChannels(cfg: OpenClawConfig) {
+  list.mockResolvedValue({
+    channels: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
+  });
+  const queued = createQueuedWizardPrompter({
+    confirmValues: [true, true, true],
+    selectValues: ["allowlist"],
+    textValues: ["#staff, #new-room"],
+  });
+  return runSetupWizardConfigure({
+    configure: createSetupWizardAdapter({ plugin: slackSetupPlugin, wizard: slackSetupWizard })
+      .configure,
+    cfg,
+    prompter: queued.prompter,
+    options: { secretInputMode: "plaintext" },
+  });
+}
+
+it("keeps a disabled shared policy disabled during an account-local wizard edit", async () => {
+  const result = await configureChannels({
+    channels: {
+      slack: {
+        groupPolicy: "disabled",
+        channels: { CROOT0001: { enabled: true } },
+        accounts: {
+          default: {
+            botToken: "xoxb-test",
+            appToken: "xapp-test",
+            groupPolicy: "allowlist",
+            channels: { "#staff": { enabled: true, systemPrompt: "Account A only." } },
+          },
+          sibling: { botToken: "xoxb-sibling", appToken: "xapp-sibling" },
+        },
+      },
+    },
+  });
+  expect(result.cfg.channels?.slack?.groupPolicy).toBe("disabled");
+  expect(result.cfg.channels?.slack?.channels).toEqual({ CROOT0001: { enabled: true } });
+  expect(result.cfg.channels?.slack?.accounts?.default?.groupPolicy).toBe("allowlist");
+});
+
+it("keeps private-room rules on the bot-resolved ID after a wizard edit", async () => {
+  const rule = {
+    requireMention: false,
+    users: ["UOWNER001"],
+    systemPrompt: "Private instructions.",
+    tools: { deny: ["exec"] },
+  };
+  createClient.mockImplementation((token: string) => ({
+    conversations: {
+      list: token.startsWith("xoxp-") ? async () => ({ channels: [] }) : list,
+    },
+  }));
+  const result = await configureChannels({
+    channels: {
+      slack: {
+        botToken: "xoxb-test",
+        appToken: "xapp-test",
+        userToken: "xoxp-partial",
+        groupPolicy: "allowlist",
+        channels: { "#staff": rule },
+      },
+    },
+  });
+  expect(result.cfg.channels?.slack?.channels).toEqual({
+    CMAIN0001: rule,
+    CNEW00001: { enabled: true },
+  });
 });
 
 it("returns stable channel ids without listing a workspace", async () => {
