@@ -27,6 +27,15 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -338,9 +347,18 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
   },
 );
 
-it("keeps the original request's process custody across CLI loopback callbacks", async ({
+it("keeps process custody and launch traces separate across CLI loopback callbacks", async ({
   signal,
+  onTestFinished,
 }) => {
+  const completions = new Map<string, DiagnosticTraceContext | undefined>();
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => {
+      if (event.type === "exec.process.completed" && event.sessionKey) {
+        completions.set(event.sessionKey, event.trace);
+      }
+    }),
+  );
   const start = async (label: string) => {
     const sessionId = `mcp-custody-${label}`;
     const sessionKey = `agent:main:${sessionId}`;
@@ -388,7 +406,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
         }),
     );
     contexts.push(context);
-    const call = await connectPreparedTurn(context, signal);
+    const launch = createDiagnosticTraceContext();
+    const call = await runWithDiagnosticTraceContext(launch, () =>
+      connectPreparedTurn(context, signal),
+    );
     const result = await call("tools/call", {
       command: `node -e "const f=require('node:fs');f.writeFileSync('${label}.started','1');const t=setInterval(()=>{if(f.existsSync('${label}.release')){clearInterval(t);f.writeFileSync('${label}.effect','1')}},10)"`,
       background: true,
@@ -397,10 +418,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
     await vi.waitFor(async () =>
       expect(await fs.readFile(workspacePath(`${label}.started`), "utf8")).toBe("1"),
     );
+    return { sessionKey, launch };
   };
   try {
-    await start("selected");
-    await start("unrelated");
+    const launches = [await start("selected"), await start("unrelated")];
     const cancellation = captureExecRequestCancellation(
       {},
       (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
@@ -414,6 +435,14 @@ it("keeps the original request's process custody across CLI loopback callbacks",
       expect(await fs.readFile(workspacePath("unrelated.effect"), "utf8")).toBe("1"),
     );
     await expectMissing("selected.effect");
+    await withinTest(
+      Promise.all(launches.map(({ sessionKey }) => waitForExecScope(sessionKey))),
+      signal,
+    );
+    await waitForDiagnosticEventsDrained();
+    for (const { sessionKey, launch } of launches) {
+      expect(completions.get(sessionKey)).toEqual(launch);
+    }
   } finally {
     for (const label of ["selected", "unrelated"]) {
       await fs.writeFile(workspacePath(`${label}.release`), "1");

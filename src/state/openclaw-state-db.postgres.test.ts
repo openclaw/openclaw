@@ -124,13 +124,6 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
-  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
-    const index = expectDefined(
-      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
-      name,
-    );
-    await client.query(index);
-  }
   for (const table of [
     "operator_approvals",
     "worker_environments",
@@ -998,7 +991,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect(restart.namespace).toBe(cold.namespace);
       expect(restart.admissionId).not.toBe(cold.admissionId);
       await client.query(`UPDATE "${namespace}".schema_meta SET schema_version = $1`, [
-        OPENCLAW_STATE_SCHEMA_VERSION + 1,
+        OPENCLAW_STATE_SCHEMA_VERSION + 2,
       ]);
       await expect(run("restart")).rejects.toThrow("PostgreSQL state metadata mismatch");
       await client.query(`DROP TABLE "${namespace}".secret_store_entries`);

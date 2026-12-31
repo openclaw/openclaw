@@ -41,6 +41,19 @@ describe("PhoneSheet", () => {
     expect(document.activeElement).toBe(part("close"));
   });
 
+  it("fills the viewport rather than the trigger area in right-to-left layouts", async () => {
+    const { view, surface, part } = mountSheet();
+    const form = view.getByTestId("form");
+    form.dir = "rtl";
+    const trigger = view.getByRole("button", { name: "Filters" });
+    trigger.style.position = "fixed";
+    trigger.style.left = "10px";
+    await userEvent.click(trigger);
+    await phase(surface, "open");
+    expect(surface.getBoundingClientRect().width).toBe(document.documentElement.clientWidth);
+    expect(part("close").getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+  });
+
   it("slides away from the backdrop and reopens where it belongs", async () => {
     const { view, handle, surface, part } = mountSheet();
     const trigger = view.getByRole("button", { name: "Filters" });

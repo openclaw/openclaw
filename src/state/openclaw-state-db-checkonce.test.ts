@@ -97,7 +97,7 @@ function expectTrackedReadmission(
   const observed = observeSqliteReadSql(StatementSync.prototype);
   expect(read()).toBe(expected);
   expect(validationStatements(observed.queries)).toEqual([]);
-  db.exec(`PRAGMA user_version=${SCHEMA_VERSION + 1}`);
+  db.exec(`PRAGMA user_version=${SCHEMA_VERSION + 2}`);
   callback.mockClear();
   expect(read).toThrow(/newer schema version/iu);
   expect(callback).not.toHaveBeenCalled();
@@ -123,7 +123,7 @@ it("admits a restarted current schema without an integrity scan or repeated prob
     { value_json: '"retained"' },
     "restart.fixture",
   );
-  restarted.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+  restarted.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 2}`);
   expect(() => assertVersion(restarted.db, restarted.path)).toThrow(/newer schema version/iu);
 });
 
@@ -220,7 +220,7 @@ it("readmits startup checkpoint storage after a tracked header change", () => {
 });
 
 it("validates a replacement file before reusing a shared-state pathname", () => {
-  const { env } = replacedState(`PRAGMA user_version = ${SCHEMA_VERSION + 1};
+  const { env } = replacedState(`PRAGMA user_version = ${SCHEMA_VERSION + 2};
     UPDATE schema_meta SET app_version = '2026.10.8' WHERE meta_key = 'primary'`);
   const observation = observeSqliteReadSql(StatementSync.prototype);
   expect(() => openState({ env })).toThrow(
@@ -237,7 +237,7 @@ it("keeps a historical first version lookup private when the current catalog is 
   admitSqliteSchema(writer);
   using reader = openNodeSqliteDatabase(pathname, { readOnly: true });
   admitSqliteSchema(reader);
-  const futureVersion = SCHEMA_VERSION + 1;
+  const futureVersion = SCHEMA_VERSION + 2;
   runSqliteDeferredTransactionSync(reader, () => {
     readRow(reader, "SELECT * FROM sample");
     getAdmittedSqliteSchemaFacts(reader);
@@ -257,7 +257,7 @@ it("keeps observed state versions current without caching caller floors", () => 
   using database = openNodeSqliteDatabase(pathname);
   database.exec("PRAGMA user_version = 1");
   admitSqliteSchema(database);
-  expect(readVersion(database, SCHEMA_VERSION + 1)).toBe(SCHEMA_VERSION + 1);
+  expect(readVersion(database, SCHEMA_VERSION + 2)).toBe(SCHEMA_VERSION + 2);
   expect(readVersion(database)).toBe(1);
   expect(assertVersion(database, pathname)).toBe(1);
   {
@@ -272,7 +272,7 @@ it("keeps observed state versions current without caching caller floors", () => 
   expect(assertVersion(database, pathname)).toBe(2);
   expect(readVersion(database)).toBe(2);
 
-  const futureVersion = SCHEMA_VERSION + 1;
+  const futureVersion = SCHEMA_VERSION + 2;
   database.exec(`PRAGMA user_version = ${futureVersion}`);
   expect(() => assertVersion(database, pathname)).toThrow(
     `uses newer schema version ${futureVersion}`,

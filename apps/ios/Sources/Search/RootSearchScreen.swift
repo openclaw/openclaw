@@ -268,10 +268,15 @@ struct RootSearchScreen: View {
             }
         } else {
             if !self.appModel.isOperatorGatewayConnected {
-                self.notice(String(localized: "Offline. Searching what’s on this device."))
+                self.notice(String(localized: "Offline. Searching what’s on this device."), systemImage: "wifi.slash")
+            }
+            if self.model.isIndexing {
+                self.notice(
+                    String(localized: "Indexing older messages — search again shortly."),
+                    systemImage: "clock")
             }
             if !results.hasAny, results.isSettled, self.model.messagePhase != .failed {
-                self.noResults(query)
+                if !self.model.isIndexing || self.model.searchedRecentOnly { self.noResults(query) }
             } else {
                 switch self.tab {
                 case .all: self.allContent(results, query: query)
@@ -512,9 +517,9 @@ struct RootSearchScreen: View {
         .padding(.horizontal, 10)
     }
 
-    private func notice(_ text: String) -> some View {
+    private func notice(_ text: String, systemImage: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "wifi.slash")
+            Image(systemName: systemImage)
                 .font(OpenClawType.footnote)
                 .accessibilityHidden(true)
             Text(verbatim: text)
