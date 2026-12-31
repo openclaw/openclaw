@@ -99,6 +99,7 @@ export type WikiResultMetadata = {
 
 export type WikiSearchResult = WikiResultMetadata & {
   score: number;
+  wikiFallback?: "split" | "partial";
   snippet: string;
   startLine?: number;
   endLine?: number;
@@ -134,9 +135,12 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string): string {
-  const queryLower = normalizeWikiSearchText(query);
-  const queryTokens = buildQueryTokens(queryLower);
+function buildSnippet(
+  raw: string,
+  queryLower: string,
+  queryTokens: readonly string[],
+  fallbackOnly: boolean,
+): string {
   const searchable = buildSearchableBody(raw);
   const lines = searchable.split(/\r?\n/).filter((line) => line.trim().length > 0);
   let matchingLine = lines.find((line) =>
@@ -146,7 +150,12 @@ function buildSnippet(raw: string, query: string): string {
     let bestHits = 0;
     for (const line of lines) {
       const lineLower = normalizeWikiSearchText(line);
-      const hits = queryTokens.filter((token) => lineLower.includes(token)).length;
+      const hits = queryTokens.reduce((sum, token) => {
+        if (lineLower.includes(token)) {
+          return sum + 1;
+        }
+        return sum + (fallbackOnly ? partialCjkScore(lineLower, [token]) : 0);
+      }, 0);
       if (hits > bestHits) {
         bestHits = hits;
         matchingLine = line;
@@ -238,6 +247,43 @@ function buildQueryTokens(queryLower: string): string[] {
         .filter((token) => token.length >= 2),
     ),
   ];
+}
+
+function splitCjkTokens(tokens: readonly string[]): string[] {
+  return tokens.flatMap((token) =>
+    token
+      .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]{4,})/u)
+      .filter(Boolean),
+  );
+}
+
+// Ordinary auto matches start at 1. Keep split terms ahead of partial pairs but below that floor.
+const SPLIT_MATCH_SCORE = 0.5;
+
+function partialCjkScore(text: string, tokens: readonly string[]): number {
+  let score = 1;
+  let partial = false;
+  for (const token of tokens) {
+    if (text.includes(token)) {
+      continue;
+    }
+    if (
+      !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]{4,64}$/u.test(
+        token,
+      )
+    ) {
+      return 0;
+    }
+    const chars = Array.from(token);
+    const pairs = new Set(chars.slice(1).map((char, i) => chars[i] + char));
+    const hits = [...pairs].filter((pair) => text.includes(pair)).length;
+    if (hits < 2 || hits * 3 < pairs.size) {
+      return 0;
+    }
+    partial = true;
+    score = Math.min(score, hits / (pairs.size + 1));
+  }
+  return partial ? score * SPLIT_MATCH_SCORE : 0;
 }
 
 function buildRouteQuestionTokens(queryLower: string): string[] {
@@ -542,7 +588,17 @@ function scorePage(params: {
       mode === "route-question" && hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)
     )
   ) {
-    return 0;
+    if (mode !== "auto") {
+      return 0;
+    }
+    const split = splitCjkTokens(queryTokens);
+    if (
+      split.length > queryTokens.length &&
+      split.every((token) => combinedLower.includes(token))
+    ) {
+      return SPLIT_MATCH_SCORE;
+    }
+    return partialCjkScore(combinedLower, split);
   }
   score += Math.min(10, rawLower.split(queryLower).length - 1);
   for (const token of queryTokens) {
@@ -607,14 +663,25 @@ export function toWikiSearchResult(
     }),
   );
   const matchingClaim = matchingClaims[0]?.claim;
+  const score = scorePage({
+    page,
+    claims: page.claims,
+    matchingClaims,
+    queryLower,
+    queryTokens,
+    mode,
+  });
+  const fallbackOnly = mode === "auto" && score > 0 && score < 1;
+  const snippetTokens = fallbackOnly ? splitCjkTokens(queryTokens) : queryTokens;
   return {
     corpus: "wiki",
     path: page.relativePath,
     title: page.title,
     kind: page.kind,
-    score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
+    score,
+    ...(fallbackOnly ? { wikiFallback: score === SPLIT_MATCH_SCORE ? "split" : "partial" } : {}),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query),
+      matchingClaim?.text ?? buildSnippet(page.raw, queryLower, snippetTokens, fallbackOnly),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

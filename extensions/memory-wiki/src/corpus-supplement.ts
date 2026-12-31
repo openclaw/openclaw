@@ -21,7 +21,10 @@ export function createWikiCorpusSupplement(params: {
         searchBackend: "local",
         searchCorpus: "wiki",
       });
-      return results.filter((result) => result.corpus === "wiki");
+      // The shared memory search balances corpora. Keep approximate matches local to Wiki.
+      return results
+        .filter((result) => !result.wikiFallback)
+        .filter((result) => result.corpus === "wiki");
     },
     get: async (input) => {
       const appConfig = params.getAppConfig();
