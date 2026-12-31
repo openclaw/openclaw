@@ -4,7 +4,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
 import { isThinkingLikeBlock } from "../agents/thinking-block.js";
-import { isToolCallContentType } from "../chat/tool-content.js";
+import { isToolCallContentType, resolveToolUseId } from "../chat/tool-content.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -96,6 +96,15 @@ function withNativeActivity(message: unknown, activity: NativeActivity | undefin
 
 function isNativeActivity(block: unknown) {
   return isThinkingLikeBlock(block) || isToolCallContentType(asOptionalRecord(block)?.type);
+}
+
+function activityKey(block: unknown) {
+  const item = asOptionalRecord(block);
+  if (isThinkingLikeBlock(item) && typeof item?.thinking === "string") {
+    return "thinking:" + item.thinking;
+  }
+  const id = item && isToolCallContentType(item.type) && resolveToolUseId(item);
+  return id ? "tool:" + id : undefined;
 }
 
 function nativeAnswerCoverage() {
@@ -210,17 +219,18 @@ function nativeAnswerCoverage() {
             }
           }
         }
-        if (
-          row.display !== false &&
-          Array.isArray(row.content) &&
-          !row.content.some(isNativeActivity)
-        ) {
+        if (row.display !== false && Array.isArray(row.content)) {
+          const existing = new Set(row.content.map(activityKey));
+          const missing = (block: unknown) => {
+            const id = activityKey(block);
+            return !id || !existing.has(id);
+          };
           for (const identity of keys) {
             const activity = mixed.get(identity);
             if (activity) {
               const target = nativeActivity.get(localId + 1) ?? { before: [], after: [] };
-              target.before.push(...activity.before);
-              target.after.push(...activity.after);
+              target.before.push(...activity.before.filter(missing));
+              target.after.push(...activity.after.filter(missing));
               nativeActivity.set(localId + 1, target);
             }
           }

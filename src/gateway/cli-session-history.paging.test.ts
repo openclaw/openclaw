@@ -292,14 +292,16 @@ const formattedRestarts = [
   "tool",
   "thought",
   "second thought",
+  "same thought",
+  "same tool",
 ] as const;
 it.each(formattedRestarts)(
   "does not reimport native labels after a formatted restart: %s",
   async (count) => {
     await withPagingHistory("cli-format-restart", async (fixture) => {
       const unheld = count === "unheld" || count === "unheld tail";
-      const mirrored =
-        typeof count === "string" && count !== "thought" && count !== "second thought";
+      const thought = count === "thought" || count === "second thought" || count === "same thought";
+      const mirrored = typeof count === "string" && !thought && count !== "same tool";
       const tail = "Build passed.\n\nTests passed.";
       const labels = unheld
         ? ["First.", " More."]
@@ -327,10 +329,10 @@ it.each(formattedRestarts)(
           id: unheld ? "answer" : `response-${i}`,
           stop_reason: null,
           content: [
-            ...(i === 0 && count === "tool"
+            ...(i === 0 && (count === "tool" || count === "same tool")
               ? [{ type: "tool_use", id: "read-first", name: "Read", input: {} }]
               : []),
-            ...((i === 0 && count === "thought") || (i === 1 && count === "second thought")
+            ...(thought && i === (count === "second thought" ? 1 : 0)
               ? [{ type: "thinking", thinking: "Check.", signature: "opaque" }]
               : []),
             { type: "text", text },
@@ -386,8 +388,22 @@ it.each(formattedRestarts)(
           { text: result, sourceReplyFinal: true, transcriptOwner: true, idempotencyKey: "sent" },
         ];
       }
+      const preparedBlock =
+        count === "same tool"
+          ? { type: "toolCall", id: "read-first", name: "Read", arguments: {} }
+          : count === "thought" || count === "same thought"
+            ? { type: "thinking", thinking: count === "thought" ? "Plan." : "Check." }
+            : undefined;
       await persistCliAssistantTranscript({
-        runParams,
+        runParams: {
+          ...runParams,
+          prepareAssistantTranscriptMessage: preparedBlock
+            ? (message) => ({
+                ...message,
+                content: [preparedBlock, ...message.content],
+              })
+            : undefined,
+        },
         modelId: "fixture-model",
         stopReason: "aborted",
         ...resolveCliRestartRows(output, collector.replies),
@@ -416,7 +432,8 @@ it.each(formattedRestarts)(
       const page = await fixture.owner.run(fixture.target.database, () =>
         readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
       );
-      if (count === "tool") {
+      if (count === "tool" || count === "same tool") {
+        expect(JSON.stringify(page.messages).match(/"id":"read-first"/g)).toHaveLength(1);
         expect(page.activity?.flatMap((entry) => entry.items)).toMatchObject([
           { toolCallId: "read-first", name: "Read" },
         ]);
@@ -428,7 +445,7 @@ it.each(formattedRestarts)(
           }),
         );
       }
-      if (count === "thought" || count === "second thought") {
+      if (thought) {
         expect(page.messages).toContainEqual(
           expect.objectContaining({
             content: expect.arrayContaining([
@@ -436,7 +453,12 @@ it.each(formattedRestarts)(
             ]),
           }),
         );
-        expect(JSON.stringify(page.messages)).not.toContain("opaque");
+        const serialized = JSON.stringify(page.messages);
+        expect(serialized.match(/Check\./g)).toHaveLength(1);
+        if (count === "thought") {
+          expect(serialized).toContain("Plan.");
+        }
+        expect(serialized).not.toContain("opaque");
       }
       if (mirrored) {
         expect(page.messages).toContainEqual(
