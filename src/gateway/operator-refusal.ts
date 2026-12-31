@@ -220,8 +220,6 @@ export function readOperatorRefusalCause(
   });
 }
 
-export const noRefusal = { lastError: undefined, lastRunStatus: undefined, lastStatus: undefined };
-
 export function isOwnerAccessMissing(error: unknown): error is Error {
   const causes: string[] = ["requester-access-ended", "role-denies", "agent-not-in-role"];
   return error instanceof Error && causes.includes(readOperatorRefusalCause(error.message) ?? "");
