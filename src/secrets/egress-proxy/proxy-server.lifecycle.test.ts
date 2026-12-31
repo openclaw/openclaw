@@ -215,21 +215,36 @@ describe("secret egress registration lifecycle", () => {
           ...workerArgv(workerUrl).slice(0, -1),
           "--input-type=module",
           "--eval",
-          `
+          String.raw`
           import assert from "node:assert/strict";
           import { execFileSync } from "node:child_process";
           import { X509Certificate } from "node:crypto";
           import fs from "node:fs";
           import path from "node:path";
-          import { rootCertificates } from "node:tls";
+          import { getCACertificates, rootCertificates, setDefaultCACertificates } from "node:tls";
           import { startSecretEgressProxyServer } from ${JSON.stringify(workerUrl.href)};
+          const publicRoot = rootCertificates.find((pem) =>
+            new X509Certificate(pem).subject.includes("CN=ISRG Root X1"));
+          assert.ok(publicRoot);
+          const rewrapped = [
+            "-----BEGIN CERTIFICATE-----",
+            new X509Certificate(publicRoot).raw.toString("base64").match(/.{1,72}/gu).join("\n"),
+            "-----END CERTIFICATE-----",
+            "",
+          ].join("\n");
+          assert.notEqual(rewrapped, publicRoot);
+          setDefaultCACertificates([...getCACertificates("default"), rewrapped]);
           const caDir = fs.mkdtempSync(${JSON.stringify(path.join(caDir, "startup-"))});
           const proxy = await startSecretEgressProxyServer({ caDir, onAudit() {} });
           try {
             const grant = proxy.registerProcess();
-            const publicRoot = rootCertificates.find((pem) =>
-              new X509Certificate(pem).subject.includes("CN=ISRG Root X1"));
-            assert.ok(publicRoot);
+            const bundle = fs.readFileSync(grant.env.SSL_CERT_FILE, "utf8");
+            const fingerprints = bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+              .map((pem) => new X509Certificate(pem).fingerprint256);
+            assert.equal(new Set(fingerprints).size, fingerprints.length);
+            assert.ok(fingerprints.includes(new X509Certificate(publicRoot).fingerprint256));
+            assert.equal(fingerprints[0], new X509Certificate(fs.readFileSync(proxy.caCertPath)).fingerprint256);
+            assert.ok(!fingerprints.includes("86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B"));
             const publicRootPath = path.join(caDir, "public-root.pem");
             fs.writeFileSync(publicRootPath, publicRoot);
             for (const certificate of [
