@@ -74,6 +74,12 @@ type InitialPersistedUserTurn = {
   reuse?: SessionManagerTranscriptCohort["reuse"];
 };
 
+const OUT_OF_TURN_REPORT_CUSTOM_TYPES = new Set([
+  "subagent-completion",
+  "subagent-completion-notice",
+  "sessions-send-child-message",
+]);
+
 function isInterruptedTurnEntry(
   entry: SessionEntry,
   runId: string,
@@ -82,6 +88,7 @@ function isInterruptedTurnEntry(
   if (entry.type === "custom_message") {
     return (
       entry.customType === "openclaw:turn-aborted" ||
+      OUT_OF_TURN_REPORT_CUSTOM_TYPES.has(entry.customType) ||
       (entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
         entry.excludeFromContext === true) ||
       (allowForeignFailureReceipt && isContextExcludedForeignFailureReceipt(entry, runId))

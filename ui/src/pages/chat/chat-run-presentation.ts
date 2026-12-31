@@ -19,6 +19,7 @@ const RUN_FIELDS = [
   "compactionStatus",
   "fallbackStatus",
   "chatContextHandoff",
+  "chatRunContinuation",
   "observerDigest",
   "chatRunStatus",
   "chatSessionApprovalQueue",
@@ -46,11 +47,12 @@ function sameStartupPresentation(
   if (left?.state !== "status" || right?.state !== "status") {
     return true;
   }
-  if (left.phase !== right.phase || left.fallbackModel !== right.fallbackModel) {
+  if (
+    left.phase !== right.phase ||
+    left.fallbackModel !== right.fallbackModel ||
+    left.waitReason !== right.waitReason
+  ) {
     return false;
-  }
-  if (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") {
-    return left.waitReason === right.waitReason;
   }
   if (
     (left.phase === "retrying" || left.phase === "fallback") &&

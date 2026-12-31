@@ -5,6 +5,7 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -17,6 +18,7 @@ import {
 import {
   isRpcSourceQueued,
   isRpcSourceRegistered,
+  saveQueuedAgentStops,
   listRpcSourceEntries,
   listRpcSourceEntriesForSession,
   listRpcSourceEntriesForTarget,
@@ -166,7 +168,10 @@ export function prepareChatSessionAbort(
     hasProtectedRuns: hasProtectedActiveRuns,
   } = selectAuthorizedRpcSourceRuns(
     chatSources.filter(
-      ({ entry }) => !isRpcSourceQueued(entry) || isPreparingAgentInput(entry.input),
+      ({ entry }) =>
+        !isRpcSourceQueued(entry) ||
+        isPreparingAgentInput(entry.input) ||
+        (keepQueued && entry.adapter.foregroundInput && entry.input.phase === "preparing"),
     ),
     authority,
   );
@@ -439,6 +444,8 @@ export function prepareChatSessionAbort(
         source: params.stopSource,
         sessions: [{ agentId: params.agentId, sessionKey: params.sessionKey }],
         runIds: selectedRunIds,
+        wholeChat: !params.requester.participationOnly && !hasUnauthorizedOwner,
+        keptQueued: keepQueued,
       });
     }
     const stopRequest = {
@@ -492,6 +499,14 @@ export function prepareChatSessionAbort(
     selectedRunIds,
     result,
     abort: abortAuthorizedRuns,
+    async stop() {
+      const failures = isExplicitRunStopSource(params.stopSource)
+        ? await saveQueuedAgentStops(targetByInput.keys(), params.assertCurrent)
+        : [];
+      const outcome = abortAuthorizedRuns();
+      throwCollectedErrors(failures, "Queued agent cancellation failed");
+      return outcome;
+    },
     async finish() {
       let stopFailure: unknown;
       params.markPhase?.("stopSettlement");

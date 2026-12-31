@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { For, Show, type Accessor } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { ForwardedAvatar } from "../chat-avatar.ts";
@@ -14,23 +15,28 @@ import "./chat-session-activity.css";
 import "./chat-inter-session.css";
 
 function ChatInterSessionMessages(props: SessionActivityProps) {
+  const peer = () => props.group.recipientSession ?? props.group.senderSession;
+  const sent = () => readSentTo(props.group.messages[0]?.message) !== undefined;
   return (
     <div
-      class="chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session"
+      class={[
+        "chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session",
+        { "chat-group--sent-message": sent() },
+      ]}
       style={
-        props.group.senderSession?.sessionKey
-          ? participantPalette
-              .read()
-              ?.style(resolveIdentityHue({ id: props.group.senderSession.sessionKey }))
+        peer()?.sessionKey
+          ? participantPalette.read()?.style(resolveIdentityHue({ id: peer()!.sessionKey! }))
           : undefined
       }
       data-chat-row-key={props.group.key}
       data-file-session-key={props.group.senderSession?.sessionKey}
     >
-      <ForwardedAvatar
-        agentId={props.group.senderSession?.agentId ?? props.options.agentId}
-        options={props.options}
-      />
+      <Show when={!sent()}>
+        <ForwardedAvatar
+          agentId={props.group.senderSession?.agentId ?? props.options.agentId}
+          options={props.options}
+        />
+      </Show>
       <div class="chat-group-messages">
         <ForwardedAttribution
           group={props.group}
@@ -172,7 +178,7 @@ function AutomationSessionActivity(props: SessionActivityProps) {
 export function ChatSessionActivity(props: SessionActivityProps) {
   return (
     <Show
-      when={isInterSessionMessage(props.group.messages[0]?.message)}
+      when={props.group.recipientSession || isInterSessionMessage(props.group.messages[0]?.message)}
       fallback={<AutomationSessionActivity {...props} />}
     >
       <ChatInterSessionMessages {...props} />

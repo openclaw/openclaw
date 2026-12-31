@@ -9,7 +9,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it.each([100, 140])(
-    "keeps the phone badge and first card row in place at %i%% text when another tab records a tenth visit",
+    "keeps the phone badge and first card row in place at %i percent text scale when another tab records a tenth visit",
     async (scale) => {
       await suite.withPage(
         { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "en-US" },
@@ -41,19 +41,40 @@ suite.define(() => {
             );
           const count = page.locator(".lobsterdex-page__count");
           const visibleCount = count.locator(":scope > :not([aria-hidden])");
+          const measureLayout = async () => {
+            const badge = await count.boundingBox();
+            if (!badge || !(await visibleCount.isVisible())) {
+              throw new Error("The Lobsterdex visit count is not visible");
+            }
+            const layout = await grid.evaluate((element) => {
+              const firstRow: { id: string; x: number; y: number }[] = [];
+              for (const card of element.querySelectorAll("article")) {
+                const { x, y } = card.getBoundingClientRect();
+                const firstCard = firstRow[0];
+                if (firstCard && firstCard.y !== y) {
+                  break;
+                }
+                firstRow.push({ id: card.id, x, y });
+              }
+              return {
+                firstRow,
+                gridTop: element.getBoundingClientRect().top,
+                textScale: Number(
+                  getComputedStyle(element).getPropertyValue("--control-ui-text-scale"),
+                ),
+              };
+            });
+            return { badge, ...layout };
+          };
           await record(palettes.slice(0, 9));
           await expect.poll(() => visibleCount.textContent()).toBe("9/52 visited");
-          await page.evaluate(() => document.fonts.ready);
-          const original = await grid.boundingBox();
-          const originalCount = await count.boundingBox();
-          const trailingEdge = await count.evaluate((badge) => badge.getBoundingClientRect().right);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          const original = await measureLayout();
+          expect(original.textScale, "Text scale on the Lobsterdex page").toBe(scale / 100);
+          expect(original.firstRow.length).toBeGreaterThan(0);
           await record(palettes);
           await expect.poll(() => visibleCount.textContent()).toBe("10/52 visited");
-          expect((await count.boundingBox())!.width).toBe(originalCount!.width);
-          expect(await count.evaluate((badge) => badge.getBoundingClientRect().right)).toBe(
-            trailingEdge,
-          );
-          expect((await grid.boundingBox())!.y).toBe(original!.y);
+          expect(await measureLayout(), "Layout after the tenth visit").toEqual(original);
           expect(
             await visibleCount.evaluate((label) => {
               const range = document.createRange();

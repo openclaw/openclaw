@@ -403,10 +403,8 @@ src/agents/sessions/session-manager-maintenance.worker.ts	1
 src/agents/sessions/session-manager-memory.ts	2
 src/agents/sessions/session-manager-metadata.ts	1
 src/agents/sessions/session-manager-native-persistence.ts	4
-src/agents/sessions/session-manager-persistence-entry.ts	2
 src/agents/sessions/session-manager-persistence.ts	2
 src/agents/sessions/session-manager-publication.ts	3
-src/agents/sessions/session-manager-suffix-persistence.ts	2
 src/agents/sessions/session-manager-write-admission.ts	5
 src/agents/sessions/session-manager.ts	3
 src/agents/sessions/transcript-turn-error.ts	2
@@ -597,7 +595,7 @@ src/auto-reply/reply/session-event-target.ts	1
 src/auto-reply/reply/session-initialization-admission.ts	1
 src/auto-reply/reply/session-reset-cleanup.ts	8
 src/auto-reply/reply/session-writer-delivery-authority.ts	9
-src/auto-reply/reply/session.ts	23
+src/auto-reply/reply/session.ts	21
 src/auto-reply/reply/steering-delivery-preparation.ts	4
 src/auto-reply/reply/waiting-status.ts	2
 src/boards/sqlite-board-store.kernel.ts	2
@@ -819,7 +817,7 @@ src/gateway/server-cron.ts	2
 src/gateway/server-discovery-runtime.ts	2
 src/gateway/server-maintenance.ts	1
 src/gateway/server-methods/agent-expected-session.ts	5
-src/gateway/server-methods/agent-session-patch.ts	13
+src/gateway/server-methods/agent-session-patch.ts	11
 src/gateway/server-methods/agent-session-prepare.ts	5
 src/gateway/server-methods/agent-subagent-registration.ts	15
 src/gateway/server-methods/agent.ts	2
@@ -1172,7 +1170,7 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approvals-authorization.kernel.ts	10
+src/infra/exec-approvals-authorization.kernel.ts	9
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	20
 src/infra/gateway-lock-recovery-postgres.ts	1

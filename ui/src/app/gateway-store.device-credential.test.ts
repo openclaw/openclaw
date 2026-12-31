@@ -8,6 +8,7 @@ import {
   loadOrCreateDeviceIdentity,
   storeDeviceAuthToken,
 } from "../lib/nodes/index.ts";
+import { sessionPlacementRecoveryScopeStoragePrefix } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { clearStoredChatSnapshots } from "../pages/chat/session-snapshot-invalidation.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { writeSnapshotFixture } from "../pages/chat/session-snapshot.test-support.ts";
@@ -158,6 +159,37 @@ describe("createApplicationGateway stored device credential", () => {
     expect(clients.length).toBe(clientsBefore);
     gateway.stop();
   });
+
+  it.each(["recoveryScope", "offlineRecoveryScope"])(
+    "clears only this account's unsent cloud starts when forgetting the browser (%s)",
+    async (scopeField) => {
+      const { gateway, current } = createStore();
+      const { gatewayUrl } = gateway.connection;
+      const rowKey = (account: string) =>
+        `${sessionPlacementRecoveryScopeStoragePrefix(gatewayUrl, account)}start`;
+      gateway.start();
+      const { deviceId } = await loadOrCreateDeviceIdentity();
+      storeDeviceAuthToken({
+        ...credential(gatewayUrl),
+        deviceId,
+        token: "saved-device-token",
+        scopes: ["operator.read"],
+      });
+      const locks = { request: () => new Promise(() => {}) };
+      vi.stubGlobal("navigator", { language: "en-US", locks });
+      Object.defineProperty(current(), scopeField, { configurable: true, value: "account-a" });
+      localStorage.setItem(rowKey("account-a"), "unsent");
+      localStorage.setItem(rowKey("account-b"), "unsent");
+      sessionStorage.setItem(rowKey("account-a"), "unsent");
+
+      expect(gateway.forgetDeviceToken?.()).toBe(true);
+
+      expect(localStorage.getItem(rowKey("account-a"))).toBeNull();
+      expect(sessionStorage.getItem(rowKey("account-a"))).toBeNull();
+      expect(localStorage.getItem(rowKey("account-b"))).toBe("unsent");
+      gateway.stop();
+    },
+  );
 
   it("clears only this account's persisted chats when forgetting a saved device credential", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());

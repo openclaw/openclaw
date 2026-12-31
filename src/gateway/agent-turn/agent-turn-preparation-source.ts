@@ -8,6 +8,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveChatAbortStopReason } from "../chat-abort.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentTurnContext } from "./types.js";
 
 export function createAgentTurnPreparationSource(params: {
@@ -63,6 +64,7 @@ export function createAgentTurnPreparationSource(params: {
           policy: { mode: "followup" },
           adapter: {
             preparation,
+            stopQueuedInput: readQueuedChatInputAdmission(params.runId)?.stopQueuedInput,
             requester: params.requester,
             authority: { assertCurrent: () => params.assertAdmissionCurrent?.() },
           },

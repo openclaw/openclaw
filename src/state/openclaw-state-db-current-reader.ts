@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { runOwnedReadSnapshotSync } from "../infra/database-engine/owned-read-snapshot.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
@@ -6,7 +7,7 @@ import {
   throwSqliteLifecycleErrors,
 } from "../infra/sqlite-lifecycle-errors.js";
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
-import { assertTransactionUsable, runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { assertTransactionUsable } from "../infra/sqlite-transaction.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import {
@@ -201,7 +202,7 @@ function runOpenClawStateCurrentReadConnection<T>(
       admitStateSchemaFacts(db, pathname, context);
       assertStateReadSchema(db, pathname, undefined, context);
     });
-    result = runSqliteReadSnapshotSync(db, () => {
+    result = runOwnedReadSnapshotSync(db, () => {
       const value = operation(connection.database);
       if (isPromiseLike(value)) {
         throw new SqliteCoordinatorError("SQLite current-authority read must remain synchronous");

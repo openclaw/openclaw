@@ -16,7 +16,10 @@ import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-e
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
-import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputRetiring,
+  saveQueuedAgentStop,
+} from "./session-controller.mailbox-source.js";
 import {
   isSessionControllerSourceQueued,
   retireSessionControllerInput,
@@ -327,6 +330,34 @@ export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
     ref.adapter.projectSessionTerminalPersistence === undefined &&
     ref.adapter.projectSessionTerminalPersisted !== true
   );
+}
+
+export async function saveQueuedAgentStops(
+  inputs: Iterable<SessionControllerInput>,
+  assertCurrent?: () => void,
+) {
+  const failures: unknown[] = [];
+  for (const input of inputs) {
+    const entry =
+      input.protocolRunId && getRpcSourceForSignal(input.protocolRunId, input.abortSignal);
+    if (
+      !entry ||
+      entry.adapter.kind !== "agent" ||
+      !entry.adapter.stopQueuedInput ||
+      !isRpcSourceWaitingForTurn(entry)
+    ) {
+      continue;
+    }
+    try {
+      await saveQueuedAgentStop(input, entry.adapter.stopQueuedInput, () => {
+        assertCurrent?.();
+        return isRpcSourceRegistered(entry) && isRpcSourceWaitingForTurn(entry);
+      });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  return failures;
 }
 
 export function isRpcSourceExecuting(ref: RpcSourceRef | undefined): boolean {

@@ -21,6 +21,7 @@ enum AppNavigationActions {
 
     static func experienceDidChange(nativeEnabled: Bool) {
         self.presentationGeneration &+= 1
+        DashboardManager.shared.updateUnreadBadgeOwner()
         let target: DashboardGatewayTarget?
         let wasVisible: Bool
         if nativeEnabled {

@@ -15,6 +15,7 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => ({
 afterAll(() => vi.resetModules());
 
 const media = Buffer.from("generated-media");
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xdb]);
 type Kind = "image" | "edit" | "video";
 type Captured = Pick<IncomingMessage, "url" | "method" | "headers"> & { body: string };
 async function generate(kind: Kind, baseUrl: string, allowPrivateNetwork?: boolean) {
@@ -32,13 +33,13 @@ async function generate(kind: Kind, baseUrl: string, allowPrivateNetwork?: boole
     }),
   };
   return kind === "video"
-    ? (await buildXaiVideoGenerationProvider().generateVideo(req)).videos[0]?.buffer
+    ? (await buildXaiVideoGenerationProvider().generateVideo(req)).videos[0]
     : (
         await buildXaiImageGenerationProvider().generateImage({
           ...req,
           ...(kind === "edit" ? { inputImages: [{ buffer: media, mimeType: "image/png" }] } : {}),
         })
-      ).images[0]?.buffer;
+      ).images[0];
 }
 
 async function withXaiServer(
@@ -68,9 +69,9 @@ async function withXaiServer(
           const imageUrl = redirect ? `${origin}/redirect.png` : externalImage;
           const routes: Record<string, unknown> = {
             "/v1/images/generations": {
-              data: [imageUrl ? { url: imageUrl } : { b64_json: media.toString("base64") }],
+              data: [imageUrl ? { url: imageUrl } : { b64_json: jpeg.toString("base64") }],
             },
-            "/v1/images/edits": { data: [{ b64_json: media.toString("base64") }] },
+            "/v1/images/edits": { data: [{ b64_json: jpeg.toString("base64") }] },
             "/v1/videos/generations": { request_id: "local_request" },
             "/v1/videos/local_request": {
               status: "done",
@@ -96,9 +97,11 @@ it.each(["image", "edit", "video"] as const)(
   "allows opted-in private %s requests",
   async (kind) => {
     await withXaiServer(async (baseUrl, requests) => {
-      expect(await generate(kind, baseUrl, true)).toEqual(media);
+      const asset = await generate(kind, baseUrl, true);
+      expect(asset?.buffer).toEqual(kind === "video" ? media : jpeg);
       const headers = { authorization: "Bearer test-xai-key" };
       if (kind !== "video") {
+        expect(asset).toMatchObject({ mimeType: "image/jpeg", fileName: "image-1.jpg" });
         expect(requests).toMatchObject([
           { url: `/v1/images/${kind === "edit" ? "edits" : "generations"}`, headers },
         ]);

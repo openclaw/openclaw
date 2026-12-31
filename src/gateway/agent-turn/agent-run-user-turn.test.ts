@@ -8,11 +8,13 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as recoverySource from "../operator-run-recovery-source.js";
 import {
   gatewayConnect,
   gatewayProfile,
   operatorRecoverySnapshotFixture,
 } from "../server/client-fixtures.test-support.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -175,6 +177,9 @@ it.each([
       lane: "custom",
       model: "test-override",
     });
+  } else if (kind === "sessions_send") {
+    expect(options.recoverySource).toMatchObject({ kind: "gateway" });
+    expect(options.recoverySource).not.toHaveProperty("agentRequest");
   } else {
     expect(options.recoverySource).toBeUndefined();
   }
@@ -320,3 +325,59 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["a peer request", "agent:main:requester", true],
+  ["a self-send", "agent:main:worker-child", false],
+])("records whether %s returns its reply to the source session", async (_case, source, records) => {
+  const recipient = { agentId: "main", sessionKey: source };
+  await withSessionSendDelivery(
+    {
+      delivery: {
+        version: 1,
+        runId: "admitted-session-run",
+        source: { ...recipient, sessionId: "source-session" },
+        target: {
+          agentId: "main",
+          sessionKey: "agent:main:worker-child",
+          sessionId: "admitted-session",
+        },
+        sandboxed: false,
+        message: "Check the release notes draft.",
+      },
+    },
+    () => prepareTurn(sessionEntry, {}),
+  );
+  expect(mocks.persistedMessages).toHaveLength(1);
+  expect(mocks.persistedMessages[0]).toEqual(
+    records
+      ? expect.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: recipient }),
+        })
+      : expect.not.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
+        }),
+  );
+});
+
+it.each([
+  ["keeps", "sessions_send", false],
+  ["does not keep", "message with run: true", true],
+])("%s the sender's access with input from %s", async (_outcome, _tool, deliver) => {
+  const source = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  using capture = vi
+    .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
+    .mockReturnValue(source);
+  await prepareTurn(sessionEntry, {
+    resolvedSessionKey: "agent:main:person",
+    request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+  expect(capture).toHaveBeenCalledTimes(deliver ? 0 : 1);
+  expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
+    deliver ? undefined : source,
+  );
+});

@@ -40,6 +40,7 @@ import {
   acquireAgentRunPreparedModelRuntime,
   acquirePublishedPreparedModelRuntime,
   activateStandalonePreparedModelRuntime,
+  cancelPreparedModelRuntimeRefresh,
   getPreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
@@ -356,6 +357,7 @@ it("process close waits for admitted registration disposal and rejects new RUN a
         closing,
         "Process close finished before registration disposal",
       );
+      expect(cancelPreparedModelRuntimeRefresh).not.toThrow();
       expect(readAnswer(original())).toBe(42);
       expect(closed).toBe(false);
       expect(original().instance.retainedWorkCount).toBeGreaterThan(0);

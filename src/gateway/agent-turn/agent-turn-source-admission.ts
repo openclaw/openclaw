@@ -17,6 +17,7 @@ import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -246,6 +247,8 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
+    registration.entry.adapter.stopQueuedInput =
+      readQueuedChatInputAdmission(runId)?.stopQueuedInput;
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }

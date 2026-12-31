@@ -687,6 +687,58 @@ it.each(["linear", "side", "root"] as const)(
   },
 );
 
+it.each([false, true])(
+  "retries a rejected fork once and replays its committed snapshot after the source changes (crossStore=%s)",
+  async (crossStore) => {
+    const { root, storePath } = await createStore();
+    const parentSessionId = "retry-source";
+    const targetStorePath = crossStore ? path.join(root, "other.sqlite") : storePath;
+    const target = {
+      agentId: crossStore ? "work" : "main",
+      sessionKey: crossStore ? "agent:work:retry" : "agent:main:retry",
+      sessionId: "retry-child",
+      storePath: targetStorePath,
+    };
+    const request = {
+      agentId: "main",
+      parentEntry: { sessionId: parentSessionId, updatedAt: 1 },
+      parentSessionKey: "agent:main:main",
+      sessionKey: target.sessionKey,
+      storePath,
+      targetSessionId: target.sessionId,
+      ...(crossStore ? { targetStorePath } : {}),
+    };
+    const seed = (text: string) =>
+      seedParentTranscript(storePath, parentSessionId, [
+        header(parentSessionId, root),
+        messageEvent("question", null, "user", text),
+      ]);
+    await seed("rejected version");
+    await expect(
+      forkSessionFromParentTranscript({
+        ...request,
+        commitGuard() {
+          throw new Error("publication withdrawn");
+        },
+      }),
+    ).rejects.toThrow("publication withdrawn");
+    expect(await loadTranscriptEvents(target)).toEqual([]);
+    await seed("committed version");
+    const created = await forkSessionFromParentTranscript(request);
+    expect(created).toMatchObject({
+      status: "created",
+      transcript: { sessionId: target.sessionId },
+    });
+    const snapshot = await loadTranscriptEvents(target);
+    expect(snapshot).toMatchObject([
+      { type: "session", id: target.sessionId },
+      { type: "message", message: { content: "committed version" } },
+    ]);
+    await seed("later version");
+    expect(await forkSessionFromParentTranscript(request)).toEqual(created);
+    expect(await loadTranscriptEvents(target)).toEqual(snapshot);
+  },
+);
 const turn = (id: string, stopReason: "stop" | "toolUse" = "stop") => [
   messageEvent(`${id}-user`, undefined, "user", `${id} question`),
   event("message", `${id}-reply`, {
@@ -773,7 +825,18 @@ it.each<{
   rewritten?: boolean;
   events: Record<string, unknown>[];
   copied: string[];
+  helperKeeps?: string[];
 }>([
+  {
+    name: "a compaction that kept an old system prompt first",
+    events: [
+      custom("prompt", "openclaw.system-prompt", { renderedPrefix: "old" }),
+      ...turn("kept"),
+      compaction("cut", "prompt"),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
   {
     name: "the latest compaction",
     events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
@@ -811,6 +874,7 @@ it.each<{
       ...turn("later"),
     ],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+    helperKeeps: ["unselected"],
   },
   {
     name: "the last completed reply when the active turn has compacted",
@@ -884,7 +948,7 @@ it.each<{
   },
 ])(
   "copies only the model context for $name",
-  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied }) => {
+  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied, helperKeeps = [] }) => {
     const { root, storePath } = await createStore();
     const sessionId = "parent-context";
     const parent: Record<string, unknown>[] = [header(sessionId, root)];
@@ -927,7 +991,7 @@ it.each<{
     expect(side.context).toEqual(full.context);
     if (!forkFrom) {
       const helper = await forkHelperContext(storePath, sessionId);
-      expect(helper.ids).toEqual(side.ids);
+      expect(helper.ids).toEqual([...carried, ...helperKeeps, ...copied]);
       expect(helper.leaf).toBe(full.leaf);
       expect(helper.context).toEqual(full.context);
     }

@@ -24,6 +24,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../../embedded-agent-messaging.types.js";
+import type { FailoverError } from "../../failover/error.js";
 import type { AgentHarnessRuntimeArtifactBinding } from "../../harness/runtime-artifact.types.js";
 import type { McpConnectAction } from "../../mcp-connect-action.js";
 import type { McpAppChannelView } from "../../mcp-ui-resource.js";
@@ -122,6 +123,8 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   githubPublicationAvailable?: boolean;
   disableToolSearch?: true;
   compactionForbidden?: boolean;
+  reuseChatPrompt?: boolean;
+  onlyAccount?: import("../../prompt-cache-keep-warm-candidates.js").ServedAccount;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
   prepareSessionProjectGuidance?: (canCreateSessions?: boolean) => Promise<string | undefined>;
@@ -254,6 +257,10 @@ export type NativeAwareEmbeddedRunAttemptParams =
       thinkLevel?: ThinkLevel;
     });
 
+export type EmbeddedRunAttemptInternalResult = EmbeddedRunAttemptResult & {
+  providerRetryMaxWindowMs?: number;
+};
+
 export type EmbeddedRunAttemptResult = {
   agentTerminal?: AgentTerminalSnapshot;
   inputAlreadyDelivered?: true;
@@ -271,6 +278,7 @@ export type EmbeddedRunAttemptResult = {
   contextEngineTerminalAnchor?: import("../../../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
   requestBoundaryCompacted?: true;
   engineCompactionRequested?: true;
+  boundarySummaryFailure?: FailoverError;
   sessionIdUsed: string;
   sessionFileUsed?: string;
   diagnosticTrace?: DiagnosticTraceContext;

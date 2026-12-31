@@ -48,6 +48,7 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
 
 // mock-isolation: Record synthetic proxy bindings without starting a credential-bearing proxy.
 vi.mock("../secrets/egress-proxy/registry.js", () => ({
+  secretEgressProxyRestrictsTraffic: () => false,
   isSecretEgressProxyActive: () => mocks.egressActive,
   registerSecretEgressProxyProcess: (bindings: unknown) => {
     mocks.proxyBindings.push(bindings);

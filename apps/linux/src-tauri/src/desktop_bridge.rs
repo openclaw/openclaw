@@ -1,7 +1,7 @@
 //! Same-user session-bus integration for a desktop panel. Gateway credentials stay
 //! with GatewayClient; every operation is fenced by its selected route generation.
 use crate::gateway_ws::{DesktopMethod, GatewayClient};
-use crate::{quickchat, tray, DesktopState};
+use crate::{quickchat, tray, DesktopState, GatewayOperationQueue};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -183,6 +183,7 @@ impl Bridge {
                 let gateway = app.state::<GatewayClient>();
                 let state = app.state::<DesktopState>();
                 let outcome = match action.as_str() {
+                    "dashboard" => state.present_dashboard(&app, Some(generation)),
                     "session" => {
                         state.show_desktop_session(&app, generation, &session_key, &agent_id)
                     }
@@ -199,7 +200,6 @@ impl Bridge {
                     }
                     _ => gateway.with_desktop_route(generation, |_| {
                         match action.as_str() {
-                            "dashboard" => tray::show_window(&app),
                             "quickchat" => quickchat::toggle_quickchat(&app),
                             "updates" => {
                                 tray::show_window(&app);
@@ -218,6 +218,30 @@ impl Bridge {
             .map_err(|_| fdo::Error::Failed("Desktop action interrupted.".into()))?
             .map_err(fdo::Error::Failed)
     }
+}
+
+pub(crate) fn present_dashboard(
+    gateway: &GatewayClient,
+    operations: &GatewayOperationQueue,
+    panel_generation: Option<u64>,
+    present: impl FnOnce(bool) -> Result<bool, String>,
+    focus: impl FnOnce(),
+) -> Result<(), String> {
+    let generation = panel_generation.unwrap_or_else(|| gateway.desktop_state().0);
+    operations.present_or_connect(|editing| {
+        gateway.with_desktop_route(generation, |_| {
+            let outcome = if editing {
+                Ok(true)
+            } else {
+                present(gateway.desktop_state().1)
+            };
+            if panel_generation.is_some() {
+                focus();
+                return outcome.map(|_| true);
+            }
+            outcome
+        })
+    })
 }
 
 pub(crate) fn session_url(
@@ -324,6 +348,130 @@ async fn run(app: AppHandle) -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn open_preserves_the_editor_until_its_latest_connection_attempt_settles() {
+        use crate::GatewayOperation::{ConnectRemote, RetryRemote};
+        let fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let (generation, ready) = fixture.client.desktop_state();
+        assert!(ready);
+        let (finish, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let operations = GatewayOperationQueue::new(
+            move |_, _| {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                Err("fixture connection failed".into())
+            },
+            |_| unreachable!(),
+        );
+        let preserve = || {
+            for panel in [None, Some(generation)] {
+                let mut focused = false;
+                present_dashboard(
+                    &fixture.client,
+                    &operations,
+                    panel,
+                    |_| panic!("the submitting editor must stay open"),
+                    || focused = true,
+                )
+                .unwrap();
+                assert_eq!(focused, panel.is_some());
+            }
+        };
+        let request =
+            serde_json::from_value(json!({"transport":"ssh","sshTarget":"fixture"})).unwrap();
+        let save = operations.execute(ConnectRemote(request));
+        preserve();
+        let retry = operations.execute(RetryRemote);
+        let restart = operations.execute(crate::GatewayOperation::Action(
+            crate::gateway::GatewayAction::Restart,
+        ));
+        preserve();
+        finish.send(()).unwrap();
+        assert_eq!(
+            save.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
+        preserve();
+        finish.send(()).unwrap();
+        assert_eq!(
+            retry.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
+        let mut presented = false;
+        present_dashboard(
+            &fixture.client,
+            &operations,
+            None,
+            |ready| {
+                presented = ready;
+                Ok(true)
+            },
+            || unreachable!(),
+        )
+        .unwrap();
+        assert!(presented);
+        finish.send(()).unwrap();
+        assert_eq!(
+            restart.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_open_reveals_recovery_before_returning_the_restoration_error() {
+        let fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let operations = GatewayOperationQueue::new(|_, _| unreachable!(), |_| {});
+        let (generation, ready) = fixture.client.desktop_state();
+        assert!(ready);
+        let hidden = std::cell::Cell::new(true);
+        let error = present_dashboard(
+            &fixture.client,
+            &operations,
+            Some(generation),
+            |ready| {
+                assert!(ready && hidden.get());
+                Err("failed to replace dashboard".into())
+            },
+            || hidden.set(false),
+        )
+        .unwrap_err();
+        assert_eq!(error, "failed to replace dashboard");
+        assert!(!hidden.get());
+        assert_eq!(operations.current_selection(), 0);
+    }
+
+    #[tokio::test]
+    async fn panel_open_never_restores_or_focuses_a_replacement_gateway() {
+        let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let operations = GatewayOperationQueue::new(|_, _| unreachable!(), |_| {});
+        let (old, _) = fixture.client.desktop_state();
+        fixture.restart().await;
+        let (current, _) = fixture.client.desktop_state();
+        assert!(present_dashboard(
+            &fixture.client,
+            &operations,
+            Some(old),
+            |_| unreachable!(),
+            || unreachable!()
+        )
+        .is_err());
+
+        let mut focused = false;
+        present_dashboard(
+            &fixture.client,
+            &operations,
+            Some(current),
+            |_| Ok(false),
+            || focused = true,
+        )
+        .unwrap();
+        assert!(focused);
+        assert_eq!(operations.current_selection(), 0);
+    }
 
     #[test]
     fn session_navigation_preserves_global_owner_and_qualified_literal_keys() {

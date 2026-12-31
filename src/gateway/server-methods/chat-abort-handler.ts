@@ -7,12 +7,15 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import { resumeGoalAfterWithdrawal } from "../../auto-reply/reply/goal-continuation.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import { saveQueuedAgentStop } from "../../sessions/session-controller.mailbox-source.js";
 import {
   holdSessionControllerSourceWithdrawal,
   type SessionControllerInput,
@@ -251,6 +254,12 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
       return;
     }
+    if (adapter.stopQueuedInput) {
+      await saveQueuedAgentStop(reservedCandidate, adapter.stopQueuedInput, () => {
+        assertCurrent();
+        return getReservedRpcSourceInput(runId, { resolveGatewayContext }) === reservedCandidate;
+      });
+    }
     const stopped = cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ inputs: [reservedCandidate] }),
       {
@@ -425,6 +434,11 @@ export async function handleChatAbortRequestWithLifecycle(
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
           options.onSessionQueueClearApplied?.();
+          void runWithRetainedGatewayRootWork(() =>
+            resumeGoalAfterWithdrawal(captured.sessionKey, active.input),
+          ).catch(() =>
+            context.logGateway.warn("Goal continuation after queued input deletion failed"),
+          );
           emitSessionsChanged(
             context,
             { ...captured, reason: "agent.input.settled" },
