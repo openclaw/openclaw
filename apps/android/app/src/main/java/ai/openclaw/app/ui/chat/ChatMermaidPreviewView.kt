@@ -118,12 +118,14 @@ private class MermaidPreviewHandle {
 }
 
 private fun mermaidPreviewHtml(svg: String): String {
+  // A diagram opens at its own size, or narrower to fit. Without a size it fills the width.
+  val width = Regex("""viewBox="[^"\s]+\s+[^"\s]+\s+([0-9.]+)""").find(svg)?.let { "${it.groupValues[1]}px" } ?: "100%"
   val encoded = Base64.encodeToString(svg.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
   return """
     <!doctype html><html><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=8, user-scalable=yes">
-    <style>html,body{margin:0;min-height:100%;background:transparent}html{height:100%}body{display:flex;align-items:center}img{display:block;width:100%;height:auto}</style>
+    <style>html,body{margin:0;min-height:100%;background:transparent}img{display:block;box-sizing:border-box;width:$width;max-width:100%;height:auto;margin:0 auto;padding:8px 12px 24px}</style>
     </head><body><img alt="" src="data:image/svg+xml;base64,$encoded"></body></html>
     """.trimIndent()
 }

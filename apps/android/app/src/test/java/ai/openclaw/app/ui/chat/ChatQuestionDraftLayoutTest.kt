@@ -49,6 +49,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -275,7 +276,7 @@ class ChatQuestionDraftLayoutTest {
     composeRule
       .onNode(hasSetTextAction() and hasText("Other answer"))
       .performTextReplacement("Use the current question")
-    action.assertIsEnabled().performClick()
+    action.performScrollTo().assertIsEnabled().performClick()
     composeRule.waitUntil {
       controller.questions.value
         .single()
