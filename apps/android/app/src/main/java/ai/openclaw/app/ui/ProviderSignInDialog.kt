@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -176,8 +177,8 @@ internal fun ProviderSignInPage(
   val savedRevision = remember(controller, method) { state.apiKeySaveRevision }
   val savedKey = method.kind == GatewayProviderSignInKind.ApiKey && state.apiKeySaveRevision > savedRevision
   var openWhenReady by remember(controller) { mutableStateOf(false) }
-  val intro: @Composable () -> Unit = {
-    CatalogIntro(providerName, gatewayName, leading = { ProviderBrandIcon(method.provider, size = 32.dp) })
+  val intro: @Composable (Dp) -> Unit = { markSize ->
+    CatalogIntro(providerName, gatewayName, leading = { ProviderBrandIcon(method.provider, size = markSize) })
   }
   val error = state.errorText?.resolveNativeText()
 
@@ -189,7 +190,7 @@ internal fun ProviderSignInPage(
         onNavigate = onDone,
         footer = { ClawPrimaryButton(nativeString("Done"), onDone, Modifier.catalogSoleAction()) },
       ) {
-        intro()
+        intro(if (savedKey) 32.dp else 34.dp)
         ProviderStatus(state.noticeText?.resolveNativeText()?.takeIf { savedKey } ?: nativeString("Sign-in complete"), R.drawable.ic_symbol_check_circle, status = ClawStatus.Success)
         error?.let { ProviderStatus(it, R.drawable.ic_symbol_sync_problem) }
         onOpenModels?.let {
@@ -221,7 +222,7 @@ internal fun ProviderSignInPage(
           )
         },
       ) {
-        intro()
+        intro(32.dp)
         CatalogWarning(nativeString("This sign-in attempt expired."))
       }
     }
@@ -250,7 +251,7 @@ internal fun ProviderSignInPage(
           )
         },
       ) {
-        intro()
+        intro(34.dp)
         error?.let { ProviderStatus(it, R.drawable.ic_symbol_error) }
         CatalogProse(if (browser) nativeString("Return to OpenClaw after signing in.") else nativeString("\$gateway will guide you through this sign-in.", gatewayName))
       }
@@ -269,7 +270,7 @@ private fun ProviderSignInStepPage(
   controller: ProviderAuthController,
   state: ProviderAuthState,
   step: JsonObject,
-  intro: @Composable () -> Unit,
+  intro: @Composable (Dp) -> Unit,
   error: String?,
   openNow: Boolean,
   onOpened: () -> Unit,
@@ -327,7 +328,7 @@ private fun ProviderSignInStepPage(
       }
     },
   ) {
-    intro()
+    intro(34.dp)
     error?.let { ProviderStatus(it, R.drawable.ic_symbol_error) }
     val code = (step["deviceCode"] as? JsonObject)?.text("code")
     if (waiting) ProviderStatus(if (url == null) nativeString("Working on \$provider", step.text("title") ?: nativeString("your sign-in")) else nativeString("Waiting for the browser"), icon = null)
@@ -435,7 +436,7 @@ private fun rememberProviderBrowser(
 private fun ProviderApiKeyPage(
   busy: Boolean,
   error: String?,
-  intro: @Composable () -> Unit,
+  intro: @Composable (Dp) -> Unit,
   gatewayName: String,
   onCancel: () -> Unit,
   onSave: (String) -> Unit,
@@ -450,7 +451,7 @@ private fun ProviderApiKeyPage(
       ClawPrimaryButton(nativeString("Save API key"), onClick = { onSave(apiKey) }, enabled = apiKey.isNotBlank() && !busy, loading = busy)
     },
   ) {
-    intro()
+    intro(32.dp)
     error?.let { ProviderStatus(it, R.drawable.ic_symbol_error) }
     ProviderField(nativeString("API key"), apiKey, { apiKey = it }, enabled = !busy, sensitive = true)
     CatalogProse(nativeString("Keys are stored on \$gateway.", gatewayName))
@@ -462,7 +463,7 @@ private fun ProviderAnswerPage(
   step: JsonObject,
   enabled: Boolean,
   busy: Boolean,
-  intro: @Composable () -> Unit,
+  intro: @Composable (Dp) -> Unit,
   error: String?,
   onOpenBrowser: (() -> Unit)?,
   onBack: () -> Unit,
@@ -493,7 +494,7 @@ private fun ProviderAnswerPage(
       }
     },
   ) {
-    intro()
+    intro(32.dp)
     error?.let { ProviderStatus(it, R.drawable.ic_symbol_error) }
     if (!address) {
       step.text("title")?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = ClawTheme.type.section, color = ClawTheme.colors.text) }
