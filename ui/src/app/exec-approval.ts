@@ -4,6 +4,10 @@ import {
   readNonBlankString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import {
+  validateApprovalGetResult,
+  validateApprovalResolveResult,
+} from "../../../packages/gateway-protocol/src/approval-result-validators.js";
 import type {
   ApprovalSnapshot,
   PluginApprovalPresentationScope,
@@ -314,35 +318,17 @@ export function describeUnsavedDecision(error?: unknown): string {
     : t("execApproval.decisionNotSaved");
 }
 
-function parseApprovalOutcome(
-  result: unknown,
-  id: string,
-): { status: ApprovalOutcome; decision: unknown } | null {
-  const approval = isRecord(result) ? result.approval : undefined;
-  if (!isRecord(approval) || approval.id !== id) {
-    return null;
-  }
-  const { status, decision } = approval;
-  return status === "pending" ||
-    status === "allowed" ||
-    status === "denied" ||
-    status === "expired" ||
-    status === "cancelled"
-    ? { status, decision }
-    : null;
-}
-
 export async function readApprovalOutcome(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,
+  timeoutMs: number,
 ): Promise<ApprovalOutcome> {
   try {
-    const result = await client.request("approval.get", { id }, { timeoutMs: 2_000 });
-    const recorded = parseApprovalOutcome(result, id);
-    if (!recorded) {
+    const result = await client.request("approval.get", { id }, { timeoutMs });
+    if (!validateApprovalGetResult(result) || result.approval.id !== id) {
       throw new Error("The Gateway returned an invalid approval record");
     }
-    return recorded.status;
+    return result.approval.status;
   } catch (error) {
     if (isStaleApprovalResolutionError(error)) {
       return "gone";
@@ -364,8 +350,11 @@ export async function resolveApprovalRequest(
       decision,
     });
     approvalTiming?.finish("ok");
-    const recorded = parseApprovalOutcome(result, approval.id);
-    return recorded && recorded.decision !== decision ? recorded.status : null;
+    if (!validateApprovalResolveResult(result) || result.approval.id !== approval.id) {
+      throw new Error("The Gateway returned an invalid approval record");
+    }
+    const recorded = result.approval;
+    return "decision" in recorded && recorded.decision === decision ? null : recorded.status;
   } catch (err) {
     const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {

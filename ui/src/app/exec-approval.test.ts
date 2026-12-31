@@ -297,7 +297,7 @@ describe("readApprovalOutcome", () => {
     const request = vi.fn(async () => {
       throw error;
     });
-    const outcome = readApprovalOutcome({ request }, "approval-1");
+    const outcome = readApprovalOutcome({ request }, "approval-1", 1_000);
     await (expected ? expect(outcome).resolves.toBe("gone") : expect(outcome).rejects.toBe(error));
   });
 });

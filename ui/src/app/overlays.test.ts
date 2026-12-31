@@ -48,14 +48,14 @@ const recorded = (id: string, decision = "allow-once") => ({
   applied: true,
   ...record(id, decision === "deny" ? "denied" : "allowed", decision),
 });
-const successfulRequest = () =>
-  vi.fn<RequestFn>(async (method, params) => {
-    if (method.endsWith(".list")) {
-      return [];
-    }
-    const { id, decision } = params as { id: string; decision: string };
-    return recorded(id, decision);
-  });
+const successfulReply: RequestFn = async (method, params) => {
+  if (method.endsWith(".list")) {
+    return [];
+  }
+  const { id, decision } = params as { id: string; decision: string };
+  return recorded(id, decision);
+};
+const successfulRequest = () => vi.fn<RequestFn>(successfulReply);
 const isDecision = (method: string) => method.endsWith(".resolve");
 const replyRequest = (response: Promise<unknown>) =>
   vi.fn<RequestFn>((method) => (method.endsWith(".list") ? Promise.resolve([]) : response));
@@ -360,8 +360,8 @@ describe("application approval overlays", () => {
 
   it("shares remote names across pending approvals and drops names after the queue drains", async () => {
     const nodes = deferred<unknown>();
-    const request = vi.fn<RequestFn>((method) =>
-      method === "node.list" ? nodes.promise : Promise.resolve([]),
+    const request = vi.fn<RequestFn>((method, params) =>
+      method === "node.list" ? nodes.promise : successfulReply(method, params),
     );
     const { harness, overlays } = fixture(request, ["operator.read", "operator.approvals"]);
     await flushMicrotasks();
@@ -421,8 +421,10 @@ describe("application approval overlays", () => {
   it.each(["unavailable", "not permitted"] as const)(
     "keeps decisions available when node names are %s",
     async (failure) => {
-      const request = vi.fn<RequestFn>((method) =>
-        method === "node.list" ? Promise.reject(new Error("Unavailable")) : Promise.resolve([]),
+      const request = vi.fn<RequestFn>((method, params) =>
+        method === "node.list"
+          ? Promise.reject(new Error("Unavailable"))
+          : successfulReply(method, params),
       );
       const { harness, overlays } = fixture(
         request,
@@ -1005,11 +1007,11 @@ describe("application approval overlays", () => {
   it("keeps a projected approval open when its record cannot be read", async () => {
     vi.useFakeTimers();
     let available = false;
-    const request = vi.fn<RequestFn>(async (method) => {
+    const request = vi.fn<RequestFn>(async (method, params) => {
       if (method.startsWith("approval.") && !available) {
         throw new Error("gateway unavailable");
       }
-      return [];
+      return successfulReply(method, params);
     });
     const { overlays } = fixture(request);
     const projected = { ...approval("projected", 1_000), kind: "exec" as const };

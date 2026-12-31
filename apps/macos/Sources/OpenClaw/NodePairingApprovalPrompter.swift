@@ -379,8 +379,6 @@ final class NodePairingApprovalPrompter {
         } else if rpcOk {
             await self.notify(resolution: expected, request: request, via: "local", source: source)
         } else {
-            // The decision may have been recorded before its answer was lost.
-            // The list reports a resolved request; only one still open returns.
             try? await self.refreshPairingList(timeoutMs: 2500, source: source)
             guard self.owns(source) else { return }
             self.syncCards()

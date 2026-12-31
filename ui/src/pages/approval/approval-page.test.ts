@@ -775,17 +775,17 @@ it.each([
   "says nothing about a %s until a read finds the approval %s",
   async (_name, status, failure, reason) => {
     let readable = true;
+    let decided = false;
     const request = vi.fn<GatewayRequestHandler>(async (method) => {
       if (method === "approval.resolve") {
         readable = false;
+        decided = true;
         throw failure;
       }
       if (!readable) {
         throw new Error("Gateway failure");
       }
-      return get(
-        request.mock.calls.length > 1 && status === "allowed" ? terminal() : pendingApproval(),
-      );
+      return get(decided && status === "allowed" ? terminal() : pendingApproval());
     });
     const { page, source } = await createPage(request);
     decision(page).click();

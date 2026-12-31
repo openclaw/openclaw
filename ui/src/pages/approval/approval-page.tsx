@@ -143,6 +143,7 @@ function createApprovalPage(
     | undefined;
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let boundApprovalId: string | undefined;
+  let unsavedReason: string | null = null;
   let heading: HTMLHeadingElement | undefined;
   let notify = () => {};
   const view = projectSource(state, {
@@ -182,7 +183,7 @@ function createApprovalPage(
       }
       state.resolvingDecision = null;
       state.requestError = id ? null : "unavailable";
-      state.decisionError = null;
+      state.decisionError = unsavedReason = null;
       state.resolutionOrigin = "observed";
       if (id && state.connected && clientOwner) {
         const generation = operationGeneration;
@@ -319,6 +320,8 @@ function createApprovalPage(
       state.requestError = null;
       state.canDecide = result.canDecide;
       state.approval = result.approval;
+      state.decisionError = unsavedReason ?? state.decisionError;
+      unsavedReason = null;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
@@ -409,7 +412,8 @@ function createApprovalPage(
     clearPollTimer();
     state.resolvingDecision = decision;
     state.requestError = null;
-    state.decisionError = describeUnsavedDecision();
+    state.decisionError = null;
+    unsavedReason = describeUnsavedDecision();
     notify();
     const pending = applyDecision(client);
     await Promise.resolve();
@@ -459,7 +463,7 @@ function createApprovalPage(
         if (!isCurrentDecision()) {
           return;
         }
-        state.decisionError = describeUnsavedDecision(error);
+        unsavedReason = describeUnsavedDecision(error);
         shouldRecoverCanonicalState = true;
       } finally {
         if (isCurrentDecision() && !shouldRecoverCanonicalState) {
