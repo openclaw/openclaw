@@ -355,6 +355,7 @@ describe("deferred workspace sync", () => {
     const waiting = sync.settle().then(() => {
       settled = true;
     });
+    await vi.advanceTimersByTimeAsync(0);
     expect(checkpoint).toHaveBeenCalledOnce();
     await exec();
     copies[0]!.resolve();
