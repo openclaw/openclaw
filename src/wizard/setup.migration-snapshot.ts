@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { formatRecoveryCommand } from "../cli/command-format.js";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../infra/file-lock.js";
 import { pathExists } from "../infra/fs-safe.js";
@@ -284,14 +284,20 @@ export function assertFreshSetupMigrationTarget(
   if (freshness.fresh) {
     return;
   }
+  const windows = process.platform === "win32";
+  const quote = windows ? quotePowerShellArg : quoteCliArg;
+  const provider = /^[a-zA-Z0-9_-]+$/.test(request.providerId)
+    ? request.providerId
+    : quote(request.providerId);
   const source = request.importSource?.trim();
-  const previewCommand = formatRecoveryCommand(
-    `openclaw migrate ${quoteCliArg(request.providerId)}${source ? ` --from ${quoteCliArg(source)}` : ""} --dry-run`,
-  );
+  const migrateArgs = `${provider}${source ? ` --from ${quote(source)}` : ""}`;
+  const planCommand = `${formatRecoveryCommand("openclaw migrate plan")} ${migrateArgs}`;
+  const applyCommand = `${formatRecoveryCommand("openclaw migrate apply")} ${migrateArgs}`;
   throw new SetupMigrationFreshnessError(
     [
       "Migration import during onboarding requires a fresh OpenClaw setup.",
-      `To import into this setup, preview with \`${previewCommand}\`, then run it again without --dry-run.`,
+      `To import into this setup${windows ? " in PowerShell" : ""}, preview with \`${planCommand}\`, then import with \`${applyCommand}\`.`,
+      "If you have several agents, add --agent <id> to both commands.",
       "Existing setup:",
       ...freshness.reasons.map((reason) => `- ${reason}`),
     ].join("\n"),

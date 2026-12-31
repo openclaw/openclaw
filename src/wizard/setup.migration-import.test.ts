@@ -6,7 +6,8 @@ import type { OnboardOptions } from "../commands/onboard-types.js";
 import { createMigrationSummaryFixture } from "../plugin-sdk/migration.test-support.js";
 import type { MigrationPlan } from "../plugins/migration-provider.types.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { withEnvAsync } from "../test-utils/env.js";
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import type { WizardPrompter } from "./prompts.js";
 import { listSetupMigrationOptions, runSetupMigrationImport } from "./setup.migration-import.js";
 import {
@@ -118,18 +119,38 @@ describe("setup migration import freshness", () => {
       "state sessions/ exists",
       "state agents/ exists",
     ]);
-    await withEnvAsync(
-      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
-      async () => {
+    expect(() => assertFreshSetupMigrationTarget(result, { providerId: "hermes" })).toThrow(
+      "Migration import during onboarding requires a fresh OpenClaw setup.",
+    );
+  });
+});
+
+describe("setup migration import into an existing setup", () => {
+  it.each([
+    [
+      "linux",
+      "To import into this setup",
+      "/old agents/O'Brien --profile archive",
+      "list --from '/old agents/O'\\''Brien --profile archive'",
+    ],
+    [
+      "win32",
+      "To import into this setup in PowerShell",
+      "C:\\old agents\\O'Brien --profile archive",
+      "list --from 'C:\\old agents\\O''Brien --profile archive'",
+    ],
+  ] as const)("prints pasteable commands on %s", (platform, intro, importSource, args) => {
+    withEnv({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
+      withMockedPlatform(platform, () => {
         expect(() =>
-          assertFreshSetupMigrationTarget(result, {
-            providerId: "hermes",
-            importSource: "/old agents/hermes",
-          }),
+          assertFreshSetupMigrationTarget(
+            { fresh: false, reasons: [] },
+            { providerId: "list", importSource },
+          ),
         ).toThrow(
-          "preview with `openclaw --profile work migrate hermes --from '/old agents/hermes' --dry-run`",
+          `${intro}, preview with \`openclaw --profile work migrate plan ${args}\`, then import with \`openclaw --profile work migrate apply ${args}\`.`,
         );
-      },
+      }),
     );
   });
 });
