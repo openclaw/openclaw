@@ -1,6 +1,8 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveTelegramAccount, resolveTelegramAccountConfig } from "./accounts.js";
 
 /** Preserve the inbound bot, including credentials resolved outside the config snapshot. */
@@ -49,5 +51,41 @@ export function prepareTelegramFinalDeliveryConfig(
         },
       },
     },
+  };
+}
+
+function isAgentSelectionRequired(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "AGENT_SELECTION_REQUIRED";
+}
+
+/**
+ * Agent roster edits hot-apply without restarting the account, so live config can stop selecting
+ * the owner that the running account was started with. Keep that owner for the final send;
+ * an owner the config still selects wins, and a removed agent is never restored.
+ */
+export function pinTelegramFinalDeliveryOwner(
+  cfg: OpenClawConfig,
+  accountId: string,
+  ownerAgentId: string | undefined,
+): OpenClawConfig {
+  try {
+    resolveTelegramAccountOwnerAgentId({ cfg, accountId });
+    return cfg;
+  } catch (error) {
+    if (
+      !isAgentSelectionRequired(error) ||
+      !ownerAgentId ||
+      !listAgentIds(cfg).includes(ownerAgentId)
+    ) {
+      // The send owner reports the original selection error.
+      return cfg;
+    }
+  }
+  return {
+    ...cfg,
+    bindings: [
+      ...(cfg.bindings ?? []),
+      { agentId: ownerAgentId, match: { channel: "telegram", accountId } },
+    ],
   };
 }

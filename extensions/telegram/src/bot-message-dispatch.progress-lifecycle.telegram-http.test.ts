@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import {
   addTestHook,
@@ -18,6 +19,7 @@ import { createTelegramDispatchHttpFixture } from "./bot-message-dispatch.telegr
 import { apiThrottler } from "./bot.runtime.js";
 import { deliverReplies, deliverStructuredReplies } from "./bot/delivery.replies.js";
 import { resolveTelegramTestUpload } from "./send.telegram-http.test-support.js";
+import { wasSentByBot } from "./sent-message-cache.js";
 
 const DELIVERY_WARNING = "I couldn't deliver my reply. Please ask again.";
 type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
@@ -138,6 +140,41 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       true,
     ]);
     expect(JSON.stringify(calls)).not.toContain("network problem");
+  });
+
+  it("delivers under the running account's owner after a hot-added agent makes it ambiguous", async () => {
+    let cfg: OpenClawConfig = {};
+    await dispatch(async () => {}, {
+      mode: "off",
+      toolProgress: false,
+      cfg: {
+        agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+        session: { store: http.state.path("{agentId}", "sessions.json") },
+      },
+      ownerAgentId: "main",
+      finalReply: { text: "The requested answer." },
+      onDispatch: (dispatched) => {
+        cfg = dispatched;
+      },
+    });
+    expect(texts()).toEqual(["The requested answer."]);
+    // Inbound reads use the startup owner's store, so the send must be recorded there.
+    const sentUnder = (agentId: string) =>
+      wasSentByBot(123, 1, cfg, { accountId: "default", agentId });
+    expect(await sentUnder("main")).toBe(true);
+    expect(await sentUnder("other")).toBe(false);
+  });
+
+  it("does not restore an account owner that was removed from the roster", async () => {
+    await dispatch(async () => {}, {
+      mode: "off",
+      toolProgress: false,
+      cfg: { agents: { ownership: "explicit", entries: { other: {}, third: {} } } },
+      ownerAgentId: "main",
+      finalReply: { text: "The requested answer." },
+      allowErrors: true,
+    });
+    expect(texts()).toEqual([DELIVERY_WARNING]);
   });
 
   it.each(["rejected", "no-message-id", "stopped", "media", "buttons"] as const)(
