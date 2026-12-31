@@ -7483,6 +7483,12 @@ class NodeRuntime internal constructor(
     return readSessionPageAccess { requestGatewayData(gatewayScope, GatewayMethod.SessionsDescribe.rawValue, params.toString()) }
   }
 
+  /** Finds the one chat that [lookup] matches, or null when the Gateway has no single match. */
+  internal suspend fun resolveSession(lookup: JsonObject): String? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    return requestGatewayObject(gatewayScope, "sessions.resolve", lookup.toString())?.get("key").asStringOrNull()
+  }
+
   /** Lists one directory of the active agent's workspace (read-only RPC). */
   suspend fun listWorkspaceFiles(
     path: String?,

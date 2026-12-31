@@ -2089,6 +2089,8 @@ class MainViewModel internal constructor(
     agentId: String?,
   ): SessionPageAccess = ensureRuntime().readSessionPageAccess(sessionKey, agentId)
 
+  internal suspend fun resolveSession(lookup: JsonObject): String? = ensureRuntime().resolveSession(lookup)
+
   suspend fun listWorkspaceFiles(
     path: String?,
     offset: Int? = null,
