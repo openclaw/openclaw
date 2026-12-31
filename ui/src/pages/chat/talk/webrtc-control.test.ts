@@ -348,6 +348,10 @@ describe("WebRtcSdpRealtimeTalkTransport control tool", () => {
       expect(onTranscript).toHaveBeenCalledTimes(2);
       expect(onTranscript.mock.calls.some(([entry]) => entry.final)).toBe(false);
       expect(onTalkEvent.mock.calls.map(([event]) => event.type)).toEqual(["session.closed"]);
+      expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({
+        type: "session.closed",
+        ...(outcome === "idle" ? { outcome: "completed" } : {}),
+      });
     },
   );
 

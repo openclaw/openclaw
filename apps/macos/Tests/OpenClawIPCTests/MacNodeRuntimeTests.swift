@@ -340,17 +340,22 @@ struct MacNodeRuntimeTests {
         #expect(response.payloadJSON == payload)
     }
 
-    @Test func `shutdown removes this process's window captures`() async throws {
-        let executorDirectory = WindowObservationArtifacts.processDirectory
-            .appendingPathComponent("shutdown-\(UUID().uuidString)", isDirectory: true)
+    @Test func `shutdown removes only its owned window captures`() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-window-observation-test-\(UUID().uuidString)", isDirectory: true)
+        defer { WindowObservationArtifacts.removeAll(in: directory) }
+        let executorDirectory = directory.appendingPathComponent("executor", isDirectory: true)
         try WindowObservationArtifacts.createPrivateDirectory(executorDirectory)
         let capture = executorDirectory.appendingPathComponent("peekaboo-observation.png")
         try Data([0x89, 0x50]).write(to: capture)
 
+        let runtime = MacNodeRuntime(windowObservationDirectory: directory)
         await MacNodeRuntime().shutdown()
+        try #require(FileManager.default.fileExists(atPath: capture.path))
+        await runtime.shutdown()
 
         #expect(!FileManager.default.fileExists(atPath: capture.path))
-        #expect(!FileManager.default.fileExists(atPath: WindowObservationArtifacts.processDirectory.path))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
     @Test func `handle invoke enforces local Codex catalog consent`() async {

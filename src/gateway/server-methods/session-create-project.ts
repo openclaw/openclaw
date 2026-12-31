@@ -7,6 +7,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createCausedAbortError } from "../../agents/run-termination.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -272,6 +273,7 @@ export function prepareSessionWorkspace(params: {
   const preparation = prepareSessionWorkspaceForRun({
     ...session,
     entry,
+    resolvedWorktreeBase: admission.resolvedWorktreeBase,
     runId: clientRunId,
     context,
     signal,
@@ -341,7 +343,10 @@ export function prepareSessionWorkspace(params: {
           error,
           "Workspace preparation failed; check the repository and retry.",
         );
-        requestRpcSourceCancellation(admission.activeRunAbort.entry, preparationFailure);
+        requestRpcSourceCancellation(
+          admission.activeRunAbort.entry,
+          createCausedAbortError("workspace-preparation"),
+        );
       }
       const failure = preparationFailure ?? error;
       promptReady.reject(failure);
@@ -433,9 +438,10 @@ function retainSetupIntent(
 
 export async function prepareSessionWorkspaceForRun(params: {
   entry: InternalSessionEntry;
+  resolvedWorktreeBase?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  runId: string;
+  runId?: string;
   sessionKey: string;
   storePath: string;
   context: Parameters<typeof emitSessionsChanged>[0] &
@@ -466,13 +472,13 @@ export async function prepareSessionWorkspaceForRun(params: {
       metadata?.assertCurrent();
     },
   );
-  assertRunOwnership();
-  emitAgentRunStatusEvent({
-    runId: clientRunId,
-    sessionKey,
-    agentId,
-    phase: "preparing_workspace",
-  });
+  const status = (phase: Parameters<typeof emitAgentRunStatusEvent>[0]["phase"]) => {
+    assertRunOwnership();
+    if (clientRunId) {
+      emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
+    }
+  };
+  status("preparing_workspace");
   const prepare = () =>
     workspacePreparations.enqueue(`${storePath}\0${sessionKey}`, async () => {
       assertRunOwnership();
@@ -628,10 +634,6 @@ export async function prepareSessionWorkspaceForRun(params: {
       if (!directory) {
         throw new Error("Saved worktree workspace is invalid; select the repository and retry.");
       }
-      const status = (phase: Parameters<typeof emitAgentRunStatusEvent>[0]["phase"]) => {
-        assertRunOwnership();
-        emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
-      };
       const repository = request
         ? project && gitUrl
           ? await captureSessionSetupRepository(
@@ -709,6 +711,11 @@ export async function prepareSessionWorkspaceForRun(params: {
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
+        checkoutFromRef:
+          pending.baseRef !== undefined &&
+          (acceptedBase !== undefined ||
+            (pending.baseCommit !== undefined &&
+              pending.baseCommit === params.resolvedWorktreeBase)),
         label: resolveExplicitSessionName(saved),
         runSetupScript:
           setup && repository && setup.allows(worktreeTarget)

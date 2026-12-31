@@ -147,14 +147,17 @@ class ConnectionManager internal constructor(
       scopes = scopes,
       caps =
         buildList {
+          add("ui-desktop-commands")
           add(AGENT_KIND_CLIENT_CAPABILITY)
           if (inlineWidgetsAvailable()) add(INLINE_WIDGETS_CLIENT_CAPABILITY)
           add(USAGE_REFRESHING_CLIENT_CAPABILITY)
           add(MODEL_SELECTION_POLICY_CLIENT_CAPABILITY)
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
+          add("session-scoped-stream-deltas")
           add("health-summary")
           add("question-form-message")
+          add("session-event-field-refs")
           add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),

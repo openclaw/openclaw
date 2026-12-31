@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { readLatestAssistantReply } from "../agents/run-wait.js";
 import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
@@ -16,6 +16,7 @@ import {
   withPluginRuntimeGatewayContextResolver as withinGateway,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   buildTalkTestProviderConfig,
   readTalkTestProviderApiKey,
@@ -144,9 +145,9 @@ describe("hosted lifecycle Gateway dispatch", () => {
     },
   );
 
-  it.each(["timeout", "retirement"] as const)(
+  it.for(["timeout", "retirement"] as const)(
     "ends native child-deletion preparation on Gateway %s without a late deletion",
-    async (reason) => {
+    async (reason, { signal }) => {
       const resolveContext = createGateway({});
       const preparation = createEnteredGate();
       const onError = vi.fn();
@@ -168,13 +169,11 @@ describe("hosted lifecycle Gateway dispatch", () => {
         onError,
       });
       try {
-        await preparation.waitForEntry(running, "deletion preparation did not start");
+        await preparation.waitForEntry(running, "deletion preparation did not start", signal);
         if (reason === "retirement") {
           getGatewayContextLifetime(resolveContext).abort(retired);
         }
-        await expect(
-          withTestTimeout(running, 1_000, "native preparation ignored its request boundary"),
-        ).resolves.toBe("failed");
+        expect(await withinTest(running, signal)).toBe("failed");
         expect(onError).toHaveBeenCalledWith(
           reason === "retirement"
             ? retired
@@ -190,7 +189,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
     },
   );
 
-  it("ends hosted child-deletion preparation when its Gateway retires", async () => {
+  it("ends hosted child-deletion preparation when its Gateway retires", async ({ signal }) => {
     const deleted = vi.fn();
     const resolveContext = createGateway({
       "sessions.delete": ({ respond }) => {
@@ -214,11 +213,9 @@ describe("hosted lifecycle Gateway dispatch", () => {
       onError,
     });
     try {
-      await preparation.waitForEntry(running, "hosted preparation did not start");
+      await preparation.waitForEntry(running, "hosted preparation did not start", signal);
       getGatewayContextLifetime(resolveContext).abort(retired);
-      await expect(
-        withTestTimeout(running, 1_000, "hosted preparation ignored Gateway retirement"),
-      ).resolves.toBe("failed");
+      expect(await withinTest(running, signal)).toBe("failed");
       expect(onError).toHaveBeenCalledWith(retired, false);
       expect(onDispatch).not.toHaveBeenCalled();
       expect(deleted).not.toHaveBeenCalled();
@@ -248,7 +245,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
     });
   });
 
-  it("keeps cron and detached subagent cleanup on their Gateway with lifecycle preconditions", async () => {
+  it("keeps cron and detached subagent cleanup on their Gateway for non-admin owners with lifecycle preconditions", async () => {
     const deletions: unknown[] = [];
     let current: GatewayRequestContext | undefined = createGateway({
       "sessions.delete": ({ params, respond }) => {
@@ -258,13 +255,20 @@ describe("hosted lifecycle Gateway dispatch", () => {
     })();
     const resolveGatewayContext = () => current;
     await withinGateway(resolveGatewayContext, () =>
-      expect(
-        deleteCronSessionViaGateway({
-          agentSessionKey: "agent:main:cron:job:run:one",
-          sessionId: "cron-session",
-          lifecycleRevision: "cron-revision",
-        }),
-      ).resolves.toBe(true),
+      withOperatorToolGatewayAuthority(
+        {
+          authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("owner@example.test").id),
+          scopes: ["operator.write"],
+        },
+        () =>
+          expect(
+            deleteCronSessionViaGateway({
+              agentSessionKey: "agent:main:cron:job:run:one",
+              sessionId: "cron-session",
+              lifecycleRevision: "cron-revision",
+            }),
+          ).resolves.toBe(true),
+      ),
     );
     await expect(cleanupChild(resolveGatewayContext)).resolves.toBe("deleted");
     expect(deletions).toMatchObject([

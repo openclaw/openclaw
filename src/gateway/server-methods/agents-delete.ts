@@ -195,6 +195,11 @@ async function deleteGatewayAgentAttempt(
         if (!configured && !retired && (!lockedJournal || lockedJournal.cleanupCompleted)) {
           throw new AgentConfigPreconditionError(`agent "${agentId}" not found`);
         }
+        if (agentId === context.startupRequiredAgentId) {
+          throw new AgentConfigPreconditionError(
+            `Agent "${agentId}" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.`,
+          );
+        }
         if (agentId === tryResolveSoleAgentId(lockedConfig)) {
           throw new AgentConfigPreconditionError(
             `Agent "${agentId}" is the only configured agent and cannot be deleted.`,

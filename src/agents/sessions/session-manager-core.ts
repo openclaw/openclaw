@@ -1,4 +1,10 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { selectUnseenImageEntries } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import {
+  collectImageOmissions,
+  readImageOmissions,
+} from "../../../packages/agent-core/src/harness/session/image-omission.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   observeSessionTranscriptDatabase,
   readObservedSessionTranscriptDatabase,
@@ -16,6 +22,7 @@ import {
   readSessionActorTranscriptStateFromReplica,
 } from "../../config/sessions/session-actor-replica.js";
 import { sessionActorTranscriptExtends } from "../../config/sessions/session-actor-transcript-replica.js";
+import { MAX_LOADED_HISTORY_RATIO } from "../../config/sessions/session-bounded-context-selection.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
@@ -31,6 +38,7 @@ import {
 import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { countImageBytes, measureEntryBytes, planImageOmissions } from "./image-omission.js";
 import {
   buildSessionTree,
   isIndexedSessionEntry,
@@ -74,6 +82,7 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadCacheTtlTimestamp,
+  sessionManagerReadPromptHistory,
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
 } from "./session-manager-view-types.js";
@@ -258,7 +267,10 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.fileEntries = partitioned.fileEntries;
     this.opaqueFileEntries = partitioned.opaqueEntries;
     this.pendingWritableTranscriptEntries = partitioned.pendingWritableTranscriptEntries;
-    this.sessionId = header?.id ?? target?.sessionId ?? createManagedSessionId();
+    // The persistence target is the canonical identity. A legacy header id that drifted from its
+    // session row must not leak into reply operations, or settlement sees a phantom rotation.
+    const targetSessionId = target?.sessionId.trim() ? target.sessionId : undefined;
+    this.sessionId = targetSessionId ?? header?.id ?? createManagedSessionId();
     this.migrated = migrateToCurrentVersion(
       this.fileEntries,
       partitioned.fileEntriesByOriginalIndex,
@@ -434,7 +446,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
         candidate.reusableTranscriptVersion = undefined;
       }
     }
-    reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
+    reuseResidentSessionEntryStrings(
+      candidate.fileEntries,
+      this.byId,
+      candidate.pendingWritableTranscriptEntries,
+    );
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
@@ -651,10 +667,26 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     return (
       this.persistedBoundaryCount ??
-      this[sessionManagerReadTranscriptBranch]().filter(
-        (entry) => entry.type === "compaction" || entry.type === "reset",
-      ).length
+      this.countBranchBoundaries(this[sessionManagerReadTranscriptBranch]())
     );
+  }
+
+  [sessionManagerReadPromptHistory]() {
+    const entries = this[sessionManagerReadTranscriptBranch]();
+    return {
+      entries,
+      historyBoundaryCount: this.persistedBoundaryCount ?? this.countBranchBoundaries(entries),
+    };
+  }
+
+  private countBranchBoundaries(branch: readonly SessionEntry[]): number {
+    let count = 0;
+    for (const entry of branch) {
+      if (entry.type === "compaction" || entry.type === "reset") {
+        count++;
+      }
+    }
+    return count;
   }
 
   startsAfterOmittedHistory(): boolean {
@@ -681,14 +713,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
       boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
         ? boundaryCandidate
         : undefined;
-    const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
       this.boundedHistoryTruncated &&
       (this.historyGuardDropped ||
         !boundary ||
-        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
-          storedBoundary.firstKeptEntryId !== undefined &&
-          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
+        this.boundedFirstKeptById.get(boundary.id)?.truncated === true);
     const historyDropped = truncated || this.historyGuardDropped;
     const snapshot = this.historyGuardSnapshot;
     const previousLeaf = snapshot?.leafId;
@@ -708,20 +737,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
       events = snapshot.events;
       start = previousIndex + 1;
     } else {
-      const firstKeptIndex = branch.findIndex(
-        (entry) =>
-          boundary &&
-          (boundary.type === "compaction" || boundary.type === "reset") &&
-          entry.id === boundary.firstKeptEntryId,
-      );
-      start = firstKeptIndex >= 0 ? firstKeptIndex : Math.max(0, boundaryIndex);
+      start = this.resolveLiveHistoryStart(branch);
       bytes = Buffer.byteLength(JSON.stringify(this.fileEntries[0] ?? {}), "utf8") + 1;
       events = 0;
     }
-    for (let index = start; index < branch.length; index++) {
-      bytes += Buffer.byteLength(JSON.stringify(this.byId.get(branch[index]!.id)), "utf8") + 1;
-      events++;
-    }
+    bytes += this.countModelBytes(branch, start, this.resolveLiveHistoryStart(branch));
+    events += branch.length - start;
     this.historyGuardSnapshot = {
       entries: this.fileEntries,
       bytes,
@@ -729,10 +750,170 @@ export class SessionManagerCore extends SessionManagerNavigation {
       leafId: branch.at(-1)?.id,
       boundaryId: boundary?.id,
     };
+    const loadedBytes =
+      bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
     return {
-      shouldCompact: truncated || bytes >= maxBytes * 0.8 || events >= maxEvents * 0.8,
+      shouldCompact:
+        truncated ||
+        bytes >= maxBytes * 0.8 ||
+        loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.8 ||
+        events >= maxEvents * 0.8,
       historyDropped,
     };
+  }
+
+  /** Whether a summary written in the background now would be ready before the guard compacts. */
+  isNearHistoryGuard(defaultLimits: { maxBytes: number; maxEvents: number }): boolean {
+    this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    if (!stored) {
+      return false;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const loadedBytes =
+      stored.bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
+    return (
+      loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.7 ||
+      ((stored.bytes >= maxBytes * 0.7 || stored.events >= maxEvents * 0.7) &&
+        !this.planHistoryGuardImageOmissions(defaultLimits))
+    );
+  }
+
+  /** Whether history kept from this entry on leaves enough room under the guard to go on. */
+  fitsHistoryGuardFrom(entryId: string, defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const start = branch.findIndex((entry) => entry.id === entryId);
+    const kept = start < 0 ? 0 : branch.length - start;
+    if (kept === 0 || kept >= maxEvents / 2) {
+      return false;
+    }
+    const bytes = this.countModelBytes(branch, start, start);
+    return (
+      bytes < maxBytes / 2 &&
+      bytes + this.countOmittedImageBytes(branch, start) < (maxBytes * MAX_LOADED_HISTORY_RATIO) / 2
+    );
+  }
+
+  private resolveLiveHistoryStart(branch: readonly Readonly<SessionEntry>[]): number {
+    const boundaryIndex = branch.findLastIndex(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    const boundary = branch[boundaryIndex];
+    const firstKeptIndex =
+      boundary?.type === "compaction" || boundary?.type === "reset"
+        ? branch.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+        : -1;
+    return firstKeptIndex >= 0 ? firstKeptIndex : Math.max(0, boundaryIndex);
+  }
+
+  private countModelBytes(
+    branch: readonly Readonly<SessionEntry>[],
+    start: number,
+    liveStart: number,
+  ): number {
+    let bytes = 0;
+    let live: Set<string> | undefined;
+    for (const { id } of branch.slice(start)) {
+      const entry = this.byId.get(id);
+      bytes += measureEntryBytes(entry) + 1;
+      for (const omission of readImageOmissions(entry)) {
+        live ??= new Set(branch.slice(liveStart).map((candidate) => candidate.id));
+        const target = live.has(omission.id) ? this.byId.get(omission.id) : undefined;
+        bytes -=
+          target?.type === "message" && countImageBytes(target.message) > 0
+            ? omission.savedBytes
+            : 0;
+      }
+    }
+    return bytes;
+  }
+
+  /**
+   * Earlier images whose omission alone brings the history well under the guard, so the
+   * conversation can go on without a summary. Omitted images are still loaded with the history, so
+   * a conversation that holds too many of them is summarized instead.
+   */
+  planHistoryGuardImageOmissions(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { historyDropped } = this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    if (historyDropped || !stored || stored.events >= maxEvents * 0.7) {
+      return undefined;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const live = branch.slice(this.resolveLiveHistoryStart(branch));
+    const loadedBytes =
+      stored.bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
+    if (loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.8) {
+      return undefined;
+    }
+    const omitted = new Set(collectImageOmissions(branch).keys());
+    return planImageOmissions(live, omitted, stored.bytes - maxBytes * 0.4);
+  }
+
+  /**
+   * Earlier images to leave out because the request itself is too large. Attached images are
+   * stored as references, so their size shows only in the request.
+   */
+  planRequestImageOmissions(
+    defaultLimits: { maxBytes: number; maxEvents: number },
+    requestImageBytes: number,
+    measureAttachedImages: (message: AgentMessage) => number,
+  ) {
+    const maxBytes = this.getHistoryGuardLimits(defaultLimits).maxBytes * MAX_LOADED_HISTORY_RATIO;
+    if (requestImageBytes < maxBytes * 0.8) {
+      return undefined;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const live = branch.slice(this.resolveLiveHistoryStart(branch));
+    const omitted = new Set(collectImageOmissions(branch).keys());
+    const plan = (targetBytes: number) =>
+      planImageOmissions(live, omitted, requestImageBytes - targetBytes, measureAttachedImages);
+    return plan(maxBytes * 0.4) ?? plan(maxBytes * 0.8 - 1);
+  }
+
+  private countOmittedImageBytes(branch: readonly SessionEntry[], start: number): number {
+    const omitted = collectImageOmissions(branch);
+    return omitted.size === 0
+      ? 0
+      : branch
+          .slice(start)
+          .reduce((total, { id }) => total + (omitted.get(id)?.savedBytes ?? 0), 0);
+  }
+
+  /**
+   * Whether the stored size is over its limit mostly through a tool batch with images that the
+   * model has not seen. Compacting would free little, and a summary cannot carry the images.
+   */
+  isHistoryGuardFilledByUnreadImages(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { shouldCompact, historyDropped } = this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
+      return false;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const boundaryIndex = branch.findLastIndex(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    const boundary = branch[boundaryIndex];
+    const firstKeptIndex =
+      boundary?.type === "compaction" || boundary?.type === "reset"
+        ? branch.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+        : -1;
+    const live = [
+      ...(firstKeptIndex >= 0 ? branch.slice(firstKeptIndex, boundaryIndex) : []),
+      ...branch.slice(boundaryIndex + 1),
+    ].filter((entry) => entry.type !== "compaction" && entry.type !== "reset");
+    const kept = selectUnseenImageEntries(live);
+    const keptBytes = kept.reduce(
+      (bytes, entry) =>
+        bytes + Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1,
+      0,
+    );
+    return kept.length > 0 && stored.bytes - keptBytes < maxBytes * 0.4;
   }
 
   getHeader(): SessionHeader | null {

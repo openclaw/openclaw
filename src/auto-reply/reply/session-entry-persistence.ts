@@ -11,6 +11,8 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;
@@ -18,6 +20,7 @@ type PersistReplySessionEntryParams = {
   initialEntry: SessionEntry;
   reassertLiveModelSwitchPending?: boolean;
   requireModelSelectionUnlocked?: boolean;
+  agentId?: string;
   sessionKey: string;
   skipMaintenance?: boolean;
   storePath: string;
@@ -57,7 +60,11 @@ export async function persistReplySessionEntry(
   });
   try {
     persisted = await patchSessionEntryCore(
-      { sessionKey: params.sessionKey, storePath: params.storePath },
+      {
+        agentId: parseAgentSessionKey(params.sessionKey)?.agentId ?? params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
       (_entry, { existingEntry }) => {
         commitEntry = existingEntry ?? params.initialEntry;
         if (!existingEntry && params.allowCreate === true) {
@@ -118,7 +125,7 @@ export async function persistReplySessionEntry(
   if (!persisted) {
     return {
       status: "lifecycle-invalidated",
-      error: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+      error: formatSessionWorkStartChange(params.sessionKey, "entry not saved"),
     };
   }
   return { status: "current", entry: persisted };

@@ -255,7 +255,7 @@ it.each([false, true])(
           expect(container.querySelectorAll(".chat-bubble").length).toBeLessThan(100),
         );
         expect(container.textContent).toContain("Inspecting file 0");
-        expect(container.textContent).not.toContain("Inspecting file 299");
+        expect(container.textContent).not.toContain("Inspecting file 150");
       }
     }
   },
@@ -357,5 +357,6 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
     },
   ]);
   expect(container.textContent).toContain("Child A finished.");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(container.querySelector(".chat-source-card")).not.toBeNull());
 });

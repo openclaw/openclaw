@@ -19,6 +19,7 @@ import { parseNodeList, parsePairingList } from "../../shared/node-list-parse.js
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { resolveNodeFromNodeList } from "../../shared/node-resolve.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
 import { parseDurationMs } from "../parse-duration.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
@@ -131,6 +132,11 @@ export const callNodesGatewayCli = async (
     signal: callOpts?.signal,
   });
   callOpts?.signal?.throwIfAborted();
+  if (method === "node.list" && (!isRecord(result) || !Array.isArray(result.nodes))) {
+    throwExpectedCliError(
+      "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
+    );
+  }
   return result;
 };
 

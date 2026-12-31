@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
-import { withPluginRuntimeGatewayContextResolver as withGateway } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareGatewayContextBindingOwner } from "../../plugins/runtime/gateway-context-binding-owner.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver as withGateway,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   captureSessionTarget,
@@ -425,4 +430,31 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
   } finally {
     fixture.close();
   }
+});
+
+it("binds the consult's Gateway context resolver to the admitted run", async () => {
+  const resolveGatewayContext: GatewayContextResolver = () => undefined;
+  let admittedContext: AdmittedRunContext | undefined;
+  model.run.mockImplementation(async (received: AgentCommandGatewayIngressOpts) => {
+    const admitted = prepareGatewayContextBindingOwner({}) as AdmittedRunContext;
+    await received.onAdmittedRunContext?.(admitted);
+    admittedContext = admitted;
+    return { payloads: [{ text: "Bound" }], meta: { durationMs: 0 } };
+  });
+  await withGateway(resolveGatewayContext, async () => {
+    const fixture = consultation("synthetic-admitted-binding", "agent:main:admitted-binding-proof");
+    const runtime = createTalkClientAgentRuntime({
+      config: { plugins: { enabled: false } },
+      rawSourceRef: "synthetic-connection",
+      getRegisteredSource: () => fixture.registration.entry,
+      resolveGatewayContext,
+    });
+    try {
+      await runtime.runEmbeddedAgent(fixture.request);
+      expect(admittedContext).toBeDefined();
+      expect(getGatewayContextResolver(admittedContext!)).toBe(resolveGatewayContext);
+    } finally {
+      fixture.close();
+    }
+  });
 });

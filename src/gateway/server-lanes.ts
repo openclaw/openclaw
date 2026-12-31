@@ -63,6 +63,7 @@ export function applyGatewayLaneConcurrency(
     clearGroups: hooksEnabled || retainInFlightHookBudget ? undefined : [CRON_HOOK_LANE_GROUP],
   });
   setCommandLaneConcurrency(CommandLane.Main, concurrency.main);
+  setCommandLaneConcurrency(CommandLane.Talk, concurrency.main);
   setCommandLaneConcurrency(CommandLane.RestartRecovery, concurrency.main);
   if (opts.gatewayStart) {
     setCommandLaneConcurrency(CommandLane.Nested, 1);

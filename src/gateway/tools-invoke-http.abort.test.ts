@@ -38,6 +38,7 @@ import {
   setOpenClawIdTunnelPrincipalResolver,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -381,18 +382,11 @@ describe("POST /tools/invoke request cancellation", () => {
     const stateOptions = { label: "http-tool-child-authority", prepareProfileCatalog: true };
     await withOpenClawTestState(stateOptions, async () => {
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "writer",
-            definitions: {
-              writer: {
-                sessions: { others: "write" },
-                agents: ["main"],
-                scopes: ["operator.write"],
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("writer", {
+          sessions: { others: "write" },
+          agents: ["main"],
+          scopes: ["operator.write"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const person = ensureProfileForEmail("http-tool-operator@example.test");

@@ -12,6 +12,7 @@ const WRITER_TURN_BUDGET_MS = 4;
 
 type StoreWriterTask = {
   keys?: ReadonlySet<string>;
+  timing?: StoreWriterTiming;
   fn: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -295,6 +296,7 @@ export async function runQueuedStoreWrite<T>(params: {
     };
     const task: StoreWriterTask = {
       keys,
+      timing: params.timing,
       fn: async () => {
         detach();
         return await runInAsyncContext(

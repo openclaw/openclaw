@@ -61,6 +61,7 @@ export function createOwnedWorkerTaskPool<Input, Output>(
     ownerOptions,
   );
   return {
+    prewarm: (affinityKey: string) => core.prewarm(affinityKey),
     run: (
       input: WorkerTaskInput<Input>,
       taskOptions: WorkerTaskOptions<Input> &

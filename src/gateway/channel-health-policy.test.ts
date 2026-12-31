@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   evaluateChannelHealth,
+  isChannelAccountStopped,
   resolveChannelHealthState,
   resolveChannelRestartReason,
 } from "./channel-health-policy.js";
@@ -118,4 +119,15 @@ it("maps not-running + high reconnect attempts to gave-up", () => {
       { healthy: false, reason: "not-running" },
     ),
   ).toBe("gave-up");
+});
+
+it.each([
+  [{ lifecycle: "stopped", running: false }, true],
+  [{ lifecycle: "blocked", terminalDisconnect: true, running: false }, true],
+  [{ lifecycle: "blocked", running: true }, false],
+  [{ lifecycle: "recovering", running: false }, false],
+  [{ lifecycle: "ready", running: true }, false],
+  [undefined, false],
+] as const)("reads %j as stopped: %s", (snapshot, stopped) => {
+  expect(isChannelAccountStopped(snapshot)).toBe(stopped);
 });

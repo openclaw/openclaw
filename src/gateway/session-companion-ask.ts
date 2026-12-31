@@ -4,6 +4,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { isTimeoutError } from "../agents/failover/error.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { selectBySessionId } from "../config/sessions/session-entry-view.js";
@@ -280,6 +281,9 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       if (sideFork && error instanceof sideFork.SideQuestionUnavailableError) {
+        if (error.reason === "context-limit") {
+          throw new SessionCompanionAskError("context-unavailable", error.message);
+        }
         throw new SessionCompanionAskError(
           error.reason === "no-context"
             ? "context-unavailable"
@@ -294,6 +298,9 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       companionLog.warn("session companion ask failed", { sessionKey, error });
+      if (!run.cancellation && isAgentHarnessPreflightError(error) && error.userMessage) {
+        throw new SessionCompanionAskError("unavailable", error.userMessage);
+      }
       throw new SessionCompanionAskError(
         "unavailable",
         run.cancellation === "explicit-reset"

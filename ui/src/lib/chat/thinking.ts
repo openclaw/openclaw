@@ -17,11 +17,13 @@ export type ChatThinkingTarget = Pick<
   | "modelProvider"
   | "thinkingDefault"
   | "thinkingLevel"
+  | "effectiveThinkingLevel"
   | "thinkingLevels"
   | "thinkingOptions"
 >;
 
 export type ChatThinkingSelectState = {
+  adjusted: boolean;
   selection: {
     source: "override" | "default";
     value: string;
@@ -29,8 +31,6 @@ export type ChatThinkingSelectState = {
   } & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
   inherited: { value: string; displayLabel: string; named: boolean };
   options: Array<{ value: string; label: string }>;
-  modes: Array<{ value: string; label: string }>;
-  defaultOnly: boolean;
 };
 
 export function resolveThinkingProfileForSession(
@@ -202,33 +202,46 @@ export function resolveChatThinkingSelectState(params: {
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
   const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
   const seen = new Set<string>();
-  const levels: Array<{ value: string; label: string; fallback?: boolean }> = [];
+  const options: ChatThinkingSelectState["options"] = [];
+  let ultra: ChatThinkingSelectState["options"][number] | undefined;
+  let hasFallback = false;
   for (const level of profile?.thinkingLevels ?? []) {
     const value = normalizeThinkingOptionValue(level.id);
     if (!value || seen.has(value)) {
       continue;
     }
+    if (level.fallback) {
+      hasFallback = true;
+      continue;
+    }
     seen.add(value);
-    levels.push({
-      value,
-      label: formatThinkingOverrideLabel(value, level.label),
-      ...(level.fallback ? { fallback: true } : {}),
-    });
+    const option = { value, label: formatThinkingOverrideLabel(value, level.label) };
+    if (value === "ultra") {
+      ultra = option;
+    } else {
+      options.push(option);
+    }
   }
-  const effortLevels = levels.filter((level) => level.value !== "ultra");
   const nonReasoningOffOnly =
-    profile?.reasoning === false &&
-    levels.length > 0 &&
-    levels.every((level) => level.value === "off");
-  const options = nonReasoningOffOnly
-    ? []
-    : effortLevels.flatMap(({ value, label, fallback }) => (fallback ? [] : [{ value, label }]));
-  const modes = levels.flatMap(({ value, label }) => (value === "ultra" ? [{ value, label }] : []));
-  const defaultOnly = options.length === 0 && effortLevels.some((level) => level.fallback);
+    profile?.reasoning === false && !ultra && options.length === 1 && options[0]?.value === "off";
+  const useDefault = options.length === 0 && (hasFallback || ultra !== undefined);
+  if (nonReasoningOffOnly) {
+    options.length = 0;
+  } else if (useDefault) {
+    options.push({ value: "", label: t("chat.modelControls.default") });
+  }
+  if (ultra) {
+    options.push(ultra);
+  }
   const defaultLevel = profile?.thinkingDefault ?? "";
-  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
+  const active = session?.effectiveThinkingLevel;
+  const selected =
+    currentOverride && !seen.has(currentOverride) && active && seen.has(active)
+      ? active
+      : currentOverride;
+  const effectiveOverride = nonReasoningOffOnly && selected === "off" ? "" : selected;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
-  const named = !defaultOnly || modes.some((mode) => mode.value === defaultValue);
+  const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {
     value: defaultValue,
     displayLabel: named
@@ -237,20 +250,22 @@ export function resolveChatThinkingSelectState(params: {
     named,
   };
   const selectionValue = effectiveOverride || defaultValue;
-  const selectionIndex = options.findIndex((option) => option.value === selectionValue);
+  const selectionIndex =
+    !effectiveOverride && !named
+      ? 0
+      : options.findIndex((option) => option.value === selectionValue);
   const source = effectiveOverride ? "override" : "default";
   const displayLabel = effectiveOverride
     ? (options[selectionIndex]?.label ?? formatThinkingOverrideLabel(effectiveOverride))
     : inherited.displayLabel;
   return {
+    adjusted: selected !== currentOverride,
     selection:
       selectionIndex >= 0
         ? { kind: "anchored", source, value: selectionValue, displayLabel, index: selectionIndex }
         : { kind: "unanchored", source, value: selectionValue, displayLabel },
     inherited,
     options,
-    modes,
-    defaultOnly,
   };
 }
 

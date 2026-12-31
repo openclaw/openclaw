@@ -23,8 +23,8 @@ The `provider-policy-api` artifact resolves model routes through `resolveModelRo
 | `ProviderResolveModelRoutesContext.routeIntent` | Secret-free intent: optional `runtimeId`, optional `authRequirement` (`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`). Do not reload config or credentials to rebuild it.                                                                                                          |
 | `preferredAuthRequirement`                      | Optional on a `ProviderModelRouteResolution` with `kind: "routes"`. Breaks ties only when both auth classes have eligible profiles and selection is automatic. Required profile bindings, configured provider auth, and explicit auth order win first. It never creates a credential or makes a profile eligible. |
 | `runtimePolicy.compatibleIds`                   | Execution compatibility, separate from credential precedence.                                                                                                                                                                                                                                                     |
-| `capability: "decision"`                        | Requests the route for decision execution. Return exactly one candidate. A missing hook or null result keeps the existing provider preparation.                                                                                                                                                                   |
-| Candidate `inference`                           | Capability facts for that exact route. Replaces the previous decision claim, including when `inference.decision` is omitted. Required when the physical route changes. Do not copy chat costs or credentials into it.                                                                                             |
+| `capability: "decision"`                        | Requests the route for decision execution. Return exactly one candidate, or null to keep the existing provider preparation.                                                                                                                                                                                       |
+| Candidate `inference`                           | Capability facts for that exact route. Required when the physical route changes. Replaces the previous decision claim, even when `inference.decision` is omitted. Do not copy chat costs or credentials into it.                                                                                                  |
 
 Use `normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` once, with raw manifest data and an
 `ownedProviders` set, to validate static route metadata.
@@ -32,8 +32,7 @@ Use `normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` o
 ## Credential lookup cancellation
 
 Pass your request's `signal` to `resolveApiKeyForProvider` from `openclaw/plugin-sdk/provider-auth-runtime`. It ends
-your wait, not a refresh already in progress. Keep authentication errors distinct from a missing API key. Both it and
-`getRuntimeAuthForModel` load the auth runtime lazily.
+your wait, not a refresh already in progress. Keep authentication errors distinct from a missing API key.
 
 `buildTimeoutAbortSignal` from `openclaw/plugin-sdk/extension-shared` combines a caller signal with a timeout. Start it
 before credential preparation when auth shares the request budget, and call its `cleanup` in `finally`.
@@ -95,8 +94,7 @@ pass it to token requests and release resources when it aborts.
     catalog headers are string-only. For direct HTTP clients, use `omitNullRequestHeaders` from
     `openclaw/plugin-sdk/provider-request-headers` after the final merge.
 
-    The `maxRetries` stream option is deprecated and ignored by built-in text transports. Omit it in new wrappers. It
-    stays in the types until a separately announced stable release.
+    The `maxRetries` stream option is deprecated and ignored by built-in text transports. Omit it in new wrappers.
 
   </Tab>
   <Tab title="Native transport identity">
@@ -132,7 +130,7 @@ pass it to token requests and release resources when it aborts.
     ```typescript
     resolveUsageAuth: async (ctx) => {
       const auth = await ctx.resolveOAuthToken();
-      return auth ? { token: auth.token } : null;
+      return auth ?? null;
     },
     fetchUsageSnapshot: async (ctx) => {
       // fetchAcmeUsage is your plugin's own vendor API call, not an SDK export.
@@ -156,14 +154,23 @@ pass it to token requests and release resources when it aborts.
       budget produces a visible `Timeout` snapshot.
     - Read a CLI backend's own login only when it is listed in `ctx.configuredCliBackends`.
     - When `ctx.requiredAuthProfileId` is set, report only that saved account, or return no usage. Never substitute a
-      host-wide credential.
+      host-wide credential. Return the full result of `ctx.resolveOAuthToken()` to keep the profile ID.
+      For a saved API key, use the requested key from `ctx.resolveApiKeyCandidatesFromConfigAndStore()`.
+      Declare the supported types in [`providerUsageProfileTypes`](/plugins/manifest/setup-and-auth#setup-reference).
+
+    - For regional endpoints, use `ctx.authProfileProvider` and the saved OAuth `ctx.authProfileTokenEndpoint`
+      when available. A usage alias can cover several sign-in routes.
 
     `fetchUsageSnapshot` returns:
 
     - `plan`: subscription or key label
     - `windows`: resettable quota windows as used percentages
     - `billing`: `balance`, `spend`, or `budget` entries; `unit` is an ISO currency or a provider unit such as `credits`
+    - `costHistory`: daily costs for the selected account. Keep organization-wide costs in the provider summary.
     - `summary`: compact context that fits none of those fields
+
+    If a provider-wide request falls back to a different login, set `usageSource` to `"provider"`
+    and omit the original account’s identity. Only use this fallback when `ctx.requiredAuthProfileId` is absent.
 
     A provider credit is not USD unless the upstream contract says so.
 
@@ -173,6 +180,14 @@ pass it to token requests and release resources when it aborts.
 Custom `StreamFn` factories may return a producer stream, or a read-only stream with an async iterator and `result()`,
 directly or through a Promise.
 
+For external plugins, yield each live fragment as it arrives. OpenClaw uses delivery time when the iterator supplies no producer timestamp. A slow reader can increase that time. Forward the original event when possible so wrappers preserve any producer timestamp.
+
+On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` when replaying held output or reconstructing a delta from a complete message, argument snapshot or final parser flush. Omit it for live fragments. Unmarked deltas count as live. If the first output is buffered, [request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing) reports only an upper bound.
+
+Set `buffered: true` on `toolcall_start` if the opening event already contains populated tool arguments. Leave an empty start unmarked. This records an upper bound without executing the tool or changing when the adapter validates its arguments.
+
+Bundled providers use `createAssistantMessageEventStream()` from `openclaw/plugin-sdk/llm` to timestamp events before queueing when timing is enabled. Bundled wrappers that copy an event should call `copyAssistantEventTimes(original, copy)` from `openclaw/plugin-sdk/provider-stream-shared` before yielding the copy. The package ships these runtime modules for bundled plugins but excludes their TypeScript declarations. The built-in stream makes `buffered` non-enumerable so the keys seen by existing consumers do not change. External plugins should forward the original event. A spread or JSON copy loses the flag and the producer timestamp. If you must rebuild a marked event, restore the flag with `Object.defineProperty(copy, "buffered", { value: true, enumerable: false })`. Timing then uses delivery time.
+
 | Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `supportsSystemPromptCacheBoundary: true` | Your `createStreamFn` transport handles the stable/dynamic prompt marker. Split it with `splitSystemPromptCacheBoundary` from `openclaw/plugin-sdk/provider-transport-runtime`, or `stripSystemPromptCacheBoundary` when caching is off, and never send the marker. By default OpenClaw strips it. |
@@ -181,14 +196,13 @@ directly or through a Promise.
 Google-family transports can use `buildGoogleSimpleThinking` and `buildGoogleGenerationConfig` from
 `openclaw/plugin-sdk/provider-transport-runtime`. Pass the caller's original `maxTokens` once, before serializing.
 
-Transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
+Bundled transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
 `openclaw/plugin-sdk/llm` once per tool call, and pass the accumulated length to it before `parseStreamingJson`. Keep
 emitting every raw delta and validate the complete arguments at the end.
 
 <Accordion title="Common provider hooks">
   OpenClaw calls hooks in roughly this order. Most providers use 2-3. See [Internals: Provider Runtime
-  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the complete list. `ProviderPlugin.capabilities` and
-  `suppressBuiltInModel` are no longer called.
+  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the complete list.
 
 | Hook                              | When to use                                                                                 |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -248,6 +262,14 @@ Hook contracts:
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
 - `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
   milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
+- `prepareRuntimeAuthV2` and `prepareRuntimeAuth` can return `fallbackPricing` when prices depend on the credential:
+  `{ provider, modelId, baseUrl, rates }`. `rates` takes `input`, `output`, `cacheRead`, and `cacheWrite` in USD per million
+  tokens. The host fills only prices the model lists in `cost.unpriced`, so a set price, including `0`, wins. The provider,
+  model ID, and final base URL must match exactly. The host ignores the quote when the model has `tieredPricing`, or when
+  request or model headers replace the provider's own auth. Leave out rates you do not know. If you only quote prices,
+  return `ctx.apiKey` with `exchanged: false`. Otherwise the host treats the key as exchanged and skips the configured
+  `authHeader`. See
+  [Model prices](/gateway/config-tools/custom-providers#model-prices).
 - `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
 - `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
 - Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array
@@ -261,8 +283,8 @@ Hook contracts:
   `cacheRetention` (`"short"`, `"long"`, or absent). Return how long an idle entry survives when reads restart its clock.
   Return `undefined` for routes you did not measure, when reads do not restart the clock, or when the cache outlives an idle
   hour. It drives [keep-warm](/reference/prompt-caching#idle-keep-warm) (5 minutes to an hour) and the Control UI countdown.
-- `normalizeConfig` and `resolveConfigApiKey` run through the bundled provider's lightweight policy surface, without loading
-  provider runtime. Amazon Bedrock uses the AWS SDK default chain with `auth: "aws-sdk"`.
+- `normalizeConfig` and `resolveConfigApiKey` run without loading provider runtime. Amazon Bedrock uses the AWS SDK default
+  chain with `auth: "aws-sdk"`.
 - `resolveThinkingProfile(ctx)` receives `provider`, `modelId`, and optional `api`, `baseUrl`, `reasoning`, and `compat`.
   Without it, the ladder is the base levels plus `xhigh` or `max` declared in `compat.supportedReasoningEfforts` or
   `thinkingLevelMap`; only a `thinkingLevelMap` entry of `null` removes a base level. `catalogReasoningEfforts: true` means
@@ -270,6 +292,9 @@ Hook contracts:
 - `normalizeResolvedModel(ctx)` receives `ctx.phase === "configured"` after model overrides are merged; use that phase for
   decisions on effective capabilities. Discovery omits `phase` and may cache the result, so leave out request-specific
   choices. It can set `compactionThinkingDefault` for the preferred summary effort (default `low`).
+- For a routed alias, the provider may set `ProviderRuntimeModel.wireModelId` to the exact upstream model ID it will send.
+  Keep `id` as the selected identity. Omit `wireModelId` when they match. The runner uses the upstream ID to scope
+  saved prompt and tool reuse; changing it rebuilds the prefix. It does not grant tools or select a model by itself.
 - `resolveSystemPromptContribution` injects cache-aware system-prompt guidance for a model family. Prefer it over
   `before_prompt_build` for provider-specific behavior.
 
@@ -287,8 +312,8 @@ Completions, `extraBody`. Do not make a provider call.
 | `undefined`                    | Unknown limit or unsupported route.                                                                                                                                                                                  |
 
 Only a known positive limit qualifies for the fixed-cost compaction exception. An external cache handle or an active
-`before_model_request` hook also prevents it. If `wrapStreamFn` replaces the stream, you own the final limit: the returned
-function can supply its own `resolveRequestOutputTokens`, which takes precedence, or return `transportLimit` unchanged if it
+`before_model_request` hook also prevents it. If `wrapStreamFn` replaces the stream, you own the final limit: give the
+returned function its own `resolveRequestOutputTokens`, which takes precedence, or return `transportLimit` unchanged if it
 preserves the limit and window.
 
 ### HTTP helpers

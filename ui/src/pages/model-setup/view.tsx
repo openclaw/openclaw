@@ -147,7 +147,8 @@ function SetupActionRow(props: {
 function SignIn(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult }) {
   const options = createMemo(() =>
     (props.result.authOptions ?? [])
-      .filter((option) => !props.credentialChoices?.includes(option.id))
+      // The Models page offers the free start itself, after explaining its limits.
+      .filter((option) => !option.free && !props.credentialChoices?.includes(option.id))
       .toSorted((a, b) => a.label.localeCompare(b.label)),
   );
   const featured = createMemo(() =>

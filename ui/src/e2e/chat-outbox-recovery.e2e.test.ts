@@ -163,7 +163,7 @@ suite.define(() => {
         const first = await gateway.waitForRequest("chat.send");
         const firstParams = requireRecord(first.params);
         expect(firstParams).toMatchObject({ idempotencyKey: runId, sessionKey, sessionId });
-        await expectBrowser(bubble).toHaveCount(1);
+        await expectBrowser(bubble).toHaveCSS("opacity", "1");
         await expectBrowser(status).toHaveCount(0);
         await expectBrowser(row.locator("time")).toHaveCount(1);
         if (outcome === "duplicate") {
@@ -216,6 +216,7 @@ suite.define(() => {
           expect(nextParams).toEqual({ ...firstParams, __controlUiReconnectResume: true });
           expect(await page.locator(".chat-queue").count()).toBe(0);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
+          await expectBrowser(bubble).toHaveCSS("opacity", "1");
           await expectBrowser(status).toHaveCount(0);
           await expectBrowser(row.locator("time")).toHaveCount(1);
           if (artifactDir && outcome === "duplicate") {
@@ -234,6 +235,8 @@ suite.define(() => {
             });
             const failed = row.locator('.chat-send-status[data-send-state="failed"]');
             await expectBrowser(failed.getByRole("status")).toHaveText("Not sent");
+            await expectBrowser(bubble).not.toHaveAttribute("aria-busy", "true");
+            await expectBrowser(bubble).toHaveCSS("opacity", "1");
             await expectBrowser(row.locator("time")).toHaveCount(0);
             await expectBrowser(button(failed, "Discard")).toBeVisible();
             if (artifactDir) {

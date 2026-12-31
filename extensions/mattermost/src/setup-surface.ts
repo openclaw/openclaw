@@ -17,7 +17,6 @@ import { applyMattermostSetupConfigPatch } from "./setup-core.js";
 const t = createSetupTranslator();
 
 const channel = "mattermost" as const;
-export { mattermostSetupAdapter } from "./setup-core.js";
 
 export const mattermostSetupWizard: ChannelSetupWizard = {
   channel,

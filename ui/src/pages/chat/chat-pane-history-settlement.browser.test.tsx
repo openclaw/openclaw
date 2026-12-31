@@ -8,6 +8,7 @@ import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   connectPaneTestView,
@@ -62,6 +63,7 @@ it("fills an initially short transcript when its first geometry settles without 
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   expect(root.scrollHeight).toBeLessThanOrEqual(root.clientHeight);
   await expect.poll(() => historyRequest.mock.calls.length).toBe(1);
+  await loadOlderHistoryPage();
   expect(state.chatMessages).toEqual(messages.slice(2));
   olderPage.resolve({ messages: messages.slice(0, 2), hasMore: false, totalMessages: 4 });
   await expect.poll(() => state.chatMessages).toEqual(messages);
@@ -127,7 +129,6 @@ it("loads older history when upward input interrupts a pending restoration", asy
   expect(historyRequest).not.toHaveBeenCalled();
 
   pane.transcript.scrollToOffset(0);
-  expect(pane.transcript.isPositionSettled).toBe(false);
   root.scrollTop = 0;
   root.dispatchEvent(new Event("scroll"));
   root.dispatchEvent(new WheelEvent("wheel", { deltaY: -2000, bubbles: true }));

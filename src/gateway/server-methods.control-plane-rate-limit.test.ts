@@ -65,6 +65,17 @@ it.each([
   expect(handler).toHaveBeenCalledTimes(CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS + Number(exempt));
 });
 
+it("charges the reconnect list write budget only for dismissal", async () => {
+  const { request } = setup();
+  const formerPeople = (params: object) => request("openclawId.formerPeople", params);
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await formerPeople({}), true);
+    expectBudgetResult(await formerPeople({ dismiss: true }), true);
+  }
+  expectBudgetResult(await formerPeople({ dismiss: true }));
+  expectBudgetResult(await formerPeople({ dismiss: false }), true);
+});
+
 it("keeps reset status and impact readable without consuming the start and cancel budget", async () => {
   const { request } = setup();
   const reset = (action: string) => request("openclawId.reset", { action });

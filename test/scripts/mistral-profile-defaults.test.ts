@@ -13,6 +13,10 @@ it.each([
   ["mistral-small-latest", "small-4"],
   ["mistral-small-2603", "small-4"],
   ["zai-glm-5-3", "zai-glm-5-3"],
+  ["zai-glm-5", "zai-glm-5-3"],
+  ["zai-glm-latest", "zai-glm-5-3"],
+  ["glm-5-latest", "zai-glm-5-3"],
+  ["glm-5-latest-short", "zai-glm-5-3"],
   ["zai-glm-5-3-flash", "zai-glm-5-3"],
 ])("keeps %s in published metadata and the installed cold catalog", async (modelId, profile) => {
   await expectPublishedProfileDefaults({
@@ -31,6 +35,10 @@ it.each([
       "mistral-small-latest": "openclaw/mistral-small-4",
       "mistral-small-2603": "openclaw/mistral-small-4",
       "zai-glm-5-3": "openclaw/mistral-zai-glm-5-3",
+      "zai-glm-5": "openclaw/mistral-zai-glm-5-3",
+      "zai-glm-latest": "openclaw/mistral-zai-glm-5-3",
+      "glm-5-latest": "openclaw/mistral-zai-glm-5-3",
+      "glm-5-latest-short": "openclaw/mistral-zai-glm-5-3",
       "zai-glm-5-3-flash": "openclaw/mistral-zai-glm-5-3",
     },
     alternate:
@@ -61,6 +69,10 @@ it.each([
       "ministral-14b-2512": undefined,
       "zai-glm-5-4": undefined,
       "zai-glm-5-3": "high",
+      "zai-glm-5": "high",
+      "zai-glm-latest": "high",
+      "glm-5-latest": "high",
+      "glm-5-latest-short": "high",
       "zai-glm-5-3-flash": "high",
       "deepseek-v4-1-flash-1017": undefined,
     },

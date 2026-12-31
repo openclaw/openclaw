@@ -92,12 +92,15 @@ async function captureEffortMenu(page: Page, name: string) {
 async function expectUnselectedUltraChoice(page: Page, currentValue: "" | "off") {
   const control = page.locator('[data-chat-thinking-select="true"]');
   expect(await control.getAttribute("data-chat-thinking-value")).toBe(currentValue);
-  expect(await control.textContent()).toContain(currentValue === "off" ? "Off" : "Unknown");
+  expect(await control.textContent()).toContain(currentValue === "off" ? "Off" : "Default");
   await control.click();
-  const ultra = page.locator('[data-chat-thinking-option="ultra"]');
-  await ultra.waitFor({ state: "visible" });
-  expect(await page.locator("[data-chat-thinking-option]").count()).toBe(1);
-  expect(await ultra.getAttribute("aria-pressed")).toBe("false");
+  const slider = page.getByRole("slider", { name: "Effort" });
+  await slider.waitFor({ state: "visible" });
+  expect(await slider.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
+  expect(await slider.getAttribute("aria-valuetext")).toBe(
+    currentValue === "off" ? "Off" : "Default",
+  );
+  expect(await slider.inputValue()).toBe("0");
   await control.click();
 }
 
@@ -177,8 +180,6 @@ suite.define(() => {
         page
           .locator('[data-chat-thinking-slider="true"]')
           .getAttribute("data-chat-thinking-values");
-      const option = (value: string) =>
-        page.locator(`[data-chat-thinking-option="${value}"]`).getAttribute("aria-pressed");
       const switchModel = async (model: string, name: string) => {
         await composer.fill(`/model thinking-fixture/${model}`);
         await expectSendEnabled(page);
@@ -188,22 +189,24 @@ suite.define(() => {
 
       await expect.poll(() => modelControl.textContent()).toContain("Medium high");
       let control = await captureEffortMenu(page, "confirmed-medium-high");
-      expect(await stops()).toBe("medium,high");
-      expect(await option("ultra")).toBe("false");
+      expect(await stops()).toBe("medium,high,ultra");
+      expect(
+        await page.getByRole("slider", { name: "Effort" }).getAttribute("aria-valuetext"),
+      ).toBe("High");
       await control.click();
 
       await switchModel("with-effort", "With effort");
       control = await captureEffortMenu(page, "unknown-route-default");
-      await page.locator('[data-chat-thinking-option="default"]').waitFor({ state: "visible" });
-      expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
-      expect(await option("default")).toBe("false");
-      expect(await option("ultra")).toBe("false");
+      await expect.poll(stops).toBe("default,ultra");
+      expect(
+        await page.getByRole("slider", { name: "Effort" }).getAttribute("aria-valuetext"),
+      ).toBe("High");
       expect(await control.textContent()).toContain("High");
       await control.click();
 
       await switchModel("medium-high", "Medium high");
       control = await captureEffortMenu(page, "confirmed-restored");
-      expect(await stops()).toBe("medium,high");
+      expect(await stops()).toBe("medium,high,ultra");
       expect(await page.locator('[data-chat-thinking-slider="true"]').inputValue()).toBe("1");
       await control.click();
     });
@@ -277,7 +280,6 @@ suite.define(() => {
         .poll(() => page.getByRole("log").textContent())
         .toContain("Current effort: off.");
       expect(await page.getByRole("log").textContent()).toContain("Options: default, ultra.");
-      expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
       await expectUnselectedUltraChoice(page, "off");
       if (captureUiProof) {
         await page.screenshot({
@@ -329,7 +331,7 @@ suite.define(() => {
     });
   }, 120_000);
 
-  it("offers only harness Ultra without advertising a default or changing the session", async () => {
+  it("offers Default and Ultra without advertising native efforts or changing the session", async () => {
     const browserMethods: string[] = [];
     await call("sessions.create", {
       key: sessionKey,
@@ -378,7 +380,6 @@ suite.define(() => {
           }
         }
         expect(await composer.inputValue()).toBe("");
-        expect(await page.getByRole("slider").count()).toBe(0);
         await expectUnselectedUltraChoice(page, "");
 
         await page.goto(new URL("/sessions", url).href);
@@ -390,7 +391,6 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const modelControl = page.locator("[data-chat-model-select='true']");
         await expect.poll(() => modelControl.textContent()).toContain("No effort");
-        expect(await page.locator("[data-chat-thinking-slider='true']").count()).toBe(0);
         await expectUnselectedUltraChoice(page, "");
         if (captureUiProof) {
           await page.locator(".chat-controls__model-settings").screenshot({
@@ -451,7 +451,6 @@ suite.define(() => {
       await waitForControlUiGatewayReady(page);
       const modelControl = page.locator("[data-chat-model-select='true']");
       await expect.poll(() => modelControl.textContent()).toContain("No effort");
-      expect(await page.locator("[data-chat-thinking-slider='true']").count()).toBe(0);
       await expectUnselectedUltraChoice(page, "");
     });
     const after = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });

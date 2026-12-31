@@ -293,6 +293,26 @@ describe("Gateway owner lease", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "keeps a live owner after a hostname change despite a stale heartbeat",
+    async () => {
+      await using owner = fixture();
+      const host = vi.spyOn(os, "hostname").mockReturnValue("boot-default");
+      const before = readFreshProcessNamespace();
+      expect(before?.host).toBe("boot-default");
+      seedOwner(owner.env, {
+        host: "boot-default",
+        processNamespace: before,
+        heartbeatAt: Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1,
+      });
+      const live = { owner: "previous-generation", pid: process.pid, state: "live" };
+      expect(readGatewayOwnerLease({ env: owner.env })).toMatchObject(live);
+      host.mockReturnValue("renamed-by-dhcp");
+      expect(readGatewayLockProcessNamespace()).toEqual({ ...before, host: "renamed-by-dhcp" });
+      expect(readGatewayOwnerLease({ env: owner.env })).toMatchObject(live);
+    },
+  );
+
   const stale = GATEWAY_OWNER_HEARTBEAT_STALE_MS + 1;
   it.each([
     { kind: "crashed legacy", age: stale, namespace: null },
@@ -386,7 +406,7 @@ describe("Gateway owner lease", () => {
       const env = await seedClosedOwner({ host: "previous-container" }, (stateEnv) => {
         if (condition === "newer") {
           withOpenClawStateStartupMigrationCheckpointDatabase(
-            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`),
+            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`),
             { env: stateEnv },
           );
         }
