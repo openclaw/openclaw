@@ -57,6 +57,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -93,6 +94,7 @@ internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
+private const val MESSAGE_SEARCH_LIMIT = 25
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
 private const val CHAT_INPUT_RUN_ID_MAX_CHARS = 256
@@ -961,6 +963,10 @@ class ChatController internal constructor(
   private var historyWindow: HistoryWindow? = null
   private val historyPagingMutable = MutableStateFlow(ChatHistoryPaging())
   internal val historyPaging: StateFlow<ChatHistoryPaging> = historyPagingMutable.asStateFlow()
+
+  private val messageTargetMutable = MutableStateFlow<ChatMessageTarget?>(null)
+  internal val messageTarget: StateFlow<ChatMessageTarget?> = messageTargetMutable.asStateFlow()
+  private var messageTargetJob: Job? = null
 
   private val historyRequestSequence = AtomicLong(0)
   private val settingsPublicationGeneration = AtomicLong(0)
@@ -2602,6 +2608,85 @@ class ChatController internal constructor(
         projectLocalSessionTitles(entries, binding)
       }
     }
+  }
+
+  internal suspend fun searchMessages(query: String): List<ChatMessageHit>? {
+    val requestCacheScope = currentCacheScope() ?: return null
+    val requesterConnection = currentGatewayCatalogRevision()
+    val ownerAgentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return null
+    val hits =
+      runCatchingCancellable {
+        val params =
+          buildJsonObject {
+            put("query", JsonPrimitive(query))
+            put("limit", JsonPrimitive(MESSAGE_SEARCH_LIMIT))
+            put(
+              "scope",
+              buildJsonObject {
+                put("agentId", JsonPrimitive(ownerAgentId))
+                put("includeGlobal", JsonPrimitive(true))
+                put("includeUnknown", JsonPrimitive(false))
+                put("archived", JsonPrimitive("all"))
+              },
+            )
+          }
+        val root = checkNotNull(requestGatewayJson(requestCacheScope.gatewayId, "sessions.search", params).asObjectOrNull())
+        val rows =
+          root["sessions"]
+            .asArrayOrNull()
+            .orEmpty()
+            .mapNotNull { parseSessionEntry(it.asObjectOrNull())?.copy(ownerAgentId = ownerAgentId) }
+            .associateBy { it.key }
+        checkNotNull(root["results"].asArrayOrNull()).mapNotNull { element ->
+          val hit = element.asObjectOrNull() ?: return@mapNotNull null
+          val sessionKey = hit["sessionKey"].asStringOrNull() ?: return@mapNotNull null
+          ChatMessageHit(
+            sessionKey = sessionKey,
+            ownerAgentId = ownerAgentId,
+            sessionId = hit["sessionId"].asStringOrNull() ?: return@mapNotNull null,
+            messageId = hit["messageId"].asStringOrNull() ?: return@mapNotNull null,
+            snippet = hit["snippet"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null,
+            session = rows[sessionKey],
+          )
+        }
+      }.getOrNull() ?: return null
+    return synchronized(gatewayScopeApplyLock) {
+      hits.takeIf {
+        requestCacheScope == currentCacheScope() && requesterConnection == currentGatewayCatalogRevision() &&
+          resolveAgentIdForSessionKey(_sessionKey.value) == ownerAgentId
+      }
+    }
+  }
+
+  internal fun openMessage(hit: ChatMessageHit) {
+    clearMessageTarget()
+    switchSession(hit.sessionKey, hit.ownerAgentId)
+    val selection = chatSelectionGeneration.value
+    messageTargetJob =
+      scope.launch {
+        while (selection == chatSelectionGeneration.value) {
+          _historyLoading.first { !it }
+          val paging = historyPagingMutable.first { !it.loading }
+          val loaded = _messages.value
+          if (loaded.any { it.entryId == hit.messageId }) {
+            messageTargetMutable.value = ChatMessageTarget(hit.sessionKey, hit.ownerAgentId, hit.messageId)
+            return@launch
+          }
+          if (paging.failed || !paging.hasOlder || _sessionId.value != hit.sessionId) break
+          loadHistoryPage(older = true)
+          historyPagingMutable.first { !it.loading }
+          if (_messages.value.size == loaded.size) break
+        }
+        if (selection == chatSelectionGeneration.value) {
+          updateLocalizedErrorText(nativeText("Couldn’t find that message in this chat."))
+        }
+      }
+  }
+
+  internal fun clearMessageTarget() {
+    messageTargetJob?.cancel()
+    messageTargetJob = null
+    messageTargetMutable.value = null
   }
 
   /** Loads sessions for another agent without changing the visible chat owner. */
