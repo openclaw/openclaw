@@ -26,6 +26,7 @@ const chat = createChatFixture("long-user-messages-compaction", {
         ownership: "explicit",
         defaults: {
           ...config.agents?.defaults,
+          contextHandoff: { maxBytes: 0 },
           models: Object.fromEntries(
             [model.modelRef, smallModelRef].map((ref) => [
               ref,
