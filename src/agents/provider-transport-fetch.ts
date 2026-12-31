@@ -17,6 +17,7 @@ import {
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
+import { normalizeHostname } from "../infra/net/hostname.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import {
   formatModelTransportContext,
@@ -304,7 +305,7 @@ function refusedLoopbackSocket(error: Error, baseUrl: string, origin: string): b
   if (!endpoint || endpoint.origin !== origin) {
     return false;
   }
-  const host = endpoint.hostname.replace(/^\[|\]$/gu, "");
+  const host = normalizeHostname(endpoint.hostname);
   if (host !== "localhost" && !isLoopbackIpAddress(host)) {
     return false;
   }
@@ -485,7 +486,7 @@ export function buildGuardedModelFetch(
       localServiceLease?.release();
       if (
         model.api === "openai-completions" &&
-        !dispatcherPolicy &&
+        (!dispatcherPolicy || dispatcherPolicy.mode === "direct") &&
         !useEnvProxy &&
         dispatches === 1 &&
         !localServiceSignal?.aborted &&
@@ -493,7 +494,6 @@ export function buildGuardedModelFetch(
         remediatedError instanceof Error &&
         refusedLoopbackSocket(remediatedError, model.baseUrl, dispatchedOrigin)
       ) {
-        // Preserve the SDK's retry inputs. Only the terminal presentation consumes this fact.
         Reflect.defineProperty(remediatedError, Symbol.for("openclaw.loopbackRefused"), {
           value: true,
         });

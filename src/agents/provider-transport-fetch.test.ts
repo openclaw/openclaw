@@ -127,6 +127,10 @@ describe("buildGuardedModelFetch", () => {
   it.each([
     ["::1", "::1", 18000, "ECONNREFUSED", "direct", true],
     ["localhost", "127.0.0.1", 18000, "ECONNREFUSED", "direct", true],
+    ["localhost.", "127.0.0.1", 18000, "ECONNREFUSED", "direct", true],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "tls", true],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "env-proxy", false],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "explicit-proxy", false],
     ["example.org", "127.0.0.1", 18000, "ECONNREFUSED", "direct", false],
     ["127.0.0.1", "127.0.0.1", 18001, "ECONNREFUSED", "direct", false],
     ["127.0.0.1", "127.0.0.1", 18000, "ETIMEDOUT", "direct", false],
@@ -135,7 +139,16 @@ describe("buildGuardedModelFetch", () => {
   ] as const)(
     "checks the configured socket for %s %s:%i %s via %s",
     async (host, address, port, code, route, expected) => {
-      const baseUrl = `http://${host === "::1" ? "[::1]" : host}:18000/v1`;
+      const protocol = route === "tls" ? "https" : "http";
+      const baseUrl = `${protocol}://${host === "::1" ? "[::1]" : host}:18000/v1`;
+      if (route === "tls") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({
+          mode: "direct",
+          connect: { servername: "model.example.org" },
+        });
+      } else if (route === "env-proxy" || route === "explicit-proxy") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({ mode: route });
+      }
       const cause = Object.assign(new Error(), { syscall: "connect", address, port, code });
       const error = new TypeError("fetch failed", { cause });
       shouldUseEnvHttpProxyForUrlMock.mockReturnValue(route === "proxy");
