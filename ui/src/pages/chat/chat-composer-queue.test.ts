@@ -392,27 +392,65 @@ describe("chat composer steering queue", () => {
     },
   );
 
-  it.each(["loads", "fails"] as const)(
-    "returns a refused message to the queue when the next history read %s",
-    async (history) => {
-      const { host, view, queued } = pendingSteerFixture({
-        "chat.steerNow": () =>
-          Promise.reject(
-            new GatewayRequestError({ code: "FORBIDDEN", message: "Permission denied" }),
-          ),
-        ...(history === "fails" && {
-          "chat.history": () => Promise.reject(new Error("History unavailable")),
-        }),
-      });
-      await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
-      expect(steerNote(view)).toBe(`${t("chat.pendingInputs.steerRefused")}\nPermission denied`);
-      expect(view.queuedInputs).toEqual([queued]);
-      expect(host.request).toHaveBeenLastCalledWith(
-        "chat.history",
-        expect.objectContaining({ inputRunIds: [queued.runId] }),
-      );
-    },
-  );
+  it.each([
+    [{ code: "FORBIDDEN", message: "Permission denied" }, "loads"],
+    [{ code: "INVALID_REQUEST", message: "Unknown session" }, "fails"],
+    ...["gateway-restarting", "gateway-suspending"].map(
+      (reason) =>
+        [
+          { code: "UNAVAILABLE", message: reason, retryable: true, details: { reason } },
+          "fails",
+        ] as const,
+    ),
+  ] as const)("returns a refused message to the queue (%o, history %s)", async (error, history) => {
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": () => Promise.reject(new GatewayRequestError(error)),
+      ...(history === "fails" && {
+        "chat.history": () => Promise.reject(new Error("History unavailable")),
+      }),
+    });
+    await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+    expect(steerNote(view)).toBe(`${t("chat.pendingInputs.steerRefused")}\n${error.message}`);
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.steerNow",
+      "chat.history",
+    ]);
+  });
+
+  it("leaves another unavailable error unconfirmed", async () => {
+    const { host, view } = pendingSteerFixture({
+      "chat.steerNow": () =>
+        Promise.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Lost" })),
+      "chat.history": () => Promise.reject(new Error("History unavailable")),
+    });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(steerNote(view)).toBe(`${t("chat.pendingInputs.steerUnconfirmed")}\nLost`);
+    expect(selectChatInputDisplay([], [], view.queuedInputs).queuedInputs).toEqual([]);
+  });
+
+  it("offers Steer again only when history confirms that the message can be steered", async () => {
+    let readable = false;
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": { status: "queued", reason: "no_active_run" },
+      "chat.history": () =>
+        readable
+          ? { sessionId, pendingInputs: { items: [queued], total: 1, queuedCount: 1 } }
+          : Promise.reject(new Error("History unavailable")),
+    });
+    const id = `pending-input:${queued.id}`;
+    await host.steerQueuedChatMessage(id);
+    expect(rowNotes(view)).toEqual([t("chat.pendingInputs.steerNoActiveRun")]);
+    expect(selectChatInputDisplay([], [], view.queuedInputs).queuedInputs).toEqual([]);
+    await host.steerQueuedChatMessage(id);
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.steerNow")).toHaveLength(
+      1,
+    );
+
+    readable = true;
+    await requestPendingInputPage(host, undefined, "refresh");
+    expect(selectChatInputDisplay([], [], view.queuedInputs).queuedInputs).toEqual([queued]);
+  });
 
   it.each([
     ["no_active_run", "steerNoActiveRun"],

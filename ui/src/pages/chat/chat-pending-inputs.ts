@@ -1,6 +1,10 @@
 import { ErrorCodes } from "@openclaw/gateway-client/browser";
 import { lazyModule } from "solid-js";
 import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../../packages/gateway-protocol/src/restart-unavailable.ts";
+import {
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
 } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
@@ -195,7 +199,9 @@ export function describeFailedSteer(error?: unknown): ChatSteerNote {
   const refused =
     error instanceof GatewayRequestError &&
     (error.gatewayCode === ErrorCodes.FORBIDDEN ||
-      error.gatewayCode === ErrorCodes.INVALID_REQUEST);
+      error.gatewayCode === ErrorCodes.INVALID_REQUEST ||
+      isGatewayRestartUnavailableError(error) ||
+      isGatewaySuspendUnavailableError(error));
   const detail = error === undefined ? "" : formatUiError(error);
   const outcome = refused
     ? t("chat.pendingInputs.steerRefused")
