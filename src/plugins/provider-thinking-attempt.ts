@@ -27,7 +27,9 @@ export function attachAccountReasoningEfforts(
   }
   const observed = [...efforts];
   if (
-    !observed.every((effort): effort is string => typeof effort === "string" && !!effort.trim())
+    !observed.every(
+      (effort): effort is string => typeof effort === "string" && effort.trim() !== "",
+    )
   ) {
     return model;
   }

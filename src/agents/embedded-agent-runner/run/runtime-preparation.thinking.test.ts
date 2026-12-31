@@ -633,7 +633,9 @@ describe("selected route thinking metadata at runtime preparation", () => {
           }
         }
       }
-      expect(discoveryFetch.mock.calls.some(([url]) => url === `${baseUrl}/models`)).toBe(true);
+      expect(guardedFetch).toHaveBeenCalledWith(
+        expect.objectContaining({ url: `${baseUrl}/models` }),
+      );
     } finally {
       selectedHarness.id = previousHarness;
       const closed = once(server, "close");
