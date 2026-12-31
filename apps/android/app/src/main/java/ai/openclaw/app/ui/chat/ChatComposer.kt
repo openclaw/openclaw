@@ -44,6 +44,9 @@ internal class ChatComposerTextDraftStore(
   private val onSnapshotChanged: (ArrayList<String>) -> Unit = {},
 ) {
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
+
+  // Drafts that came back with the app and that nobody has touched since.
+  private val restoredOwners = mutableStateListOf<ChatComposerOwner>()
   private var initialShareOwner: ChatComposerOwner? = null
   private var initialShareCommandId: String? = null
   private var saveInitialShare: (ArrayList<String>?) -> Unit = {}
@@ -55,11 +58,14 @@ internal class ChatComposerTextDraftStore(
   init {
     initial.drafts.forEach { (owner, text) ->
       drafts.add(owner to text)
+      restoredOwners.add(owner)
     }
     initial.pendingSends.forEach { pending -> pendingSends[pending.commandId] = pending }
   }
 
   operator fun get(owner: ChatComposerOwner): String = draftText(owner).orEmpty()
+
+  fun isRestored(owner: ChatComposerOwner): Boolean = owner in restoredOwners && !draftText(owner).isNullOrBlank()
 
   fun captureForRestore(owner: ChatComposerOwner): ChatDraftTextGuard =
     synchronized(restoreGuards) {
@@ -97,6 +103,7 @@ internal class ChatComposerTextDraftStore(
     owner: ChatComposerOwner,
     value: String,
   ) {
+    restoredOwners.remove(owner)
     val existed = drafts.removeAll { it.first == owner }
     if (value.isEmpty()) {
       publishSnapshot()
@@ -119,6 +126,7 @@ internal class ChatComposerTextDraftStore(
     if (initialShareOwner == from) initialShareOwner = to
     synchronized(restoreGuards) { restoreGuards.replaceAll { _, owner -> if (owner == from) to else owner } }
     val draft = draftText(from)
+    val restored = restoredOwners.remove(from)
     drafts.removeAll { it.first == from }
     val existing = draftText(to)
     var changed = false
@@ -134,6 +142,7 @@ internal class ChatComposerTextDraftStore(
     }
     this[to] =
       requireNotNull(mergeChatComposerDraftText(existing, draft))
+    if (restored) restoredOwners.add(to)
   }
 
   /** Resolves every parked alias, including drafts not visited since gateway hello. */
@@ -169,6 +178,7 @@ internal class ChatComposerTextDraftStore(
         saveInitialShare(arrayListOf(commandId))
       }
       drafts.removeAll { it.first == owner }
+      restoredOwners.remove(owner)
     }
     publishSnapshot()
     return true
@@ -178,6 +188,7 @@ internal class ChatComposerTextDraftStore(
   fun resolveAdmission(
     commandId: String,
     admitted: Boolean,
+    recovered: Boolean = false,
   ): PendingChatComposerSend? {
     val pending = pendingSends.remove(commandId) ?: return null
     if (initialShareCommandId == commandId) {
@@ -190,6 +201,7 @@ internal class ChatComposerTextDraftStore(
       if (restored != null) {
         drafts.removeAll { it.first == pending.owner }
         drafts.add(pending.owner to restored)
+        if (recovered) restoredOwners.add(pending.owner)
       }
     }
     publishSnapshot()

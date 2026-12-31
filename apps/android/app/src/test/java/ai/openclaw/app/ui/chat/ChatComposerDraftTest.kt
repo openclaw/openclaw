@@ -163,6 +163,12 @@ class ChatComposerDraftTest {
 
     assertEquals("first draft", restored[first])
     assertEquals("second draft", restored[second])
+
+    // The notice belongs to words that came back untouched, not to what the person writes next.
+    assertTrue(restored.isRestored(first))
+    restored[first] = "first draft, edited"
+    assertFalse(restored.isRestored(first))
+    assertTrue(restored.isRestored(second))
   }
 
   @Test

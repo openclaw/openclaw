@@ -201,8 +201,7 @@ fun ShellScreen(
               onClose = closeSidebar,
               onDragActiveChange = { sidebarRowDragging = it },
               onNewSession = {
-                viewModel.startNewChat(worktree = false)
-                openChat()
+                if (viewModel.startNewChat()) openChat()
               },
               onSelectAgent = { agentId ->
                 viewModel.selectChatAgent(agentId)

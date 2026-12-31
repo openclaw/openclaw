@@ -7,6 +7,7 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatFastMode
@@ -47,6 +48,7 @@ import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
@@ -102,9 +104,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -1051,6 +1055,13 @@ internal fun ChatScreen(
           onEdit = viewModel::editQueuedChatMessage,
           onDiscard = viewModel::discardQueuedChatMessage,
         )
+        if (inputDrafts.isRestored(composerOwner)) {
+          ClawStatusStrip(
+            text = nativeString("Draft restored"),
+            modifier = Modifier.padding(vertical = 4.dp),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_history),
+          )
+        }
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {

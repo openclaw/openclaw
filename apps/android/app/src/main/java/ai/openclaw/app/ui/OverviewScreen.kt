@@ -201,8 +201,7 @@ internal fun OverviewScreen(
             cronJobCount = cronStatus.jobs,
             onOpenChat = { onSelectTab(Tab.Chat) },
             onNewChat = {
-              viewModel.startNewChat(worktree = false)
-              onSelectTab(Tab.Chat)
+              if (viewModel.startNewChat()) onSelectTab(Tab.Chat)
             },
             onOpenAgent = { onOpenSettingsRoute(SettingsRoute.Agents) },
             onOpenGateway = { onOpenSettingsRoute(SettingsRoute.Gateway) },
