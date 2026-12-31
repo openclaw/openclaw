@@ -300,7 +300,15 @@ suite.define(() => {
           .click();
       } else {
         await page.goto(suite.server.baseUrl + "sessions");
+        const after = await gw.deferNext("chat.history", match);
         await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+        await gw.waitForRequest("chat.history", { match, after });
+        await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=9"));
+        await gw.rejectDeferred(
+          "chat.history",
+          { code: "UNAVAILABLE", message: "Earlier history is temporarily unavailable." },
+          { match },
+        );
       }
       const pane = page.locator(".chat-pane-cache__pane--active");
       const target = pane.locator('[data-entry-id="budget-decision-17"]');
@@ -319,6 +327,17 @@ suite.define(() => {
         .toBe(true);
       await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
       expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+      if (source === "search") {
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+        await expect
+          .poll(() =>
+            page.evaluate(() => window.openclawControlUi?.snapshot().route?.resolvedLocation?.hash),
+          )
+          .toBe("#hit=entry&line=9");
+        await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+        expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+        expect(await retry.isEnabled()).toBe(true);
+      }
       const rename = async (displayName: string, pathname: string) => {
         const { search, hash } = new URL(page.url());
         await gw.emitGatewayEvent("sessions.changed", {

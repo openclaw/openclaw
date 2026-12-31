@@ -517,7 +517,9 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               if (
                 target.id !== opened?.id ||
                 target.transcript !== opened.transcript ||
-                (!next.followingPassage && target.passage !== opened.passage)
+                (target.passage !== opened.passage &&
+                  !next.followingPassage &&
+                  !runtime.history.olderError?.retryMessage)
               ) {
                 void runtime.openReplyMessage(target.id, new URL(window.location.href));
               }
