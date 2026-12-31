@@ -9551,6 +9551,8 @@ class ChatController internal constructor(
       return
     }
     if (entry.unread != true || unreadPatchRequested) return
+    // The Gateway keeps the read state with the owner and refuses it from people who were invited.
+    if (entry.invitedAccess != null) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
