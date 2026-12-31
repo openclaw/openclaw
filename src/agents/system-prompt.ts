@@ -210,6 +210,8 @@ export type AgentSystemPromptParams = {
   fsScratchRoot?: string;
   /** A local docs copy exists but this run cannot reach it. */
   localDocsUnavailable?: boolean;
+  /** Backend-native web search retained for this turn (no OpenClaw web tool listed). */
+  nativeWebSearchAvailable?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -429,6 +431,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
         localDocsUnavailable: sandboxedRuntime || params.localDocsUnavailable === true,
+        nativeWebSearchAvailable: params.nativeWebSearchAvailable,
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 

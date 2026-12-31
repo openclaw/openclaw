@@ -24,7 +24,10 @@ import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { prepareEffectiveExecPolicy } from "../agent-tools.execution-policy.js";
+import {
+  prepareEffectiveExecPolicy,
+  prepareHostAwareExecPolicy,
+} from "../agent-tools.execution-policy.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
@@ -123,6 +126,7 @@ export async function buildCliAgentSystemPrompt(params: {
   sourcePath?: string;
   tools: AgentTool[];
   capabilityToolNames?: string[];
+  nativeWebSearchAvailable?: boolean;
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -199,7 +203,8 @@ export async function buildCliAgentSystemPrompt(params: {
     reasoningTagHint: false,
     docsPath: params.docsPath,
     docsPathCandidates: params.docsPathCandidates,
-    effectiveExecPolicy: prepareEffectiveExecPolicy({
+    nativeWebSearchAvailable: params.nativeWebSearchAvailable,
+    effectiveExecPolicy: prepareHostAwareExecPolicy({
       config: params.config,
       agentId: params.agentId,
       model: { provider: params.provider, id: params.modelId },

@@ -18,7 +18,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
-import { prepareEffectiveExecPolicy } from "../../agent-tools.execution-policy.js";
+import { prepareHostAwareExecPolicy } from "../../agent-tools.execution-policy.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import {
   buildBootstrapPromptWarningNotice,
@@ -454,7 +454,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const readEffectiveExecPolicy = (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
   ) =>
-    prepareEffectiveExecPolicy({
+    prepareHostAwareExecPolicy({
       config: attempt.config,
       agentId: params.setup.sessionAgentId,
       model: { provider: attempt.provider, id: attempt.modelId },

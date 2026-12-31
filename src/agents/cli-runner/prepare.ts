@@ -1537,6 +1537,12 @@ async function prepareCliRunContextWithinReadFence(
             skillsPrompt: preparedSkills.prompt,
             tools: promptTools,
             capabilityToolNames: [...promptToolNames, ...nativeFileTools],
+            nativeWebSearchAvailable:
+              nativeWebSearchEnabled &&
+              params.disableTools !== true &&
+              (params.cliToolAvailability?.native ?? []).some((name) =>
+                backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+              ),
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,

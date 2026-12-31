@@ -14,7 +14,10 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { expectText } from "../test-utils/text-assertions.js";
 import * as ttsSettings from "../tts/tts-settings.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
-import { prepareEffectiveExecPolicy } from "./agent-tools.execution-policy.js";
+import {
+  prepareEffectiveExecPolicy,
+  prepareHostAwareExecPolicy,
+} from "./agent-tools.execution-policy.js";
 import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
@@ -313,6 +316,35 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(await shellPrompt({ host: "gateway", mode: "full" }, { host: "node" })).not.toContain(
       "/opt/openclaw",
     );
+  });
+
+  it("falls back when the Gateway approval store denies a listed full-mode shell", async () => {
+    const config = {
+      tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "full" } },
+    } as const;
+    const execApprovals = { version: 1, defaults: { security: "deny" } } as const;
+    const denied = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read", "exec"],
+      effectiveExecPolicy: prepareHostAwareExecPolicy({ config, model: {}, execApprovals }),
+    });
+    expect(denied).not.toContain("/opt/openclaw");
+    expect(denied).toContain("Docs: https://docs.openclaw.ai");
+    expect(denied).toContain("say the docs could not be checked");
+    const sessionPermissionPolicy = { mode: "full", root: "/workspace" } as const;
+    const explicitFull = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read", "exec"],
+      requireWorkspaceOnly: true,
+      sessionPermissionPolicy,
+      effectiveExecPolicy: prepareHostAwareExecPolicy({
+        config,
+        model: {},
+        sessionPermissionPolicy,
+        execApprovals,
+      }),
+    });
+    expect(explicitFull).toContain("Docs: /opt/openclaw/docs");
   });
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {

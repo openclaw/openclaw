@@ -2,7 +2,13 @@ import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/ru
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
-import { loadExecApprovals } from "../infra/exec-approvals.js";
+import {
+  loadExecApprovals,
+  maxAsk,
+  minSecurity,
+  resolveExecApprovalsFromFile,
+  resolveExecModeFromPolicy,
+} from "../infra/exec-approvals.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
@@ -53,6 +59,43 @@ export function prepareEffectiveExecPolicy(params: {
       fullAccessConsentSessionId: params.sessionPermissionPolicy?.fullAccessConsentSessionId,
     }) !== undefined;
   return { ...policy, sessionFullAccessConsent };
+}
+
+/**
+ * Effective exec policy after the Gateway approval-store floor that
+ * bash-tools.exec-run applies before a listed shell can run. Prompt
+ * preparation uses this host-aware result so a store denial cannot leave
+ * unreachable local references in the prompt. An explicit full session
+ * (bypassHostApprovalFloors) keeps its existing exception.
+ */
+export function prepareHostAwareExecPolicy(
+  params: Parameters<typeof prepareEffectiveExecPolicy>[0] & {
+    execApprovals?: ExecApprovalsFile;
+  },
+) {
+  const policy = prepareEffectiveExecPolicy(params);
+  if (
+    policy.bypassHostApprovalFloors ||
+    policy.host === "node" ||
+    policy.host === "sandbox" ||
+    policy.security === "deny"
+  ) {
+    return policy;
+  }
+  const approval = resolveExecApprovalsFromFile({
+    file: params.execApprovals ?? loadExecApprovals(),
+    agentId: params.agentId,
+    overrides: { security: "full", ask: "off" },
+  }).agent;
+  const baseSecurity = policy.security ?? "full";
+  const baseAsk = policy.ask ?? "off";
+  const security =
+    approval.security !== undefined ? minSecurity(baseSecurity, approval.security) : baseSecurity;
+  const ask = approval.ask !== undefined ? maxAsk(baseAsk, approval.ask) : baseAsk;
+  if (security === baseSecurity && ask === baseAsk) {
+    return policy;
+  }
+  return { ...policy, security, ask, mode: resolveExecModeFromPolicy({ security, ask }) };
 }
 
 export function projectAgentToolsExecPolicy(params: {

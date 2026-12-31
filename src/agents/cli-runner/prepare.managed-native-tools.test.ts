@@ -64,7 +64,11 @@ beforeEach(() => {
     revokeMintedMcpLoopbackClientGrant: () => true,
     resolveMcpLoopbackPolicyTools,
     resolveMcpLoopbackScopedTools,
-    resolveOpenClawReferencePaths: async () => ({ docsPath: null, sourcePath: null }),
+    resolveOpenClawReferencePaths: async () => ({
+      docsPath: "/opt/openclaw/docs",
+      docsCandidates: ["/opt/openclaw/docs"],
+      sourcePath: "/opt/openclaw",
+    }),
     prepareClaudeCliSkillsPlugin: async () => ({ args: [], cleanup: async () => {} }),
     getCliLiveSessionGeneration: () => undefined,
     loadManifestModelCatalog: () => [],
@@ -219,4 +223,33 @@ it("a before_prompt_build web_search cap keeps native WebSearch", async () => {
   });
   expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
   await context.preparedBackend.cleanup?.();
+});
+
+it("keeps docs lookup available when workspace-only Claude keeps native WebSearch", async () => {
+  const { sessionTarget } = fixture.session;
+  const prompts = [];
+  for (const deny of [["exec"], ["exec", "group:web"]]) {
+    const context = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
+      provider: "claude-cli",
+      model: "opus",
+      config: {
+        session: { store: sessionTarget.storePath },
+        tools: { fs: { workspaceOnly: true }, deny },
+      },
+    });
+    prompts.push({
+      native: context.params.cliToolAvailability?.native,
+      systemPrompt: context.systemPrompt,
+    });
+    await context.preparedBackend.cleanup?.();
+  }
+  expect(prompts[0]?.native).toEqual(["WebSearch"]);
+  expect(prompts[0]?.systemPrompt).toContain("Docs: https://docs.openclaw.ai");
+  expect(prompts[0]?.systemPrompt).toContain("read the docs mirror first");
+  expect(prompts[0]?.systemPrompt).not.toContain("docs could not be checked");
+  expect(prompts[0]?.systemPrompt).not.toContain("/opt/openclaw/docs");
+  expect(prompts[1]?.native).toEqual([]);
+  expect(prompts[1]?.systemPrompt).toContain("say the docs could not be checked");
 });

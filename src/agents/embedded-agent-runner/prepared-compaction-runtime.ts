@@ -14,7 +14,7 @@ import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
-import { prepareEffectiveExecPolicy } from "../agent-tools.execution-policy.js";
+import { prepareHostAwareExecPolicy } from "../agent-tools.execution-policy.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../auth-profiles/store-runtime.js";
 import { listActiveProcessSessionReferences } from "../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../bash-process-scope.js";
@@ -571,7 +571,7 @@ export async function buildPreparedCompactionRuntime(
       skillsPrompt: promptPolicyRestricted ? undefined : skillsPrompt,
       docsPath: openClawReferences.docsPath ?? undefined,
       docsPathCandidates: openClawReferences.docsCandidates,
-      effectiveExecPolicy: prepareEffectiveExecPolicy({
+      effectiveExecPolicy: prepareHostAwareExecPolicy({
         config: params.config,
         agentId: sessionAgentId,
         model: { provider, id: modelId },
