@@ -4,6 +4,7 @@ import {
   resolvePreparedApprovalAccountId,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
+import { resolveExecApprovalReviewUrl } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { msTeamsApprovalControls } from "./approval-card-actions.js";
 import {
@@ -148,7 +149,15 @@ export const msTeamsApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       pendingPayload,
     }) => {
       log.error(`msteams approvals: failed to deliver request ${request.id}: ${String(error)}`);
-      const decisions = pendingPayload.allowedDecisions.join("|");
+      const details = request.request;
+      const login =
+        approvalKind === "exec" &&
+        (("loginOperation" in details && details.loginOperation) ||
+          ("systemRunPlan" in details && details.systemRunPlan?.loginOperation));
+      const reviewUrl = login ? resolveExecApprovalReviewUrl(cfg, request.id) : undefined;
+      const recovery = login
+        ? `Reply "/approve ${request.id} deny" to deny it. Review the full request in OpenClaw to approve.${reviewUrl ? ` ${reviewUrl}` : ""}`
+        : `Reply "/approve ${request.id} <${pendingPayload.allowedDecisions.join("|")}>" to resolve it.`;
       void sendMessageMSTeams({
         cfg,
         accountId: resolvePreparedApprovalAccountId({
@@ -156,7 +165,7 @@ export const msTeamsApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           fallbackAccountId: DEFAULT_ACCOUNT_ID,
         }),
         to: plannedTarget.target.to,
-        text: `⚠️ Could not deliver the ${approvalKind} approval card for ${request.id}. Reply "/approve ${request.id} <${decisions}>" to resolve it.`,
+        text: `⚠️ Could not deliver the ${approvalKind} approval card for ${request.id}. ${recovery}`,
       }).catch((fallbackError: unknown) => {
         log.error(
           `msteams approvals: fallback prompt for ${request.id} also failed: ${String(fallbackError)}`,
