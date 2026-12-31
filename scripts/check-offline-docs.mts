@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import { SANDBOX_DOC_PAGES } from "../src/agents/sandbox-docs.ts";
+import { createDocsPageResolver } from "./docs-link-audit.mts";
 import { parseDocsDocument } from "./lib/docs-markdown.mjs";
 
 const referenceFile = "docs/gateway/configuration-reference.md";
-const docsUrl = "https://docs.openclaw.ai";
 const listed = new Set(SANDBOX_DOC_PAGES.map(({ file }) => file));
 const reference = fs.readFileSync(referenceFile, "utf8");
 const table = /^\| Keys .*(?:\r?\n\|.*)+/m.exec(reference)?.[0] ?? "";
@@ -11,22 +11,29 @@ const rows = table.split(/\r?\n/).slice(2);
 if (rows.length === 0) {
   throw new Error(`No page table found in ${referenceFile}.`);
 }
-const pages = rows.flatMap((row) => {
-  const links: string[] = parseDocsDocument(row).links;
-  if (links.length === 0) {
-    throw new Error(`No link found in this row of ${referenceFile}: ${row}`);
-  }
-  return links
-    .map((link) => new URL(link, `${docsUrl}/gateway/configuration-reference`))
-    .filter(({ origin }) => origin === docsUrl)
-    .map(({ pathname }) => `docs${pathname.replace(/(?:\/|\.mdx?)$/, "")}`);
-});
+const resolvePage = createDocsPageResolver();
+const pages = new Set(
+  rows.flatMap((row) => {
+    const links: string[] = parseDocsDocument(row).links;
+    if (links.length === 0) {
+      throw new Error(`No link found in this row of ${referenceFile}: ${row}`);
+    }
+    return links.flatMap((link) => {
+      const page = resolvePage(link, "/gateway/configuration-reference");
+      return page ? [`docs/${page}`] : [];
+    });
+  }),
+);
 const subpages = fs
-  .globSync([...pages, "docs/gateway/configuration"].map((page) => `${page}/**/*.md`))
+  .globSync(
+    [...pages, "docs/gateway/configuration.md"].map(
+      (page) => `${page.replace(/\.mdx?$/, "")}/**/*.md`,
+    ),
+  )
   .map((file) => file.replaceAll("\\", "/"));
 const problems = [
   ...[...listed].filter((file) => !fs.existsSync(file)).map((file) => `${file} does not exist`),
-  ...[...pages.map((page) => `${page}.md`), ...subpages]
+  ...[...new Set([...pages, ...subpages])]
     .filter((file) => !listed.has(file))
     .map((file) => `${file} is not listed`),
 ];

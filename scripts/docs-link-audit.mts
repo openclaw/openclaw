@@ -362,6 +362,28 @@ function resolveRoute(
   return { ok: routes.has(current), terminal: current };
 }
 
+function pageRoute(rel: string) {
+  return normalizeRoute(rel.replace(/\.mdx?$/i, "").replace(/(?:^|\/)index$/, ""));
+}
+
+export function createDocsPageResolver(docsDir = DOCS_DIR) {
+  const index = buildAuditIndex(docsDir);
+  const files = new Map(
+    index.markdownFiles.map((abs) => {
+      const rel = normalizeSlashes(path.relative(docsDir, abs));
+      return [pageRoute(rel), rel];
+    }),
+  );
+  return (href: string, fromRoute: string): string | undefined => {
+    const url = parseAuditUrl(href, `https://docs.openclaw.ai${fromRoute}`);
+    if (!url.ok || url.value.hostname !== "docs.openclaw.ai") {
+      return undefined;
+    }
+    const route = pageRoute(url.value.pathname).replace(/^\/en(?:\/|$)/, "/");
+    return files.get(pageRoute(resolveRoute(route, index).terminal));
+  };
+}
+
 export function prepareMirroredDocsDir(
   sourceDir = DOCS_DIR,
   options: {
@@ -436,8 +458,6 @@ export function auditDocsLinks(
   let unverifiedMirroredFragments = 0;
 
   const pages = new Map<string, ReturnType<typeof parseDocsDocument>>();
-  const pageRoute = (rel: string) =>
-    normalizeRoute(rel.replace(/\.mdx?$/i, "").replace(/(?:^|\/)index$/, ""));
   for (const abs of index.markdownFiles) {
     const rel = normalizeSlashes(path.relative(index.docsDir, abs));
     pages.set(
