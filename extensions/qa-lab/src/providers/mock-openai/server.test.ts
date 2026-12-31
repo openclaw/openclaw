@@ -5354,6 +5354,7 @@ describe("qa mock openai server", () => {
         const settled = await respondOpenAi(receiver, [...input, delivery, sent], sending);
         expectNoTool(settled);
         expect(outputText(settled)).toBe("");
+        return delivery;
       };
       await expectDelivery(server, retained(mixed, firstReport, proof, quote(mixed)));
       const cold = await startMockServer();
@@ -5361,7 +5362,39 @@ describe("qa mock openai server", () => {
         const result = toolResult(proof.id, "Read code: " + newCode);
         const retryRead = (...items: Record<string, unknown>[]) =>
           userInputs(first, final(firstReport), alternate, ...items, final(mixed), quote(mixed));
-        await expectDelivery(cold, retryRead(issuedRead, result));
+        const history = retryRead(issuedRead, result);
+        const delivery = await expectDelivery(cold, history);
+        const fresh = await startMockServer();
+        const sent = (outcome: Record<string, unknown>) =>
+          toolResult(callIdOf(delivery, "message"), JSON.stringify(outcome));
+        const queued = sent({ status: "delivery_queued", delivered: false });
+        const pending = "The previous reply is pending delivery.";
+        const replay = async (id: string, input: unknown[]) => {
+          const response = await respondOpenAi(fresh, input, {
+            ...sending,
+            client_metadata: { session_id: id },
+          });
+          expectNoTool(response);
+          return outputText(response);
+        };
+        const submitted = [...history, delivery];
+        expect(await replay("pending", [...submitted, queued])).toBe(pending);
+        expect(await replay("late", [...submitted, queued, result])).toBe(pending);
+        expect(
+          await replay("sent", [...submitted, sent({ message: { id: "sent", text: mixed } })]),
+        ).toBe("");
+        expect(await replay("failed", [...submitted, sent({ ok: false })])).toBe(
+          "The previous reply could not be delivered.",
+        );
+        expect(
+          await replay("partial", [
+            ...submitted,
+            sent({ ok: false, deliveryStatus: "partial_failed", sentBeforeError: true }),
+          ]),
+        ).toBe(
+          "The previous reply was partially delivered. Check the conversation before retrying.",
+        );
+        expect(await replay("backwards", [...history, queued, delivery])).not.toBe(pending);
         const unrelatedRead = { ...issuedRead, arguments: JSON.stringify({ path: "OTHER.md" }) };
         for (const [index, invalid] of [
           retryRead(result),
@@ -5375,6 +5408,9 @@ describe("qa mock openai server", () => {
           });
           expectNoTool(skipped);
           expect(outputText(skipped)).toBe("");
+          expect(await replay(`unlinked-${index}`, [...invalid, delivery, queued])).not.toBe(
+            pending,
+          );
         }
       } else {
         const unlinked = await respondOpenAi(

@@ -508,6 +508,48 @@ function matchesRequestedCall(
   return true;
 }
 
+function recoverReadBeforeDelivery(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+  model: string,
+  findPlan: FindMockToolPlan,
+): FindMockToolPlan {
+  const turn = extractLastMatchingUserTurn(input);
+  if (
+    !turn ||
+    !input.some(
+      (item, index) =>
+        index > turn.index && (item.type === "function_call" || item.type === "custom_tool_call"),
+    )
+  ) {
+    return findPlan;
+  }
+  const prefix = input.slice(0, turn.index + 1);
+  const retry = resolveActiveScenarioTask(prefix, findPlan);
+  if (!retry.retryingRead || !retry.priorReadCodes || !retry.prompt) {
+    return findPlan;
+  }
+  const read = readScenarioToolCompletion(body, prefix, retry.prompt, findPlan);
+  const plan = read.echoedPlan;
+  if (
+    plan?.plannedToolName !== "read" ||
+    read.readState !== "completed" ||
+    read.conflictingEcho ||
+    !matchesRequestedCall(retry.prompt, plan, {
+      model,
+      body,
+      input: prefix,
+      user: retry.userItem,
+      origin: read.taskOrigin,
+      findPlan,
+    })
+  ) {
+    return findPlan;
+  }
+  const replay = { ...plan, waits: read.echoedWaits, matchedWait: read.echoedWaits.at(-1) };
+  return (id) => findPlan(id) ?? (id === read.toolOutputCallId ? replay : undefined);
+}
+
 async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
@@ -1823,6 +1865,10 @@ async function buildResponsesPayload(
     completedToolName === "message" &&
     (options.completion.readReply?.delivery ||
       (readDelivery &&
+        options.completion.echoedPlan &&
+        options.completion.taskOrigin &&
+        input.lastIndexOf(options.completion.taskOrigin) >
+          (extractLastMatchingUserTurn(input)?.index ?? -1) &&
         isDeepStrictEqual(options.completion.completedToolArgs, {
           action: "send",
           message: readDelivery,
@@ -1979,8 +2025,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
     const sessionId = sessionIdentity.resolve(request, normalized);
     const previousState = scenarioStates.get(sessionId ?? "");
-    const findPlan = (callId: string) =>
+    const issuedPlan = (callId: string) =>
       requestLog.findToolPlan(sessionId, callId, previousState?.task);
+    const findPlan =
+      requestKind === "tool-continuation" && !previousState?.task.started
+        ? recoverReadBeforeDelivery(input, toolDeclarationBody, model, issuedPlan)
+        : issuedPlan;
     const completion = readScenarioToolCompletion(
       toolDeclarationBody,
       input,
