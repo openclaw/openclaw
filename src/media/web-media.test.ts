@@ -14,6 +14,7 @@ import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { MediaFetchError } from "./fetch.js";
 import { readImageMetadataFromHeader } from "./image-header-metadata.js";
 import {
   createImageProcessor,
@@ -196,6 +197,25 @@ describe("loadWebMedia", () => {
       const result = await media.loadWebMedia(file, options);
       expect(result.buffer).toEqual(buffer);
       expect([result.contentType, result.fileName]).toEqual(["image/jpeg", "portrait.jpg"]);
+    },
+  );
+
+  it.each(["loadWebMedia", "loadWebMediaRaw"] as const)(
+    "%s preserves the typed size error for an oversized HTTP attachment",
+    async (loader) => {
+      const error = await media[loader](
+        "https://example.test/oversized.mp4",
+        remoteOptions(
+          Buffer.from([0]),
+          {
+            "content-type": "video/mp4",
+            "content-length": String(25 * 1024 * 1024),
+          },
+          { maxBytes: 16 * 1024 * 1024 },
+        ),
+      ).catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(MediaFetchError);
+      expect(error).toMatchObject({ code: "max_bytes" });
     },
   );
 
