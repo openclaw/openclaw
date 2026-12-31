@@ -261,8 +261,7 @@ final class WatchReplyCoordinator {
         do {
             guard !Task.isCancelled else { return false }
             let isResend = entry.phase == .sending
-            let canResend = lease.supportsInputCustody && !["/", "!"].contains(where: command.text.hasPrefix) &&
-                !command.context.deliverySessionKey.contains(":acp:")
+            let canResend = lease.supportsInputCustody && command.canSendAgain
             guard canResend || !isResend else {
                 await self.finish(entry, outcome: Self.unconfirmedDelivery)
                 return false

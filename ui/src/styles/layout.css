@@ -397,6 +397,7 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   );
 
   .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
+    --page-top: var(--content-gap, 16px);
     margin-top: var(--rail-header-height);
     padding-top: max(
       0px,
@@ -3780,7 +3781,10 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
   :is(html.openclaw-native-macos, html.openclaw-native-nav)
     &:not(.content--toolbar-header, .content--plugin-embed) {
-    padding-top: calc(var(--page-toolbar-height) + var(--page-toolbar-clearance) + 16px);
+    padding-top: var(
+      --page-top,
+      calc(var(--page-toolbar-height) + var(--page-toolbar-clearance) + 16px)
+    );
   }
 
   html.openclaw-native-nav & {
@@ -3804,7 +3808,7 @@ html.openclaw-native-web-chrome
   );
 
   &:not(.content--toolbar-header, .content--plugin-embed) {
-    padding-top: calc(var(--page-toolbar-height) + 16px);
+    padding-top: var(--page-top, calc(var(--page-toolbar-height) + 16px));
   }
 }
 
