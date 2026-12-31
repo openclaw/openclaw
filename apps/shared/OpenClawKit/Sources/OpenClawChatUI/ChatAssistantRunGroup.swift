@@ -216,6 +216,7 @@ extension ChatTranscriptRow {
             return first
         #if os(iOS)
         case let .pluginViews(views): return views.runID
+        case let .sentMessages(sent): return sent.runID
         #endif
         case let .delegatedActivity(activity):
             return activity.runID

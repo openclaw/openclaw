@@ -285,7 +285,7 @@ struct OpenClawSidebarControlButton: View {
     }
 }
 
-private struct OpenClawSideRailNewChatButton: View {
+struct OpenClawSideRailNewChatButton: View {
     @Environment(NodeAppModel.self) private var appModel
     let action: () -> Void
 

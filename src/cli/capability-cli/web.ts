@@ -10,6 +10,7 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { formatEnvelopeForText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
 import type { CapabilityEnvelope } from "./result-types.js";
@@ -56,6 +57,7 @@ async function runWebCommand(
 
 export function registerWebCapabilityCommands(capability: Command): void {
   const web = capability.command("web").description("Web capabilities");
+  applyParentDefaultHelpAction(web.helpCommand(true));
 
   web
     .command("search")
