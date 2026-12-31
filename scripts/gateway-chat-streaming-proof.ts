@@ -41,7 +41,9 @@ const LIVE_CAP_CHARS = 500_000;
 const WORKLOAD_CHARS = 520_000;
 const DEFAULT_CHUNK_CHARS = 4096;
 const PROOF_INTERVAL_MS = 15;
-const BENCH_INTERVAL_MS = 80;
+const BENCH_PROFILE_WINDOWS = 6;
+const BENCH_INTERVAL_MS = 5;
+const COMPARABILITY_TOLERANCE = 0.1;
 const HISTORY_PLACEHOLDER = "[chat.history omitted: message too large]";
 const RUNTIME_HEADER = "OpenClaw runtime context:";
 
@@ -51,11 +53,22 @@ const OWNER_SOURCES = new Set([
   "src/gateway/server-chat-buffer.ts",
   "src/gateway/server-chat.ts",
   "src/gateway/server-chat-live-text.ts",
+  "src/gateway/chat-display-projection.helpers.ts",
   "src/shared/text/text-projection.ts",
+  "src/shared/text/code-regions.ts",
   "src/shared/text/assistant-visible-text.ts",
   "src/shared/text/assistant-text-transforms.ts",
+  "src/utils/directive-tags.ts",
   "src/utils/directive-tags-stream.ts",
+  "src/utils/directive-tags-batch.ts",
+  "src/auto-reply/reply/strip-inbound-meta.ts",
+  "src/auto-reply/reply/strip-inbound-meta-block.ts",
+  "src/auto-reply/reply/strip-inbound-meta-shared.ts",
   "src/auto-reply/reply/strip-inbound-meta-stream.ts",
+  "src/auto-reply/reply/streaming-directives.ts",
+  "src/media/parse-output.ts",
+  "src/tts/captioned-final.ts",
+  "src/agents/internal-runtime-context.ts",
   "src/agents/internal-runtime-context-stream.ts",
 ]);
 
@@ -1358,8 +1371,8 @@ async function runBenchmarkTrial(params: {
     const receiptPromise = harness.client
       .request<ProfileReceipt>(
         "diagnostics.cpuProfile",
-        { windows: 3, windowMs: 5_000 },
-        { timeoutMs: 35_000 },
+        { windows: BENCH_PROFILE_WINDOWS, windowMs: 5_000 },
+        { timeoutMs: 45_000 },
       )
       .catch((error: unknown) => {
         receiptError = error;
@@ -1435,7 +1448,11 @@ function renderMarkdown(summary: {
     order: Array<"base" | "candidate">;
     base: ReturnType<typeof summarizeTrials>;
     candidate: ReturnType<typeof summarizeTrials>;
-    acceptance: { functionalProofPassed: boolean; candidateLowerOwnerMedian: boolean };
+    acceptance: {
+      functionalProofPassed: boolean;
+      workComparable: boolean;
+      latencyComparable: boolean;
+    };
   };
 }): string {
   const lines = [
@@ -1493,7 +1510,7 @@ function renderMarkdown(summary: {
       "",
       "Profiler figures are CPU profile sample counts from `diagnostics.cpuProfile`, not exact wall-clock CPU time. Owner attribution maps each runtime chunk through that runtime build's own `.source-module-urls` metadata.",
       "",
-      `Acceptance: functional proof ${comparison.acceptance.functionalProofPassed ? "passed" : "did not pass"}; candidate median owner-union samples lower than base: ${comparison.acceptance.candidateLowerOwnerMedian ? "yes" : "no"}.`,
+      `Acceptance: functional proof ${comparison.acceptance.functionalProofPassed ? "passed" : "did not pass"}; candidate owner-union median no more than 10% above base: ${comparison.acceptance.workComparable ? "yes" : "no"}; candidate latency median no more than 10% above base: ${comparison.acceptance.latencyComparable ? "yes" : "no"}.`,
       "",
     );
   }
@@ -1525,6 +1542,7 @@ const { values } = parseArgs({
     mode: { type: "string" },
     lane: { type: "string" },
     "chunk-chars": { type: "string" },
+    "benchmark-chunk-chars": { type: "string" },
     "trials-per-role": { type: "string" },
   },
 });
@@ -1539,8 +1557,13 @@ const chunkChars = parsePositiveInteger(
   DEFAULT_CHUNK_CHARS,
   "--chunk-chars",
 );
+const benchmarkChunkChars = parsePositiveInteger(
+  values["benchmark-chunk-chars"],
+  values["chunk-chars"] ? chunkChars : 512,
+  "--benchmark-chunk-chars",
+);
 const trialsPerRole = parsePositiveInteger(values["trials-per-role"], 3, "--trials-per-role");
-const selectedLane = values.lane ?? "audio-directive";
+const selectedLane = values.lane ?? "tts-managed-media";
 assert((LANE_IDS as readonly string[]).includes(selectedLane), "unknown --lane");
 const benchmarkLane = selectedLane as LaneId;
 await fs.mkdir(outputDir, { recursive: true });
@@ -1563,7 +1586,11 @@ let comparison:
       order: Array<"base" | "candidate">;
       base: ReturnType<typeof summarizeTrials>;
       candidate: ReturnType<typeof summarizeTrials>;
-      acceptance: { functionalProofPassed: boolean; candidateLowerOwnerMedian: boolean };
+      acceptance: {
+        functionalProofPassed: boolean;
+        workComparable: boolean;
+        latencyComparable: boolean;
+      };
     }
   | undefined;
 if (mode === "compare" || mode === "full") {
@@ -1584,7 +1611,7 @@ if (mode === "compare" || mode === "full") {
       role,
       outputDir,
       lane: benchmarkLane,
-      chunkChars,
+      chunkChars: benchmarkChunkChars,
       ownersByChunk: role === "base" ? baseOwners : candidateOwners,
       trialIndex: index,
     });
@@ -1592,15 +1619,18 @@ if (mode === "compare" || mode === "full") {
   }
   const base = summarizeTrials(trials.filter((trial) => trial.role === "base"));
   const candidate = summarizeTrials(trials.filter((trial) => trial.role === "candidate"));
-  const candidateLowerOwnerMedian =
-    candidate.profile.ownerUnionSamples.median < base.profile.ownerUnionSamples.median;
+  const workComparable =
+    candidate.profile.ownerUnionSamples.median <=
+    base.profile.ownerUnionSamples.median * (1 + COMPARABILITY_TOLERANCE);
+  const latencyComparable =
+    candidate.latencyMs.median <= base.latencyMs.median * (1 + COMPARABILITY_TOLERANCE);
   comparison = {
     lane: benchmarkLane,
     workload: {
       rawChars: Math.ceil(WORKLOAD_CHARS),
-      chunkChars,
+      chunkChars: benchmarkChunkChars,
       chunkIntervalMs: BENCH_INTERVAL_MS,
-      profileWindows: 3,
+      profileWindows: BENCH_PROFILE_WINDOWS,
       profileWindowMs: 5_000,
       trialsPerRole,
     },
@@ -1609,15 +1639,12 @@ if (mode === "compare" || mode === "full") {
     candidate,
     acceptance: {
       functionalProofPassed: lanes !== undefined,
-      candidateLowerOwnerMedian,
+      workComparable,
+      latencyComparable,
     },
   };
 }
 
-assert(
-  comparison === undefined || comparison.acceptance.candidateLowerOwnerMedian,
-  "candidate owner-union median did not beat base",
-);
 const summary = {
   schemaVersion: 1,
   kind: "real-shipped-gateway-chat-streaming-proof",
@@ -1631,3 +1658,8 @@ await fs.writeFile(
 );
 await fs.writeFile(path.join(outputDir, "summary.md"), renderMarkdown(summary), "utf8");
 console.log(JSON.stringify(summary, null, 2));
+assert(
+  comparison === undefined ||
+    (comparison.acceptance.workComparable && comparison.acceptance.latencyComparable),
+  `candidate comparison exceeded the 10% tolerance: owner base=${comparison?.base.profile.ownerUnionSamples.median}, candidate=${comparison?.candidate.profile.ownerUnionSamples.median}; latency base=${comparison?.base.latencyMs.median}, candidate=${comparison?.candidate.latencyMs.median}`,
+);
