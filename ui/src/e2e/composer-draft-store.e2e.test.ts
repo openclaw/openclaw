@@ -69,6 +69,7 @@ suite.define(() => {
   it("hides the draft pencil when only a saved model selection remains", async () => {
     const mainKey = "agent:main:main";
     const draftKey = "agent:main:saved-selection";
+    const contentKey = "agent:main:saved-content";
     await suite.withPage(
       { colorScheme: "dark", locale: "en-US", serviceWorkers: "block" },
       async ({ page }) => {
@@ -77,6 +78,7 @@ suite.define(() => {
             "sessions.list": chatSessionListResponse([
               sessionRow(mainKey, "Main", 2),
               sessionRow(draftKey, "Saved selection", 1),
+              sessionRow(contentKey, "Saved content", 0),
             ]),
           },
         });
@@ -96,6 +98,17 @@ suite.define(() => {
               scopeKey: `chat:v3:${key}\u0000agent:main`,
             };
           }, draftKey);
+        expect(
+          await store.evaluate(
+            (drafts, scope) =>
+              drafts.writeDurableComposerDraft(
+                scope,
+                { text: "Retained message", attachments: [], revision: 1 },
+                { expectedRevision: 0, writeId: "retained-content" },
+              ),
+            { ...draftScope, scopeKey: `chat:v3:${contentKey}\u0000agent:main` },
+          ),
+        ).toMatchObject({ status: "persisted" });
         const savedSelection = { agentId: "main", model: "openai/gpt-5", thinkingLevel: "high" };
         expect(
           await store.evaluate(
@@ -138,6 +151,10 @@ suite.define(() => {
         await captureUiProof(suite, page, "saved-selection", "no-draft.png");
         await store.dispose();
         await page.reload();
+        await page
+          .locator(`[data-session-key="${contentKey}"]`)
+          .getByRole("img", { name: "Unsent draft" })
+          .waitFor();
         await row.waitFor({ state: "visible" });
         await expect.poll(() => badge.count()).toBe(0);
       },
