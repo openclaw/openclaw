@@ -30,6 +30,7 @@ const describeLive =
 
 function observeTerminalResponse(
   response: Response,
+  onProviderError: () => void,
   onTerminal: (terminal: ResponsesResponse) => void,
 ): Response {
   if (!response.body) {
@@ -37,6 +38,33 @@ function observeTerminalResponse(
   }
   const decoder = new TextDecoder();
   let buffered = "";
+  function observeFrame(frame: string) {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") {
+      return;
+    }
+    const event = JSON.parse(data) as ResponseStreamEvent;
+    if (
+      response.ok &&
+      (event.type === "error" ||
+        /^event: ?error\r?$/m.test(frame) ||
+        ("error" in event && event.error))
+    ) {
+      onProviderError();
+      return;
+    }
+    if (
+      event.type === "response.completed" ||
+      event.type === "response.incomplete" ||
+      event.type === "response.failed"
+    ) {
+      onTerminal(event.response);
+    }
+  }
   const observer = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       buffered += decoder.decode(chunk, { stream: true });
@@ -44,24 +72,13 @@ function observeTerminalResponse(
       while ((separator = /\r?\n\r?\n/.exec(buffered))) {
         const frame = buffered.slice(0, separator.index);
         buffered = buffered.slice(separator.index + separator[0].length);
-        const data = frame
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n");
-        if (!data || data === "[DONE]") {
-          continue;
-        }
-        const event = JSON.parse(data) as ResponseStreamEvent;
-        if (
-          event.type === "response.completed" ||
-          event.type === "response.incomplete" ||
-          event.type === "response.failed"
-        ) {
-          onTerminal(event.response);
-        }
+        observeFrame(frame);
       }
       controller.enqueue(chunk);
+    },
+    flush() {
+      // The Responses transport also reads a complete final frame without a blank line.
+      observeFrame(buffered + decoder.decode());
     },
   });
   return new Response(response.body.pipeThrough(observer), {
@@ -95,7 +112,12 @@ describeLive("embedded Responses output-limit recovery live", () => {
       using _ = useLiveTestRuntimeConfig(config);
       const sessionManager = SessionManager.inMemory(state.workspaceDir);
       const events: EmbeddedAgentEvent[] = [];
-      const requests: ResponseCreateParamsStreaming[] = [];
+      const requests: {
+        input: ResponseCreateParamsStreaming["input"];
+        outcome: "pending" | "terminal" | "error" | "invalid";
+      }[] = [];
+      const providerRetries: number[] = [];
+      let attempts = 0;
       const responses: ResponsesResponse[] = [];
       const host = getAiTransportHost();
       const admission = prepareSystemAgentRunAdmission(
@@ -110,25 +132,25 @@ describeLive("embedded Responses output-limit recovery live", () => {
         buildModelFetch: (...args) => {
           const fetchModel = host.buildModelFetch(...args) ?? globalThis.fetch;
           return async (input, init) => {
-            if (requests.length >= 3) {
-              throw new Error("Live output-limit proof exceeded three Responses requests");
+            const requestNumber = ++attempts;
+            if (requestNumber > 4 || responses.length >= 3) {
+              throw new Error("Live output-limit proof exceeded three responses and one retry");
             }
             const request = (await new Request(
               input,
               init,
             ).json()) as ResponseCreateParamsStreaming;
-            const requestNumber = requests.length + 1;
-            const toolName = requestNumber === 1 ? "exec" : "write";
-            if (requestNumber <= 2) {
+            const step = responses.length + 1;
+            const toolName = step === 1 ? "exec" : "write";
+            if (step <= 2) {
               expect(request.tools).toContainEqual(
                 expect.objectContaining({ type: "function", name: toolName }),
               );
             }
-            request.tool_choice =
-              requestNumber <= 2 ? { type: "function", name: toolName } : "none";
+            request.tool_choice = step <= 2 ? { type: "function", name: toolName } : "none";
             request.parallel_tool_calls = false;
-            request.max_output_tokens = requestNumber === 2 ? 256 : 1024;
-            if (requestNumber === 2) {
+            request.max_output_tokens = step === 2 ? 256 : 1024;
+            if (step === 2) {
               request.reasoning = { effort: "none" };
               request.tools = request.tools?.map((tool) =>
                 tool.type === "function" && tool.name === "write"
@@ -148,25 +170,34 @@ describeLive("embedded Responses output-limit recovery live", () => {
                   : tool,
               );
             }
-            requests.push(request);
+            const trace: (typeof requests)[number] = { input: request.input, outcome: "pending" };
+            requests.push(trace);
+            function record(outcome: "terminal" | "error") {
+              trace.outcome = trace.outcome === "pending" ? outcome : "invalid";
+            }
             const response = await fetchModel(input, { ...init, body: JSON.stringify(request) });
-            return observeTerminalResponse(response, (terminal) => {
-              responses.push(terminal);
-              logLiveProgress(
-                `Responses terminal facts: ${JSON.stringify({
-                  requestNumber,
-                  status: terminal.status,
-                  incompleteReason: terminal.incomplete_details?.reason,
-                  outputTokens: terminal.usage?.output_tokens,
-                  outputItems: terminal.output.map((item) => ({
-                    type: item.type,
-                    status: "status" in item ? item.status : undefined,
-                    argumentLength:
-                      item.type === "function_call" ? item.arguments.length : undefined,
-                  })),
-                })}`,
-              );
-            });
+            return observeTerminalResponse(
+              response,
+              () => record("error"),
+              (terminal) => {
+                record("terminal");
+                responses.push(terminal);
+                logLiveProgress(
+                  `Responses terminal facts: ${JSON.stringify({
+                    requestNumber,
+                    status: terminal.status,
+                    incompleteReason: terminal.incomplete_details?.reason,
+                    outputTokens: terminal.usage?.output_tokens,
+                    outputItems: terminal.output.map((item) => ({
+                      type: item.type,
+                      status: "status" in item ? item.status : undefined,
+                      argumentLength:
+                        item.type === "function_call" ? item.arguments.length : undefined,
+                    })),
+                  })}`,
+                );
+              },
+            );
           };
         },
       });
@@ -214,6 +245,13 @@ describeLive("embedded Responses output-limit recovery live", () => {
           cleanupBundleMcpOnRunEnd: true,
           onAgentEvent: (event) => {
             events.push(event);
+            if (
+              event.stream === "run_status" &&
+              event.data.retryAttempt !== undefined &&
+              event.data.reason !== "output_limit"
+            ) {
+              providerRetries.push(requests.at(-1)?.outcome === "error" ? attempts : -1);
+            }
           },
         });
 
@@ -241,7 +279,16 @@ describeLive("embedded Responses output-limit recovery live", () => {
         const receipt = receipts[0];
         expect(receipt).toMatch(/^RECEIPT_[0-9a-f-]{36}$/);
         await expect(fs.stat(unfinishedPath)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(requests).toHaveLength(3);
+        expect(attempts).toBeLessThanOrEqual(4);
+        expect(requests).toHaveLength(attempts);
+        const providerErrors = requests.flatMap(({ outcome }, index) =>
+          outcome === "error" ? [index + 1] : [],
+        );
+        expect(providerRetries).toEqual(providerErrors);
+        expect(requests).toHaveLength(3 + providerErrors.length);
+        const terminalRequests = requests.filter(({ outcome }) => outcome === "terminal");
+        expect(terminalRequests).toHaveLength(3);
+        const recoveryInput = JSON.stringify(terminalRequests[2]?.input);
         expect(responses).toHaveLength(3);
         expect(responses[1]).toMatchObject({
           status: "incomplete",
@@ -250,11 +297,11 @@ describeLive("embedded Responses output-limit recovery live", () => {
             expect.objectContaining({ type: "function_call", status: "incomplete" }),
           ]),
         });
-        expect(JSON.stringify(requests[2]?.input)).toContain(receipt);
-        expect(JSON.stringify(requests[2]?.input)).toContain(
+        expect(recoveryInput).toContain(receipt);
+        expect(recoveryInput).toContain(
           "Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. Use recorded tool results to determine what completed",
         );
-        expect(JSON.stringify(requests[2]?.input)).toContain("max_output_tokens");
+        expect(recoveryInput).toContain("max_output_tokens");
         expect(result.payloads?.map((payload) => payload.text ?? "").join("\n")).toContain(receipt);
         expect(result.payloads?.some((payload) => payload.isError)).toBe(false);
         expect(
