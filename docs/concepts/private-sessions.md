@@ -29,13 +29,13 @@ In a direct message, `/private on` starts a fresh private session and routes the
 OpenClaw versions without `/private` treat a private session like any other: they can save it to memory, and other sessions can search it. Before you install an older version, while the Gateway still runs the newer one:
 
 1. Send `/private off` in each private DM.
-2. Find the private sessions. Their keys contain `:private:`.
+2. Find every session marked `"privateSession": true`. This includes sub-agents, forks and other sessions started from a private one, whose keys look like any other.
 
 ```bash
 openclaw sessions --all-agents --limit all --json
 ```
 
-3. Delete each one, along with any sub-agent sessions it started. A deleted private session keeps no archive.
+3. Delete each one. A deleted private session keeps no archive.
 
 ```bash
 openclaw sessions delete "<session-key>"

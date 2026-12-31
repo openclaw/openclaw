@@ -32,6 +32,7 @@ export function toSessionDisplayRow(key: string, entry: SessionEntry) {
     color: entry?.color,
     status: entry?.status,
     visibility: entry?.visibility ?? "shared",
+    privateSession: entry?.privateSession,
     createdActor: resolveSessionCreatorActor(entry?.createdActor),
     owner: entry?.owner,
     participants: entry?.participants,
