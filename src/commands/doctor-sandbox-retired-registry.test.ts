@@ -96,3 +96,27 @@ it("leaves current installations alone when retired registry paths are absent", 
   expect(note).not.toHaveBeenCalled();
   expect(fs.readdirSync(fixture.root)).toEqual(["current-state"]);
 });
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the retired sandbox registry hint",
+  async (extraEnv, expectedCommand) => {
+    const source = at("containers.json");
+    fs.writeFileSync(source, "{}");
+    const issues = await inspect();
+    expect(issues).toHaveLength(1);
+    vi.stubEnv("OPENCLAW_PROFILE", extraEnv.OPENCLAW_PROFILE);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", extraEnv.OPENCLAW_CONTAINER_HINT);
+    try {
+      expect(registry.legacySandboxRegistryInspectionToHealthFinding(issues[0]!).fixHint).toContain(
+        expectedCommand,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
