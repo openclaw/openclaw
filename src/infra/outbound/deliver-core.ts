@@ -60,6 +60,29 @@ function normalizePlatformIds(values: Array<string | undefined>): string[] {
   return values.map((value) => value?.trim()).filter(isConcreteDeliveryMessageId);
 }
 
+function hasConcreteDeliveryIdentity(delivery: OutboundDeliveryResult, sourceId: string): boolean {
+  const { receipt } = delivery;
+  if (
+    receipt?.sourceResults !== undefined &&
+    (!Array.isArray(receipt.sourceResults) ||
+      receipt.sourceResults.some(
+        (source) => !source || !isConcreteDeliveryMessageId(resolveReceiptSourceId(source)),
+      ))
+  ) {
+    return false;
+  }
+  if (receipt?.parts?.length) {
+    return receipt.parts.every((part) => isConcreteDeliveryMessageId(part?.platformMessageId));
+  }
+  if (receipt?.platformMessageIds?.length) {
+    return receipt.platformMessageIds.every(isConcreteDeliveryMessageId);
+  }
+  return (
+    isConcreteDeliveryMessageId(sourceId) ||
+    isConcreteDeliveryMessageId(receipt?.primaryPlatformMessageId)
+  );
+}
+
 export async function deliverOutboundPayloadsCore(
   params: DeliverOutboundPayloadsCoreParams,
 ): Promise<OutboundDeliveryResult[]> {
@@ -76,11 +99,14 @@ export async function deliverOutboundPayloadsCore(
   const reportedResults = new Map<number, string>();
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
+    unconfirmed?: boolean;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
-    if (resolveReceiptSourceId(delivery) !== undefined) {
+    const sourceId = resolveReceiptSourceId(delivery);
+    if (sourceId !== undefined) {
+      payloadEvidence.unconfirmed ||= !hasConcreteDeliveryIdentity(delivery, sourceId);
       return true;
     }
     payloadEvidence.suppressionReason =
@@ -392,7 +418,7 @@ export async function deliverOutboundPayloadsCore(
       if (typeof result === "number") {
         emitMessageDeliveryCompleted(
           { type: "message.delivery.completed", ...delivery, resultCount: result },
-          result > 0 && !payloadEvidence.suppressionReason,
+          result > 0 && !payloadEvidence.suppressionReason && !payloadEvidence.unconfirmed,
         );
       } else {
         emitInternalDiagnosticEvent({

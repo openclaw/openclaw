@@ -1222,14 +1222,22 @@ test("sets delivery status from the send and leaves an unknown result unset", as
   await expect(sendOtelChannelReply("slack", "failed")).rejects.toThrow("send failed");
   await sendOtelChannelReply("discord", "unknown");
   await sendOtelChannelReply("imessage", "not-sent");
-  await sendOtelChannelReply("matrix", "mixed");
+  await sendOtelChannelReply("signal", "mixed");
+  await sendOtelChannelReply("matrix", "placeholder");
+  await sendOtelChannelReply("whatsapp", "receipt-only");
+  await sendOtelChannelReply("msteams", "partial-receipt");
+  await sendOtelChannelReply("irc", "missing-source");
   const spans = sdk.exporter.getFinishedSpans();
   for (const [channel, code] of [
     ["telegram", SpanStatusCode.OK],
     ["slack", SpanStatusCode.ERROR],
     ["discord", SpanStatusCode.UNSET],
     ["imessage", SpanStatusCode.UNSET],
+    ["signal", SpanStatusCode.UNSET],
     ["matrix", SpanStatusCode.UNSET],
+    ["whatsapp", SpanStatusCode.OK],
+    ["msteams", SpanStatusCode.UNSET],
+    ["irc", SpanStatusCode.UNSET],
   ] as const) {
     const fromChannel = spans.filter((span) => span.attributes["openclaw.channel"] === channel);
     const turn = fromChannel.find((span) => span.name === "openclaw.message.processed");
@@ -1237,7 +1245,7 @@ test("sets delivery status from the send and leaves an unknown result unset", as
     expect(turn, channel).toBeDefined();
     expect(deliveries, channel).toHaveLength(1);
     expect(deliveries[0]?.parentSpanContext?.spanId, channel).toBe(turn?.spanContext().spanId);
-    expect(deliveries[0]?.status, channel).toEqual({ code });
+    expect.soft(deliveries[0]?.status, channel).toEqual({ code });
   }
 });
 

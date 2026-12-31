@@ -16,6 +16,7 @@ import {
   ReplySessionInitConflictError,
   runWithSessionInitConflictRetry,
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
+import { createMessageReceiptFromOutboundResults } from "../../../../src/channels/message/receipt.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -238,6 +239,10 @@ export async function sendOtelChannelReply(
     | "after-dispatch"
     | "retry"
     | "exhausted"
+    | "placeholder"
+    | "receipt-only"
+    | "partial-receipt"
+    | "missing-source"
     | "failed"
     | "unknown"
     | "not-sent"
@@ -322,12 +327,7 @@ export async function sendOtelChannelReply(
         if (phase === "early") {
           return result;
         }
-        const sent = await deliverTestPayload(
-          channel,
-          phase === "failed" || phase === "unknown" || phase === "not-sent" || phase === "mixed"
-            ? phase
-            : undefined,
-        );
+        const sent = await deliverTestPayload(channel, phase);
         return { ...result, sent };
       },
     });
@@ -395,7 +395,7 @@ function deliverAnnouncement(trace: DiagnosticTraceContext) {
 
 async function deliverTestPayload(
   id: string,
-  outcome?: "failed" | "unknown" | "not-sent" | "mixed",
+  outcome?: Parameters<typeof sendOtelChannelReply>[1],
 ) {
   const prior = captureActivePluginRegistrySnapshot();
   const outbound = createDirectOutboundTestAdapter({ channel: id });
@@ -405,6 +405,25 @@ async function deliverTestPayload(
     };
   } else if (outcome === "unknown") {
     outbound.sendText = async () => ({ channel: id, messageId: "" });
+  } else if (
+    outcome === "placeholder" ||
+    outcome === "receipt-only" ||
+    outcome === "partial-receipt" ||
+    outcome === "missing-source"
+  ) {
+    const ids = {
+      placeholder: [],
+      "receipt-only": ["event-1"],
+      "partial-receipt": ["event-1", "unknown"],
+      "missing-source": ["event-1", ""],
+    }[outcome];
+    outbound.sendText = async () => ({
+      channel: id,
+      messageId: "unknown",
+      receipt: createMessageReceiptFromOutboundResults({
+        results: ids.map((messageId) => ({ channel: id, messageId })),
+      }),
+    });
   } else if (outcome === "not-sent") {
     outbound.sendText = async () => ({ channel: id, messageId: "", outcome: "not_sent" });
   } else if (outcome === "mixed") {
