@@ -24,6 +24,7 @@ vi.mock("../agents/command/cli-compaction.js", () => {
   };
 });
 
+// mock-isolation: Attempt cases record lifecycle calls without running an ACP turn.
 vi.mock("../agents/command/attempt-execution.runtime.js", () => {
   return {
     buildAcpResult: vi.fn(),

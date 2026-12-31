@@ -62,6 +62,7 @@ vi.mock("../../sessions/session-controller.steer.js", async (importOriginal) => 
     return { status: "accepted" };
   },
 }));
+// mock-isolation: These cases inspect the saved result's wake without starting a parent turn.
 vi.mock("../../sessions/wake.js", () => ({
   wakeForOwed: (wake: OwedWake) => {
     sessions.wakes.push(wake);

@@ -44,7 +44,9 @@ const sessionAccessorMocks = vi.hoisted(() => ({
   loadSessionEntryReadOnly: vi.fn(),
 }));
 const { send, reply } = vi.hoisted(() => ({ send: vi.fn(), reply: vi.fn() }));
+// mock-isolation: Tool cases inspect the media handoff without sending to a channel.
 vi.mock("./generated-media-delivery.js", () => ({ sendGeneratedMedia: send }));
+// mock-isolation: Tool cases inspect the owed result without waking a parent.
 vi.mock("../subagents/result.js", () => ({
   deliverOwedResult: reply,
   deliverSubagentResult: vi.fn(),

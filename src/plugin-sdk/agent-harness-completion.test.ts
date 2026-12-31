@@ -26,13 +26,17 @@ vi.mock("../agents/agent-harness-completion-custody.js", () => ({
   createAgentHarnessCompletionEventSink: vi.fn(),
   runWithAgentHarnessCompletionCustody: mocks.runWithCustody,
 }));
+// mock-isolation: The SDK contract supplies its requester without a session store.
 vi.mock("../agents/subagents/announce/subagent-announce-delivery.runtime.js", () => ({
   loadRequesterSessionEntry: mocks.loadRequester,
 }));
+// mock-isolation: The SDK contract checks that captured limits are passed on unchanged.
 vi.mock("../agents/subagents/registry/subagent-requester-limits.js", () => ({
   captureRequesterLimits: mocks.captureLimits,
 }));
+// mock-isolation: The SDK contract inspects the saved result without waking a parent.
 vi.mock("../agents/subagents/result.js", () => ({ saveResultAndWake: mocks.deliver }));
+// mock-isolation: The SDK contract supplies the stored input without a database.
 vi.mock("../config/sessions/session-pending-input-source.js", () => ({
   readSessionSubmittedInput: mocks.readInput,
 }));

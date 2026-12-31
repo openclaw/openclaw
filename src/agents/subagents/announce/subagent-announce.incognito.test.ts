@@ -42,6 +42,7 @@ const memoryIO = await vi.hoisted(
 vi.mock("node:sqlite", memoryIO.sqlite("Memory announcement opened SQLite"));
 vi.mock("node:worker_threads", memoryIO.worker("Memory announcement allocated a database worker"));
 const wakes = vi.hoisted(() => [] as OwedWake[]);
+// mock-isolation: These cases inspect the saved result's wake without starting a parent turn.
 vi.mock("../../../sessions/wake.js", () => ({
   wakeForOwed: (wake: OwedWake) => {
     wakes.push(wake);

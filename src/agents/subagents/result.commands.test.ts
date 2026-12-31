@@ -24,6 +24,7 @@ vi.mock("../../sessions/owed.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../sessions/owed.js")>()),
   owe,
 }));
+// mock-isolation: These cases inspect the saved result's wake without starting a parent turn.
 vi.mock("../../sessions/wake.js", () => ({
   wakeForOwed: () => ({ withdraw: () => true, settled: Promise.resolve(true) }),
 }));

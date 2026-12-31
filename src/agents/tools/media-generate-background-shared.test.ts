@@ -54,7 +54,9 @@ const sessionMocks = vi.hoisted(() => ({
   loadSessionEntry: vi.fn<() => SessionEntry | undefined>(() => undefined),
 }));
 
+// mock-isolation: Tool cases inspect the media handoff without sending to a channel.
 vi.mock("./generated-media-delivery.js", () => ({ sendGeneratedMedia: send }));
+// mock-isolation: Tool cases inspect the owed result without waking a parent.
 vi.mock("../subagents/result.js", () => ({
   deliverOwedResult: reply,
   deliverSubagentResult: vi.fn(),
