@@ -56,12 +56,13 @@ type Params = UsageOverviewOptions & {
   startDate?: string;
   projection?: string;
 };
-function report(params?: Params, rowsInRange = rows) {
+function report(params?: Params, rowsInRange = rows, comparisonRevision = "initial") {
   const scoped = rowsInRange.filter(
     (row) => !params?.creatorKey || row.creatorKey === params.creatorKey,
   );
   return {
     updatedAt: 1,
+    comparisonRevision,
     startDate: "2026-05-01",
     endDate: "2026-05-31",
     ...buildUsageOverview({
@@ -186,7 +187,7 @@ it.each([false, true])(
       if (params?.creatorModel) {
         return visible === all ? original.promise : replacement.promise;
       }
-      return report(params, visible);
+      return report(params, visible, visible === all ? "initial" : "reduced");
     });
     await pick(page.element, "shared, first");
     if (!pending) {
@@ -200,7 +201,7 @@ it.each([false, true])(
     await settleUsagePage(page);
     expect(page.read().data.sessions).toHaveLength(8);
     expect(cells(page.element)).toEqual([]);
-    replacement.resolve(report({ creatorModel: pair }, visible));
+    replacement.resolve(report({ creatorModel: pair }, visible, "reduced"));
     await waitForSolid(() => expect(cells(page.element)).toContain("165"));
     if (more) {
       expect(page.querySelector(".usage-creators-more")).toBe(more);
@@ -242,6 +243,35 @@ it.each([false, true])(
   },
 );
 
+it("uses the report revision when creators swap equally priced models without changing totals", async () => {
+  const original = [
+    session("Avery", [["cloud", 100, "Atlas"]]),
+    session("Jordan", [["cloud", 100, "Nova"]]),
+  ];
+  const swapped = [
+    session("Avery", [["cloud", 100, "Nova"]]),
+    session("Jordan", [["cloud", 100, "Atlas"]]),
+  ];
+  let current = original;
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    return {
+      ...report(params, current),
+      comparisonRevision: current === original ? "first" : "second",
+    };
+  });
+  const creators = () => texts(page.element, ".usage-creator-name > span:last-child");
+  await pick(page.element, "Atlas, cloud");
+  await waitForSolid(() => expect(creators()).toEqual(["Avery"]));
+  current = swapped;
+  page.read().callbacks.display.onChange({ sessionSort: "messages" });
+  await settleUsagePage(page);
+  await waitForSolid(() => expect(creators()).toEqual(["Jordan"]));
+  expect(cells(page.element)).toEqual(["100"]);
+});
+
 it("retires the old model split on a changed mix and a failed same-filter refresh", async () => {
   const changed = [
     session("Alex", [
@@ -260,7 +290,7 @@ it("retires the old model split on a changed mix and a failed same-filter refres
     if (refreshing) {
       return refresh.promise;
     }
-    return report(params, fresh ? changed : rows);
+    return fresh ? report(params, changed, "changed") : report(params);
   });
   await pick(page.element, "shared, first");
   await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));

@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
@@ -50,7 +51,7 @@ import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-s
 const costUsageCache = new Map<string, UsageCacheEntry<CostUsageSummary>>();
 export type SessionsUsageSnapshot = Pick<
   SessionsUsageResult,
-  "updatedAt" | "sessions" | "cacheStatus" | "partial"
+  "updatedAt" | "sessions" | "cacheStatus" | "partial" | "comparisonRevision"
 > & {
   scopedCreatorKey?: string;
   sources: UsageSessionSelection[];
@@ -254,6 +255,28 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
   ]);
 }
 
+function sessionsUsageRevision(
+  params: Pick<SessionsUsageCacheKeyParams, "configRef" | "visibilityIdentity">,
+) {
+  return `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
+}
+
+export function usageComparisonRevision(
+  configRef: OpenClawConfig,
+  sessionRevision: number,
+  visibilityIdentity?: string,
+) {
+  return hash(
+    "sha256",
+    JSON.stringify([
+      sessionsUsageRevision({ configRef, visibilityIdentity }),
+      sessionRevision,
+      readGatewayAccessRevision(),
+      visibilityIdentity,
+    ]),
+  );
+}
+
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
     shareRead: boolean;
@@ -263,14 +286,12 @@ export async function loadSessionsUsageSnapshotCached(
     ) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
-  const readRevision = () =>
-    `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
-  const revision = readRevision();
+  const revision = sessionsUsageRevision(params);
   const cacheKey = sessionsUsageCacheKey(params);
   const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
     let changeRevision = trackUsageSessionChanges();
     const accessRevision = readGatewayAccessRevision();
-    const startRevision = readRevision();
+    const startRevision = sessionsUsageRevision(params);
     const snapshot = await params.load(budget, () => {
       changeRevision = trackUsageSessionChanges();
     });

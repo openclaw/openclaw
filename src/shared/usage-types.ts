@@ -98,6 +98,7 @@ export type SessionsUsageAggregates = {
 
 export type SessionsUsageResult = {
   updatedAt: number;
+  comparisonRevision?: string;
   startDate: string;
   endDate: string;
   sessions: SessionUsageEntry[];

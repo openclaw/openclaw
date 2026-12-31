@@ -300,6 +300,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const showTable = () =>
     Boolean(props.modelScope) || props.groups.length > 1 || props.selectedKey !== null;
   const hasMore = () => groups().length > 8;
+  const refreshing = () => props.modelScope?.refreshing;
   const showPicker = () =>
     Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 0);
   return (
@@ -310,40 +311,60 @@ export function UsageCreators(props: UsageCreatorsProps) {
         actions={showPicker() ? <CreatorModelPicker {...props} /> : undefined}
       >
         <Show when={showTable()}>
-          <div class="usage-panel usage-creators">
-            <Show when={props.modelScope?.partial}>
-              <p class="muted" role="status">
-                {t("usage.partialShort")}
-              </p>
+          <div style={{ display: refreshing() ? "grid" : "contents" }}>
+            <Show when={refreshing()}>
+              <div
+                class="usage-empty-block"
+                role="status"
+                style={{ "grid-area": "1 / 1", display: "grid", "place-items": "center" }}
+              >
+                {t("usage.loading.badge")}
+              </div>
             </Show>
-            <Show
-              when={!props.modelScope || groups().length}
-              fallback={
-                !props.modelScope?.partial && (
-                  <p class="muted" role="status">
-                    {props.modelScope?.rows
-                      ? t("usage.creators.modelEmpty")
-                      : props.modelScope?.loading
-                        ? t("usage.loading.badge")
-                        : props.modelScope?.unavailable
-                          ? t("usage.creators.modelUnsplit")
-                          : t("usage.creators.modelUnavailable")}
-                  </p>
-                )
+            <div
+              class="usage-panel usage-creators"
+              hidden={refreshing()}
+              inert={refreshing()}
+              style={
+                refreshing()
+                  ? { display: "block", visibility: "hidden", "grid-area": "1 / 1" }
+                  : undefined
               }
             >
-              <CreatorTable rows={groups().slice(0, 8)} />
-            </Show>
-            <Show when={hasMore() || props.modelScope?.loading}>
-              <details class="usage-creators-more" hidden={!hasMore()} inert={!hasMore()}>
-                <Show when={hasMore()}>
-                  <summary>
-                    {t("usage.creators.more", { count: String(groups().length - 8) })}
-                  </summary>
-                  <CreatorTable rows={groups().slice(8)} />
-                </Show>
-              </details>
-            </Show>
+              <Show when={props.modelScope?.partial}>
+                <p class="muted" role="status">
+                  {t("usage.partialShort")}
+                </p>
+              </Show>
+              <Show
+                when={!props.modelScope || groups().length}
+                fallback={
+                  !props.modelScope?.partial && (
+                    <p class="muted" role="status">
+                      {props.modelScope?.rows
+                        ? t("usage.creators.modelEmpty")
+                        : props.modelScope?.loading
+                          ? t("usage.loading.badge")
+                          : props.modelScope?.unavailable
+                            ? t("usage.creators.modelUnsplit")
+                            : t("usage.creators.modelUnavailable")}
+                    </p>
+                  )
+                }
+              >
+                <CreatorTable rows={groups().slice(0, 8)} />
+              </Show>
+              <Show when={hasMore() || props.modelScope?.loading}>
+                <details class="usage-creators-more" hidden={!hasMore()} inert={!hasMore()}>
+                  <Show when={hasMore()}>
+                    <summary>
+                      {t("usage.creators.more", { count: String(groups().length - 8) })}
+                    </summary>
+                    <CreatorTable rows={groups().slice(8)} />
+                  </Show>
+                </details>
+              </Show>
+            </div>
           </div>
         </Show>
       </SettingsSection>

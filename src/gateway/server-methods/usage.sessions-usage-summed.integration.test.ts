@@ -431,62 +431,97 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
-it("keeps the dominant measured session group while comparing exact recorded models", async () => {
-  await withOpenClawTestState({ label: "usage-measured-model" }, async (state) => {
-    await state.writeConfig({ plugins: { enabled: false } });
-    const config = await captureRuntimeConfigAsyncReader()();
-    const target = dashboardScope(
-      "measured-model",
-      path.join(state.sessionsDir("main"), "sessions.json"),
-    );
-    const start = Date.now() - 3_600_000;
-    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: start });
-    const entries = [
-      ["cloud", "unknown", 80],
-      ["cloud", undefined, 20],
-      ["local", "Atlas", 90],
-    ] as const;
-    await persistSessionTranscriptTurn(target, {
-      cwd: state.workspaceDir,
-      updateMode: "none",
-      messages: entries.map(([provider, model, tokens], index) => {
-        const now = start + index * 900_000;
-        const message = { ...usageMessage(tokens, now), provider };
-        if (model === undefined) {
-          Reflect.deleteProperty(message, "model");
-        } else {
-          message.model = model;
-        }
-        return { message, now };
-      }),
-    });
-    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
-    const params = { agentId: "main", range: "7d" };
-    const detail = await readUsage(params, undefined, config);
-    expect(detail.sessions).toMatchObject([
-      {
-        modelProvider: "cloud",
-        model: "unknown",
-        usage: {
-          totalTokens: 190,
-          modelUsage: [
-            { provider: "cloud", model: "unknown", count: 2, totals: { totalTokens: 100 } },
-            { provider: "local", model: "Atlas", count: 1, totals: { totalTokens: 90 } },
-          ],
+it.each([false, true])(
+  "keeps the dominant measured session group while comparing exact recorded models (same-quarter rebuild: %s)",
+  async (rebuild) => {
+    await withOpenClawTestState({ label: "usage-measured-model" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const target = dashboardScope(
+        "measured-model",
+        path.join(state.sessionsDir("main"), "sessions.json"),
+      );
+      const start = Math.floor(Date.now() / 900_000) * 900_000 - 3_600_000 + 10_000;
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: start });
+      const entries = [
+        ["cloud", "unknown", 80],
+        ["cloud", undefined, 20],
+        ["local", "Atlas", 90],
+      ] as const;
+      await persistSessionTranscriptTurn(target, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: entries.map(([provider, model, tokens], index) => {
+          const now = start + index * (rebuild ? 1_000 : 900_000);
+          const message = { ...usageMessage(tokens, now), provider };
+          if (model === undefined) {
+            Reflect.deleteProperty(message, "model");
+          } else {
+            message.model = model;
+          }
+          return { message, now };
+        }),
+      });
+      await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+      const params = { agentId: "main", range: "7d" };
+      if (rebuild) {
+        const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+        db.exec(`UPDATE session_usage_sources SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,');
+        UPDATE cache_entries SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,') WHERE scope = 'session-cost-usage-rollup-v3';`);
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        expect(
+          db
+            .prepare(
+              "SELECT count(DISTINCT quarter_time) AS quarters, count(*) AS models FROM session_usage_models",
+            )
+            .get(),
+        ).toMatchObject({ quarters: 1, models: 3 });
+      }
+      const detail = await readUsage(params, undefined, config);
+      expect(detail.sessions).toMatchObject([
+        {
+          modelProvider: "cloud",
+          model: "unknown",
+          usage: {
+            totalTokens: 190,
+            modelUsage: [
+              { provider: "cloud", model: "unknown", count: 2, totals: { totalTokens: 100 } },
+              { provider: "local", model: "Atlas", count: 1, totals: { totalTokens: 90 } },
+            ],
+          },
         },
-      },
-    ]);
-    for (const [provider, model, tokens] of entries) {
-      const report = await readUsage(
-        { ...params, projection: "overview", creatorModel: { provider, model: model ?? null } },
+      ]);
+      const overview = { ...params, projection: "overview" };
+      const baseline = await readUsage(overview, undefined, config);
+      expect(baseline.comparisonRevision).toEqual(expect.any(String));
+      const sorted = await readUsage(
+        { ...overview, sort: "tokens", offset: 50 },
         undefined,
         config,
       );
-      expect(report.totals.totalTokens).toBe(190);
-      expect(report.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
-    }
-  });
-});
+      expect(sorted.comparisonRevision).toBe(baseline.comparisonRevision);
+      for (const query of [undefined, "provider:cloud"]) {
+        const ordinary = await readUsage({ ...overview, query }, undefined, config);
+        expect(ordinary.sessions).toMatchObject([
+          { modelProvider: "cloud", model: "unknown", usage: { totalTokens: 190 } },
+        ]);
+      }
+      for (const [provider, model, tokens] of entries) {
+        const report = await readUsage(
+          { ...params, projection: "overview", creatorModel: { provider, model: model ?? null } },
+          undefined,
+          config,
+        );
+        expect(report.totals.totalTokens).toBe(190);
+        expect(report.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
+      }
+      await refreshUsage({ agentId: "main", config, waitForRefresh: true, publish: true });
+      expect((await readUsage(overview, undefined, config)).comparisonRevision).not.toBe(
+        baseline.comparisonRevision,
+      );
+    });
+  },
+);
 
 it.each([false, true])(
   "recovers merged model identities without replacing a deleted session's spend (archive: %s)",

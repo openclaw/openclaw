@@ -84,7 +84,7 @@ import {
   resolveUsageDateRangeOrRespond,
   usageCostHandler,
 } from "./usage-request.js";
-import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
+import { loadSessionsUsageSnapshotCached, usageComparisonRevision } from "./usage-result-cache.js";
 import { withUsageRowAttribution } from "./usage-row-attribution.js";
 import {
   loadUsageOverviewSummaries,
@@ -338,6 +338,10 @@ export const usageHandlers: GatewayRequestHandlers = {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
+          const comparisonRevision =
+            p.projection === "overview" && !activity
+              ? usageComparisonRevision(config, loadedSessionRevision, visibilityIdentity)
+              : undefined;
           const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
           const creatorKeys =
             Array.isArray(pickedCreator) &&
@@ -533,6 +537,7 @@ export const usageHandlers: GatewayRequestHandlers = {
 
           return {
             updatedAt: now,
+            comparisonRevision,
             sessions,
             cacheStatus: readBudget.exhausted()
               ? {
@@ -960,6 +965,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             : Object.assign({}, row, { hasContextWeight: false, contextWeight: undefined });
         }),
         updatedAt: result.updatedAt,
+        ...(result.comparisonRevision ? { comparisonRevision: result.comparisonRevision } : {}),
         startDate: formatDateLabel(startMs, dateInterpretation),
         endDate: formatDateLabel(endMs, dateInterpretation),
         creatorOptions: [...creatorOptions.values()],
