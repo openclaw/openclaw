@@ -1203,6 +1203,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.9a4c358c5c836d4e","source":"Dashboard settings"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.fcacb9ea130469a2","source":"Devices"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.44f6b5c185ccdd8a","source":"Gateway"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.f626602bddb5e2d8","source":"Go back"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.4fb172d6bd21413d","source":"Settings and reports"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.5ff7428eec141e51","source":"Skill Workshop"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/DashboardPageScreen.kt","kind":"ui-call","surface":"android","id":"native.android.30ec4399e4e34c99","source":"Skill Workshop is off"},
