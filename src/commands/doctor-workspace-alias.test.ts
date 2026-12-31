@@ -142,6 +142,11 @@ it("shares one private snapshot across alias findings and rereads committed repa
     })),
   );
 
+  const hint = first.findings[0]?.fixHint;
+  expect(hint).toContain("--profile");
+  expect(hint).toContain("--container");
+  expect(hint).not.toContain("openclaw doctor");
+
   const firstAlias = aliases[0]!.alias;
   expect(
     await workspaceAliases.rebindRepointedWorkspaceAlias(
@@ -162,7 +167,9 @@ it("requires explicit confirmation even when generated hashes match", async () =
   const { alias, original } = await repointAlias({ seedAttestedFile: true });
   const prompter = buildPrompter();
 
-  await expect(runWorkspaceRepair(buildAliasCfg(alias), prompter)).rejects.toThrow();
+  await expect(runWorkspaceRepair(buildAliasCfg(alias), prompter)).rejects.toThrow(
+    /--profile.*--container.*doctor --fix --force/,
+  );
 
   expect(prompter.confirmAutoFix).not.toHaveBeenCalled();
   expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();

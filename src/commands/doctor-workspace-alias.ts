@@ -44,7 +44,10 @@ export type WorkspaceAliasFinding = {
 
 const WORKSPACE_ALIAS_CHECK_ID = "core/doctor/workspace-alias";
 const REPAIR_HINT =
-  "If the same workspace moved, run `openclaw doctor --fix` and confirm the move, or use `openclaw doctor --fix --force`. Otherwise restore the original link or configure the intended workspace directly.";
+  "If the same workspace moved, edit your original command in the same directory and environment. " +
+  "Keep everything before `doctor`, including any `--profile`, `--dev` or `--container` option. " +
+  "Replace `doctor` and its arguments with `doctor --fix` and confirm the move, or use `doctor --fix --force`. " +
+  "Otherwise, restore the original link or configure the intended workspace directly.";
 const REBIND_MESSAGES: Record<
   Exclude<Awaited<ReturnType<typeof rebindRepointedWorkspaceAlias>>, "rebound">,
   string
