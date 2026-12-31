@@ -186,7 +186,13 @@ test("each wake retries under its launch trace without passing it to the next ru
   const first = owed("a", { sourceRunId: "one", diagnosticTrace: launch });
   const next = owed("b", { sourceRunId: "two" });
   await vi.advanceTimersByTimeAsync(4_000);
-  expect(parents).toEqual([launch, launch, undefined]);
+  const attempt = expect.objectContaining({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parents).toEqual([attempt, attempt, undefined]);
+  expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
   await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
 });
 

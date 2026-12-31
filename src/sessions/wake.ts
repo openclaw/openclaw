@@ -20,7 +20,7 @@ import {
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import {
-  runWithDiagnosticTraceContext,
+  runWithChildDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -255,7 +255,9 @@ async function wakeOnce(
     if (gateway.aborted) {
       return finish(waiting, head, false);
     }
-    const turn = runWithDiagnosticTraceContext(head.diagnosticTrace, () => runTurn(head, target));
+    const turn = runWithChildDiagnosticTraceContext(head.diagnosticTrace, () =>
+      runTurn(head, target),
+    );
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;

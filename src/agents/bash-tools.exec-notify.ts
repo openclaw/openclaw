@@ -28,7 +28,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
-import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
@@ -506,7 +506,7 @@ const CRON_RETRY_MS = 1_000;
  * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
  * permission. Either result tries again while that check isn't possible.
  */
-async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
+async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
   const endUnread = (cause: SessionPendingInputEndCause) =>
     withhold(owed, cause).catch((error: unknown) =>
@@ -523,7 +523,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
   let admissions = openAdmissions();
   /** Returns nothing while permission can't be checked or the chat's queue is full. */
-  const enqueue = async () => {
+  const attempt = async () => {
     admissions.release();
     admissions = openAdmissions();
     try {
@@ -550,6 +550,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       return undefined;
     }
   };
+  const enqueue = () => runWithChildDiagnosticTraceContext(diagnosticTrace, attempt);
   let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
     receipt = await enqueue();
@@ -726,9 +727,7 @@ async function notifyOnExit(
             const { withdraw, settled } =
               stored && !isCronRunSessionKey(eventSessionKey)
                 ? wakeForOwed(wake)
-                : await runWithDiagnosticTraceContext(wake.diagnosticTrace, () =>
-                    deliverOnce(wake, stored),
-                  );
+                : await deliverOnce(wake, stored);
             recordNotifyOnExitRemoval(session, withdraw);
             void settled
               .then((read) => {

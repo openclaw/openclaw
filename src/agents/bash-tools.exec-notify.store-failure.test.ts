@@ -76,7 +76,12 @@ it("delivers a finished command's result when its owed row cannot be stored", as
     return wake;
   });
   await finishCommand(sessionKey, launch);
-  expect(parent).toEqual(launch);
+  expect(parent).toMatchObject({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parent?.spanId).not.toBe(launch.spanId);
   expect(enqueue).toHaveBeenCalledTimes(1);
   expect(enqueue.mock.calls[0]?.[0]).toContain("Exec completed");
   expect(enqueue.mock.calls[0]?.[1]).toMatchObject({

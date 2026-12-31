@@ -9,6 +9,7 @@ import {
   createDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { NodeRegistry } from "./node-registry.js";
@@ -211,6 +212,27 @@ it.each([
       }),
     );
     await vi.waitFor(() => expect(frames).toHaveLength(1));
+    const emit = nodeFixture("mac-node", {
+      authorizeNodeSystemRunEvent: (params) =>
+        registry.authorizeSystemRunEventWithState({
+          ...params,
+          terminal: params.event !== "exec.started",
+        }) ?? false,
+    });
+    const notices: DiagnosticTraceContext[] = [];
+    if (notified) {
+      const accept = expectDefined(handoff.getMockImplementation(), "node handoff");
+      const captureNotice = () => {
+        notices.push(expectDefined(getActiveDiagnosticTraceContext(), "notice dispatch"));
+        return accept();
+      };
+      handoff.mockImplementationOnce(captureNotice).mockImplementationOnce(captureNotice);
+      await emit("exec.started", { runId, sessionKey }, { connId: "mac-conn" });
+      expect(handoff).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Exec started"),
+        expect.objectContaining({ sessionKey }),
+      );
+    }
     if (settle === "result") {
       registry.handleInvokeResult({
         id: JSON.parse(frames[0]!).payload.id,
@@ -223,23 +245,21 @@ it.each([
       vi.advanceTimersByTime(60_000);
     }
     await expect(invoke).resolves.toMatchObject({ ok: settle === "result" });
-    const emit = nodeFixture("mac-node", {
-      authorizeNodeSystemRunEvent: (params) =>
-        registry.authorizeSystemRunEventWithState({ ...params, terminal: true }) ?? false,
-    });
     const finished = { runId, sessionKey, exitCode: 0, output: "late" };
-    if (notified) {
-      const accept = expectDefined(handoff.getMockImplementation(), "node handoff");
-      handoff.mockImplementationOnce(() => {
-        expect(getActiveDiagnosticTraceContext()).toEqual(launch);
-        return accept();
-      });
-    }
     await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
       expect(emit("exec.finished", finished, { connId: "mac-conn" })).resolves.toBeUndefined(),
     );
     if (notified) {
-      expect(handoff).toHaveBeenCalledExactlyOnceWith(
+      expect(handoff).toHaveBeenCalledTimes(2);
+      for (const notice of notices) {
+        expect(notice).toMatchObject({
+          traceId: launch.traceId,
+          parentSpanId: launch.spanId,
+          spanId: expect.any(String),
+        });
+      }
+      expect(new Set([launch.spanId, ...notices.map((notice) => notice.spanId)]).size).toBe(3);
+      expect(handoff).toHaveBeenLastCalledWith(
         `Exec finished (node=mac-node id=${runId}, code 0)\nlate`,
         expect.objectContaining({ sessionKey }),
       );

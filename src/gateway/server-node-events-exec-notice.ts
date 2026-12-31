@@ -3,7 +3,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   resolveEventSessionKeyForPolicy,
@@ -207,7 +207,7 @@ export async function handleNodeExecEvent(
       releaseOnExit?.();
     }
   };
-  const notify = () => runWithDiagnosticTraceContext(authorization?.diagnosticTrace, deliver);
+  const notify = () => runWithChildDiagnosticTraceContext(authorization?.diagnosticTrace, deliver);
   if (authorization?.holdNotice) {
     authorization.holdNotice(() => {
       void notify().catch((error: unknown) => {
