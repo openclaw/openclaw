@@ -63,6 +63,7 @@ type PromptCacheTracker = {
   history: PromptHistoryFingerprint[];
   historyBytes: number;
   handoff?: HandoffPrefix;
+  transcriptStart?: number;
   minimumAnchorIndex: number;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
@@ -259,6 +260,8 @@ export function beginPromptCacheObservation(
     systemPrompt: string;
     tools: readonly PromptCacheToolSnapshot[];
     messages: readonly Message[];
+    modelSwitchView?: boolean;
+    transcriptStart?: number;
     turn?: string;
   },
 ) {
@@ -364,7 +367,14 @@ export function beginPromptCacheObservation(
   let violation: PromptCacheChange | undefined;
   if (previous && divergence >= 0 && !restarted && !declaredRewrite) {
     const prior = previous.handoff;
-    if (prior && handoff && prior.digest !== handoff.digest && divergence === 0) {
+    if (params.modelSwitchView) {
+      changes.push({ code: "pruning", detail: "model switch changed the provider history view" });
+    } else if (
+      params.transcriptStart !== undefined &&
+      params.transcriptStart !== (previous.transcriptStart ?? 0)
+    ) {
+      changes.push({ code: "pruning", detail: "transcript byte limit moved the history window" });
+    } else if (prior && handoff && prior.digest !== handoff.digest && divergence === 0) {
       changes.push({ code: "pruning", detail: "active goal changed the shortened handoff" });
       violation = findHistoryRewrite(
         previous,
@@ -393,6 +403,7 @@ export function beginPromptCacheObservation(
     history,
     historyBytes,
     handoff,
+    transcriptStart: params.transcriptStart ?? previous?.transcriptStart,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheWrite: previous?.lastCacheWrite ?? 0,

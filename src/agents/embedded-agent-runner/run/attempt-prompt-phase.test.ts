@@ -208,7 +208,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     ]);
   });
 
-  it.each(["whole", "limited", "forked", "engine"])(
+  it.each(["whole", "limited", "forked", "engine", "byte cap"])(
     "tells request-boundary compaction whether the live chat is complete (%s)",
     async (kind) => {
       const { input, promptState } = createFixture({ pendingImageCount: 0 });
@@ -224,7 +224,10 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       if (kind === "limited") {
         input.preparedStreamRuntime.history.windowedHistory = true;
       }
-      if (kind === "engine") {
+      if (kind === "byte cap") {
+        input.preparedStreamRuntime.history.transcriptStart = 4;
+      }
+      if (kind === "engine" || kind === "byte cap") {
         input.preparedStreamRuntime.history.historyShortened = true;
       }
       using bounded = vi.spyOn(forkContext, "boundForkWorkingContext");
@@ -241,6 +244,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
       await runEmbeddedAttemptPromptPhase(input, promptState);
 
+      expect(mocks.submitPrompt.mock.calls[0]?.[0].transcriptStart).toBe(
+        kind === "byte cap" ? 4 : undefined,
+      );
       expect(boundary).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ shortenedHistory: kind !== "whole" }),
       );

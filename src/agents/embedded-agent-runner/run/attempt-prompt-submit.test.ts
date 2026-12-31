@@ -106,6 +106,44 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it.each(["switch", "idle", "byte cap", "none"])(
+    "only marks the opening foreground request when history is shortened (%s)",
+    async (kind) => {
+      const { activeSession } = createSession();
+      activeSession.agent.streamFn = () =>
+        createAssistantResultStream(createAssistant(testModel, "ok"));
+      const views: Array<[boolean, number | undefined]> = [];
+      await submitEmbeddedAttemptPrompt({
+        ...createBaseInput(),
+        activeSession,
+        transcriptStart: kind === "byte cap" ? 4 : undefined,
+        contextHandoff:
+          kind === "none" || kind === "byte cap"
+            ? undefined
+            : {
+                runId: "handoff-test",
+                record: { omitted: 8, ...(kind === "idle" && { idle: true as const }) },
+              },
+        onModelRequest: (_model, _context, _signal, _pressure, request) => {
+          views.push([Boolean(request?.modelSwitchView), request?.transcriptStart]);
+          return undefined;
+        },
+        promptActiveSession: async (_prompt, options) => {
+          options?.preflightResult?.(true);
+          activeSession.isCompacting = true;
+          await dispatchSession(activeSession);
+          activeSession.isCompacting = false;
+          await dispatchSession(activeSession);
+          await dispatchSession(activeSession);
+        },
+      });
+      expect(views).toEqual([
+        [kind === "switch", kind === "byte cap" ? 4 : 0],
+        [false, undefined],
+      ]);
+    },
+  );
+
   it("records the first request's preparation waits before invoking the stream", async () => {
     const { session } = await createTestSession({ sessionManager: SessionManager.inMemory() });
     const waits: string[] = [];

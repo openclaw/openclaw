@@ -300,6 +300,7 @@ describe("harness context engine lifecycle", () => {
         warn: vi.fn(),
       });
       expect(bounded.messages).toEqual(messages.slice(3));
+      expect(bounded.transcriptStart).toBeGreaterThan(0);
       expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThanOrEqual(cap);
       expect(JSON.stringify(messages)).toBe(original);
     },
@@ -336,6 +337,7 @@ describe("harness context engine lifecycle", () => {
       warn: () => {},
     });
     expect(prepared.historyShortened).toBe(shortened);
+    expect(prepared.transcriptStart).toBeUndefined();
   });
 
   it.each([true, false])(

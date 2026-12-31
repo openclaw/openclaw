@@ -107,6 +107,37 @@ function createFixture(
   );
 }
 
+it("keeps fixed token pressure separate from the request extended by compaction", async () => {
+  const { attempt, streamGuards, input } = await createFixture(() =>
+    createAssistantMessageEventStream(),
+  );
+  const observe = vi.spyOn(input.prepared.sessionRuntime.contextGuards, "observeRequestPressure");
+  const context = { messages: [{ role: "user" as const, content: "summarize", timestamp: 1 }] };
+  const fixedTokenPressure = { systemTokens: 40, toolTokens: 12 };
+  const measured = { requestIndex: 1, messageCount: 1, contextTokens: 6_101 };
+  clearPromptCacheObservations(attempt.sessionId);
+  try {
+    const result = await streamGuards.onModelRequest(
+      testModel,
+      context,
+      undefined,
+      fixedTokenPressure,
+      {
+        extendsRequest: measured,
+      },
+    );
+    expect(result.previousRequest).toBe(measured);
+    expect(observe).toHaveBeenCalledWith({
+      context,
+      fixedTokenPressure,
+      previousRequest: measured,
+    });
+    expect((await streamGuards.onModelRequest(testModel, context)).previousRequest).toBeUndefined();
+  } finally {
+    clearPromptCacheObservations(attempt.sessionId);
+  }
+});
+
 it("reuses the fresh post-compaction measurement without forgetting missing cache telemetry", async () => {
   const model = { ...testModel, api: "openai-completions" as const };
   const fixture = await createFixture(() => {

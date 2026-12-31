@@ -32,7 +32,7 @@ import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
-import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import type { PromptCacheRequestOptions } from "../prompt-cache-request-observer.js";
 import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
 import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -105,6 +105,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
   contextHandoff?: { record: ContextHandoffRecord; runId: string };
+  transcriptStart?: number;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -121,7 +122,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
-    extendsRequest?: MeasuredRequestContext,
+    request?: PromptCacheRequestOptions,
   ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
@@ -223,7 +224,13 @@ export async function submitEmbeddedAttemptPrompt(input: {
             recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
           }
           const observation = foregroundRequest
-            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
+            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure, {
+                transcriptStart: attemptDispatched ? undefined : (input.transcriptStart ?? 0),
+                modelSwitchView:
+                  !attemptDispatched &&
+                  input.contextHandoff !== undefined &&
+                  !input.contextHandoff.record.idle,
+              })
             : undefined;
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
@@ -237,7 +244,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     compactionContext,
                     compactionOptions?.signal,
                     input.prepareRequestTokenPressure?.(compactionContext),
-                    extendsRequest,
+                    { extendsRequest },
                   );
                   assertRequestCurrent();
                   input.startProviderRequestPreparation?.();

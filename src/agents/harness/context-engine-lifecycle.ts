@@ -340,6 +340,7 @@ type PreparedHarnessContextEnginePrompt = {
   systemPrompt: string;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
   historyShortened?: true;
+  transcriptStart?: number;
   unwindowedContextEngineMessagesForPrecheck?: AgentMessage[];
 };
 
@@ -377,6 +378,7 @@ export async function prepareHarnessContextEnginePrompt(
     const pipelineMessages = repair(params.messages);
     const activeTurn = params.activeTurn && repair(params.activeTurn);
     const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
+    let transcriptStart = 0;
     const prepareAssembly = (assembled: AssembleResult) => {
       const history = activeTurn
         ? assembled.messages.slice(
@@ -384,14 +386,14 @@ export async function prepareHarnessContextEnginePrompt(
             historyLengthBeforeUser(assembled.messages, params.transcriptReadFence?.idempotencyKey),
           )
         : assembled.messages;
-      return boundContextEngineAssembly(
-        {
-          ...assembled,
-          messages: repair(history),
-        },
+      const messages = repair(history);
+      const result = boundContextEngineAssembly(
+        { ...assembled, messages },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
+      transcriptStart = messages.length - result.messages.length;
+      return result;
     };
     let bounded: AssembleResult;
     let handingOff = false;
@@ -437,6 +439,7 @@ export async function prepareHarnessContextEnginePrompt(
       systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
       ...(historyShortened ? { historyShortened: true as const } : {}),
+      ...(transcriptStart > 0 ? { transcriptStart } : {}),
       ...(authority === "preassembly_may_overflow"
         ? { unwindowedContextEngineMessagesForPrecheck: preassemblyMessages }
         : {}),
