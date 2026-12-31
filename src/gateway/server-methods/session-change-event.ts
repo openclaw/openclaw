@@ -30,6 +30,7 @@ import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "../session-subscription-keys.js";
+import { SESSION_TRANSCRIPT_CHANGE_REASONS } from "../session-transcript-change-reasons.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -71,6 +72,7 @@ type PendingSessionChange = {
   owner: SessionChangeOwner;
   key: string;
   latest?: SessionChange;
+  transcript?: SessionChange;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -404,9 +406,13 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.latest;
+      const next = pending.transcript ?? pending.latest;
       if (next) {
-        pending.latest = undefined;
+        if (pending.transcript === next) {
+          pending.transcript = undefined;
+        } else {
+          pending.latest = undefined;
+        }
         await publishSessionChange(pending.context, next);
       } else {
         break;
@@ -419,7 +425,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     })
     .then(() => {
       pending.work = undefined;
-      if (pending.due && pending.latest) {
+      if (pending.due && (pending.transcript || pending.latest)) {
         startPendingSessionChange(pending);
       } else if (!pending.timer) {
         releasePendingSessionChange(pending);
@@ -433,7 +439,7 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
     pending.timer = null;
   }
   pending.due = true;
-  if (pending.latest) {
+  if (pending.transcript || pending.latest) {
     startPendingSessionChange(pending);
   } else if (!pending.work) {
     releasePendingSessionChange(pending);
@@ -525,6 +531,14 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
+    const displaced = pending.latest;
+    if (
+      displaced &&
+      displaced.payload.reason !== payload.reason &&
+      SESSION_TRANSCRIPT_CHANGE_REASONS.has(displaced.payload.reason)
+    ) {
+      pending.transcript = displaced;
+    }
     pending.latest = { payload: latestPayload, scope, incognito };
     if (pending.due) {
       startPendingSessionChange(pending);

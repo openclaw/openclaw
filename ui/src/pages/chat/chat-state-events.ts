@@ -1,6 +1,7 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
+import { SESSION_TRANSCRIPT_CHANGE_REASONS } from "../../../../src/gateway/session-transcript-change-reasons.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
@@ -57,14 +58,7 @@ import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
-const PENDING_INPUT_REASONS = new Set([
-  "send",
-  "agent.run.started",
-  "agent.input.queued",
-  "agent.input.steering",
-  "agent.input.queue-status",
-  "agent.input.settled",
-]);
+const PENDING_INPUT_REASONS = SESSION_TRANSCRIPT_CHANGE_REASONS;
 type ChatPanePresentation = () => boolean;
 
 function refreshChatEventHistory(
