@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { copyAssistantEventTimes, getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { replayToolCallIdBase, type ToolCallIdMode } from "../../tool-call-id.js";
@@ -67,6 +69,16 @@ export function wrapStreamFnTrimToolCallNames(
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
       const fallbackIdByContentIndex: string[] = [];
+      type Identity = { id?: unknown; name?: unknown };
+      const transitions = new WeakMap<object, { from: Identity[]; to: Identity }>();
+      const rewrite = (block: Identity, field: "id" | "name", value: string) => {
+        const prior = transitions.get(block);
+        const from =
+          prior && prior.to.id === block.id && prior.to.name === block.name ? prior.from : [];
+        from.push({ id: block.id, name: block.name });
+        block[field] = value;
+        transitions.set(block, { from, to: { id: block.id, name: block.name } });
+      };
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
         if (!message || typeof message !== "object") {
@@ -103,7 +115,7 @@ export function wrapStreamFnTrimToolCallNames(
                 guardOptions?.reservedToolNames,
               );
           if (normalized && normalized !== block.name) {
-            block.name = normalized;
+            rewrite(block, "name", normalized);
           }
           const trimmedId = rawId?.trim();
           if (trimmedId) {
@@ -149,7 +161,7 @@ export function wrapStreamFnTrimToolCallNames(
             !assignedIds.has(trimmedReplayId)
           ) {
             if (block.id !== trimmedId) {
-              block.id = trimmedId;
+              rewrite(block, "id", trimmedId);
             }
             assignedIds.add(trimmedReplayId);
             continue;
@@ -165,7 +177,7 @@ export function wrapStreamFnTrimToolCallNames(
             fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
-          block.id = fallbackId;
+          rewrite(block, "id", fallbackId);
           usedIds.add(replayId(fallbackId));
           assignedIds.add(replayId(fallbackId));
         }
@@ -245,6 +257,31 @@ export function wrapStreamFnTrimToolCallNames(
       wrapStreamObjectEvents(stream, (event) => {
         const partialState = normalize(event.partial);
         const messageState = normalize(event.message);
+        const timing = getAssistantEventTimes(event, false);
+        if (
+          (timing?.toolPreview || timing?.toolArrivals) &&
+          typeof event.contentIndex === "number" &&
+          isRecord(event.partial) &&
+          Array.isArray(event.partial.content)
+        ) {
+          const block: unknown = event.partial.content[event.contentIndex];
+          if (
+            isRunnerToolCallBlock(block) &&
+            typeof block.id === "string" &&
+            typeof block.name === "string"
+          ) {
+            const change = transitions.get(block);
+            if (change && change.to.id === block.id && change.to.name === block.name) {
+              const { id, name } = block;
+              copyAssistantEventTimes(event, event, false, (tool) => {
+                if (change.from.some((from) => from.id === tool.id && from.name === tool.name)) {
+                  tool.id = id;
+                  tool.name = name;
+                }
+              });
+            }
+          }
+        }
         if (event.message && typeof event.message === "object") {
           const countedStreamAttempt = guard(event.message, messageState, "message");
           streamAttemptAlreadyCounted ||= countedStreamAttempt;

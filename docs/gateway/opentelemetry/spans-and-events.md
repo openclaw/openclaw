@@ -12,12 +12,13 @@ read_when:
 
 Attributes marked "optional" are missing when unknown. Content attributes appear only with `diagnostics.otel.captureContent: true`; see [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture). With that setting, run-scoped spans also carry the [session ID](/gateway/opentelemetry/privacy-and-trace-context#session-identity).
 
-When a span references a local parent the exporter cannot find, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
+When a span references a local parent and the exporter cannot find that parent or an eligible exported ancestor, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
 
 ### Gateway spans
 
 - HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
+  - `node.event`, `health`, `connect` and `system-event` emit these spans only when the request has a caller trace. [RPC metrics](/gateway/opentelemetry/model-calls-and-metrics#gateway-rpc) still count these requests.
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
@@ -81,6 +82,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `gen_ai.system` by default, or `gen_ai.provider.name` when the latest GenAI semantic conventions are opted in
   - `gen_ai.request.model`, `gen_ai.operation.name`, `openclaw.provider`, `openclaw.model`, `openclaw.api`, `openclaw.transport`, `openclaw.model_call.observation_unit` (`request` or `turn`), optional `openclaw.agent`
   - `gen_ai.response.model`: the model that actually answered, when the provider reports it. Useful for routed models such as `openrouter/auto`.
+  - Request-only client timing, optional endpoint address and retry/backoff events: see [Request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing).
   - `openclaw.errorCategory`, `error.type`, and optional `openclaw.failureKind` on errors
   - `openclaw.model_call.request_bytes`, `openclaw.model_call.response_bytes`, `openclaw.model_call.time_to_first_byte_ms`
   - `openclaw.model_call.prompt.input_messages_count`, `openclaw.model_call.prompt.input_messages_chars`, `openclaw.model_call.prompt.system_prompt_chars`, `openclaw.model_call.prompt.tool_definitions_count`, `openclaw.model_call.prompt.tool_definitions_chars`, `openclaw.model_call.prompt.total_chars` (safe component sizes only, no prompt text)
@@ -103,6 +105,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.skill.name`, `openclaw.skill.source`, `openclaw.skill.activation`, optional `openclaw.agent` and `openclaw.toolName`
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
+  - Host and sandbox processes follow the trace active at launch, even if they finish in the background. If the launch span is unavailable, an exported ancestor may be used. Filter for `openclaw.exec.root=true` to find standalone processes. If no local parent or ancestor is available, the span is marked `openclaw.parent_missing=true` instead.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans

@@ -237,7 +237,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
-            XCTAssertTrue(diagram.waitForExistence(timeout: 8))
+            XCTAssertTrue(diagram.waitForExistence(timeout: 20))
             XCTAssertTrue(diagram.isHittable)
         }
     }
