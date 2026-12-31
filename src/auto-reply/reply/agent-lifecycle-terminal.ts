@@ -14,6 +14,7 @@ import {
   getFailoverErrorCode,
   isFailoverError,
 } from "../../agents/failover/error.js";
+import { isPlainRequestAbort } from "../../agents/failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
@@ -294,6 +295,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
             provider,
             model,
             failoverReason: reason,
+            ...(reason === "timeout" &&
+              httpStatus === undefined &&
+              !terminalValue.timeout &&
+              isPlainRequestAbort(rawError, code) && { providerRuntimeFailureKind: "interrupted" }),
             httpStatus: sameRoute?.httpStatus ?? httpStatus,
             rateLimitResetAt: sameRoute?.rateLimitResetAt ?? rateLimitResetAt,
             // Classify the underlying provider evidence, not the finished error text.

@@ -1,3 +1,4 @@
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
@@ -16,6 +17,12 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
+import {
+  isSideChatBehind,
+  sideChatItems,
+  switchableSideChats,
+  type SideChatSwitcher,
+} from "./side-chats.ts";
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
@@ -29,6 +36,9 @@ import {
 } from "./sidebar-layout.ts";
 
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
+  abstract focusComposerInput(): boolean;
+  protected abstract observedParentSessionRow(): GatewaySessionRow | null;
+
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
   protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
@@ -515,10 +525,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     state: ChatPageHost,
     question: string,
     draft = "",
-    images: ChatAttachment[] = [],
+    attachments: ChatAttachment[] = [],
   ): Promise<boolean> {
     if (this.sideChatLoading || !this.onPaneSessionChange || this.state !== state) {
-      if (images.length && this.state === state) {
+      if (attachments.length && this.state === state) {
         showToast({ severity: "error", message: t("chat.sendErrors.newSessionFailed") });
       }
       return false;
@@ -556,10 +566,11 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
             current,
             focused,
             split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
+            focusComposer: () => this.focusComposerInput(),
           },
           question,
           draft,
-          images,
+          attachments,
         ))
       );
     } catch (error) {
@@ -567,6 +578,75 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         showToast({ severity: "error", message: formatUiError(error) });
       }
       return false;
+    } finally {
+      this.sideChatLoading = false;
+    }
+  }
+
+  protected sideChatSwitcher(row: GatewaySessionRow | undefined): SideChatSwitcher | undefined {
+    if (row?.createdSurface !== "side-chat" || !row.parentSessionKey) {
+      return undefined;
+    }
+    return {
+      items: sideChatItems(
+        switchableSideChats(
+          this.state?.client,
+          this.state?.sessionsResult?.sessions,
+          row.parentSessionKey,
+        ),
+        t("chat.sessionHeader.sideChat"),
+      ),
+      currentKey: row.key,
+      onSelect: (key) => this.onPaneSessionChange?.(this.paneId, key),
+      onNew: () => void this.openNewSideChat(row),
+    };
+  }
+
+  protected sideChatBehindAction(): (() => void) | undefined {
+    const state = this.state;
+    const row = state ? selectedChatSessionRow(state) : undefined;
+    const parent =
+      state?.sessionsResult?.sessions.find(
+        (candidate) => candidate.key === row?.parentSessionKey,
+      ) ?? this.observedParentSessionRow();
+    return row && isSideChatBehind(row, parent ?? undefined)
+      ? () => void this.openNewSideChat(row)
+      : undefined;
+  }
+
+  protected async openNewSideChat(row: GatewaySessionRow): Promise<void> {
+    const state = this.state;
+    const parentSessionKey = row.parentSessionKey;
+    if (!state || !parentSessionKey || !this.onPaneSessionChange || this.sideChatLoading) {
+      return;
+    }
+    const { client, sessionKey } = state;
+    const agentId = resolveChatAgentId(state);
+    this.sideChatLoading = true;
+    try {
+      const { openSideChat } = await retryControlUiImport(() => import("./side-chat.runtime.ts"));
+      await openSideChat(
+        {
+          owner: {},
+          context: this.context,
+          state,
+          parentSessionKey,
+          agentId,
+          current: () => false,
+          focused: { element: document.activeElement, value: null },
+          split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
+          takeOver: {
+            current: () =>
+              this.isConnected &&
+              this.state === state &&
+              state.client === client &&
+              state.sessionKey === sessionKey,
+          },
+        },
+        "",
+        "",
+        [],
+      );
     } finally {
       this.sideChatLoading = false;
     }

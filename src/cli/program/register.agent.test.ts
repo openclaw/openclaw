@@ -170,6 +170,39 @@ describe("agent command registration", () => {
     },
   );
 
+  it.each(["", "help"])("prints help for agents team %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerAgentsCommands(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["agents", "team", subcommand] : ["agents", "team"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw agents team [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stdout.join("")).toContain("create");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it("renders Gateway request failures without internal class names", async () => {
     const message =
       "The selected model was not found by the provider. Check the model id or choose a different model.";

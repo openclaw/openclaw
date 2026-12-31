@@ -9,6 +9,18 @@ const OPENAI_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["openai","clawrouter"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const OPENAI_GPT6_ASTRA_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-6-astra","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/e72b37452ea8a4b8f5d45f63da112acf8c150dac/extensions/openai/openclaw.plugin.json","revision":"e72b37452ea8a4b8f5d45f63da112acf8c150dac"}]},"extends":"openclaw/openai","appliesTo":{"providers":["openai"],"classes":["openclaw:openai-gpt-6-astra"],"tasks":["chat"]},"spec":{}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const OPENAI_GPT6_SOL_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-6-sol","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/e72b37452ea8a4b8f5d45f63da112acf8c150dac/extensions/openai/openclaw.plugin.json","revision":"e72b37452ea8a4b8f5d45f63da112acf8c150dac"}]},"extends":"openclaw/openai","appliesTo":{"providers":["openai"],"classes":["openclaw:openai-gpt-6-sol"],"tasks":["chat"]},"spec":{}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const OPENAI_GPT56_SOL_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-5-6-sol","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/e72b37452ea8a4b8f5d45f63da112acf8c150dac/extensions/openai/openclaw.plugin.json","revision":"e72b37452ea8a4b8f5d45f63da112acf8c150dac"}]},"extends":"openclaw/openai-gpt-5","appliesTo":{"providers":["openai"],"classes":["openclaw:openai-gpt-5-6-sol"],"tasks":["chat"]},"spec":{}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-5-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b41636dcbdb50f6a89639bb2a6432d4baa7691d6/src/auto-reply/thinking.ts","revision":"b41636dcbdb50f6a89639bb2a6432d4baa7691d6"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -65,8 +77,16 @@ const ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5-6","sources":[{"uri":"https://platform.claude.com/docs/en/build-with-claude/effort","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const ANTHROPIC_OPUS_56_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5-6","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/10514844913f7d8e7d712604fd6ae346577e7f51/extensions/anthropic/model-profile-policy.ts","revision":"10514844913f7d8e7d712604fd6ae346577e7f51"}]},"extends":"openclaw/anthropic-opus-sonnet-5-6","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/packages/llm-core/src/model-contracts/anthropic.ts#L26-L40","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const ANTHROPIC_OPUS_5_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/10514844913f7d8e7d712604fd6ae346577e7f51/extensions/anthropic/model-profile-policy.ts","revision":"10514844913f7d8e7d712604fd6ae346577e7f51"}]},"extends":"openclaw/anthropic-opus-sonnet-5","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_FABLE_5_MODEL_PROFILE = JSON.parse(
@@ -308,6 +328,9 @@ const DEEPSEEK_FLASH_MODEL_PROFILE = JSON.parse(
 export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
   [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
+  [OPENAI_GPT6_ASTRA_MODEL_PROFILE, { classId: "openclaw:openai-gpt-6-astra" }],
+  [OPENAI_GPT6_SOL_MODEL_PROFILE, { classId: "openclaw:openai-gpt-6-sol" }],
+  [OPENAI_GPT56_SOL_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5-6-sol" }],
   [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
   [GOOGLE_GEMINI_3_6_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.6-flash" }],
   [GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.7-flash" }],
@@ -324,8 +347,13 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
-  [ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-6" }],
-  [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
+  [
+    ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE,
+    { classId: "openclaw:anthropic-opus-sonnet-5-6-default" },
+  ],
+  [ANTHROPIC_OPUS_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-6" }],
+  [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-default" }],
+  [ANTHROPIC_OPUS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5" }],
   [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
   [ANTHROPIC_MYTHOS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-mythos-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],

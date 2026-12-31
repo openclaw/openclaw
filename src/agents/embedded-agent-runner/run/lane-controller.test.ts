@@ -21,6 +21,7 @@ import {
   clearAgentRunContext,
   getAgentRunContext,
   registerAgentRunContext,
+  resolveProjectedAgentRunProgressState,
   sweepStaleRunContexts,
 } from "../../../infra/agent-run-registry.js";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
@@ -949,6 +950,7 @@ it("releases global waiting context when its source owner cancels", async () => 
     );
     expect(cancelled).toHaveLength(1);
     expect(isAgentRunWaitingForCapacity("owner-cancelled-context")).toBe(false);
+    expect(resolveProjectedAgentRunProgressState({ sessionKeys: [key] })).toBe("capacity-wait");
     await rejected;
     expect(getCommandLaneSnapshot(globalLane).queuedCount).toBe(0);
     vi.setSystemTime(30 * 60000 + 1001);
