@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatPeer
+import ai.openclaw.app.chat.ChatPluginResult
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -125,6 +126,7 @@ internal fun ChatBubble(
   fullContent: List<ChatMessageContent>? = content,
   truncated: Boolean = false,
   folded: Boolean = false,
+  pluginResults: List<ChatPluginResult> = emptyList(),
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
   val isUser = normalizedRole == "user"
@@ -153,6 +155,10 @@ internal fun ChatBubble(
 
         "clawhub" -> {
           normalizedRole == "assistant" && part.pluginRecommendation != null
+        }
+
+        "template_plugin_install" -> {
+          normalizedRole == "assistant" && part.pluginInstall != null
         }
 
         else -> {
@@ -249,8 +255,8 @@ internal fun ChatBubble(
     val reference = @Composable { repliesTo?.let { ChatReplyReference(it, agentName, onOpenOriginal) } }
     if (repliesTo != null && firstText == null) ChatMessageTextSurface(isUser, peer != null) { reference() }
     groups.forEach { parts ->
-      if (parts.first().pluginRecommendation != null) {
-        PluginRecommendations(parts.mapNotNull { it.pluginRecommendation })
+      if (parts.first().isPluginPart()) {
+        ChatPluginParts(parts)
       } else if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
           modifier = if (delivery?.mediaPending == true) Modifier.alpha(CHAT_PENDING_MEDIA_ALPHA) else Modifier,
@@ -335,6 +341,7 @@ internal fun ChatBubble(
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
+    ChatPluginResults(pluginResults)
   }
 }
 

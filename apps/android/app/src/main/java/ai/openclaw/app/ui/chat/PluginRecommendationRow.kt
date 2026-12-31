@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayPlugin
+import ai.openclaw.app.GatewayPluginInstall
 import ai.openclaw.app.GatewayPluginListing
 import ai.openclaw.app.GatewayPluginListingState
 import ai.openclaw.app.GatewayPluginsState
@@ -9,13 +10,18 @@ import ai.openclaw.app.chat.ChatPluginRecommendation
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.ChatPluginScreen
 import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.pluginIcon
 import ai.openclaw.app.ui.pluginSourceLabel
 import ai.openclaw.app.ui.pluginStatusLabel
+import ai.openclaw.app.ui.settingsGatewayName
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -30,20 +36,40 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+
+internal data class ChatPluginTarget(
+  val catalogId: String?,
+  val pluginId: String?,
+  val name: String,
+  val official: Boolean = false,
+  val confirmingInstall: Boolean = false,
+) {
+  companion object {
+    val Saver =
+      listSaver<ChatPluginTarget?, Any?>(
+        save = { target -> target?.let { listOf(it.catalogId, it.pluginId, it.name, it.official, it.confirmingInstall) } ?: emptyList() },
+        restore = { saved -> if (saved.isEmpty()) null else ChatPluginTarget(saved[0] as String?, saved[1] as String?, saved[2] as String, saved[3] as Boolean, saved[4] as Boolean) },
+      )
+  }
+}
 
 @Stable
 internal class ChatPluginAccess(
   val connected: Boolean,
   val adminAccess: Boolean,
+  val gatewayName: String,
   val plugins: GatewayPluginsState,
-  val loadListing: (String) -> Unit,
-  val open: (catalogId: String, name: String) -> Unit,
+  val loadListing: (String) -> Unit = {},
+  val open: (ChatPluginTarget) -> Unit = {},
 ) {
   fun listing(catalogId: String): GatewayPluginListing? = (plugins.listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing
 
@@ -51,11 +77,11 @@ internal class ChatPluginAccess(
 }
 
 internal fun GatewayPluginsState.installed(
-  catalogId: String,
+  catalogId: String?,
   pluginId: String?,
 ): GatewayPlugin? {
   val known = pluginId ?: (listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing?.pluginId
-  return inventory?.plugins?.firstOrNull { it.catalogId == catalogId || (known != null && it.id == known) }
+  return inventory?.plugins?.firstOrNull { (catalogId != null && it.catalogId == catalogId) || (known != null && it.id == known) }
 }
 
 internal val LocalChatPluginAccess = compositionLocalOf<ChatPluginAccess?> { null }
@@ -70,32 +96,32 @@ internal fun ChatPluginHost(
   val plugins by viewModel.pluginsState.collectAsState()
   val connected by viewModel.isConnected.collectAsState()
   val adminAccess by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val gatewayName = settingsGatewayName(viewModel)
   val focusManager = LocalFocusManager.current
   val sessionKey by viewModel.chatSessionKey.collectAsState()
-  var openId by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
-  var openName by rememberSaveable { mutableStateOf("") }
-  LaunchedEffect(chatInfoOpen) { if (chatInfoOpen) openId = null }
+  var opened by rememberSaveable(sessionKey, stateSaver = ChatPluginTarget.Saver) { mutableStateOf(null) }
+  LaunchedEffect(chatInfoOpen) { if (chatInfoOpen) opened = null }
   val access =
-    remember(plugins, connected, adminAccess) {
+    remember(plugins, connected, adminAccess, gatewayName) {
       ChatPluginAccess(
         connected = connected,
         adminAccess = adminAccess,
+        gatewayName = gatewayName,
         plugins = plugins,
         loadListing = viewModel::loadPluginListing,
-        open = { id, name ->
+        open = {
           focusManager.clearFocus()
-          openName = name
-          openId = id
+          opened = it
         },
       )
     }
   Box(modifier = Modifier.fillMaxSize()) {
-    Box(modifier = if (openId == null) Modifier else Modifier.clearAndSetSemantics {}) {
+    Box(modifier = if (opened == null) Modifier else Modifier.clearAndSetSemantics {}) {
       CompositionLocalProvider(LocalChatPluginAccess provides access, content = content)
     }
-    openId?.let { catalogId ->
+    opened?.let { target ->
       Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas) {
-        ChatPluginScreen(viewModel = viewModel, catalogId = catalogId, name = openName, onOpenConnection = onOpenGatewaySettings, onBack = { openId = null })
+        ChatPluginScreen(viewModel = viewModel, target = target, onOpenConnection = onOpenGatewaySettings, onBack = { opened = null })
       }
     }
   }
@@ -121,15 +147,46 @@ private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
     if (access?.connected == true && access.plugins.listings[recommendation.id] == null) access.loadListing(recommendation.id)
   }
   val plugin = access?.installed(recommendation)
-  ClawRow(
-    title = recommendation.name,
-    detail = recommendationDetail(recommendation, plugin, access),
-    icon = pluginIcon(plugin?.category ?: access?.listing(recommendation.id)?.category),
-    emphasized = true,
-    spacing = 12.dp,
-    detailSpacing = 2.dp,
-    onClick = access?.let { { it.open(recommendation.id, recommendation.name) } },
-  )
+  val target = ChatPluginTarget(recommendation.id, recommendation.pluginId, recommendation.name, recommendation.official)
+  val row: @Composable () -> Unit = {
+    ClawRow(
+      title = recommendation.name,
+      detail = recommendationDetail(recommendation, plugin, access),
+      icon = pluginIcon(plugin?.category ?: access?.listing(recommendation.id)?.category),
+      emphasized = true,
+      spacing = 12.dp,
+      detailSpacing = 2.dp,
+      onClick = access?.let { { it.open(target) } },
+    )
+  }
+  val reviewable =
+    access != null && access.connected && access.adminAccess && plugin == null &&
+      access.listing(recommendation.id)?.install != null && access.plugins.installs[recommendation.id] == null
+  val review: @Composable (Modifier) -> Unit = { modifier ->
+    ClawSecondaryButton(
+      text = nativeString("Review"),
+      onClick = { access?.open?.invoke(target.copy(confirmingInstall = true)) },
+      modifier = modifier,
+      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    )
+  }
+  when {
+    !reviewable -> {
+      row()
+    }
+
+    LocalDensity.current.fontScale >= 1.6f -> {
+      row()
+      review(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp))
+    }
+
+    else -> {
+      Row(modifier = Modifier.padding(end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = Modifier.weight(1f)) { row() }
+        review(Modifier)
+      }
+    }
+  }
 }
 
 private fun recommendationDetail(
@@ -137,6 +194,14 @@ private fun recommendationDetail(
   plugin: GatewayPlugin?,
   access: ChatPluginAccess?,
 ): String {
+  val install =
+    access
+      ?.plugins
+      ?.installs
+      ?.get(recommendation.id)
+      ?.stage
+  if (install == GatewayPluginInstall.Stage.Installing) return nativeString("Installing")
+  if ((install as? GatewayPluginInstall.Stage.Installed)?.restartRequired == true) return nativeString("Installed · Restart required")
   if (plugin != null) return nativeString("\$source · \$status", pluginSourceLabel(plugin.source), pluginStatusLabel(plugin.status))
   val listing = access?.listing(recommendation.id)
   val standing =

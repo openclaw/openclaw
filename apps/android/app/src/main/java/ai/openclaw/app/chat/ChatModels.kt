@@ -214,6 +214,7 @@ data class ChatMessageContent(
   /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
   val transcribed: Boolean = false,
   val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
 )
 
 /**
@@ -226,6 +227,20 @@ data class ChatPluginRecommendation(
   val name: String,
   val official: Boolean = false,
   val pluginId: String? = null,
+)
+
+@Serializable
+data class ChatPluginInstallReceipt(
+  val pluginId: String,
+  val name: String,
+  val installed: Boolean,
+  val error: String? = null,
+)
+
+@Serializable
+data class ChatPluginResult(
+  val pluginId: String,
+  val summary: String,
 )
 
 /** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */
@@ -252,6 +267,7 @@ data class ChatToolActivity(
   val reviews: List<ChatCommandReview> = emptyList(),
   /** Confirmed by the Gateway when this call saved an automation. */
   val createdAutomationId: String? = null,
+  val pluginResult: ChatPluginResult? = null,
 )
 
 @Serializable

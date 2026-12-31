@@ -381,6 +381,7 @@ internal fun ChatMessageList(
                 onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
                 fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
                 truncated = item.message.canReadFullMessage,
+                pluginResults = remember(messages, item.message) { chatPluginResults(messages, item.message) },
                 folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
               )
             }

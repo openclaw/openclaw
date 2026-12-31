@@ -88,6 +88,11 @@ internal fun PluginsSettingsScreen(
 
   selectedPluginId?.let { pluginId ->
     val plugin = state.inventory?.plugins?.firstOrNull { it.id == pluginId }
+    val pendingRestart = plugin?.let(state::restartPending)
+    if (pendingRestart != null && isConnected) {
+      PluginRestartPage(pendingRestart, gatewayName, onDone = { selectedPluginId = null })
+      return
+    }
     PluginDetailsScreen(
       plugin = plugin,
       loaded = state.inventory != null,
@@ -172,7 +177,7 @@ internal fun PluginsSettingsScreen(
           )
         }
         visible.forEach { plugin ->
-          key(plugin.id) { PluginRow(plugin, state.changes[plugin.id], onClick = { selectedPluginId = plugin.id }) }
+          key(plugin.id) { PluginRow(plugin, restartRequired = state.changes[plugin.id]?.stage == GatewayPluginChange.Stage.RestartRequired || state.restartPending(plugin) != null, onClick = { selectedPluginId = plugin.id }) }
         }
       }
     }
@@ -182,11 +187,11 @@ internal fun PluginsSettingsScreen(
 @Composable
 private fun PluginRow(
   plugin: GatewayPlugin,
-  change: GatewayPluginChange?,
+  restartRequired: Boolean,
   onClick: () -> Unit,
 ) {
   val source = pluginSourceLabel(plugin.source)
-  val status = if (change?.stage == GatewayPluginChange.Stage.RestartRequired) nativeString("Restart required") else pluginStatusLabel(plugin.status)
+  val status = if (restartRequired) nativeString("Restart required") else pluginStatusLabel(plugin.status)
   val statusAside = plugin.status == GatewayPluginStatus.Failed && LocalDensity.current.fontScale < 1.6f
   ClawRow(
     title = plugin.name,

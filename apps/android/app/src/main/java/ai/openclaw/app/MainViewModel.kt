@@ -1889,6 +1889,10 @@ class MainViewModel internal constructor(
 
   fun dismissPluginChange(pluginId: String): Unit = ensureRuntime().dismissPluginChange(pluginId)
 
+  fun installPlugin(catalogId: String): Unit = ensureRuntime().installPlugin(catalogId)
+
+  fun dismissPluginInstall(catalogId: String): Unit = ensureRuntime().dismissPluginInstall(catalogId)
+
   fun openClawHubRelease(skill: GatewayClawHubSkillSummary): Unit = ensureRuntime().openClawHubRelease(skill)
 
   fun reloadClawHubRelease(): Unit = ensureRuntime().reloadClawHubRelease()

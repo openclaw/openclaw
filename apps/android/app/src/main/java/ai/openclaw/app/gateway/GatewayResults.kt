@@ -18,6 +18,9 @@ data class GatewayErrorDetails(
   val minimumProbeProtocol: Int? = null,
   val clawhubWarning: String? = null,
   val clawhubTrustCode: String? = null,
+  /** An install policy or capability consent that only the Gateway's own screens can collect. */
+  val pluginReviewRequired: Boolean = false,
+  val savedPluginId: String? = null,
   val missingScope: String? = null,
   val requiredScopes: List<String> = emptyList(),
   val retryAfterMs: Int? = null,

@@ -10,7 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 
 internal const val CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS = 125_000L
 internal val CLAWHUB_SKILL_GATEWAY_METHODS = setOf("skills.search", "skills.detail", "skills.install")
-private const val CLAWHUB_DOWNLOAD_BLOCKED = "clawhub_download_blocked"
+internal const val CLAWHUB_DOWNLOAD_BLOCKED = "clawhub_download_blocked"
 private const val CLAWHUB_SECURITY_UNAVAILABLE = "clawhub_security_unavailable"
 internal const val CLAWHUB_UNSCANNED_TRUST_STATE = "not-scanned-by-clawhub"
 
