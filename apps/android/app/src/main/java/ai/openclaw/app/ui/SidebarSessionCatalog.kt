@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.SessionCatalogEntry
@@ -141,10 +140,7 @@ internal fun SidebarSessionCatalog(
   onSelectSession: (SessionCatalogEntry) -> Unit,
   onLoadMore: (String) -> Unit,
   canMutateSessions: Boolean,
-  pinAccess: PersonalSessionPinAccess,
-  nowMs: Long,
-  onPinSession: (String, String?, Boolean) -> Unit,
-  onDragActiveChange: (Boolean) -> Unit,
+  onOpenActions: (ChatSessionEntry) -> Unit,
 ) {
   val hosts = sidebarCatalogHosts(listOf(catalog))
   if (hosts.isEmpty()) {
@@ -192,9 +188,7 @@ internal fun SidebarSessionCatalog(
           selectionEnabled = state.continuingEntryId == null,
           onClick = { onSelectSession(session) },
           canMutateSessions = canMutateSessions,
-          nextPinned = liveSession?.let { pinAccess.nextSessionPin(it, nowMs) },
-          onPinSession = onPinSession,
-          onDragActiveChange = onDragActiveChange,
+          onOpenActions = onOpenActions,
         )
       }
     }
@@ -253,13 +247,10 @@ private fun SidebarCatalogSessionRow(
   selectionEnabled: Boolean,
   onClick: () -> Unit,
   canMutateSessions: Boolean,
-  nextPinned: Boolean?,
-  onPinSession: (String, String?, Boolean) -> Unit,
-  onDragActiveChange: (Boolean) -> Unit,
+  onOpenActions: (ChatSessionEntry) -> Unit,
 ) {
   val enabled = sidebarCatalogSessionSelectionEnabled(session, canMutateSessions)
   val nativeTitle = session.name?.takeIf(String::isNotBlank) ?: session.threadId
-  val draggableSession = liveSession?.takeIf { nextPinned != null }
   val catalogStatus =
     session.status
       .trim()
@@ -279,16 +270,7 @@ private fun SidebarCatalogSessionRow(
     onClick = onClick,
     state = request?.status ?: signal?.let(::sessionSignalLabel),
     enabled = enabled && selectionEnabled,
-    dragKey = session.locatorId.takeIf { draggableSession != null },
-    onDragCommit =
-      draggableSession?.let { live ->
-        { direction: Int ->
-          sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction, currentlyPinned = nextPinned == false)?.let { requested ->
-            onPinSession(live.key, live.ownerAgentId, requested)
-          }
-        }
-      },
-    onDragActiveChange = onDragActiveChange,
+    onLongClick = liveSession?.let { live -> { onOpenActions(live) } },
     depth = 2,
   ) {
     SidebarRowTitle(

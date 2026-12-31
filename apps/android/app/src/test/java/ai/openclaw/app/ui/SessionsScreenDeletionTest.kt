@@ -105,7 +105,7 @@ class SessionsScreenDeletionTest {
 
       fun openConfirmation() {
         composeRule.onNodeWithText("Research notes").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-        composeRule.onNodeWithText("Delete…").performClick()
+        composeRule.onNodeWithText("Delete").performClick()
         composeRule.onNodeWithText("Delete chat?").assertIsDisplayed()
       }
       openConfirmation()
