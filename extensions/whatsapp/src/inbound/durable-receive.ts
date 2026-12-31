@@ -47,7 +47,6 @@ export type WhatsAppIngressMetadata = {
 };
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
-  retry?: boolean;
   acceptMedia?: () => void;
   groupHistory?: {
     ingressId: string;
@@ -188,7 +187,6 @@ export function createWhatsAppIngressMonitor(params: {
       };
       return params.dispatch(admission, {
         ...lifecycle,
-        retry: claim.attempts > 0,
         groupHistory: {
           ingressId: claim.id,
           restoredIngressIds: restored?.groupHistoryIngressIds,

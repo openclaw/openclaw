@@ -336,25 +336,37 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         ]),
       );
     const canMatchMedia = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
-    let receiptId = inbound.id;
+    let receipt: { key: string; finish: (accepted: boolean) => void } | undefined;
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
       skipMedia: async (parentId, kind) => {
-        if (!canMatchMedia || !inbound.id || (!parentId && !lifecycle.retry)) {
+        if (!canMatchMedia || !inbound.id) {
           return false;
         }
-        receiptId = parentId ?? inbound.id;
-        const key = mediaKey(receiptId, kind);
+        const key = mediaKey(parentId ?? inbound.id, kind);
         const pending = pendingMedia.get(key);
         if (pending) {
           lifecycle.onDeferred();
         }
         const adopted = pending
           ? await racePromiseWithAbortSignal(pending, lifecycle.abortSignal)
-          : await adoptedMedia.lookup(key);
-        if (adopted) {
+          : Boolean((parentId || !prepared) && (await adoptedMedia.lookup(key)));
+        if (!adopted) {
+          const active = createDeferred<boolean>();
+          pendingMedia.set(key, active.promise);
+          const finish = (accepted: boolean) => {
+            lifecycle.abortSignal.removeEventListener("abort", release);
+            if (pendingMedia.get(key) === active.promise) {
+              pendingMedia.delete(key);
+            }
+            active.resolve(accepted);
+          };
+          const release = () => finish(false);
+          lifecycle.abortSignal.addEventListener("abort", release, { once: true });
+          receipt = { key, finish };
+        } else {
           cacheInboundMessageMeta(options.accountId, inbound.remoteJid, inbound.id, {
             participant: inbound.participantJid,
             participantE164: inbound.group ? undefined : (inbound.senderE164 ?? undefined),
@@ -370,7 +382,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       },
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
+    }).catch((error: unknown) => {
+      receipt?.finish(false);
+      throw error;
     });
+    if (!enriched?.mediaPath || inbound.access.admission.ingress.admission !== "dispatch") {
+      receipt?.finish(false);
+      receipt = undefined;
+    }
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
       return "completed";
@@ -532,25 +551,10 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         },
       );
     }
-    const kind = enriched.nativeMedia?.kind;
-    if (
-      canMatchMedia &&
-      receiptId &&
-      (kind === "image" || kind === "video") &&
-      enriched.mediaPath &&
-      inboundMessage.admission.ingress.admission === "dispatch"
-    ) {
-      const key = mediaKey(receiptId, kind);
+    if (receipt) {
+      const { key, finish } = receipt;
       let accepted = false;
-      const pending = createDeferred<boolean>();
-      pendingMedia.set(key, pending.promise);
-      const finish = (adopted: boolean) => {
-        lifecycle.abortSignal.removeEventListener("abort", release);
-        pendingMedia.delete(key);
-        pending.resolve(adopted);
-      };
       const release = () => finish(false);
-      lifecycle.abortSignal.addEventListener("abort", release, { once: true });
       inboundMessage.turnAdoptionLifecycle = {
         ...lifecycle,
         acceptMedia: () => {
