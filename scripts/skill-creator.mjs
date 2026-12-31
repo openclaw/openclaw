@@ -249,7 +249,11 @@ function projectionText(map, targets, strings) {
   return node.source;
 }
 
-function constructedNodes(doc, targets, projected) {
+function isMergeKey(node) {
+  return typeof node?.value === "symbol" && !!node.addToJSMap;
+}
+
+function constructedNodes(doc, targets, projected, merges) {
   const live = new Set();
   const strings = new Set();
   const pending = [];
@@ -266,11 +270,13 @@ function constructedNodes(doc, targets, projected) {
       if (!isMap(source) || flattened.has(source)) continue;
       flattened.add(source);
       const merged = [];
+      const mergeKeys = [];
       const own = [];
       for (const pair of source.items) {
         const key = targets.get(pair.key) ?? pair.key;
         if (valueKey(key)) strings.add(key);
-        if (key?.addToJSMap && typeof key.value === "symbol") {
+        if (isMergeKey(key)) {
+          mergeKeys.push({ key: pair.key, value: pair.value, add: key.addToJSMap });
           live.add(pair.key);
           live.add(key);
           const merge = targets.get(pair.value) ?? pair.value;
@@ -283,6 +289,7 @@ function constructedNodes(doc, targets, projected) {
           }
         } else own.push(pair);
       }
+      if (mergeKeys.length) merges.set(source, mergeKeys);
       // Flatten merges before explicit fields. The first map in a merge
       // sequence wins, so construct the sequence's last map first.
       for (let index = own.length - 1; index >= 0; index--) pending.push(own[index]);
@@ -291,6 +298,9 @@ function constructedNodes(doc, targets, projected) {
     return entries;
   }
   function construct(node) {
+    // A merge key is consumed by mappingEntries. A reference to the same
+    // anchor in a value or tuple position still needs its own role check.
+    if (isMergeKey(targets.get(node) ?? node)) throw new Error("Merge tag requires a mapping key");
     if (!node || live.has(node)) return;
     live.add(node);
     if (isAlias(node)) return construct(targets.get(node));
@@ -330,9 +340,8 @@ function constructedNodes(doc, targets, projected) {
     }
     if (isMap(coll)) {
       for (const entry of mappingEntries(coll)) {
-        // Merged entries become dictionary keys in this receiving map.
-        // Tuple entries in pairs and omap need no hashable key.
-        live.add(entry);
+        const key = targets.get(entry.key) ?? entry.key;
+        if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
         construct(entry.key);
         construct(entry.value);
       }
@@ -387,12 +396,7 @@ function constructFields(doc, source) {
   const problems = [...doc.errors, ...doc.warnings];
   const isTagProblem = ({ code }) =>
     code === "TAG_RESOLVE_FAILED" || code === "BAD_COLLECTION_TYPE";
-  const live =
-    projected.size ||
-    nodes.some((node) => valueKey(node) || pairSequenceTags.has(node.tag)) ||
-    problems.some(isTagProblem)
-      ? constructedNodes(doc, targets, projected)
-      : null;
+  const live = constructedNodes(doc, targets, projected, merges);
   // Composition validates syntax throughout the document. Merges read mapping
   // entries directly, and scalar-tagged maps construct only their selected value.
   for (const problem of problems) {
@@ -430,26 +434,6 @@ function constructFields(doc, source) {
       );
     }
   }
-  visit(doc, {
-    Node(position, node, parents) {
-      if (live && !live.has(node)) return;
-      const target = targets.get(node) ?? node;
-      if (
-        position === "key" &&
-        isMap(parents.at(-2)) &&
-        (!live || live.has(parents.at(-1))) &&
-        isCollection(target) &&
-        !projected.has(target)
-      ) {
-        throw new Error("Unhashable mapping key");
-      }
-      if (typeof target?.value !== "symbol" || !target.addToJSMap) return;
-      if (position !== "key") throw new Error("Merge tag requires a mapping key");
-      const map = parents.at(-2);
-      if (!merges.has(map)) merges.set(map, []);
-      merges.get(map).push({ key: node, value: parents.at(-1).value, add: target.addToJSMap });
-    },
-  });
   // Every true merge key now has its own constructor. Disable the library's
   // second, text-based check so an explicit !!str << key stays ordinary text.
   doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== "tag:yaml.org,2002:merge");

@@ -88,6 +88,16 @@ describe("detached skill-creator CLI", () => {
 
   const cases: [string, boolean, string][] = [
     [
+      "name: valid\ndescription: !!str {=: Useful, ignored: &m <<}\nmetadata: {*m : {k: v}}",
+      true,
+      "valid",
+    ],
+    [
+      "name: valid\ndescription: !!str {=: Useful, ignored: &m <<}\nmetadata: {*m : {k: v}, again: *m}",
+      false,
+      "Merge tag requires a mapping key",
+    ],
+    [
       "name: valid\ndescription: useful\nmetadata: {<<: {[a]: b, =: c}}",
       false,
       "Unhashable mapping key",
