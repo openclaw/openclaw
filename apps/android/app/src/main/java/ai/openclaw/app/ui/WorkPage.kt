@@ -217,8 +217,9 @@ internal fun workDetail(
 internal fun WorkSectionLabel(
   title: String,
   top: Dp = 20.dp,
+  bottom: Dp = 6.dp,
 ) {
-  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = 6.dp))
+  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = bottom))
 }
 
 @Composable

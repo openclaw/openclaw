@@ -250,6 +250,7 @@ internal fun CronJobDetailScreen(
         models = models,
         connected = connected,
         canEdit = canEdit,
+        gatewayName = gatewayName,
         onSave = { edit -> viewModel.updateCronJob(original = job, edit = edit) },
         onReconnect = viewModel::refreshGatewayConnection,
         onDelete = { viewModel.deleteCronJob(job.id) },

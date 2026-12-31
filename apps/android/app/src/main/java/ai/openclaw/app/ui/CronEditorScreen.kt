@@ -59,6 +59,7 @@ internal fun CronEditorScreen(
   models: List<GatewayModelSummary>,
   connected: Boolean,
   canEdit: Boolean,
+  gatewayName: String?,
   onSave: (GatewayCronJobEdit) -> Unit,
   onReconnect: () -> Unit,
   onDelete: () -> Unit,
@@ -91,7 +92,7 @@ internal fun CronEditorScreen(
       else -> onBack()
     }
   }
-  BackHandler(onBack = ::goBack)
+  BackHandler(onBack = { goBack() })
 
   CronEditorDialogs(
     job = job,
@@ -114,14 +115,14 @@ internal fun CronEditorScreen(
 
   WorkPage(
     title = nativeString("Edit automation"),
-    onNavigate = ::goBack,
+    onNavigate = { goBack() },
     footer = {
       CronEditorActions(
         label = nativeString("Save"),
         enabled = connected && editable && invalid.isEmpty() && !draft.hasIncomingConflict,
         loading = draft.savePending,
         onRevert = { dialog = CronEditorDialog.Revert }.takeIf { !draft.hasIncomingConflict },
-        onCommit = ::save,
+        onCommit = { save() },
       )
     },
   ) {
@@ -129,8 +130,9 @@ internal fun CronEditorScreen(
     if (draft.hasIncomingConflict) {
       item {
         CronEditorStrip(
-          text = nativeString("The gateway has a newer version of this automation. Reload shows its version. Go back to recover your draft."),
+          text = nativeString("\${gateway} changed this automation. Reload shows its version. Go back to recover your draft.", gatewayName ?: nativeString("Gateway")),
           icon = R.drawable.ic_symbol_sync_problem,
+          status = ClawStatus.Danger,
           actionLabel = nativeString("Reload"),
           onAction = { onDraftChange(draft.showGatewayVersion(job)) },
         )
@@ -150,7 +152,7 @@ internal fun CronEditorScreen(
           text = nativeString("Couldn’t save automation. \${reason}", notice.message.resolveNativeText()),
           icon = R.drawable.ic_symbol_error_outline,
           actionLabel = nativeString("Retry"),
-          onAction = ::save,
+          onAction = { save() },
           status = ClawStatus.Danger,
         )
       }
@@ -159,9 +161,9 @@ internal fun CronEditorScreen(
       val cron = edit.schedule as? GatewayCronScheduleEdit.Cron
       val advanced: @Composable () -> Unit = {
         WorkDisclosure(nativeString("Advanced"), advancedOpen, { advancedOpen = !advancedOpen }) {
-          if (cron != null && !customSchedule) CronEnabledRow(edit, editable, ::change)
-          CronDestinationFields(edit, editable, ::change)
-          if (cron != null && !customSchedule) CronModelFields(edit, models, editable, ::change)
+          if (cron != null && !customSchedule) CronEnabledRow(edit, editable, { change(it) })
+          CronDestinationFields(edit, editable, { change(it) })
+          if (cron != null && !customSchedule) CronModelFields(edit, models, editable, { change(it) })
         }
         ClawTextButton(
           nativeString("Delete automation"),
@@ -176,10 +178,10 @@ internal fun CronEditorScreen(
         WorkPair(
           first = {
             WorkFieldGroup {
-              CronNameField(edit, invalid, editable, ::change)
-              CronPromptField(edit, invalid, editable, ::change)
+              CronNameField(edit, invalid, editable, { change(it) })
+              CronPromptField(edit, invalid, editable, { change(it) })
             }
-            CronTaskFields(edit, job, invalid, editable, ::change)
+            CronTaskFields(edit, job, invalid, editable, { change(it) })
           },
           second = {
             WorkSectionLabel(nativeString("Schedule"))
@@ -191,20 +193,20 @@ internal fun CronEditorScreen(
               onClick = { customSchedule = true },
             )
             WorkDivider()
-            CronRunInPicker(edit, job.sessionTarget, editable, ::change)
+            CronRunInPicker(edit, job.sessionTarget, editable, { change(it) })
             advanced()
           },
         )
       } else {
         Column {
-          WorkFieldGroup { CronNameField(edit, invalid, editable, ::change) }
-          CronEnabledRow(edit, editable, ::change)
-          CronScheduleSection(edit, invalid, editable, ::change)
+          WorkFieldGroup { CronNameField(edit, invalid, editable, { change(it) }) }
+          CronEnabledRow(edit, editable, { change(it) })
+          CronScheduleSection(edit, invalid, editable, { change(it) })
           if (edit.payload is GatewayCronPayloadEdit.SystemEvent || edit.payload is GatewayCronPayloadEdit.AgentTurn) {
-            WorkFieldGroup { CronPromptField(edit, invalid, editable, ::change) }
+            WorkFieldGroup { CronPromptField(edit, invalid, editable, { change(it) }) }
           }
-          CronTaskFields(edit, job, invalid, editable, ::change)
-          CronModelFields(edit, models, editable, ::change)
+          CronTaskFields(edit, job, invalid, editable, { change(it) })
+          CronModelFields(edit, models, editable, { change(it) })
           advanced()
         }
       }
@@ -337,7 +339,7 @@ private fun CronScheduleSection(
   when (val schedule = edit.schedule) {
     is GatewayCronScheduleEdit.At -> {
       WorkSwitchRow(nativeString("Delete after run"), edit.deleteAfterRun, { onChange(edit.copy(deleteAfterRun = it)) }, enabled = enabled)
-      WorkSectionLabel(nativeString("Run once"))
+      WorkSectionLabel(nativeString("Run once"), bottom = 0.dp)
       CronOnceFields(schedule.clock, CronEditField.RunAt in invalid, enabled) { onChange(edit.copy(schedule = schedule.copy(clock = it))) }
       WorkRow(nativeString("Time zone"), value = cronZoneLabel(ZoneId.systemDefault().id))
     }
