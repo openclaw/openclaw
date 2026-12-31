@@ -2,23 +2,30 @@ import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import {
+  loadStoredSidebarSessionsShowCron,
+  loadStoredSidebarSessionsShowSystem,
+} from "../../components/app-sidebar-session-types.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { filterVisibleSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
+import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "./chat-history-events.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
-import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
+import { sessionActivityAt } from "./chat-transcript-metadata.ts";
+import { getSessionCacheValue } from "./session-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
-import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
+import { isPersistableChatSnapshotKey } from "./session-snapshot-database.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
 import { resolveChatSnapshotKey, resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
-const SESSION_PREFETCH_INTENT_DELAY_MS = 75;
-const SESSION_PREFETCH_COOLDOWN_MS = 30_000;
+const SESSION_REFRESH_DELAY_MS = 1_000;
+const REFRESHED_SESSIONS = 5;
 
 type ChatSnapshotKeyHost = Parameters<typeof resolveChatSnapshotKey>[0];
 
@@ -32,7 +39,7 @@ type SessionPrefetchContext = {
   readonly agents: { readonly state: Pick<AgentCapability["state"], "agentsList"> };
   readonly sessions: Pick<
     SessionCapability,
-    "captureConnectionScope" | "isConnectionScopeCurrent" | "canonicalListRevision"
+    "captureConnectionScope" | "isConnectionScopeCurrent"
   > & {
     readonly state: { readonly result: { readonly sessions: readonly GatewaySessionRow[] } | null };
     subscribe: (listener: () => void) => () => void;
@@ -42,20 +49,17 @@ type SessionPrefetchContext = {
 type SessionPrefetchSnapshot = {
   client: GatewayBrowserClient | null;
   isCurrent: () => boolean;
-  listRevision: number;
   openSessionKeys: readonly string[];
-  intentSessionKey: string | null;
+  presentedSessionKeys: readonly string[];
   presentedTranscriptsReady: boolean;
   rows: readonly GatewaySessionRow[] | null;
   snapshotHost: ChatSnapshotKeyHost;
-  adoptOpened: (snapshotKey: string, history: PrefetchedChatHistory, cursor?: string) => void;
 };
 
 type SessionPrefetchCandidate = {
-  sessionKey: string;
+  row: GatewaySessionRow;
   snapshotKey: string;
-  canonicalSessionKey: string;
-  sessionId: GatewaySessionRow["sessionId"];
+  activityAt: number;
 };
 
 type SessionPrefetchCycle = {
@@ -64,24 +68,22 @@ type SessionPrefetchCycle = {
   candidate?: SessionPrefetchCandidate;
 };
 
-function mayPrefetchHistory(
-  snapshot: SessionPrefetchSnapshot | null,
-  sessionKey?: string,
-): boolean {
-  return (
-    snapshot?.presentedTranscriptsReady === true &&
-    Boolean(snapshot.intentSessionKey && (!sessionKey || snapshot.intentSessionKey === sessionKey))
-  );
+function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
+  return filterVisibleSessionRows(rows, {
+    agentId: "",
+    defaultAgentId: "",
+    showCron: loadStoredSidebarSessionsShowCron(),
+    showSystem: loadStoredSidebarSessionsShowSystem(),
+  }).filter((row) => !row.incognito && !isSessionSnoozed(row, Date.now()));
 }
 
 class SessionPrefetcher {
   private connected = false;
   private snapshot: SessionPrefetchSnapshot | null = null;
-  private readonly lastAttemptAt = new Map<string, number>();
+  private readonly settledActivity = new Map<string, number>();
+  private presentedKeys = new Set<string>();
   private delayTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private delayDeadline: number | null = null;
   private running: SessionPrefetchCycle | null = null;
-  private rescheduleDelayMs: number | null = null;
   private stopVisibility: (() => void) | undefined;
   private stopInvalidation: (() => void) | undefined;
 
@@ -104,7 +106,7 @@ class SessionPrefetcher {
         key &&
         (sessionKey ? key === sessionKey : !scopePrefix || key.startsWith(scopePrefix))
       ) {
-        this.retireCycle();
+        cycle.controller.abort();
       }
     });
     this.schedule();
@@ -114,38 +116,43 @@ class SessionPrefetcher {
     this.connected = false;
     this.retireCycle();
     this.snapshot = null;
-    this.rescheduleDelayMs = null;
     this.stopVisibility?.();
     this.stopVisibility = undefined;
     this.stopInvalidation?.();
     this.stopInvalidation = undefined;
     this.cancelScheduledWork();
-    this.lastAttemptAt.clear();
+    this.settledActivity.clear();
+    this.presentedKeys.clear();
   }
 
   update(snapshot: SessionPrefetchSnapshot): void {
     const previous = this.snapshot;
     this.snapshot = snapshot;
+    const presentedKeys = new Set(
+      snapshot.presentedSessionKeys.map((sessionKey) =>
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      ),
+    );
+    for (const snapshotKey of presentedKeys) {
+      if (!this.presentedKeys.has(snapshotKey)) {
+        this.snapshotStore.markOpened(snapshotKey);
+      }
+    }
+    this.presentedKeys = presentedKeys;
     const running = this.running;
-    // Opening the intended chat keeps its reader, because the pane paints that reply while it
-    // subscribes. The reader gives way once another chat may preload.
-    const opened = running?.candidate && this.isOpen(running.candidate.snapshotKey);
-    const intended = mayPrefetchHistory(snapshot, running?.snapshot.intentSessionKey ?? undefined);
     if (
       running &&
-      (!this.isCurrent(running.snapshot, running.candidate) ||
-        (!intended && (!opened || mayPrefetchHistory(snapshot))))
+      (!snapshot.presentedTranscriptsReady || !this.isCurrent(running.snapshot, running.candidate))
     ) {
       this.retireCycle();
     }
     if (previous?.client !== snapshot.client) {
-      this.lastAttemptAt.clear();
+      this.settledActivity.clear();
     }
     if (
       !previous ||
       previous.client !== snapshot.client ||
-      previous.listRevision !== snapshot.listRevision ||
-      previous.intentSessionKey !== snapshot.intentSessionKey ||
+      previous.rows !== snapshot.rows ||
       previous.presentedTranscriptsReady !== snapshot.presentedTranscriptsReady ||
       previous.openSessionKeys.length !== snapshot.openSessionKeys.length ||
       previous.openSessionKeys.some((key, index) => key !== snapshot.openSessionKeys[index])
@@ -160,7 +167,6 @@ class SessionPrefetcher {
     } else {
       this.retireCycle();
       this.cancelScheduledWork();
-      this.rescheduleDelayMs = null;
     }
   };
 
@@ -168,151 +174,115 @@ class SessionPrefetcher {
     const cycle = this.running;
     cycle?.controller.abort();
     if (cycle?.candidate) {
-      this.lastAttemptAt.delete(cycle.candidate.snapshotKey);
+      this.settledActivity.delete(cycle.candidate.snapshotKey);
     }
   }
 
-  private schedule(delayMs = SESSION_PREFETCH_INTENT_DELAY_MS): void {
-    if (!this.connected || !mayPrefetchHistory(this.snapshot)) {
+  private schedule(): void {
+    if (!this.connected || !this.snapshot?.presentedTranscriptsReady) {
       this.cancelScheduledWork();
-      this.rescheduleDelayMs = null;
       return;
     }
-    if (this.running) {
-      this.rescheduleDelayMs =
-        this.rescheduleDelayMs === null ? delayMs : Math.min(this.rescheduleDelayMs, delayMs);
+    if (this.running || this.delayTimer !== null) {
       return;
     }
-    const deadline = Date.now() + delayMs;
-    if (this.delayDeadline !== null && this.delayDeadline <= deadline) {
-      return;
-    }
-    this.cancelScheduledWork();
-    this.delayDeadline = deadline;
     this.delayTimer = globalThis.setTimeout(() => {
       this.delayTimer = null;
-      this.delayDeadline = null;
       void this.runCycle();
-    }, delayMs);
+    }, SESSION_REFRESH_DELAY_MS);
   }
 
   private async runCycle(): Promise<void> {
-    if (
-      !this.connected ||
-      !this.snapshot ||
-      this.running ||
-      document.visibilityState === "hidden"
-    ) {
+    const snapshot = this.snapshot;
+    if (!snapshot || this.running || !this.isCurrent(snapshot)) {
       return;
     }
-    const cycle = { controller: new AbortController(), snapshot: this.snapshot };
+    const cycle: SessionPrefetchCycle = { controller: new AbortController(), snapshot };
     this.running = cycle;
+    let requested = false;
     try {
-      await this.prefetchIntendedSession(cycle);
+      requested = await this.refreshNextSession(cycle);
     } catch (error) {
-      if (!cycle.controller.signal.aborted) {
-        console.debug("[chat-session-prefetch] cycle failed", error);
-      }
+      console.debug("[chat-session-prefetch] cycle failed", error);
     } finally {
       this.running = null;
-      if (this.rescheduleDelayMs !== null) {
-        const delayMs = this.rescheduleDelayMs;
-        this.rescheduleDelayMs = null;
-        this.schedule(delayMs);
+      if (requested || this.snapshot !== snapshot) {
+        this.schedule();
       }
     }
   }
 
-  private async prefetchIntendedSession(cycle: SessionPrefetchCycle): Promise<void> {
-    const snapshot = cycle.snapshot;
-    if (
-      !snapshot?.client ||
-      !snapshot.rows ||
-      !mayPrefetchHistory(snapshot) ||
-      document.visibilityState === "hidden" ||
-      !this.connected
-    ) {
-      return;
-    }
+  private async refreshNextSession(cycle: SessionPrefetchCycle): Promise<boolean> {
+    const { snapshot } = cycle;
     const { client } = snapshot;
-    const [, { prefetchSessionHistory }] = await Promise.all([
-      this.snapshotStore.loadSavedAtIndex(),
-      import("./session-prefetch-history.ts"),
-    ]);
-    if (cycle.controller.signal.aborted || !this.isCurrent(snapshot)) {
-      return;
+    if (!client) {
+      return false;
     }
+    await this.snapshotStore.loadSavedAtIndex();
+    const candidates = this.selectCandidates(snapshot);
+    if (candidates.length === 0) {
+      return false;
+    }
+    const { refreshSessionHistory } = await import("./session-prefetch-history.ts");
     for (const sessionKey of snapshot.openSessionKeys) {
-      const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey });
-      const presented = getSessionCacheValue(this.cache, snapshotKey);
-      if (presented && this.cache.size === MAX_CACHED_CHAT_SESSIONS) {
-        this.snapshotStore.write(snapshotKey, presented.snapshot, presented.weight);
-      }
+      getSessionCacheValue(
+        this.cache,
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      );
     }
-    const candidate = this.selectCandidate(snapshot);
-    if (candidate) {
+    for (const candidate of candidates) {
+      if (cycle.controller.signal.aborted || !this.isCurrent(snapshot, candidate)) {
+        return false;
+      }
       cycle.candidate = candidate;
-      await prefetchSessionHistory({
+      this.settledActivity.set(candidate.snapshotKey, candidate.activityAt);
+      const requested = await refreshSessionHistory({
         client,
-        sessionKey: candidate.canonicalSessionKey,
+        sessionKey: resolveChatSnapshotSessionKey(snapshot.snapshotHost, {
+          sessionKey: candidate.row.key,
+          agentId: candidate.row.agentId,
+        }),
         snapshotKey: candidate.snapshotKey,
+        activityAt: candidate.activityAt,
         cache: this.cache,
         snapshotHost: snapshot.snapshotHost,
         store: this.snapshotStore,
         owner: this,
         signal: cycle.controller.signal,
         isTargetCurrent: () => this.isCurrent(snapshot, candidate),
-        stillIntended: () => mayPrefetchHistory(this.snapshot, candidate.sessionKey),
-        isOpen: () => this.isOpen(candidate.snapshotKey),
-        adoptOpened: (history, cursor) =>
-          this.snapshot?.adoptOpened(candidate.snapshotKey, history, cursor),
-        noteAttempt: () => this.lastAttemptAt.set(candidate.snapshotKey, Date.now()),
       });
-    }
-  }
-
-  private selectCandidate(snapshot: SessionPrefetchSnapshot): SessionPrefetchCandidate | null {
-    const now = Date.now();
-    for (const [key, attemptedAt] of this.lastAttemptAt) {
-      if (now - attemptedAt >= SESSION_PREFETCH_COOLDOWN_MS) {
-        this.lastAttemptAt.delete(key);
+      if (requested) {
+        return true;
       }
     }
-    const row = snapshot.rows?.find((candidate) => candidate.key === snapshot.intentSessionKey);
-    if (!row) {
-      return null;
-    }
+    return false;
+  }
+
+  private selectCandidates(snapshot: SessionPrefetchSnapshot): SessionPrefetchCandidate[] {
     const openKeys = new Set(
       snapshot.openSessionKeys.map((sessionKey) =>
         resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
       ),
     );
-    const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, {
-      sessionKey: row.key,
-      agentId: row.agentId,
-    });
-    if (openKeys.has(snapshotKey) || openKeys.size >= MAX_CACHED_CHAT_SESSIONS) {
-      return null;
-    }
-    const activityAt = row.lastActivityAt ?? row.updatedAt ?? 0;
-    const savedAt = this.snapshotStore.readSavedAt(snapshotKey);
-    if (savedAt !== null && savedAt >= activityAt) {
-      return null;
-    }
-    const elapsed = now - (this.lastAttemptAt.get(snapshotKey) ?? 0);
-    if (elapsed < SESSION_PREFETCH_COOLDOWN_MS) {
-      this.schedule(SESSION_PREFETCH_COOLDOWN_MS - elapsed);
-      return null;
-    }
-    return {
-      sessionKey: row.key,
-      canonicalSessionKey: resolveChatSnapshotSessionKey(snapshot.snapshotHost, {
-        sessionKey: row.key,
-        agentId: row.agentId,
-      }),
-      snapshotKey,
-      sessionId: row.sessionId,
-    };
+    return sidebarRows(snapshot.rows ?? [])
+      .flatMap((row) => {
+        const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, {
+          sessionKey: row.key,
+          agentId: row.agentId,
+        });
+        const openedAt = this.snapshotStore.readSavedAt(snapshotKey);
+        return openedAt === null ||
+          openKeys.has(snapshotKey) ||
+          !isPersistableChatSnapshotKey(snapshotKey)
+          ? []
+          : [{ row, snapshotKey, openedAt, activityAt: sessionActivityAt(row) }];
+      })
+      .toSorted((left, right) => right.openedAt - left.openedAt)
+      .slice(0, REFRESHED_SESSIONS)
+      .filter(
+        ({ row, snapshotKey, activityAt }) =>
+          !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
+      );
   }
 
   private isCurrent(
@@ -332,10 +302,12 @@ class SessionPrefetcher {
     if (!candidate) {
       return true;
     }
+    const row = current.rows?.find(({ key }) => key === candidate.row.key);
     return (
-      current.rows?.some(
-        (row) => row.key === candidate.sessionKey && row.sessionId === candidate.sessionId,
-      ) === true
+      !this.isOpen(candidate.snapshotKey) &&
+      row?.sessionId === candidate.row.sessionId &&
+      !row?.hasActiveRun &&
+      sidebarRows(row ? [row] : []).length === 1
     );
   }
 
@@ -350,7 +322,6 @@ class SessionPrefetcher {
   }
 
   private cancelScheduledWork(): void {
-    this.delayDeadline = null;
     if (this.delayTimer !== null) {
       globalThis.clearTimeout(this.delayTimer);
       this.delayTimer = null;
@@ -373,6 +344,7 @@ export function createSessionPrefetch(
   cache: ChatMessageCache,
   snapshotStore: SessionSnapshotStore,
   readContext: () => SessionPrefetchContext | undefined,
+  isPagePresented: () => boolean,
 ): {
   sync: () => void;
   warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
@@ -380,12 +352,9 @@ export function createSessionPrefetch(
   const prefetcher = new SessionPrefetcher(cache, snapshotStore);
   let context: SessionPrefetchContext | undefined;
   let subscriptions: Array<() => void> = [];
-  let intentSessionKey: string | null = null;
-  let intentWarmTimer: ReturnType<typeof setTimeout> | undefined;
   let paneRoot: Element;
   let paneListeners: AbortController | undefined;
 
-  // Reads the stored snapshot only; the network refresh stays with the prefetcher's own rules.
   function warm(sessionKey: string, agentId?: string): Promise<unknown> | undefined {
     const source = context ?? readContext();
     if (!source) {
@@ -428,7 +397,7 @@ export function createSessionPrefetch(
     const panes = chatPanesWithin(paneRoot).filter(
       (pane) => pane.closest("openclaw-app-shell") === paneRoot.closest("openclaw-app-shell"),
     );
-    const openSessionKeys = panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : []));
+    const presentedPanes = panes.filter((pane) => pane.presented !== false);
     const sessions = source.sessions;
     const connection = sessions.captureConnectionScope();
     prefetcher.update({
@@ -438,50 +407,16 @@ export function createSessionPrefetch(
         source.sessions === sessions &&
         connection !== null &&
         sessions.isConnectionScopeCurrent(connection),
-      listRevision: source.sessions.canonicalListRevision,
-      openSessionKeys,
-      intentSessionKey,
-      presentedTranscriptsReady: !panes.some(
-        (pane) => pane.presented !== false && pane.transcriptLoading === true,
+      openSessionKeys: panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : [])),
+      presentedSessionKeys: presentedPanes.flatMap((pane) =>
+        pane.sessionKey ? [pane.sessionKey] : [],
       ),
+      presentedTranscriptsReady:
+        isPagePresented() && !presentedPanes.some((pane) => pane.transcriptLoading === true),
       rows: source.sessions.state.result?.sessions ?? null,
       snapshotHost: snapshotHostFor(source),
-      adoptOpened: (snapshotKey, history, cursor) => {
-        for (const pane of panes) {
-          const { sessionKey } = pane;
-          if (
-            sessionKey &&
-            resolveChatSnapshotKey(snapshotHostFor(source), { sessionKey }) === snapshotKey
-          ) {
-            pane.adoptPrefetchedHistory?.(history, cursor);
-          }
-        }
-      },
     });
     prefetcher.connect();
-  }
-
-  function handleNavigationIntent(event: Event): void {
-    const path = event.composedPath();
-    const row = path.find(
-      (target): target is HTMLElement =>
-        target instanceof HTMLElement && target.hasAttribute("data-session-key"),
-    );
-    if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
-      return;
-    }
-    const sidebarAction =
-      row?.classList.contains("sidebar-recent-session") &&
-      !path.some((target) => target instanceof HTMLAnchorElement && target.parentElement === row);
-    const sessionKey = sidebarAction ? null : (row?.dataset.sessionKey ?? null);
-    if (sessionKey !== intentSessionKey) {
-      intentSessionKey = sessionKey;
-      clearTimeout(intentWarmTimer);
-      intentWarmTimer = sessionKey
-        ? setTimeout(() => void warm(sessionKey), SESSION_PREFETCH_INTENT_DELAY_MS)
-        : undefined;
-      syncSnapshot();
-    }
   }
 
   function sync(): void {
@@ -493,14 +428,11 @@ export function createSessionPrefetch(
       const options = { signal: paneListeners.signal };
       listen(paneRoot, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, syncSnapshot, options);
       listen(paneRoot, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, syncSnapshot, options);
-      listen(paneRoot, "pointerover", handleNavigationIntent, options);
-      listen(paneRoot, "focusin", handleNavigationIntent, options);
     }
     syncSnapshot();
   }
 
   onCleanup(() => {
-    clearTimeout(intentWarmTimer);
     paneListeners?.abort();
     clearSubscriptions();
     prefetcher.disconnect();

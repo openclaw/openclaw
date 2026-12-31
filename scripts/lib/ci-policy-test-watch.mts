@@ -1903,6 +1903,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/state/openclaw-database-preflight.artifacts.test.ts",
     watchGlobs: [
+      "src/agents/session-dirs.ts",
       "src/state/openclaw-agent-schema-inspection.worker.ts",
       "src/state/openclaw-agent-schema-inspection.ts",
       "src/infra/sqlite-readonly-location.worker.ts",

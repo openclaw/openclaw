@@ -33,6 +33,7 @@ import {
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
 import { clearOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { repairAuditEventsSchema } from "./openclaw-state-db-audit-migration.js";
 import { clearOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
@@ -479,6 +480,9 @@ function* repairOpenedStateSchemaSteps(
       pathname,
       () => {
         previousVersion ??= readStateSchemaContentVersion(db);
+        if (previousVersion === WITHDRAWN_STATE_SCHEMA_VERSION) {
+          previousVersion = OPENCLAW_STATE_SCHEMA_VERSION;
+        }
         if (integrityCheck) {
           integrity ??= resolveSchemaMigrationIntegrityCheck(
             {

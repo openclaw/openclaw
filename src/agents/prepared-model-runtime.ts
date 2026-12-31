@@ -25,6 +25,7 @@ import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-mod
 import {
   capturePreparedModelRuntimeLifetime,
   closePreparedModelRuntimeSnapshots,
+  isPreparedModelRuntimeClosing,
   registerPreparedModelRuntimeClose,
   createPreparedModelRuntimeReplacement,
   createPreparedModelRuntimePluginDrain,
@@ -163,7 +164,10 @@ function captureModelRuntimeLifetime(): () => void {
 }
 
 export function cancelPreparedModelRuntimeRefresh(): void {
-  if (releaseProcessLifetime && refreshCancellation.signal.aborted) {
+  if (
+    isPreparedModelRuntimeClosing() ||
+    (releaseProcessLifetime && refreshCancellation.signal.aborted)
+  ) {
     return;
   }
   captureModelRuntimeLifetime();

@@ -90,7 +90,7 @@ struct ChatInfoVisit: Hashable {
 
     static func offersArchive(isProfile: Bool, session: OpenClawChatSessionEntry?, mainSessionKey: String) -> Bool {
         guard !isProfile, let session else { return false }
-        return ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey)
+        return ChatSessionSidebarModel.offersArchive(session, mainSessionKey: mainSessionKey)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {

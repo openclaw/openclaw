@@ -523,6 +523,11 @@ it("bounds long provider request keys without losing replay identity", async () 
   const keys = personalRequest.mock.calls.map(([{ params }]) =>
     isRecord(params) ? params.idempotencyKey : undefined,
   );
+  expect(personalHandoff.mock.calls.map(([input]) => input.toolCallId)).toEqual([
+    id,
+    id,
+    `${id.slice(0, -1)}0`,
+  ]);
   personalRequest.mockRestore();
   personalHandoff.mockRestore();
   expect(callGateway).toHaveBeenCalledWith("sessions.github.publish", {

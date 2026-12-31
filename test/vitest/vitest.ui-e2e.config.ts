@@ -138,6 +138,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
   "ui/src/e2e/skill-workshop-plugin-enable.real-gateway.e2e.test.ts",
   "ui/src/e2e/stale-build-recovery.production.e2e.test.ts",
+  "ui/src/e2e/subagent-recovery.real-gateway.e2e.test.ts",
   "ui/src/e2e/template-chat-review-source.e2e.test.ts",
   "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
   "ui/src/e2e/terminal-fonts.e2e.test.ts",

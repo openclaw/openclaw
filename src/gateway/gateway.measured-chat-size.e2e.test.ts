@@ -266,6 +266,35 @@ it.each([
   180_000,
 );
 
+it.each([
+  { size: "still fits", bytes: 400_000, measuredAt: 60_000, expected: ["answer"] },
+  { size: "is full", bytes: 160_000, measuredAt: 160_000, expected: ["summary", "answer"] },
+])(
+  "uses the measured size of an idle return view that $size",
+  async ({ bytes, measuredAt, expected }) => {
+    await start();
+    const key = `agent:main:measured-view-${measuredAt}`;
+    agentDefaults.contextHandoff = { maxBytes: bytes };
+    await chat.restart();
+    measured = 5_000;
+    await send(key, "First");
+    const messageLength = await seedHistory(key, 9);
+    const idleView = { __openclaw: { contextHandoff: { omitted: 18, idle: true } } };
+    await seedHistory(key, 1, { ...route, ...idleView });
+    measured = measuredAt;
+    await send(key, "Second");
+    await waitForSessionMaintenance(key);
+    expect(requests).toEqual(["answer", "answer"]);
+    expect(answers.at(-1)!.length).toBeLessThan(messageLength * 16);
+    requests.length = 0;
+    await send(key, `Third ${"detail ".repeat(16_000)}`);
+    expect(requests).toEqual(expected);
+    expect(answers.at(-1)).toContain("Third");
+    expect(compactions(key)).toBe(expected.length - 1);
+  },
+  180_000,
+);
+
 it("uses the measured size after several replies and a restart", async () => {
   await start();
   const key = "agent:main:several-replies";

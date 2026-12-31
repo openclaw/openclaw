@@ -500,6 +500,33 @@ it.each([
   expect(target()!.getBoundingClientRect().top).toBe(top);
 });
 
+it("keeps a pressed chat still when the layout moves again before a correction's scroll event", async () => {
+  const { publish, scroller, target } = await mountTwoGroups(15, 25, 560, "far-3");
+  scroller.style.overflowAnchor = "none";
+  const { top } = target()!.getBoundingClientRect();
+  let moved = false;
+  const moveAgain = () => {
+    moved = true;
+    scroller.querySelector<HTMLElement>("[data-session-section]")!.style.marginTop = "20px";
+  };
+  scroller.addEventListener("scroll", moveAgain, { capture: true, once: true });
+  await publish(14, 25);
+  expect(moved).toBe(true);
+  await publish(14, 24);
+  expect(target()!.getBoundingClientRect().top).toBe(top);
+});
+
+it("keeps the new position when the list updates after scrolling from a pressed chat", async () => {
+  const { publish, scroller } = await mountTwoGroups(15, 25, 560, "far-3");
+  const scrolled = new Promise((resolve) => {
+    scroller.addEventListener("scroll", resolve, { once: true });
+  });
+  scroller.scrollTop = 680;
+  await scrolled;
+  await publish(15, 24);
+  expect(scroller.scrollTop).toBe(680);
+});
+
 it("does not jump when the pressed chat was the only one in its group", async () => {
   const { publish, scroller, target } = await mountTwoGroups(25, 1, 1000, "far-0");
   await publish(25, 0);

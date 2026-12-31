@@ -102,7 +102,11 @@ export type ChatComposerSnapshot = Pick<
 > &
   Pick<
     GatewaySessionRow,
-    "thinkingLevel" | "thinkingLevels" | "thinkingDefault" | "permissionMode"
+    | "thinkingLevel"
+    | "effectiveThinkingLevel"
+    | "thinkingLevels"
+    | "thinkingDefault"
+    | "permissionMode"
   > & {
     contextWindowDisplay?: Pick<
       GatewaySessionRow,
