@@ -1,0 +1,336 @@
+import { existsSync } from "node:fs";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, expect, it, vi } from "vitest";
+import { createDefaultDeps } from "../cli/deps.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { publishUserProfilesChange } from "../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { buildGatewayCronService } from "./server-cron.js";
+
+const observed = vi.hoisted(() => ({ checks: 0, alerts: [] as string[] }));
+
+vi.mock("./cron-owner-admission.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./cron-owner-admission.js")>();
+  return {
+    ...original,
+    admitCronHostRun: (...args: Parameters<typeof original.admitCronHostRun>) => {
+      observed.checks += 1;
+      return original.admitCronHostRun(...args);
+    },
+    assertCronOwnerSignIn: (...args: Parameters<typeof original.assertCronOwnerSignIn>) => {
+      observed.checks += 1;
+      return original.assertCronOwnerSignIn(...args);
+    },
+  };
+});
+
+vi.mock("./server-cron-notifications.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./server-cron-notifications.js")>();
+  return {
+    ...original,
+    sendGatewayCronFailureAlert: async (
+      params: Parameters<typeof original.sendGatewayCronFailureAlert>[0],
+    ) => {
+      observed.alerts.push(params.payload.text ?? "");
+      await params.onDeliverySettled({ delivered: true, status: "delivered" });
+    },
+  };
+});
+
+afterEach(() => {
+  observed.checks = 0;
+  observed.alerts.length = 0;
+  clearRuntimeConfigSnapshot();
+});
+
+const kinds = ["command", "watched command", "stream"] as const;
+const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
+type Kind = (typeof kinds)[number];
+type Access = "allowed" | (typeof causes)[number];
+
+const STEP_MS = 5 * 60_000;
+const agentTurn = {
+  kind: "agentTurn",
+  message: "Check the garden.",
+  toolsAllow: ["read"],
+} satisfies CronJobCreate["payload"];
+const shell = (script: string) => ({
+  kind: "command" as const,
+  argv: ["/bin/sh", "-c", script],
+});
+
+function definition(kind: Kind, marker: string): Pick<CronJobCreate, "schedule" | "payload"> {
+  const touch = `echo ran > ${JSON.stringify(marker)}`;
+  switch (kind) {
+    case "command":
+      return { schedule: { kind: "every", everyMs: STEP_MS }, payload: shell(touch) };
+    case "watched command":
+      return {
+        schedule: { kind: "on-exit", command: `${touch}; sleep 30` },
+        payload: agentTurn,
+      };
+    case "stream":
+      return {
+        schedule: { kind: "stream", command: ["/bin/sh", "-c", `${touch}; sleep 30`] },
+        payload: agentTurn,
+      };
+  }
+  return kind satisfies never;
+}
+
+async function withAutomations(
+  run: (fixture: {
+    ownerId: string;
+    marker: string;
+    allow: (access: Access) => void;
+    add: (job: Pick<CronJobCreate, "schedule" | "payload">) => Promise<string>;
+    pause: (id: string) => Promise<unknown>;
+    read: (id: string) => Promise<CronStoredJob>;
+    now: () => number;
+    pass: (steps: number) => Promise<void>;
+    until: (check: () => unknown) => Promise<void>;
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const owner = ensureProfileForEmail("alice@example.test");
+      let cfg: OpenClawConfig = {};
+      const allow = (access: Access) => {
+        cfg = {
+          agents: {
+            defaults: { model: "openai/gpt-4.1" },
+            entries: { main: { workspace: state.workspaceDir } },
+          },
+          models: {
+            providers: {
+              openai: {
+                apiKey: "synthetic-automation-test-key",
+                baseUrl: "http://127.0.0.1:9/v1",
+                models: [],
+              },
+            },
+          },
+          cron: { triggers: { enabled: true } },
+          gateway: {
+            auth: {
+              mode: "trusted-proxy",
+              trustedProxy: {
+                userHeader: "x-forwarded-user",
+                allowUsers: [
+                  access === "requester-access-ended" ? "bob@example.test" : "alice@example.test",
+                ],
+              },
+            },
+            roles: {
+              default: "member",
+              definitions: {
+                member: {
+                  agents: access === "agent-not-in-role" ? [] : "*",
+                  scopes:
+                    access === "role-denies"
+                      ? ["operator.read"]
+                      : ["operator.read", "operator.write"],
+                  sessions: { others: "none" },
+                },
+              },
+            },
+          },
+        } as OpenClawConfig;
+        setRuntimeConfigSnapshot(cfg);
+      };
+      allow("allowed");
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      context.resolveGatewayContext = () => context;
+      const time = createGatewaySchedulerClock(Date.now());
+      const timed: string[] = [];
+      const scheduler = createTestGatewayScheduler(time.clock);
+      const service = buildGatewayCronService({
+        cfg,
+        storePath: state.path("cron", "jobs.json"),
+        scheduler,
+        deps: createDefaultDeps(),
+        broadcast: vi.fn(),
+        resolveGatewayContext: context.resolveGatewayContext,
+      });
+      const { cron } = service;
+      context.cron = cron;
+      const sdkResources = new LegacyPluginSdkResourceHost();
+      sdkResources.bindScheduler(scheduler);
+      bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
+      const step = async () => {
+        await time.advanceBy(STEP_MS);
+        for (const id of timed) {
+          await cron.run(id, "due");
+        }
+      };
+      try {
+        await cron.start();
+        await run({
+          ownerId: owner.id,
+          marker: state.path("ran"),
+          allow,
+          add: async (job) => {
+            const { id } = await cron.add(
+              {
+                name: "Garden",
+                enabled: true,
+                agentId: "main",
+                sessionTarget: "isolated",
+                wakeMode: "now",
+                delivery: { mode: "none" },
+                failureAlert: { channel: "telegram", to: "42" },
+                deleteAfterRun: false,
+                ...job,
+              },
+              { saver: { profileId: owner.id } },
+            );
+            if (job.schedule.kind === "every" || job.schedule.kind === "at") {
+              timed.push(id);
+            }
+            return id;
+          },
+          pause: (id) => cron.update(id, { enabled: false }),
+          read: async (id) => expectDefined(await cron.readJob(id), "saved automation"),
+          now: () => scheduler.now(),
+          pass: async (steps) => {
+            for (let count = 0; count < steps; count += 1) {
+              await step();
+              await new Promise((resolve) => {
+                setTimeout(resolve, 20);
+              });
+            }
+          },
+          until: (check) =>
+            vi.waitFor(
+              async () => {
+                await step();
+                await check();
+              },
+              { timeout: 15_000, interval: 50 },
+            ),
+        });
+      } finally {
+        await service.stopStreamWatchers();
+        await cron.stopAndDrain?.();
+        await sdkResources.close();
+      }
+    },
+  );
+}
+
+const waitingCause = ({ state }: CronStoredJob) =>
+  readOperatorRefusalCause(state.streamError ?? state.lastError);
+
+it.each(kinds.flatMap((kind) => causes.map((cause) => ({ kind, cause }))))(
+  "a $kind waits during $cause and runs again afterwards",
+  { timeout: 60_000 },
+  async ({ kind, cause }) => {
+    await withAutomations(async ({ marker, allow, add, read, now, until }) => {
+      allow(cause);
+      const id = await add(definition(kind, marker));
+      await until(async () => expect(waitingCause(await read(id))).toBe(cause));
+      const checks = observed.checks;
+      await until(() => expect(observed.checks).toBeGreaterThanOrEqual(checks + 3));
+
+      const waiting = await read(id);
+      expect(waiting.enabled).toBe(true);
+      if (kind === "command") {
+        expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+      }
+      expect(waitingCause(waiting)).toBe(cause);
+      expect(existsSync(marker)).toBe(false);
+      expect(observed.alerts).toHaveLength(1);
+
+      allow("allowed");
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
+      expect((await read(id)).enabled).toBe(true);
+      expect(observed.alerts).toHaveLength(1);
+    });
+  },
+);
+
+it.each(kinds)(
+  "a %s paused by a person stays paused when access returns",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, read, pass, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(() => expect(observed.checks).toBeGreaterThan(0));
+      await pause(id);
+      allow("allowed");
+      await pass(30);
+      expect((await read(id)).enabled).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    });
+  },
+);
+
+it.each(kinds)(
+  "a %s does not run once its owner's profile is removed",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ ownerId, marker, allow, add, read, pass, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(() => expect(observed.checks).toBeGreaterThan(0));
+      runOpenClawStateWriteTransaction(({ db }) => {
+        db.prepare("DELETE FROM user_profiles WHERE id = ?").run(ownerId);
+        publishUserProfilesChange(db, ownerId);
+      });
+      allow("allowed");
+      await pass(30);
+      expect(existsSync(marker)).toBe(false);
+      const { state } = await read(id);
+      expect(state.streamError ?? state.lastError).toBeTruthy();
+    });
+  },
+);
+
+it.each(["command", "agent task"] as const)(
+  "a one-time %s ends when it is refused at its time",
+  { timeout: 120_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, read, now, pass }) => {
+      allow("role-denies");
+      const id = await add({
+        schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
+        payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
+      });
+      await pass(1);
+      const ended = await read(id);
+      expect(ended.state.lastStatus).toBe("error");
+      expect(ended.enabled).toBe(false);
+      expect(ended.state.nextRunAtMs).toBeUndefined();
+      expect(waitingCause(ended)).toBe("role-denies");
+      expect(observed.alerts).toHaveLength(1);
+
+      allow("allowed");
+      await pass(30);
+      expect(await read(id)).toMatchObject({
+        enabled: false,
+        state: { lastRunAtMs: ended.state.lastRunAtMs },
+      });
+      expect(existsSync(marker)).toBe(false);
+    });
+  },
+);
