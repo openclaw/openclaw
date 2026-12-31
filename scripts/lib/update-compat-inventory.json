@@ -3263,6 +3263,16 @@
       "chunks": [
 
       ]
+    },
+    {
+      "version": "2026.12.24",
+      "buildId": "2026.12.24-release-f9a7b8a84b70-2026-12-29T23-13-52.000Z",
+      "commit": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "integrity": "sha512-r62l9CjyWD5FtWPjf3F7dEggcnikQ+4PAXYrzLgRmR3w6OGNOgQmvofEKKjjTojtfeMtv6Md8iJosWuMQ5A3Bg==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
     }
   ]
 }

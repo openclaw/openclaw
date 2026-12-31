@@ -5,6 +5,11 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
@@ -13,13 +18,16 @@ import {
 } from "../state/agent-database-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildControlUiSessionEntryUrl } from "./control-ui-session-entry-path.js";
+import { createHooksConfig } from "./hooks-test-helpers.js";
 import { createGatewayHttpServer } from "./server-http.js";
+import { AUTH_TOKEN } from "./server-http.test-harness.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
+import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
 const unhandledError = "[gateway-http] unhandled error in request handler:";
 function spyError() {
@@ -45,6 +53,119 @@ async function listen(options: Parameters<typeof createServer>[0]): Promise<stri
   onTestFinished(() => closeHttpServer(server));
   return await listenLoopback(server);
 }
+
+function observeHttpSpanEnds() {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startGatewayHttpSpan: () => (status, failed, route) => end(status, failed, route),
+    }),
+  );
+  return end;
+}
+
+it("labels only accepted HTTP requests with bounded route templates", async () => {
+  const end = observeHttpSpanEnds();
+  const hooks = createHooksConfig();
+  hooks.mappings.push({
+    id: "example",
+    matchPath: "private-trigger",
+    action: "wake",
+    wakeMode: "next-heartbeat",
+    textTemplate: "wake",
+  });
+  const plugin = {
+    pluginId: "fixture",
+    source: "fixture",
+    auth: "plugin" as const,
+    match: "exact" as const,
+    handler: (_req: IncomingMessage, res: ServerResponse) => {
+      res.writeHead(202).end("accepted");
+    },
+  };
+  const reject = (_req: IncomingMessage, res: ServerResponse) => {
+    res.writeHead(404).end("plugin rejection");
+    return true;
+  };
+  const registry = createGatewayTestRegistry({
+    httpRoutes: [
+      { ...plugin, path: "/private-exact" },
+      { ...plugin, path: "/private-prefix", match: "prefix" },
+      { ...plugin, path: "/protected", auth: "gateway" },
+      { ...plugin, path: "/panel", nodeCapability: { surface: "panel" } },
+      { ...plugin, path: "/a2a/v1", handler: reject },
+      { ...plugin, path: "/line/media/", match: "prefix", handler: reject },
+      { ...plugin, path: "/declined", handler: () => false },
+    ],
+  });
+  const runtime = await createGatewayRuntimeStateForTest(registry, {
+    resolvedAuth: AUTH_TOKEN,
+    getResolvedAuth: () => AUTH_TOKEN,
+    hooksConfig: () => hooks,
+    deferHookWake: async () => ({ ok: true, eventOutcome: "queued" }),
+    openAiChatCompletionsEnabled: true,
+    openResponsesEnabled: true,
+  });
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        runtime.wss.close(() => resolve());
+      }),
+  );
+  onTestFinished(() => resetGatewayWorkAdmission());
+  const origin = await listenLoopback(runtime.httpServer);
+  const wake = {
+    method: "POST",
+    headers: { "x-openclaw-token": hooks.token },
+    body: JSON.stringify({ text: "private-content", mode: "next-heartbeat" }),
+  };
+  const models = {
+    headers: { authorization: `Bearer ${AUTH_TOKEN.token}`, "x-openclaw-scopes": "operator.read" },
+  };
+  const forwarded = { headers: { "x-forwarded-for": "203.0.113.99" } };
+  for (const [path, init, status, template, body] of [
+    ["/hooks/wake", wake, 200, "/hooks/wake"],
+    ["/hooks/private-trigger", wake, 200, "/hooks/{name}"],
+    ["/v1/models", models, 200, "/v1/models"],
+    ["/v1/models/openclaw", models, 200, "/v1/models/{id}"],
+    ["/private-exact", {}, 202, "/{pluginRoute}"],
+    ["/private-prefix/private-id", {}, 202, "/{pluginRoute}/{path}"],
+    ["/private-prefix%2Fprivate-id", {}, 202, "/{pluginRoute}/{path}"],
+    ["/hooks/wake", { method: "POST" }, 401, undefined],
+    ["/hooks/agent?token=private-token", wake, 400, undefined],
+    ["/hooks/no-match", wake, 404, undefined],
+    ["/v1/models/openclaw%2Fprivate-id", models, 404, undefined],
+    ["/v1/chat/completions", {}, 405, undefined],
+    ["/v1/responses", {}, 405, undefined],
+    ["/v1/embeddings", {}, 405, undefined],
+    ["/protected", {}, 401, undefined],
+    ["/protected", forwarded, 403, undefined],
+    ["/__openclaw__/cap/private-node/panel", {}, 401, undefined],
+    ["/__openclaw__/cap/private-node/panel", forwarded, 403, undefined],
+    ["/a2a/v1/", { method: "POST" }, 404, undefined, "plugin rejection"],
+    ["/LINE/media/000000000000000000000000", {}, 404, undefined, "plugin rejection"],
+    ["/declined", {}, 404, undefined],
+    ["/unknown/private-id", {}, 404, undefined],
+    ["/hooks/wake", wake, 503, undefined],
+    ["/v1/responses", { method: "POST" }, 503, undefined],
+  ] as const) {
+    if (status === 503) {
+      markGatewayRestartDraining();
+    }
+    const response = await fetch(
+      origin + path + (path.includes("?") ? "" : "?probe=private-query"),
+      init,
+    );
+    const text = await response.text();
+    expect.soft(response.status, path).toBe(status);
+    if (body) {
+      expect(text, path).toBe(body);
+    }
+    expect.soft(end.mock.calls, path).toEqual([[status, false, template]]);
+    end.mockClear();
+  }
+});
 
 it("retries a protected session-entry probe after background agent preparation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

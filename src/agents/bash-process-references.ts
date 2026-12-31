@@ -32,10 +32,9 @@ export function listActiveProcessSessionReferences(params: {
   }
   const now = Date.now();
   return listRunningSessions()
-    .filter((session) => session.scopeKey === scopeKey)
+    .filter((session) => session.scopeKey === scopeKey && session !== params.exclude)
     .toSorted(compareProcessSessionStartOrder)
     .slice(0, DEFAULT_ACTIVE_PROCESS_LIMIT)
-    .filter((session) => session !== params.exclude)
     .map((session) => ({
       sessionId: session.id,
       status: "running" as const,

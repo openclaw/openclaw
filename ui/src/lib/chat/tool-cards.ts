@@ -10,7 +10,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
+import {
+  unwrapToolCallForDisplay,
+  unwrapToolResultTextForDisplay,
+} from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
   extractCanvasFromText,
@@ -198,6 +201,74 @@ export function resolveToolCardOutcome(
     return "succeeded";
   }
   return "unrecorded";
+}
+
+function readSessionSendResult(card: ToolCard) {
+  return {
+    ...asNullableRecord(card.details),
+    ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
+  };
+}
+
+export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome) {
+  const result = readSessionSendResult(card);
+  if (
+    (outcome === "failed" || outcome === "succeeded") &&
+    result.sentBeforeError === true &&
+    (result.status === "timeout" || result.status === "error")
+  ) {
+    return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
+  }
+  if (outcome !== "succeeded" && outcome !== "unknown") {
+    return outcome === "running" ? "sending" : "send";
+  }
+  if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
+    return "sent";
+  }
+  if (result.status === "queued") {
+    return "queued";
+  }
+  if (outcome === "unknown") {
+    return "send";
+  }
+  return result.status === "started" &&
+    asNullableRecord(result.retained)?.acceptance === "not_accepted"
+    ? "deferred"
+    : "unconfirmed";
+}
+
+export function readSentSessionMessage(card: ToolCard) {
+  const call = unwrapToolCallForDisplay(card);
+  if (call.name.trim().toLowerCase() !== "sessions_send") {
+    return undefined;
+  }
+  const args = asNullableRecord(call.args);
+  const text = readNonBlankString(args?.message);
+  const result = readSessionSendResult(card);
+  const state = resolveSessionSendState(card, resolveToolCardOutcome(card, true));
+  if (!text || !readNonBlankString(result.status) || state === "send" || state === "sending") {
+    return undefined;
+  }
+  const requestedKey = normalizeOptionalString(args?.sessionKey);
+  const sessionKey = normalizeOptionalString(result.sessionKey) ?? requestedKey;
+  const label = requestedKey ? undefined : normalizeOptionalString(args?.label);
+  return sessionKey
+    ? {
+        text,
+        state,
+        recipient: { sessionKey, ...(label ? { label } : {}) },
+        reason:
+          state === "unconfirmed" || state === "replyTimedOut"
+            ? readNonBlankString(result.error)?.split("\n\n", 1)[0]
+            : undefined,
+        hasReply: Boolean(readNonBlankString(result.reply)),
+      }
+    : undefined;
+}
+
+export function isShownAsMessage(card: ToolCard): boolean {
+  const sent = readSentSessionMessage(card);
+  return sent ? !sent.hasReply : isRoutineWidgetReceipt(card);
 }
 
 export function isRoutineWidgetReceipt(card: ToolCard): boolean {

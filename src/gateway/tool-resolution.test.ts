@@ -54,6 +54,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "./mcp-http.runtime.js";
+import { resolveSpawnPolicy } from "./session-create-inheritance.js";
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -288,6 +289,59 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     admissions.forEach((admission) => admission.close());
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
+  }
+});
+
+it("preserves visible session restrictions when direct creation is enabled later", async () => {
+  const storePath = path.join(tempDirs.make("direct-spawn-policy-"), "sessions.json");
+  const cfg: OpenClawConfig = {
+    session: { store: storePath },
+    plugins: { enabled: false },
+    gateway: { tools: { allow: ["sessions_spawn"] } },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  const direct = await resolveTools({ cfg, surface: "http", senderIsOwner: true });
+  expect(toolNames(direct)).toContain("sessions_spawn");
+  const deny = spawn.mock.lastCall?.[0]?.inheritedToolDenylist;
+  expect(deny).toContain("sessions_create");
+  const saved = resolveSpawnPolicy(
+    { spawnToolPolicy: { version: 1, allow: [], deny: [...(deny ?? [])] } },
+    "agent:main:main",
+    undefined,
+  );
+  const sessions = [
+    {
+      id: "legacy",
+      policy: {
+        spawnedBy: "agent:main:main",
+        inheritedToolPolicyVersion: 1 as const,
+        inheritedToolDeny: ["sessions_send"],
+      },
+      available: true,
+    },
+    { id: "restricted", policy: saved, available: false },
+  ];
+  for (const { id, policy } of sessions) {
+    replaceSessionEntrySync(
+      { storePath, sessionKey: "agent:main:dashboard:" + id },
+      { sessionId: id, updatedAt: 1, ...policy },
+    );
+  }
+  const upgraded = { ...cfg, gateway: { tools: { allow: ["sessions_spawn", "sessions_create"] } } };
+  setRuntimeConfigSnapshot(upgraded);
+  expect(
+    toolNames(await resolveTools({ cfg: upgraded, surface: "http", senderIsOwner: true })),
+  ).toContain("sessions_create");
+  for (const { id, available } of sessions) {
+    const child = await resolveTools({
+      cfg: upgraded,
+      sessionKey: "agent:main:dashboard:" + id,
+      sessionId: id,
+      senderIsOwner: true,
+    });
+    expect(toolNames(child).includes("sessions_create")).toBe(available);
+    expect(toolNames(child)).not.toContain("sessions_send");
   }
 });
 

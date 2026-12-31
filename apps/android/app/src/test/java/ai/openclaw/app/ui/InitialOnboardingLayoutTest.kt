@@ -241,10 +241,12 @@ class InitialOnboardingLayoutTest {
     withOnboarding(permissionsStep = true) { model, _ ->
       capturePermissions("setup")
       listOf("Notifications", "Microphone", "Camera", "Location").forEach {
-        composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(it))
+        composeRule.onNodeWithText(it).assertIsDisplayed()
       }
       composeRule.onNodeWithText("Contacts").assertDoesNotExist()
-      composeRule.onNodeWithText("Additional features").performScrollTo().performClick()
+      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Additional features"))
+      composeRule.onNodeWithText("Additional features").performClick()
       composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
       composeRule.onNodeWithText("Contacts").assertIsDisplayed()
       composeRule.onNodeWithText("Continue").performClick()
@@ -264,8 +266,8 @@ class InitialOnboardingLayoutTest {
       label: String,
       state: String,
     ) {
+      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(label))
       val control = composeRule.onNodeWithText(label)
-      control.performScrollTo()
       control.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state))
       control.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
       control.assertHasClickAction()
@@ -581,7 +583,8 @@ class InitialOnboardingLayoutTest {
         }
         if (outcome == "partial") {
           composeRule.onNode(hasText("Microphone") and hasText("Allowed")).performScrollTo().assertIsDisplayed()
-          composeRule.onNode(hasText("Location") and hasText("Off")).performScrollTo().assertIsDisplayed()
+          composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Location"))
+          composeRule.onNode(hasText("Location") and hasText("Off")).assertIsDisplayed()
         }
         composeRule.onNode(hasScrollAction()).performScrollToIndex(0)
         capturePermissions(outcome)
@@ -605,7 +608,8 @@ class InitialOnboardingLayoutTest {
           composeRule.onNodeWithText("Request all").assertIsEnabled()
         }
         if (outcome == "allowed") {
-          composeRule.onNodeWithText("Additional features").performScrollTo().performClick()
+          composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Additional features"))
+          composeRule.onNodeWithText("Additional features").performClick()
           composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Special access"))
           composeRule.onNodeWithText("Special access").assertIsDisplayed()
           composeRule.onNodeWithText("Notification listener").performScrollTo().assertIsDisplayed()

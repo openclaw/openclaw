@@ -1048,8 +1048,18 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
+  const alertsOff =
+    params.job.failureAlert === false ||
+    (!params.job.failureAlert &&
+      resolveCronFailureAlertDefaults(
+        resolveCronDeliveryDefaultsScope(
+          state.deps.cronConfig,
+          params.job,
+          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+        ),
+      )?.enabled === false);
   const alertConfig: typeof params.alertConfig =
-    senderNotOwner && params.job.failureAlert !== false
+    senderNotOwner && !alertsOff
       ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
       : params.alertConfig;
   const missingCreatorChannel =
@@ -1092,14 +1102,7 @@ function maybeEmitFailureAlert(
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
-      params.job.failureAlert !== false &&
-      resolveCronFailureAlertDefaults(
-        resolveCronDeliveryDefaultsScope(
-          state.deps.cronConfig,
-          params.job,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        ),
-      )?.enabled !== false
+      !alertsOff
     ) {
       const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
       if (terminal) {
