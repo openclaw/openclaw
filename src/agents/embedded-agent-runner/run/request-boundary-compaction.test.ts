@@ -1054,10 +1054,18 @@ describe("history guard compaction at the request boundary", () => {
     const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
     expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
     expect(earlier.join("\n").includes("T0E")).toBe(false);
-    const kept = JSON.stringify((await SessionManager.openAsync(scope)).getEntries());
-    expect(Array.from({ length: 24 }, (_, turn) => kept.includes(photo(turn)))).not.toContain(
-      false,
+    const kept = new Set(
+      (await SessionManager.openAsync(scope))
+        .getEntries()
+        .flatMap((entry) =>
+          entry.type === "message" &&
+          entry.message.role === "user" &&
+          typeof entry.message.content !== "string"
+            ? entry.message.content.flatMap((block) => (block.type === "image" ? [block.data] : []))
+            : [],
+        ),
     );
+    expect(Array.from({ length: 24 }, (_, turn) => kept.has(photo(turn)))).not.toContain(false);
   });
 
   it("bounds the omitted photos that a reopened chat loads", async () => {
