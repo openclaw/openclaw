@@ -176,14 +176,14 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
       add(slugs, slug, page.relativePath);
     }
   }
-  return { folded, literals, slugs };
+  return { folded, ambiguous, literals, slugs };
 }
 
 export function wikiLinkLookupKeys(
   raw: string,
   resolvedMarkdown: boolean,
   filenames: ReadonlySet<string>,
-  { folded, literals, slugs }: ReturnType<typeof wikiFoldedFilenames>,
+  { folded, ambiguous, literals, slugs }: ReturnType<typeof wikiFoldedFilenames>,
   literalAliases: ReadonlySet<string>,
 ) {
   if (resolvedMarkdown) {
@@ -193,7 +193,10 @@ export function wikiLinkLookupKeys(
   const literal = normalizeWikiFilename(target);
   const hasQuery = target.includes("?");
   const foldedLiteral = normalizeLowercaseStringOrEmpty(literal);
-  if ((hasQuery || /\.md$/i.test(literal)) && folded.has(foldedLiteral)) {
+  if (
+    folded.has(foldedLiteral) &&
+    (hasQuery || /\.md$/i.test(literal) || ambiguous.has(foldedLiteral + ".md"))
+  ) {
     if (filenames.has(literal) || literal.includes("/")) {
       return { path: literal, alias: "", slug: "" };
     }

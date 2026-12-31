@@ -257,16 +257,18 @@ describe("lintMemoryWikiVault", () => {
   );
 
   it.each([
-    ["Plan!", "Plan."],
-    ["Plan", "Plan"],
-  ])("does not pick a case-ambiguous file through its own title %s", async (title, otherTitle) => {
+    ["PLAN.md", "Plan!", "Plan."],
+    ["PLAN.md", "Plan", "Plan"],
+    ["PLAN", "Plan", "Plan"],
+    ["PLAN", "Plan!", "Plan."],
+  ])("keeps %s off ambiguous files with title %s", async (link, title, otherTitle) => {
     const { config, page, read } = await createLintVault();
-    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title: "Schedule" });
+    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title });
     await page("concepts/plan.md", { pageType: "concept", id: "concept.plan", title });
     await page(
       "sources/indexer.md",
       { pageType: "source", id: "source.indexer", title: "Indexer" },
-      "# Indexer\n\n[[PLAN.md]]\n",
+      "# Indexer\n\n[[" + link + "]]\n",
     );
     const result = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
@@ -281,6 +283,7 @@ describe("lintMemoryWikiVault", () => {
     const withTitle = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(withTitle, "sources/indexer.md")).not.toContain("broken-wikilink");
     expect(await read("syntheses/spec.md")).toContain("Indexer");
+    expect(await read("entities/Plan.md")).not.toContain("Indexer");
     expect(await read("concepts/plan.md")).not.toContain("Indexer");
   });
 
