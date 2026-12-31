@@ -1020,7 +1020,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       });
       if (status === "failed") {
         expect(input).toMatchObject({
-          internalEvents: [{ result: expect.stringContaining("Outbound guidance: 16MB limit") }],
+          internalEvents: [{ result: expect.stringContaining("Preparation guidance: 16MB limit") }],
         });
         expect(JSON.stringify(input)).not.toContain("agents.defaults.mediaMaxMb");
       }

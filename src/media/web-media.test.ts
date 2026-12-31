@@ -219,7 +219,7 @@ describe("loadWebMedia", () => {
           },
           { maxBytes },
         ),
-      ).catch((error: unknown) => error);
+      ).catch((failure: unknown) => failure);
       expect(error).toBeInstanceOf(MediaFetchError);
       expect(error).toMatchObject({ code: "max_bytes" });
       expect(resolveDeliveryNotSentRetryability(error)).toBe(false);

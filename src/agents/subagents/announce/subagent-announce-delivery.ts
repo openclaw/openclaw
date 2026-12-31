@@ -217,10 +217,11 @@ async function deliverSubagentAnnouncementBound(
           accountId: queuedRoute.route.accountId,
           direction: "outbound",
         });
+        const outboundLimitKnown = limit.source !== "default" && limit.source !== "agent";
         const limitMessage = `${formatExactMediaSize(
-          limit.source === "default"
-            ? failureData.maxBytes
-            : Math.min(limit.maxBytes, failureData.maxBytes),
+          outboundLimitKnown
+            ? Math.min(limit.maxBytes, failureData.maxBytes)
+            : failureData.maxBytes,
         )} limit`;
         const preparationLimit = formatExactMediaSize(failureData.maxBytes);
         internalEvents = params.internalEvents?.map((event) => ({
@@ -229,13 +230,13 @@ async function deliverSubagentAnnouncementBound(
           attachments: undefined,
           result: [
             `The generated file was not uploaded because it exceeded a media preparation limit of ${preparationLimit}.`,
-            `${limit.source === "default" ? "Preparation" : "Outbound"} guidance: ${limitMessage}.`,
+            `${outboundLimitKnown ? "Outbound" : "Preparation"} guidance: ${limitMessage}.`,
           ].join(" "),
           replyInstruction: [
             "Generation succeeded, but media preparation rejected the file before upload.",
             "Use the outbound limit when known, not the preparation ceiling. Otherwise the outbound limit depends on the media kind and may be lower; do not present the preparation ceiling as the platform upload limit.",
             "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",
-            "Explain in plain words that the file is too large to send to the destination, with the applicable limit. Do not mention configuration keys, operators, or preparation internals. Continue recovery where possible. Do not claim that the files were delivered.",
+            "Explain in plain words that the file is too large to send to the destination. Give a sending limit only when it is known. Do not mention configuration keys, operators, or preparation internals. Continue recovery where possible. Do not claim that the files were delivered.",
             "Keep internal task/session details private.",
           ].join("\n"),
         }));
