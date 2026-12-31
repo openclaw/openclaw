@@ -19,6 +19,7 @@ import {
   classifySessionKeyShape,
   LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
@@ -167,6 +168,32 @@ export function resolveConfiguredAgentId(cfg: OpenClawConfig, agentId: string): 
     );
   }
   return agentId;
+}
+
+function asciiLowercase(value: string): string {
+  return value.replace(/[A-Z]/g, (char) => String.fromCharCode(char.charCodeAt(0) + 32));
+}
+
+export function resolveConfiguredAgentIdSelector(
+  cfg: OpenClawConfig,
+  selector: string,
+): string | undefined {
+  const normalized = normalizeAgentIdSelectorStrict(selector);
+  if (normalized.ok) {
+    return normalized.value;
+  }
+  const requestedKey = asciiLowercase(selector.trim());
+  for (const { entry, source } of listAgentEntriesWithSource(cfg)) {
+    const configuredKey = source.kind === "entries" ? source.key : entry?.id;
+    if (
+      typeof configuredKey === "string" &&
+      asciiLowercase(configuredKey.trim()) === requestedKey
+    ) {
+      const canonical = normalizeAgentIdStrict(configuredKey);
+      return canonical.ok ? canonical.value : undefined;
+    }
+  }
+  return undefined;
 }
 
 export function resolveSoleAgentId(cfg: OpenClawConfig, context?: AgentSelectionContext): string {
