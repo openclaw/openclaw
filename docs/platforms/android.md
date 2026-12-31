@@ -158,11 +158,11 @@ openclaw gateway call node.list --params "{}"
 **Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
-- **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
+- **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. On Gateways with delivery receipts, later messages in that chat wait for confirmation or your choice. **Delete** does not undo a message the Gateway already accepted.
 - **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
-- **New chat** creates an independent chat for the selected agent without stopping the current response.
+- **New chat** creates an independent chat for the selected agent without stopping the current response. Offline, send a message to save the new chat on your phone. You can reopen it from the sidebar. The Gateway creates the chat when the first message arrives.
 - To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
 - Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
 - Mermaid code blocks render as zoomable diagrams, offline.

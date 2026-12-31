@@ -114,6 +114,7 @@ class RoomChatCommandOutboxTest {
     activeLeafEntryId: String? = null,
     branchLeafEntryIds: Set<String> = emptySet(),
     activeTranscriptEntryIds: Set<String> = emptySet(),
+    gatewayChecksLeaf: Boolean = false,
   ): Boolean =
     reconcileBranchScope(
       gatewayId = "gateway-a",
@@ -122,6 +123,7 @@ class RoomChatCommandOutboxTest {
       activeLeafEntryId = activeLeafEntryId,
       activeTranscriptEntryIds = activeTranscriptEntryIds,
       lastError = OUTBOX_BRANCH_CHANGED_ERROR,
+      gatewayChecksLeaf = gatewayChecksLeaf,
     ) != null
 
   private suspend fun insertLegacyCommand(
@@ -772,6 +774,12 @@ class RoomChatCommandOutboxTest {
       )
       assertEquals(ChatOutboxStatus.Queued, store.load("gateway-a").single { it.id == advancingRow.id }.status)
 
+      val afterAdvance = requireNotNull(store.branchState("gateway-a", advancingScope))
+      assertTrue(store.reconcile(advancingScope, afterAdvance, activeLeafEntryId = "unseen", gatewayChecksLeaf = true))
+      val waiting = store.load("gateway-a").single { it.id == advancingRow.id }
+      assertEquals(ChatOutboxStatus.Queued, waiting.status)
+      assertEquals("leaf-new", store.branchState("gateway-a", advancingScope)?.lastActiveLeafEntryId)
+
       val switchedScope = ChatOutboxScope("switched", "main")
       val initialSwitch = requireNotNull(store.branchState("gateway-a", switchedScope))
       assertTrue(store.recordTranscriptTip("gateway-a", switchedScope, "leaf-a", initialSwitch))
@@ -784,6 +792,7 @@ class RoomChatCommandOutboxTest {
           activeLeafEntryId = "leaf-b",
           branchLeafEntryIds = setOf("leaf-a", "leaf-b"),
           activeTranscriptEntryIds = setOf("leaf-b"),
+          gatewayChecksLeaf = true,
         ),
       )
       assertEquals(ChatOutboxStatus.Failed, store.load("gateway-a").single { it.id == switchedRow.id }.status)
