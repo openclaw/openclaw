@@ -235,6 +235,9 @@ struct RootSidebarRosterLoadingTests {
             page("r9", [], total: 2, extra: #","rowsUnchanged":true"#),
             page("r3", [row(4, "full")], total: 1),
             page("r4", [row(5, "other agent")], total: 1),
+            page("r5", [row(6, "other person")], total: 1),
+            page("r6", [row(7, "archived")], total: 1),
+            page("r7", [row(7, "archived")], total: 1),
         ])
         try await self.withGateway(reply: { _ in replies.withLock { $0.removeFirst() } }) { appModel, requests in
             var labels: [[String?]] = []
@@ -242,13 +245,23 @@ struct RootSidebarRosterLoadingTests {
                 let roster = try await appModel.loadChatSessionRoster(limit: 200)
                 #expect(roster.isComplete && !roster.isCached)
                 labels.append(roster.sessions.map(\.label))
+                appModel.apply(.dropped, to: .operator, route: nil)
+                appModel.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
             }
             appModel.selectedAgentId = "beta"
             try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            appModel.apply(.connected(GatewaySessionInfo(profileID: "someone else")), to: .operator, route: nil)
+            try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            for _ in 0..<2 {
+                let archive = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                #expect(archive.sessions.map(\.label) == ["archived"])
+            }
 
-            #expect(labels == [["a", "b", "c"], ["a", "b", "c"], ["renamed", "a"], ["full"], ["other agent"]])
+            #expect(labels == [
+                ["a", "b", "c"], ["a", "b", "c"], ["renamed", "a"], ["full"], ["other agent"], ["other person"],
+            ])
             let revisions = await requests.values.map(\.params.ifRowsRevision)
-            #expect(revisions == ["", "delta:r1", "delta:r1", "delta:r2", "", ""])
+            #expect(revisions == ["", "delta:r1", "delta:r1", "delta:r2", "", "", "", "", ""])
         }
     }
 

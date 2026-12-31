@@ -86,10 +86,10 @@ export function toolCallXmlTextFilter(
             nextRelative === -1 ? window.length : nextRelative,
           );
           const quickCandidate = TOOL_CALL_QUICK_RE.test(candidate);
-          const prefixCandidate = isToolCallTagPrefix(candidate, 0);
+          const prefixCandidate = nextRelative === -1 && isToolCallTagPrefix(candidate, 0);
           if (quickCandidate || prefixCandidate) {
             const onCurrentLine = candidate.length <= protectionScan.partialLine.length;
-            if (nextRelative === -1 && onCurrentLine && prefixCandidate && !quickCandidate) {
+            if (onCurrentLine && prefixCandidate && !quickCandidate) {
               const completed = { ...protectionScan };
               advanceProtectionScanState(completed, "\n");
               if (!completed.blockAmbiguous && !completed.structuralUnknown) {
@@ -168,10 +168,8 @@ export function toolCallXmlTextFilter(
               releasedHold = true;
               return { text, delta };
             }
-            const appendStart = input.text.length - input.delta.length;
             const pending = withheld + input.delta;
-            const visibleLength =
-              heldPrefix > appendStart ? Math.max(0, heldPrefix - output.length) : 0;
+            const visibleLength = Math.min(pending.length, Math.max(0, heldPrefix - output.length));
             const visible = pending.slice(0, visibleLength);
             withheld = pending.slice(visible.length);
             output += visible;
