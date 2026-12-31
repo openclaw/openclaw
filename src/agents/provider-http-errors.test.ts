@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
@@ -205,7 +206,7 @@ it("preserves the request timeout that interrupts an error body", async () => {
   await expect(assertProviderOk(response, label)).rejects.toBe(timeout);
 });
 
-it("redacts reflected request credentials before extracting provider error metadata", async () => {
+it("keeps raw control metadata while redacting diagnostic output", async () => {
   const credential = 'opaque +17/GLASS~MOTH%"tail';
   const encoded = encodeURIComponent(credential);
   const response = jsonError(
@@ -226,9 +227,9 @@ it("redacts reflected request credentials before extracting provider error metad
     name: "ProviderHttpError",
     status: 401,
     statusCode: 401,
-    code: "***",
-    errorCode: "***",
-    errorType: "***",
+    code: encoded,
+    errorCode: encoded,
+    errorType: credential,
     requestId: "***",
     message: expect.stringContaining("Proxy rejected"),
     errorBody: expect.stringContaining("Proxy rejected"),
@@ -237,6 +238,9 @@ it("redacts reflected request credentials before extracting provider error metad
   for (const representation of [credential, encoded, credential.slice(0, 6)]) {
     expect(error.message).not.toContain(representation);
     expect(error.errorBody).not.toContain(representation);
+    expect(JSON.stringify(error)).not.toContain(representation);
+    expect(inspect(error)).not.toContain(representation);
+    expect(summarizeProviderTransportError(error)).not.toContain(representation);
   }
 });
 

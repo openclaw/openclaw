@@ -156,11 +156,15 @@ export function summarizeProviderTransportError(error: unknown): string {
     return `type=${typeof error}`;
   }
   const cause = asOptionalObjectRecord(record.cause);
+  const code = (candidate: Record<string, unknown> | undefined) =>
+    candidate && Object.getOwnPropertyDescriptor(candidate, "code")?.enumerable !== false
+      ? readTransportDiagnosticLabel(candidate.code)
+      : undefined;
   return Object.entries({
     name: readTransportDiagnosticLabel(record.name),
-    code: readTransportDiagnosticLabel(record.code),
+    code: code(record),
     causeName: readTransportDiagnosticLabel(cause?.name),
-    causeCode: readTransportDiagnosticLabel(cause?.code),
+    causeCode: code(cause),
   })
     .flatMap(([key, value]) => (value === undefined ? [] : [`${key}=${value}`]))
     .join(" ");
@@ -172,6 +176,10 @@ export function truncateErrorDetail(detail: string, limit = 220): string {
 
 function redactProviderErrorBody(body: string): string {
   return truncateErrorDetail(redactSensitiveText(body), ERROR_BODY_METADATA_LIMIT);
+}
+
+function redactProviderErrorField(text: string, headers?: HeadersInit): string {
+  return redactSensitiveText(headers ? redactProviderResponseErrorText(text, headers) : text);
 }
 
 export async function readResponseTextLimited(
@@ -230,14 +238,15 @@ function resolveProviderErrorPayloadMetadata(
     trimToUndefined(root?.message) ??
     trimToUndefined(root?.error) ??
     trimToUndefined(root?.detail);
-  let type = trimToUndefined(subject.type);
-  let code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
+  const type = trimToUndefined(subject.type);
+  const code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
   if (redact) {
     message = message && redact(message);
-    type = type && redact(type);
-    code = code && redact(code);
   }
-  const metadata = [type ? `type=${type}` : undefined, code ? `code=${code}` : undefined]
+  const metadata = [
+    type ? `type=${redact?.(type) ?? type}` : undefined,
+    code ? `code=${redact?.(code) ?? code}` : undefined,
+  ]
     .filter((value): value is string => Boolean(value))
     .join(", ");
   const detail = message
@@ -334,11 +343,7 @@ async function extractProviderErrorInfo(
   const body = redactProviderErrorBody(safeBody);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(rawBody), (text) =>
-      redactSensitiveText(
-        options?.requestHeaders
-          ? redactProviderResponseErrorText(text, options.requestHeaders)
-          : text,
-      ),
+      redactProviderErrorField(text, options?.requestHeaders),
     );
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
@@ -414,7 +419,7 @@ export async function createProviderHttpError(
   options?: ProviderHttpErrorOptions,
 ): Promise<ProviderHttpError> {
   const { detail, ...info } = await extractProviderErrorInfo(response, options);
-  return new ProviderHttpError(
+  const error = new ProviderHttpError(
     formatProviderHttpErrorMessage({
       label,
       status: response.status,
@@ -427,6 +432,13 @@ export async function createProviderHttpError(
       ...info,
     },
   );
+  for (const field of ["code", "errorCode", "errorType"] as const) {
+    const value = error[field];
+    if (value && redactProviderErrorField(value, options?.requestHeaders) !== value) {
+      Object.defineProperty(error, field, { enumerable: false });
+    }
+  }
+  return error;
 }
 
 export async function assertOkOrThrowProviderError(
