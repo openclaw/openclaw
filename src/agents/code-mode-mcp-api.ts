@@ -296,7 +296,6 @@ function renderMcpRootHeader(): string {
   ].join("\n");
 }
 
-
 export function buildMcpApiResponse(params: {
   servers: readonly McpApiServerDoc[];
   server?: McpApiServerDoc;

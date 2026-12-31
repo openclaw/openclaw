@@ -267,9 +267,7 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
     );
     try {
       expect(replay()).toEqual({
-        writes: new Map([
-          [null, new Map([["key", { value: body + isolated.id }]])],
-        ]),
+        writes: new Map([[null, new Map([["key", { value: body + isolated.id }]])]]),
         incremental: false,
       });
       expect(reads.counts.bodies).toBe(2);
@@ -503,9 +501,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
       );
       const future = read(futureLeaf, checkpoint(afterMessage, user));
       expect(future.store).toEqual({
-        writes: new Map([
-          [null, new Map([["key", { value: "after admission" }]])],
-        ]),
+        writes: new Map([[null, new Map([["key", { value: "after admission" }]])]]),
         incremental: true,
       });
       const fenced = runWithSessionTranscriptReadFence(
@@ -513,9 +509,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
         () => read(oldLeaf, checkpoint(future, futureLeaf)),
       );
       expect(fenced.store).toEqual({
-        writes: new Map([
-          [null, new Map([["key", { value: "before admission" }]])],
-        ]),
+        writes: new Map([[null, new Map([["key", { value: "before admission" }]])]]),
         incremental: false,
       });
       expect(fenced.version?.rawSeq).toBe(anchor.rawSeq - 1);

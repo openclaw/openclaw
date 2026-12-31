@@ -289,10 +289,7 @@ function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): P
       applyWrites(
         next.get(namespace) ?? new Map(),
         new Map(
-          [...scoped].map(([key, entry]) => [
-            key,
-            entry === null ? null : encode(entry.value),
-          ]),
+          [...scoped].map(([key, entry]) => [key, entry === null ? null : encode(entry.value)]),
         ),
       ),
     );

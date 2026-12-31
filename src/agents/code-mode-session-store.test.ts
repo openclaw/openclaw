@@ -503,22 +503,22 @@ it.each(["empty", "previously saved"])(
 );
 
 it("lists the largest stored keys when the store is full", async () => {
-    const owner = run();
-    const seed = owner.cell();
-    for (let index = 0; index < 40; index += 1) {
-      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index));
-    }
-    await seed.commit();
-    const error = await owner
-      .cell()
-      .save("more", "y".repeat(64 * 1024))
-      .catch((rejection: unknown) => rejection);
-    expect(error).toBeInstanceOf(RangeError);
-    const message = (error as RangeError).message;
-    expect(message.match(/"key-\d+"/g)).toHaveLength(10);
-    expect(message).toContain('"key-39"');
-    expect(message).toMatch(/, and 30 more\.$/);
-    owner.close();
+  const owner = run();
+  const seed = owner.cell();
+  for (let index = 0; index < 40; index += 1) {
+    await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index));
+  }
+  await seed.commit();
+  const error = await owner
+    .cell()
+    .save("more", "y".repeat(64 * 1024))
+    .catch((rejection: unknown) => rejection);
+  expect(error).toBeInstanceOf(RangeError);
+  const message = (error as RangeError).message;
+  expect(message.match(/"key-\d+"/g)).toHaveLength(10);
+  expect(message).toContain('"key-39"');
+  expect(message).toMatch(/, and 30 more\.$/);
+  owner.close();
 });
 
 it("discards a completed cell's buffer when ownership closes before queued write admission", async () => {
