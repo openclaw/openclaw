@@ -791,6 +791,16 @@ it("shows the messages wherever the scrollbar is dragged", async () => {
   expect([...host.rows.values()].filter((row) => row.isConnected).length).toBeLessThan(150);
 });
 
+it("stops at the old first message when older messages arrive during a wheel step", async () => {
+  const { host, thread, visible, wheel } = await mount();
+  await wheel(-4800);
+  host.add(keys(100, "older"), 100, true);
+  host.requestRender();
+  await wheel(-thread.scrollTop);
+  await painted();
+  expect(visible()).toBe("row-0");
+});
+
 it("keeps its place when a wheel jumps past the mounted messages", async () => {
   const { host, thread, top, visible } = await mount(undefined, 300);
   [...host.rows.values()].forEach((row, index) => {
