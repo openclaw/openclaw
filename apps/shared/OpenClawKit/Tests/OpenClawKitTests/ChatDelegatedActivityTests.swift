@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawProtocol
 import Testing
 @testable import OpenClawChatUI
 
@@ -304,5 +305,55 @@ struct ChatDelegatedActivityTests {
         complete.receive(OpenClawChatChildSessionsResult(rows: rows, isComplete: true))
         #expect(Set(ChatDelegatedActivity.handoffChildren(complete, from: 2000, to: 9000).map(\.key)) ==
             ["subagent:a", "subagent:b"])
+    }
+
+    @Test func `a settled live wake clears on session reset and ended run`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:a",
+            transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        let start = OpenClawAgentEventPayload(
+            runId: "wake-1",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 5000,
+            data: ["phase": AnyCodable("start"), "continuation": AnyCodable(["source": "exec"])])
+        model.recordLiveWake(from: start)
+        #expect(model.liveWake?.runID == "wake-1")
+        let inactive = ChatTranscriptPresentation.Inputs(
+            [],
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil)
+        let streaming = ChatTranscriptPresentation.Inputs(
+            [],
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: "wake-1")
+        model.clearStreamingActivity(ofEndedRun: "wake-1")
+        #expect(model.liveWake == nil)
+        let clean = ChatTranscriptPresentation.Inputs(
+            [],
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil)
+        let cleanStreaming = ChatTranscriptPresentation.Inputs(
+            [],
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: "wake-1")
+        #expect(inactive == clean)
+        #expect(streaming != cleanStreaming)
+        model.recordLiveWake(from: start)
+        model.clearSessionOwnedState()
+        #expect(model.liveWake == nil)
     }
 }

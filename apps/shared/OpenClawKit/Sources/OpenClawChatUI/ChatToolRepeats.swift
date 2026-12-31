@@ -146,15 +146,21 @@ struct ChatTranscriptPresentation {
                 searchActive: searchActive)
             let localRuns = model.liveLocalRunIDs
             let advertisedRuns = model.liveAdvertisedRunIDs
+            let activeRunIDs = Set(advertisedRuns).union(localRuns)
+            let liveWake = model.liveWake.flatMap { wake in
+                activeRunIDs.contains(wake.runID) || streamingTextRunID == wake.runID ||
+                    model.provisionalFinalMessagesByID.values.contains(where: { $0.runId == wake.runID })
+                    ? wake : nil
+            }
             self.state = PresentationState(
                 displayOptions: displayOptions,
                 collapsesWork: collapsesWork,
                 streamingTextRunID: streamingTextRunID,
                 runWorking: model.hasBlockingRunActivity || model.hasStreamingAssistantText,
-                activeRunIDs: Set(advertisedRuns).union(localRuns),
+                activeRunIDs: activeRunIDs,
                 narratedRunID: OpenClawChatViewModel.preferredLiveUsageRunID(
                     localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns),
-                liveWake: model.liveWake)
+                liveWake: liveWake)
         }
     }
 
