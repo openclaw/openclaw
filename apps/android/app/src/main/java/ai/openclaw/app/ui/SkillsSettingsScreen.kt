@@ -691,7 +691,7 @@ private fun skillAvailabilityReason(
     }
 
     GatewaySkillAvailability.WrongPlatform -> {
-      skillPlatformRequirement(skill) to hostPlatform?.let { nativeString("\$gateway runs \$platform", gatewayName, it) }
+      skillPlatformRequirement(skill) to hostPlatform?.takeIf { it !in skill.missing.platforms.map(::skillPlatformName) }?.let { nativeString("\$gateway runs \$platform", gatewayName, it) }
     }
 
     GatewaySkillAvailability.AgentRestricted -> {
