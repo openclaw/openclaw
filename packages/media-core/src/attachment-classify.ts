@@ -1,6 +1,7 @@
 import { MIMEType } from "node:util";
 import {
   detectMimeWithSniff,
+  isTextMime,
   isZipContainerMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
@@ -21,7 +22,6 @@ export type AttachmentClassification = {
   charset?: string;
 };
 
-const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
 const DOCUMENT_MIME =
   /^application\/(?:pdf|msword|x-cfb|vnd\.(?:apple\.(?:keynote|numbers|pages)|ms-.+|oasis\.opendocument\..+|openxmlformats-officedocument\..+))$/;
 const ARCHIVE_MIME =
@@ -33,12 +33,7 @@ export function attachmentClassFromMime(mime?: string | null): AttachmentClass {
   if (!normalized) {
     return "binary";
   }
-  if (
-    normalized.startsWith("text/") ||
-    TEXT_APPLICATION_MIME.test(normalized) ||
-    normalized.endsWith("+json") ||
-    normalized.endsWith("+xml")
-  ) {
+  if (isTextMime(normalized)) {
     return "text";
   }
   if (normalized.startsWith("image/")) {
