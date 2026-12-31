@@ -2197,6 +2197,9 @@ extension OpenClawChatView {
         if self.showsComposer, content.canReply {
             Button {
                 self.viewModel.setReplyTarget(message, assistantName: self.assistantName)
+                #if os(iOS)
+                self.composerFocusRequest += 1
+                #endif
             } label: {
                 chatActionLabel(Text(String(localized: "Reply")), systemImage: "arrowshape.turn.up.left")
             }

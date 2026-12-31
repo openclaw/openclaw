@@ -23,6 +23,7 @@ export function normalizeDeclarativeLabel(
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
   return {
     pluginCommand: job.pluginCommand,
+    lifetime: job.lifetime,
     schedule: job.schedule,
     streamSandbox: job.streamSandbox,
     pacing: job.pacing,
