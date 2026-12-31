@@ -18,6 +18,7 @@ import {
   type ApprovalDecisionEvent,
 } from "../../infra/approval-decision-events.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
+import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { LOGIN_APPROVAL_WARNING } from "../../infra/exec-approvals-core.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
@@ -227,7 +228,21 @@ describe("exec approval signed agent runtime", () => {
   });
 
   it.for([
-    { method: "approval.resolve", extra: "A separate warning", complete: true },
+    {
+      method: "approval.resolve",
+      extra: "A separate warning",
+      complete: true,
+      cwd: "/work/a\tb",
+      display: "/work/a\\u{9}b",
+      cron: true,
+    },
+    {
+      method: "approval.resolve",
+      extra: LOGIN_APPROVAL_WARNING,
+      complete: true,
+      cwd: "/work/a\\u{9}b",
+      display: "/work/a\\\\u{9}b",
+    },
     { method: "approval.resolve", extra: LOGIN_APPROVAL_WARNING, cwd: undefined, complete: false },
     {
       method: "exec.approval.resolve",
@@ -247,17 +262,34 @@ describe("exec approval signed agent runtime", () => {
     async (input, testContext) => {
       const { method, extra, complete } = input;
       const cwd = "cwd" in input ? input.cwd : "/work";
+      const display = "display" in input ? input.display : cwd;
+      const cron = "cron" in input;
+      const credential = "ghp_" + "a".repeat(36);
+      const prefix = cron ? `echo ${"x".repeat(234)} ` : "echo ";
+      const command = prefix + credential;
+      const masked = prefix + "ghp_aa…aaaa";
       await withApproval(testContext, async (fixture) => {
         const opts = requestOptions(identity(false));
+        if (cron) {
+          testContext.onTestFinished(
+            registerCronRunExecSource("run-1", {
+              agentId: "main",
+              jobId: "nightly",
+              jobConfigRevision: "r1",
+              jobName: "Nightly",
+            }),
+          );
+          opts.context.getRuntimeConfig = () => ({ tools: { exec: { grantExpiryDays: 7 } } });
+        }
         Object.assign(opts.params, {
           host: "gateway",
-          command: "/bin/sh -lc 'echo ok'",
+          command,
           cwd,
           loginOperation: "a".repeat(64),
           scope: {
             kind: "standing-grant",
             automation: "Nightly",
-            command: "echo ok",
+            command: `run ${credential}`,
             expiresInDays: 7,
           },
           warningText: extra,
@@ -304,7 +336,14 @@ describe("exec approval signed agent runtime", () => {
           context: createContext(),
           isWebchatConnect: () => false,
         });
-        expect(lookup.mock.calls[0]).toMatchObject({
+        const reply = expectDefined(lookup.mock.calls[0], "legacy lookup");
+        expect(JSON.stringify(reply[1]).includes("ghp_aaaaaaaa")).toBe(false);
+        if (cron) {
+          expect(
+            JSON.parse(expectDefined(record.request.cronOperationBinding, "cron binding")),
+          ).toMatchObject({ command, cwd });
+        }
+        expect(reply).toMatchObject({
           0: true,
           1: {
             id: record.id,
@@ -312,10 +351,11 @@ describe("exec approval signed agent runtime", () => {
             scope: expect.objectContaining({
               kind: "standing-grant",
               automation: "Nightly",
+              command: masked,
               expiresInDays: 7,
             }),
-            commandText: record.request.command,
-            cwd: cwd ?? null,
+            commandText: masked,
+            cwd: display ?? null,
             warningText: record.request.warningText,
             allowedDecisions: record.request.allowedDecisions,
             expiresAtMs: record.expiresAtMs,
@@ -338,7 +378,10 @@ describe("exec approval signed agent runtime", () => {
             const [ok, result] = expectDefined(respond.mock.calls[0], "lookup response");
             expect(ok).toBe(true);
             expect(result.approval.presentation).not.toHaveProperty("cwd");
-            expect(result.reviewEvidence).toBe(includeReviewEvidence && complete ? cwd : undefined);
+            expect(result.approval.presentation.scope).toEqual(reply[1].scope);
+            expect(result.reviewEvidence).toBe(
+              includeReviewEvidence && complete ? display : undefined,
+            );
           }
         }
         const decide = async (reviewed: boolean, decision = "allow-once") => {

@@ -20,6 +20,7 @@ import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.
 import {
   boundExecApprovalVisibleText,
   EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+  sanitizeExecApprovalDirectory,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalDisplayTextWithStatus,
   sanitizeExecApprovalWarningText,
@@ -319,18 +320,27 @@ export function createExecApprovalHandlers(
         const grantDefaultExpiryDays = cronExecutionSource
           ? resolveGrantExpiryDaysConfig(context.getRuntimeConfig())
           : null;
-        const standingGrantScope: ApprovalScope | null =
-          cronExecutionSource && cronRunExecSource && effectiveCommandText
+        const grant =
+          cronExecutionSource && cronRunExecSource
             ? {
-                kind: "standing-grant",
                 automation: boundExecApprovalVisibleText(cronRunExecSource.jobName, 128),
-                command: boundExecApprovalVisibleText(effectiveCommandText, 256),
                 ...(grantDefaultExpiryDays !== null
                   ? { expiresInDays: grantDefaultExpiryDays }
                   : {}),
               }
-            : null;
-        const cwd = effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null;
+            : p.scope?.kind === "standing-grant"
+              ? p.scope
+              : null;
+        const scope: ApprovalScope | undefined = grant
+          ? {
+              ...grant,
+              kind: "standing-grant",
+              command: boundExecApprovalVisibleText(maskedCommand, 256),
+            }
+          : p.scope;
+        const cwd = effectiveCwd
+          ? sanitizeExecApprovalDirectory(effectiveCwd, loginOperation)
+          : null;
         const request = {
           command: sanitizedCommandText,
           commandPreview:
@@ -350,7 +360,7 @@ export function createExecApprovalHandlers(
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
           warningText,
-          scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
+          scope: scope ? sanitizeApprovalScope(scope) : null,
           commandAnalysis,
           commandSpans,
           unavailableDecisions: unavailableDecisions.length > 0 ? unavailableDecisions : undefined,

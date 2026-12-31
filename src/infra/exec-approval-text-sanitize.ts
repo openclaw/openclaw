@@ -47,7 +47,7 @@ export type SanitizedExecApprovalDisplayText = {
 
 function sanitizeExecApprovalDisplayTextInternal(
   commandText: string,
-  options?: { preserveLineBreaks?: boolean; oversizedMarker?: string },
+  options?: { preserveLineBreaks?: boolean; oversizedMarker?: string; escapeBackslashes?: boolean },
 ): SanitizedExecApprovalDisplayText {
   if (commandText.length > EXEC_APPROVAL_MAX_INPUT) {
     return {
@@ -56,7 +56,8 @@ function sanitizeExecApprovalDisplayTextInternal(
       oversized: true,
     };
   }
-  const text = commandText.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+  const source = options?.escapeBackslashes ? commandText.replaceAll("\\", "\\\\") : commandText;
+  const text = source.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
     options?.preserveLineBreaks && char === "\n" ? "\n" : escapeApprovalCodePoint(char),
   );
   if (text.length <= EXEC_APPROVAL_MAX_OUTPUT) {
@@ -71,6 +72,12 @@ function sanitizeExecApprovalDisplayTextInternal(
 
 export function sanitizeExecApprovalDisplayText(commandText: string): string {
   return sanitizeExecApprovalDisplayTextInternal(commandText).text;
+}
+
+export function sanitizeExecApprovalDirectory(cwd: string, loginOperation?: string): string {
+  return sanitizeExecApprovalDisplayTextInternal(cwd, {
+    escapeBackslashes: Boolean(loginOperation),
+  }).text;
 }
 
 export function boundExecApprovalVisibleText(text: string, maxChars: number): string {

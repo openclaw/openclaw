@@ -1,6 +1,7 @@
 import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
 import {
+  displayLoginDirectory as formatLoginDirectory,
   displayLoginWarning,
   hasCompleteLoginApprovalWarning,
   hasLoginApprovalWarning,
@@ -70,7 +71,7 @@ function ExecApprovalHost(props: {
 }
 
 export function displayLoginDirectory(value?: string | null) {
-  return value?.includes(" ") ? JSON.stringify(value) : value;
+  return value && formatLoginDirectory(value);
 }
 
 function displayRequestDirectory({ cwd, warningText }: ExecApprovalRequestPayload) {
