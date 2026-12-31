@@ -46,6 +46,7 @@ import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
+import { isTelegramClientRejection } from "./network-errors.js";
 import {
   buildTelegramStatusReactionVariants,
   type TelegramReactionEmoji,
@@ -406,7 +407,6 @@ export const buildTelegramMessageContext = async ({
     requestOptions?: {
       signal?: AbortSignal;
       abortBeforeWriteSignal?: AbortSignal;
-      onBeforeWrite?: () => void;
     },
   ): Promise<boolean> => {
     const signal = requestOptions?.signal;
@@ -465,19 +465,20 @@ export const buildTelegramMessageContext = async ({
     if (!resolvedEmoji) {
       return false;
     }
-    let admitted = false;
-    const markAdmitted = () => {
-      if (!admitted) {
-        admitted = true;
-        requestOptions?.onBeforeWrite?.();
-      }
-    };
+    if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
+      return false;
+    }
+    let rejectedAtAdmission = false;
     const assertBeforeWrite =
-      signal || requestOptions?.abortBeforeWriteSignal || requestOptions?.onBeforeWrite
+      signal || requestOptions?.abortBeforeWriteSignal
         ? () => {
-            signal?.throwIfAborted();
-            requestOptions?.abortBeforeWriteSignal?.throwIfAborted();
-            markAdmitted();
+            try {
+              signal?.throwIfAborted();
+              requestOptions?.abortBeforeWriteSignal?.throwIfAborted();
+            } catch (err) {
+              rejectedAtAdmission = true;
+              throw err;
+            }
           }
         : undefined;
     try {
@@ -495,12 +496,11 @@ export const buildTelegramMessageContext = async ({
             ]),
       );
     } catch (err) {
-      if (!admitted && (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted)) {
+      if (rejectedAtAdmission) {
         return false;
       }
       throw err;
     }
-    markAdmitted();
     return true;
   };
   let plainAckPromise: Promise<boolean> | null = null;
@@ -755,16 +755,23 @@ export const buildTelegramMessageContext = async ({
               if (abortSignal?.aborted && !allowAfterAbort) {
                 return;
               }
-              const sent = await sendStatusReaction(emoji, {
-                abortBeforeWriteSignal: allowAfterAbort ? undefined : abortSignal,
-                onBeforeWrite:
-                  !isQueuedEmoji && !isRestoreEmoji
-                    ? () => {
-                        displayedPostContextStatus = true;
-                      }
-                    : undefined,
-              });
-              if (sent && isRestoreEmoji) {
+              const isActivityEmoji = !isQueuedEmoji && !isRestoreEmoji;
+              let sent: boolean;
+              try {
+                sent = await sendStatusReaction(emoji, {
+                  abortBeforeWriteSignal: allowAfterAbort ? undefined : abortSignal,
+                });
+              } catch (err) {
+                if (isActivityEmoji && !isTelegramClientRejection(err)) {
+                  displayedPostContextStatus = true;
+                  logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
+                  return;
+                }
+                throw err;
+              }
+              if (sent && isActivityEmoji) {
+                displayedPostContextStatus = true;
+              } else if (sent && isRestoreEmoji) {
                 displayedPostContextStatus = false;
               }
             },
