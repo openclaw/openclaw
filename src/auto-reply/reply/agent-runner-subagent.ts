@@ -88,6 +88,7 @@ export async function prepareReplySubagentContinuation(
     operatorAuthority: readPreparedRunOperatorAuthority(admission),
     runId,
     ...(handoff ? { continuesPausedTask: true as const } : { task: turn.followupRun.prompt }),
+    announceToRequester: false,
     gatewayContextResolver,
     assertCurrent,
     session: { cfg, activeSessionAgentId: turn.followupRun.run.agentId, sessionEntry: entry },

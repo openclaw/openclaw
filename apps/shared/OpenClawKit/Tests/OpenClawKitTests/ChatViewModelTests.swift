@@ -6353,6 +6353,18 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "Here is the result")
         await vm.refreshHistoryAfterRun()
         #expect(vm.streamingAssistantText == "Here is the result")
+
+        vm.flushPendingStreamingAssistantDisplay()
+        #expect(vm.liveAssistantTextShape == "Here is the result")
+        let cleared = EventFrame(type: "event", event: "chat", payload: AnyCodable([
+            "runId": AnyCodable(runId), "sessionKey": AnyCodable("main"), "state": AnyCodable("delta"),
+            "replace": AnyCodable(true), "deltaText": AnyCodable(""), "message": assistantText("", at: 2),
+        ]))
+        let event = try #require(OpenClawChatGatewayPayloadCodec.event(from: cleared))
+        vm.handleTransportEvent(event)
+        #expect(vm.liveAssistantTextShape == nil)
+        vm.handleTransportEvent(agent)
+        #expect(vm.liveAssistantTextShape == "Here is the result")
     }
 
     @Test @MainActor func `detached transport ignores late events and in-flight history`() async throws {

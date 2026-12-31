@@ -111,7 +111,11 @@ public struct WebSocketTaskBox: @unchecked Sendable {
         try await self.sendPing(timeout: timeout, onLatePong: {})
     }
 
-    func sendPing(timeout: Duration, onLatePong: @escaping @Sendable () -> Void) async throws {
+    func sendPing(
+        timeout: Duration,
+        extendIfActive: @escaping @Sendable () async -> Bool = { false },
+        onLatePong: @escaping @Sendable () -> Void = {}) async throws
+    {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let didResume = Mutex(false)
             let finish: @Sendable (Error?) -> Void = { error in
@@ -128,7 +132,11 @@ public struct WebSocketTaskBox: @unchecked Sendable {
             }
             let deadline = Task {
                 do {
+                    let limit = ContinuousClock.now + Self.pingTimeout
                     try await Task.sleep(for: timeout)
+                    if timeout < Self.pingTimeout, await extendIfActive() {
+                        try await Task.sleep(until: limit, clock: .continuous)
+                    }
                 } catch {
                     return
                 }

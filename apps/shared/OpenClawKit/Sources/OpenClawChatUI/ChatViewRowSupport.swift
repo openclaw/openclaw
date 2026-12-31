@@ -80,7 +80,9 @@ extension OpenClawChatView {
                 inputs: inputs,
                 desktopActionGroup: desktopActionGroup)
             #if os(iOS)
-            content.chatBehaviorProbe(.row(row))
+            content
+                .overlay { ChatReplyOriginalHighlight(rowID: row.id, scroll: self.scroll) }
+                .chatBehaviorProbe(.row(row))
             #else
             content.id(row.id).chatBehaviorProbe(.row(row))
             #endif
