@@ -1,0 +1,147 @@
+import { expect, it, vi } from "vitest";
+import * as handoff from "../auto-reply/reply/session-event-handoff.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { owe } from "../sessions/owed.js";
+import * as wakeOwner from "../sessions/wake.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
+import { recoveryFixture } from "./operator-run-recovery.test-support.js";
+import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
+
+const automationRun = "agent:main:cron:daily:run:first";
+const createdAt = 1_000;
+const agent = { type: "agent", id: "main" } as const;
+
+type Role = Parameters<typeof gatewayWithRole>[1];
+
+function role(
+  scopes: Role["scopes"],
+  others: Role["sessions"]["others"] = "write",
+): OpenClawConfig {
+  return { gateway: gatewayWithRole("member", { scopes, agents: "*", sessions: { others } }) };
+}
+
+type Case = {
+  name: string;
+  creator?: string;
+  assignedBy?: "agent" | "person";
+  assignedAt?: number;
+  config?: OpenClawConfig;
+  continuesWith?: string[];
+};
+
+async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
+  setRuntimeConfigSnapshot({});
+  const profile = ensureProfileForEmail("owner@example.test");
+  const owner = { type: "human", id: profile.id } as const;
+  const fixture = await recoveryFixture(stateDir, profile.id, {});
+  const target = { ...fixture.target, sessionKey: "agent:main:dashboard:started" };
+  await replaceSessionEntry(target, {
+    sessionId: target.sessionId,
+    updatedAt: createdAt,
+    createdAt,
+    $creatorSession: {
+      sessionKey: chat.creator ?? automationRun,
+      sessionId: "creator",
+      requesterSenderIsOwner: true,
+      spawnDepth: 1,
+    },
+  });
+  assignSessionOwner(target, {
+    owner,
+    assignedBy: chat.assignedBy === "person" ? owner : agent,
+    assignedAt: chat.assignedAt ?? createdAt,
+  });
+  return { fixture, profile, target };
+}
+
+it.each<Case>([
+  { name: "started by an automation", continuesWith: ["operator.write"] },
+  {
+    name: "started by an automation of a member",
+    config: role(["operator.write"]),
+    continuesWith: ["operator.write"],
+  },
+  {
+    name: "started by an automation of an administrator",
+    config: role(["operator.admin"]),
+    continuesWith: ["operator.write"],
+  },
+  { name: "started by an automation of a reader", config: role(["operator.read"]) },
+  {
+    name: "started by an automation of a member who only sees their own chats",
+    config: role(["operator.write"], "none"),
+  },
+  { name: "handed to someone else later", assignedAt: createdAt + 1 },
+  { name: "assigned by a person", assignedBy: "person" },
+  { name: "started from another chat", creator: "agent:main:dashboard:other" },
+  { name: "started from the automation's own chat", creator: "agent:main:cron:daily" },
+  {
+    name: "whose owner was removed from the Gateway",
+    config: {
+      gateway: {
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: { userHeader: "x-forwarded-user", allowUsers: ["bob@example.test"] },
+        },
+      },
+    },
+  },
+])("a chat $name", async (chat) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { fixture, profile, target } = await startedChat(stateDir, chat);
+    if (chat.config) {
+      setRuntimeConfigSnapshot(chat.config);
+      fixture.setConfig(chat.config);
+    }
+    const turn = prepareSessionPrincipalRunAuthority({
+      context: fixture.context,
+      profileId: profile.id,
+      ...target,
+      sessionPrincipal: true,
+    }).then((admitted) => {
+      admitted.release();
+      return admitted.authority;
+    });
+    if (chat.continuesWith) {
+      expect(await turn).toMatchObject({ scopes: chat.continuesWith, roleOnly: true });
+    } else {
+      await expect(turn).rejects.toThrow();
+    }
+  });
+});
+
+it.each([
+  { name: "started by an automation", creator: automationRun, wakes: 1 },
+  { name: "started from another chat", creator: "agent:main:dashboard:other", wakes: 0 },
+])("a command result from before a restart wakes a chat $name $wakes times", async (chat) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { fixture, target } = await startedChat(stateDir, chat);
+    await owe({
+      id: "exec:finished",
+      to: chatRef(target),
+      kind: "exec",
+      text: "Exec completed (finished, code 0)",
+      originFacts: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+    });
+    using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockReturnValue({
+      id: "stopped-turn",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
+    });
+    using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+    await continueSessionQueuedInputs(fixture.context, target, {
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    });
+    await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+    expect(turns).toHaveBeenCalledTimes(chat.wakes);
+  });
+});
