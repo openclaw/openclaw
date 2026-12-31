@@ -512,6 +512,9 @@ export function resolveFailureReportSnapshotPlan(
   if (requested.delivery?.failureDestination?.mode !== "announce" || !destination) {
     return undefined;
   }
+  if (resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook") {
+    return undefined;
+  }
   const nestedRoute = (job: CronStoredJob) =>
     resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false);
   if (nestedRoute(previous)?.mode !== "webhook") {
@@ -665,6 +668,30 @@ export function retargetFailureDelivery(
         for (const field of ["channel", "accountId"] as const) {
           if ((!nested || !(field in nested)) && destination[field] !== undefined) {
             delete destination[field];
+          }
+        }
+      }
+    }
+    if (
+      before === "webhook" &&
+      nested?.mode === "announce" &&
+      resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "announce"
+    ) {
+      const defaults = resolveCronDeliveryDefaultsScope(
+        state.deps.cronConfig,
+        next,
+        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+      );
+      const inherited = resolveCronFailureAlertDefaults(defaults);
+      if (
+        inherited?.mode === "webhook" &&
+        ![inherited.to, destination.to, next.failureAlert && next.failureAlert.to].some((to) =>
+          normalizeHttpWebhookUrl(to),
+        )
+      ) {
+        for (const field of ["channel", "threadId"] as const) {
+          if (inherited[field] !== undefined && !Object.hasOwn(destination, field)) {
+            destination[field] = undefined;
           }
         }
       }

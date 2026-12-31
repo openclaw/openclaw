@@ -55,7 +55,12 @@ type TopicCase = {
   name: string;
   initial: Partial<CronJobCreate>;
   patch: CronJobPatch;
-  followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
+  followUp?: {
+    mode: "none" | "announce" | "webhook";
+    threadId?: number;
+    patch: CronJobPatch;
+    config?: CronConfig;
+  };
   config?: CronConfig;
   expected: { to: string; threadId?: number; accountId?: string } | "repair" | "disabled";
   destination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
@@ -69,7 +74,10 @@ function snapshotConfig(cronConfig: CronConfig): OpenClawConfig {
     channels: {
       telegram: {
         botToken: "test-telegram-token",
-        accounts: { "report-account": { botToken: "test-report-token" } },
+        accounts: {
+          "report-account": { botToken: "test-report-token" },
+          "shared-account": { botToken: "test-shared-token" },
+        },
       },
       slack: { botToken: "test-slack-token", appToken: "test-slack-app-token" },
     },
@@ -619,6 +627,46 @@ const cases: TopicCase[] = [
     expected: { to: c, threadId: 88 },
   },
   {
+    name: "clear the primary account before snapshotting a simultaneous report and failure switch",
+    initial: {
+      delivery: {
+        ...slack,
+        accountId: "shared-account",
+        failureDestination: nestedWebhook.failureDestination,
+      },
+    },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: {
+      delivery: {
+        channel: "telegram",
+        to: a,
+        threadId: 33,
+        failureDestination: { mode: "announce" },
+      },
+    },
+    expected: { ...primary, accountId: "default" },
+  },
+  {
+    name: "keep an already-announcing job route following its report after a nested mode resend",
+    initial: {
+      delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+      failureAlert: { mode: "announce", threadId: 77 },
+    },
+    config: {
+      delivery: { channel: "telegram", to: a, threadId: 33 },
+      failureAlert: { mode: "webhook", to: notify },
+    },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    followUp: {
+      mode: "announce",
+      threadId: 77,
+      config: { delivery: { channel: "telegram", to: b, threadId: 55 } },
+      patch: { description: "Changed report default" },
+    },
+    expected: { to: b, threadId: 77 },
+    destination: { mode: "announce" },
+  },
+  {
     name: "ignore a webhook topic when its last URL is removed",
     initial: { delivery: nestedWebhook },
     config: { failureAlert: { mode: "webhook", threadId: 41 } },
@@ -859,6 +907,7 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
     const job = await cron.add(cronTestInput(structuredClone(scenario.initial)));
     stored = await update(job, scenario.patch);
     if (scenario.followUp) {
+      Object.assign(cronConfig, scenario.followUp.config);
       expect.soft(stored.delivery?.mode).toBe(scenario.followUp.mode);
       expect
         .soft(stored.failureAlert && stored.failureAlert.threadId)
@@ -917,9 +966,14 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   }
 });
 
-it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
+it.each([
+  [undefined, false],
+  [{ channel: "last" }, false],
+  [{ mode: "announce" }, false],
+  [{ mode: "webhook", to: notify }, true],
+] as const)(
   "keeps the stored webhook for %j until explicitly selecting and saving the report chat",
-  async (failureDestination) => {
+  async (failureDestination, redeclare) => {
     const { storePath } = await makeStorePath();
     const report = { channel: "telegram", to: a, threadId: 1, accountId: "report-account" };
     const cronConfig: CronConfig = {
@@ -929,6 +983,7 @@ it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
     const cfg = snapshotConfig(cronConfig);
     const legacy = cronTestJob({
       id: "legacy-failure-route",
+      declarationKey: "saved-failure-route",
       agentId: "main",
       schedule: { kind: "every", everyMs: 3_600_000 },
       delivery: { mode: "announce", failureDestination },
@@ -983,7 +1038,17 @@ it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
         currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
         patch,
       });
-      const saved = await cron.update(legacy.id, patch);
+      const saved = redeclare
+        ? await cron.add(
+            cronTestInput({
+              agentId: "main",
+              declarationKey: "saved-failure-route",
+              schedule: legacy.schedule,
+              delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+            }),
+          )
+        : await cron.update(legacy.id, patch);
+      expect(saved.id).toBe(legacy.id);
       expect(preview.delivery?.failureDestination).toStrictEqual({ mode: "announce", ...report });
       expect(saved.delivery?.failureDestination).toStrictEqual(
         preview.delivery?.failureDestination,
