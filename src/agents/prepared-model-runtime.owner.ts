@@ -493,12 +493,16 @@ function createPreparedModelRuntimePublicationCandidate(
   };
 }
 
+export type PreparedModelRuntimeBuildDeadline = Readonly<{
+  buildTimeoutMs: number | undefined;
+  extension?: PreparedModelRuntimeBuildExtension;
+}>;
+
 export async function publishPreparedModelRuntimeOwnerBatch(
-  params: {
+  params: PreparedModelRuntimeBuildDeadline & {
     ownersToPublish: readonly PreparedModelRuntimeOwner[];
     owners: Map<string, PreparedModelRuntimeOwner>;
     agentBuildCompletions: Map<string, Promise<void>>;
-    buildTimeoutMs: number | undefined;
     includeCredentialProviders?: boolean;
     providerDiscoveryTimeoutMs?: number;
     isPublicationCurrent?: () => boolean;
@@ -512,7 +516,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     ) => PreparedModelRuntimePluginGeneration | undefined;
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
     progress?: {
-      extension?: PreparedModelRuntimeBuildExtension;
       onStage: (stage: string) => void;
       onPublished: (owner: PreparedModelRuntimeOwner) => void;
       retainReadyOnFailure: () => boolean;
@@ -619,22 +622,22 @@ export async function publishPreparedModelRuntimeOwnerBatch(
         params.onBuildStats,
         params.pluginMetadataSnapshot,
         params.includeCredentialProviders,
-        progress
-          ? {
-              extension: progress.extension,
-              onStage: progress.onStage,
-              onPrepared: (input, result) => {
-                const candidate = currentGroup.find((entry) => entry.input === input)!;
-                results.set(candidate.owner, result);
-                if (input.agentId && progress.admission?.agentIds.has(input.agentId)) {
-                  return;
-                }
-                publishCandidate(candidate);
-              },
-            }
-          : undefined,
-        params.acquisitionSignal,
-        params.providerDiscoveryTimeoutMs,
+        {
+          acquisitionSignal: params.acquisitionSignal,
+          providerDiscoveryTimeoutMs: params.providerDiscoveryTimeoutMs,
+          extension: params.extension,
+          progress: progress && {
+            onStage: progress.onStage,
+            onPrepared: (input, result) => {
+              const candidate = currentGroup.find((entry) => entry.input === input)!;
+              results.set(candidate.owner, result);
+              if (input.agentId && progress.admission?.agentIds.has(input.agentId)) {
+                return;
+              }
+              publishCandidate(candidate);
+            },
+          },
+        },
       );
       for (const candidate of currentGroup) {
         if (params.registerEntriesAfterBuildStart === true) {

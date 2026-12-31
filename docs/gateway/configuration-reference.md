@@ -134,7 +134,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
 
-A longer `gateway.deferred-model-build` timeout gives slow providers more time, but can delay the next agent. The two-minute grace period for foreground model startup stays the same.
+A longer `gateway.deferred-model-build` timeout gives slow providers more time, but can delay the next agent. Each build gets its own deadline. This includes a rebuild if a profile changes before admission. Independent profile updates and the foreground startup grace period keep their two-minute limits.
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 

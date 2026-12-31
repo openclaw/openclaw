@@ -33,6 +33,7 @@ import {
   retirePreparedModelRuntimeGeneration,
 } from "./prepared-model-runtime.lifecycle.js";
 import {
+  type PreparedModelRuntimeBuildDeadline,
   advancePreparedModelRuntimeOwnerConfig,
   ownerKey,
   prepareModelRuntimeOwner,
@@ -237,10 +238,9 @@ function canTransferPluginGeneration(
 export async function refreshPreparedModelRuntimeSnapshotsNow(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
-  context: {
+  context: PreparedModelRuntimeBuildDeadline & {
     owners: Map<string, PreparedModelRuntimeOwner>;
     agentBuildCompletions: Map<string, Promise<void>>;
-    buildTimeoutMs: number | undefined;
     gatewayLifecycleActive: boolean;
     isPublicationCurrent: () => boolean;
     acquisitionSignal: AbortSignal;
@@ -331,6 +331,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     owners,
     agentBuildCompletions,
     buildTimeoutMs: context.buildTimeoutMs,
+    extension: context.extension,
     isPublicationCurrent,
     isBuildCurrent: isPublicationCurrent,
     onBuildStats: options.onBuildStats,

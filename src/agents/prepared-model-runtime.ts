@@ -49,6 +49,7 @@ import {
   readPublishedModelRuntimeSnapshot,
   resolvePreparedModelRuntimeOwnerBySnapshot,
   preparedModelRuntimeConfigsMatch,
+  type PreparedModelRuntimeBuildDeadline,
   type PreparedModelRuntimeOwner,
   type PreparedModelRuntimeInput,
   type PreparedModelRuntimePublicationOptions,
@@ -734,24 +735,24 @@ export function refreshPreparedModelRuntimeSnapshots(
       // The queue retains isPublicationCurrent. Keep the batch local to this task so a
       // surviving owner cannot pin its retired siblings after publication.
       let refreshOptions = { ...options, agentIds: publicationAgentIds };
-      const buildTimeoutMs = !startup
-        ? modelRuntimeBuildTimeoutMs
-        : background
-          ? resolveTimeoutMs("gateway.deferred-model-build", 600_000, currentConfig)
-          : undefined;
+      const deadline = {
+        buildTimeoutMs: !startup
+          ? modelRuntimeBuildTimeoutMs
+          : background
+            ? resolveTimeoutMs("gateway.deferred-model-build", 600_000, currentConfig)
+            : undefined,
+        extension: startup &&
+          extension && { signal: extension.signal, afterMs: modelRuntimeBuildTimeoutMs },
+      };
       const prepare = () =>
         configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(currentConfig, refreshOptions, {
           owners,
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
           isPublicationCurrent,
-          buildTimeoutMs,
+          ...deadline,
           progress: startup && {
             ...startup.progress,
-            extension: extension && {
-              signal: extension.signal,
-              afterMs: modelRuntimeBuildTimeoutMs,
-            },
             admission: deferredAgentIds && { agentIds: deferredAgentIds, staged: stagedAdmissions },
           },
           acquisitionSignal,
@@ -795,7 +796,7 @@ export function refreshPreparedModelRuntimeSnapshots(
             }
           },
           refreshOptions.pluginMetadataSnapshot,
-          replacement,
+          replacement && { replacement, deadline },
         );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);
@@ -852,8 +853,12 @@ function commitAuthPublication(
 async function drainPendingAuthMutations(
   commit?: (failure?: Error) => void,
   pluginMetadataSnapshot?: PreparedModelRuntimeRefreshOptions["pluginMetadataSnapshot"],
-  completing?: PreparedModelRuntimeReplacement,
+  completion?: {
+    replacement: PreparedModelRuntimeReplacement;
+    deadline: PreparedModelRuntimeBuildDeadline;
+  },
 ): Promise<void> {
+  const completing = completion?.replacement;
   let componentFailure: Error | undefined;
   const acquisitionSignal = profileLifetime.signal;
   await authPublication.drain({
@@ -868,6 +873,7 @@ async function drainPendingAuthMutations(
       includeCredentialProviders,
       reuseGenerations,
       isBuildCurrent,
+      heldForAdmission,
     ) =>
       await publishPreparedModelRuntimeOwnerBatch({
         ownersToPublish,
@@ -876,7 +882,9 @@ async function drainPendingAuthMutations(
         isPublicationCurrent: () => !acquisitionSignal.aborted,
         owners,
         agentBuildCompletions,
-        buildTimeoutMs: modelRuntimeBuildTimeoutMs,
+        ...(heldForAdmission && completion
+          ? completion.deadline
+          : { buildTimeoutMs: modelRuntimeBuildTimeoutMs }),
         pluginMetadataSnapshot,
         ...(includeCredentialProviders ? { includeCredentialProviders: true } : {}),
         selectPluginGeneration: reuseGenerations ? (owner) => owner.pluginGeneration : undefined,

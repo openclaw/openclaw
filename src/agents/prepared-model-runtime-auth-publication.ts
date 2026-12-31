@@ -313,6 +313,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       includeCredentialProviders: boolean,
       reusePluginGenerations: boolean,
       isBuildCurrent: (isCurrent: () => boolean) => boolean,
+      heldForAdmission: boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
@@ -342,6 +343,11 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         const owners = componentOwners.filter(
           (owner) => params.owners.get(ownerKey(owner.input)) === owner,
         );
+        const heldForAdmission = componentOwners.some(
+          (owner) =>
+            held.has(owner) ||
+            (owner.input.agentId && params.holdUntilCommit?.has(owner.input.agentId)),
+        );
         const reusedOwners = new Set(
           owners.filter((owner) => owner.pluginGeneration !== undefined),
         );
@@ -362,6 +368,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                   this.#transaction?.profileSetChanged === true,
                   !retrying,
                   (isCurrent) => isCurrent() && !hasQueuedUpdate(),
+                  heldForAdmission,
                 );
               } catch (error) {
                 const transaction = this.#transaction;
@@ -406,10 +413,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
           if (!transaction) {
             continue;
           }
-          const heldForAdmission = (owner: PreparedModelRuntimeOwner) =>
-            held.has(owner) ||
-            (owner.input.agentId && params.holdUntilCommit?.has(owner.input.agentId));
-          if (componentOwners.some(heldForAdmission)) {
+          if (heldForAdmission) {
             for (const owner of componentOwners) {
               held.add(owner);
             }

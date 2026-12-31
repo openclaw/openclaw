@@ -542,13 +542,23 @@ export function startSerializedSnapshotBuildBatch(
   onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void,
   pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
   includeCredentialProviders = catalogMode === "live",
-  progress?: {
+  {
+    progress,
+    acquisitionSignal,
+    providerDiscoveryTimeoutMs,
+    extension,
+  }: {
+    progress?: {
+      onStage: (stage: string) => void;
+      onPrepared: (
+        input: PreparedModelRuntimeInput,
+        result: PreparedModelRuntimeBuildResult,
+      ) => void;
+    };
+    acquisitionSignal?: AbortSignal;
+    providerDiscoveryTimeoutMs?: number;
     extension?: PreparedModelRuntimeBuildExtension;
-    onStage: (stage: string) => void;
-    onPrepared: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void;
-  },
-  acquisitionSignal?: AbortSignal,
-  providerDiscoveryTimeoutMs?: number,
+  } = {},
 ): {
   pending: Promise<PreparedModelRuntimeBuildResult[]>;
   completion: Promise<void>;
@@ -612,7 +622,6 @@ export function startSerializedSnapshotBuildBatch(
     );
   })();
   let abandoned = false;
-  const extension = progress?.extension;
   const pending = runAbortableTimeout(
     async () => {
       if (!extension) {

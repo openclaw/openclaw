@@ -471,6 +471,7 @@ async function withInheritedProjection(
     earlyFailure?: boolean;
     queuedMs?: number;
     includePeer?: boolean;
+    timeouts?: OpenClawConfig["timeouts"];
     onProjection?: (agentDir: string) => void;
   },
   run: (projection: {
@@ -649,7 +650,7 @@ async function withInheritedProjection(
         await sidecars.stop();
       }
     },
-    { inspection: { agentId: scenario.deferred, ready: inspected } },
+    { inspection: { agentId: scenario.deferred, ready: inspected }, timeouts: scenario.timeouts },
   );
 }
 
@@ -738,6 +739,71 @@ it.for(["before", "after"] as const)(
         expect(admission()).toBeUndefined();
         await expectVisible("second");
         await expectVisible("first");
+      },
+    );
+  },
+);
+
+it.for(["default", "short"] as const)(
+  "applies the %s deferred build timeout when a profile replaces the staged snapshot",
+  async (setting, { signal }) => {
+    const short = setting === "short";
+    const updating = createDeferredCore();
+    const agentDir = fixture.state.agentDir("first");
+    let watching = false;
+    await withInheritedProjection(
+      signal,
+      {
+        deferred: "first",
+        timeouts: short ? { "gateway.deferred-model-build": 60_000 } : undefined,
+        onProjection: (dir) => {
+          if (watching && dir === agentDir) {
+            updating.resolve();
+          }
+        },
+      },
+      async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
+        if (!short) {
+          await releaseStartup();
+        }
+        const pending = profile("first").then(
+          () => true,
+          () => false,
+        );
+        const hold = createDeferredCore();
+        const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
+          path.join(agentDir, "models.json"),
+          () => hold.promise,
+        );
+        watching = true;
+        const finishing = releaseProjection();
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(
+              updating.promise,
+              finishing,
+              "Expected a deferred profile rebuild",
+            ),
+            signal,
+          );
+          await vi.advanceTimersByTimeAsync(short ? 59_999 : 130_000);
+          expect(admission()?.code).toBe("agent-database-inspection-pending");
+          expect(snapshot("first")).toBeUndefined();
+          if (short) {
+            await vi.advanceTimersByTimeAsync(1);
+          }
+        } finally {
+          hold.resolve();
+          await Promise.all([writer, finishing]);
+        }
+        expect(await pending).toBe(!short);
+        if (short) {
+          expect(admission()?.reason).toContain("timed out");
+          expect(snapshot("first")).toBeUndefined();
+        } else {
+          expect(admission()).toBeUndefined();
+          expect(snapshot("first")).toBeDefined();
+        }
       },
     );
   },
