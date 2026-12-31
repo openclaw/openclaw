@@ -33,37 +33,49 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
-it("rediscovers an inline-key provider outside the default model on restart", async () => {
-  const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
-  const input = catalogInput(fixture, {
-    config: {
-      ...fixture.config,
-      agents: { defaults: { model: "other/selected" } },
-      models: {
-        providers: {
-          [PROVIDER_ID]: {
-            api: "openai-completions",
-            baseUrl: "https://worker-catalog.invalid/v1",
-            apiKey: "fixture-key-not-real",
-            models: [model("authored")],
+it.each(["merge", "replace"] as const)(
+  "tracks inline-key discovery outside the default model on restart in %s mode",
+  async (mode) => {
+    const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
+    const input = catalogInput(fixture, {
+      config: {
+        ...fixture.config,
+        agents: { defaults: { model: "other/selected" } },
+        models: {
+          mode,
+          providers: {
+            [PROVIDER_ID]: {
+              api: "openai-completions",
+              baseUrl: "https://worker-catalog.invalid/v1",
+              apiKey: "fixture-key-not-real",
+              models: [model("authored")],
+            },
           },
         },
       },
-    },
-  });
-  const retirement = new AbortController();
-  retireAfterTest(() => retirement.abort());
-  const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
-  const build = (await pending)[0]!;
-  retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
-  for (const demand of [{ changedOnly: true }, { refresh: true }]) {
-    const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
-    expect(build.snapshot.modelCatalog.pendingProviders).toContain(PROVIDER_ID);
-    const catalog = await discovery;
-    expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
-    expect(catalog.pendingProviders).toBeUndefined();
-  }
-});
+    });
+    const retirement = new AbortController();
+    retireAfterTest(() => retirement.abort());
+    const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
+    const build = (await pending)[0]!;
+    retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
+    for (const demand of [{ changedOnly: true }, { refresh: true }]) {
+      const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
+      expect(build.snapshot.modelCatalog.pendingProviders).toEqual(
+        mode === "merge" ? [PROVIDER_ID] : undefined,
+      );
+      const catalog = await discovery;
+      if (mode === "merge") {
+        expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+      } else {
+        expect(catalog.entries).toContainEqual(
+          expect.objectContaining({ provider: PROVIDER_ID, id: "authored" }),
+        );
+      }
+      expect(catalog.pendingProviders).toBeUndefined();
+    }
+  },
+);
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
   const fixture = await createCatalogFixture(

@@ -135,3 +135,21 @@ export function resolveImplicitProviderDiscoveryScope(params: {
     [...providerIdsByPluginId.entries()].toSorted(([left], [right]) => left.localeCompare(right)),
   );
 }
+
+export function resolvePreparedProviderDiscoveryScope(params: {
+  config: OpenClawConfig;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+  pluginMetadataSnapshot: PluginMetadataSnapshot;
+  providerDiscoveryProviderIds: readonly string[];
+  customTargets?: Map<string, CustomCatalogTarget>;
+}) {
+  const discoveryScope = resolveImplicitProviderDiscoveryScope(params);
+  const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
+    params.pluginMetadataSnapshot.byPluginId.has(id),
+  );
+  const ownedProviderIds = new Set(
+    discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
+  );
+  return { discoveryScope, discoveryPluginIds, ownedProviderIds };
+}

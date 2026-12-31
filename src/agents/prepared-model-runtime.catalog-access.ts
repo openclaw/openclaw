@@ -7,6 +7,10 @@ import {
 } from "./harness/model-catalog.js";
 import type { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import {
+  resolvePreparedProviderDiscoveryScope,
+  type CustomCatalogTarget,
+} from "./models-config.providers.discovery-scope.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import {
   createPreparedModelCatalogUsageReader,
@@ -677,9 +681,23 @@ export function createPersistentModelCatalogAccess(
       await pending.promise.catch(() => undefined);
       return acquireCatalog(options, trigger);
     }
-    if (trigger === "request") {
+    if (trigger === "request" && params.agentFacts.input.config.models?.mode !== "replace") {
+      const { input } = params.agentFacts;
+      const candidates = demand.providers ?? eligibleProviders;
+      const customTargets =
+        refreshResponses && !options.changedOnly
+          ? new Map<string, CustomCatalogTarget>()
+          : undefined;
+      const { ownedProviderIds } = resolvePreparedProviderDiscoveryScope({
+        config: input.config,
+        workspaceDir: input.workspaceDir,
+        env: input.env,
+        pluginMetadataSnapshot: params.pluginGeneration.pluginMetadataSnapshot,
+        providerDiscoveryProviderIds: candidates,
+        customTargets,
+      });
       attempt.setPending(
-        fullRefresh || providers.length ? providers : undefined,
+        candidates.filter((id) => ownedProviderIds.has(id) || customTargets?.has(id)),
         requireNativeProviderOwnership ? "replay" : "provider",
       );
     }
