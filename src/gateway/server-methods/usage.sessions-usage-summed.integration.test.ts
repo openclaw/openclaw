@@ -818,6 +818,61 @@ it.each([false, true, "native", "file", "large"] as const)(
   },
 );
 
+it("keeps confirmed exports complete when only filter names exceed the replay budget", async () => {
+  await withOpenClawTestState({ label: "usage-option-budget" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const target = dashboardScope(
+      "option-budget",
+      path.join(state.sessionsDir("main"), "sessions.json"),
+    );
+    const now = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    const known = { ...usageMessage(7, now), model: "Atlas", provider: "cloud" };
+    const providerOnly = { ...usageMessage(80, now + 10), provider: "unknown" };
+    const modelOnly = { ...usageMessage(20, now + 20), model: "unknown" };
+    Reflect.deleteProperty(providerOnly, "model");
+    Reflect.deleteProperty(modelOnly, "provider");
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: [known, providerOnly, modelOnly].map((message) => ({
+        message,
+        now: message.timestamp,
+      })),
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const db = await rebuildUsageSummaries(config);
+    db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'option-budget'",
+    );
+    const params = { agentId: "main", range: "7d", mode: "utc" };
+    for (const projection of ["overview", undefined]) {
+      for (const [axis, name] of [
+        ["model", "Atlas"],
+        ["provider", "cloud"],
+      ] as const) {
+        for (const query of ["has:" + axis, axis + ":" + name + " " + axis + ":unknown"]) {
+          const result = await readUsage({ ...params, projection, query }, undefined, config);
+          expect(result.sessions.map((row) => row.key)).toEqual([target.sessionKey]);
+          expect(result.totals.totalTokens).toBe(107);
+          expect(result.partial, query).toBeUndefined();
+          expect(result.cacheStatus?.status).toBe("fresh");
+          expect(result.overview?.filterOptions[axis]).toEqual([name]);
+          expect(result.overview?.queryWarnings.join(" ")).toContain("filter");
+        }
+        const unresolved = await readUsage(
+          { ...params, projection, query: "has:" + axis + " " + axis + ":unknown" },
+          undefined,
+          config,
+        );
+        expect(unresolved.partial?.reason).toBe("replay-budget");
+        expect(unresolved.cacheStatus?.status).toBe("partial");
+      }
+    }
+  });
+});
+
 it("keeps both recorded search terms in detail exports before grouping complementary names", async () => {
   await withOpenClawTestState({ label: "usage-complementary" }, async (state) => {
     await state.writeConfig({ plugins: { enabled: false } });

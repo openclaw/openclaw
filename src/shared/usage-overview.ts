@@ -91,7 +91,8 @@ const normalizeQueryValues = (items: Array<string | undefined>): string[] =>
     .map((item) => normalizeLowercaseStringOrEmpty(item));
 
 function recordedName(session: SessionUsageEntry, entry: SessionModelUsage, axis: UsageSearchAxis) {
-  return entry[axis] === "unknown" && session.usage?.uncertainModels?.has(entry)
+  return entry[axis] === "unknown" &&
+    (session.usage?.uncertainModels?.has(entry) ?? entry.count > 1)
     ? undefined
     : entry[axis];
 }
@@ -526,7 +527,9 @@ function creatorModelUsage(
   return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
 }
 
-export type UsageSearchCheck = Omit<ReturnType<typeof usageSearchChecks>[number], "names">;
+export type UsageSearchCheck = Omit<ReturnType<typeof usageSearchChecks>[number], "names"> & {
+  filterOnly?: boolean;
+};
 
 export function usageSearchCandidates(
   rows: SessionUsageEntry[],
@@ -541,17 +544,29 @@ export function usageSearchCandidates(
   if (!axes.size) {
     return [];
   }
+  const alternatives = new Map(
+    [...axes].map((axis) => [
+      axis,
+      terms
+        .filter((term) => normalizeLowercaseStringOrEmpty(term.key) === axis && term.value)
+        .map((term) => normalizeLowercaseStringOrEmpty(term.value)),
+    ]),
+  );
   const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
   const checks: UsageSearchCheck[] = [];
   const candidates: SessionUsageEntry[] = [];
   for (const row of rows) {
     const start = checks.length;
     for (const { names, ...check } of usageSearchChecks(row)) {
-      if (!axes.has(check.axis) || names.includes("unknown")) {
+      const values = alternatives.get(check.axis);
+      if (!values || names.includes("unknown")) {
         continue;
       }
+      const filterOnly = names.some(
+        (name) => !values.length || values.some((value) => name.includes(value)),
+      );
       (possible[check.axis] ??= new Set()).add(check.key);
-      checks.push(check);
+      checks.push({ ...check, filterOnly });
     }
     if (checks.length !== start) {
       candidates.push(row);

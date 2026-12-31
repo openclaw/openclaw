@@ -252,13 +252,40 @@ function verifiedModelCount(
     : undefined;
 }
 
+type UsageSearchVerification = VerificationParams & {
+  rows: SessionUsageEntry[];
+  checks: UsageSearchCheck[];
+  source: (row: SessionUsageEntry) => UsageSessionSummaryTarget | undefined;
+};
+
+export async function verifyUsageFilterNames(
+  params: UsageSearchVerification & { overview: SessionsUsageOverview },
+) {
+  const options: UsageOverviewOptions = {};
+  const unresolved = await verifyUsageSearch({ ...params, options });
+  const { filterOptions, filterOptionCounts, queryWarnings } = params.overview;
+  if (unresolved) {
+    queryWarnings.push(
+      "Some model or provider filter options could not be verified against session history.",
+    );
+  }
+  for (const axis of ["model", "provider"] as const) {
+    const confirmed = options.verifiedNames?.[axis]?.size;
+    if (!confirmed) {
+      continue;
+    }
+    if (!filterOptions[axis].includes("unknown")) {
+      filterOptions[axis] = [...filterOptions[axis], "unknown"].toSorted();
+    }
+    if (filterOptionCounts) {
+      const counts = filterOptionCounts[axis];
+      counts.unknown = (counts.unknown ?? 0) + confirmed;
+    }
+  }
+}
+
 export async function verifyUsageSearch(
-  params: VerificationParams & {
-    options: UsageOverviewOptions;
-    rows: SessionUsageEntry[];
-    checks: UsageSearchCheck[];
-    source: (row: SessionUsageEntry) => UsageSessionSummaryTarget | undefined;
-  },
+  params: UsageSearchVerification & { options: UsageOverviewOptions },
 ): Promise<UsageCacheStatus["partial"]> {
   const visible = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
   let partial: UsageCacheStatus["partial"];

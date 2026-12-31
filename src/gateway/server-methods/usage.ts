@@ -98,6 +98,7 @@ import {
   runUsageAgentTasks,
   withUsageRequestBudget,
   verifyUsageCreatorModel,
+  verifyUsageFilterNames,
   verifyUsageSearch,
 } from "./usage-session-loading.js";
 import {
@@ -713,20 +714,26 @@ export const usageHandlers: GatewayRequestHandlers = {
       const selectRows = (rows: SessionUsageEntry[]) =>
         rows.filter((row) => !creatorKey || row.creatorKey === creatorKey);
       const reportDayBucket = resolveUsageCostWorkerDayBucket(dayBucket);
+      const searchInputs = {
+        config,
+        startMs,
+        endMs,
+        dayBucket: reportDayBucket,
+        includeUntimestamped,
+        read: budget.read,
+        source: sourceFor,
+      };
       let searchPartial: UsageCacheStatus["partial"];
+      let filterChecks: UsageSearchCheck[] = [];
       const verifySearch = async (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => {
-        if (overviewOptions && checks.length) {
+        filterChecks = checks.filter((check) => check.filterOnly);
+        const required = checks.filter((check) => !check.filterOnly);
+        if (overviewOptions && required.length) {
           searchPartial = await verifyUsageSearch({
-            config,
-            startMs,
-            endMs,
-            dayBucket: reportDayBucket,
-            includeUntimestamped,
-            read: budget.read,
+            ...searchInputs,
             options: overviewOptions,
             rows,
-            source: sourceFor,
-            checks,
+            checks: required,
           });
         }
       };
@@ -989,6 +996,14 @@ export const usageHandlers: GatewayRequestHandlers = {
         slice.overview.queryWarnings.push(partial.message);
       }
       if ("overview" in slice) {
+        if (filterChecks.length) {
+          await verifyUsageFilterNames({
+            ...searchInputs,
+            rows: selected,
+            checks: filterChecks,
+            overview: slice.overview,
+          });
+        }
         slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
       }
       getAsyncWorkSignal()?.throwIfAborted();
