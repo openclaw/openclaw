@@ -9,7 +9,7 @@ import {
 } from "../shared/openclaw-id-reset.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCliWithTransport, type GatewayRpcOpts } from "./gateway-rpc.js";
-import { promptText } from "./prompt.js";
+import { PromptInputClosedError, promptText } from "./prompt.js";
 
 type ResetOpts = GatewayRpcOpts & { yes?: boolean; cancel?: boolean; status?: boolean };
 
@@ -46,6 +46,17 @@ function describeStatus(status: ResetStatus) {
       "On another device, sign in with the owner’s OpenClaw ID. Open this address, enter the code, save the new recovery kit and approve the reset:",
       sanitizeTerminalText(status.approveUrl),
       `Code: ${sanitizeTerminalText(status.code)}`,
+    );
+  }
+  if (status.unknownCommands) {
+    const { count } = status.unknownCommands;
+    lines.push(
+      count === null
+        ? "OpenClaw couldn't check for background commands that are still running. Restart the Gateway, then check them."
+        : count === 1
+          ? "1 background command is still running. OpenClaw can't tell who started it, so ending remote access didn't stop it."
+          : `${count} background commands are still running. OpenClaw can't tell who started them, so ending remote access didn't stop them.`,
+      "Check them: https://docs.openclaw.ai/cli/id#check-commands-that-are-still-running",
     );
   }
   if (status.error) {
@@ -91,7 +102,18 @@ export async function runReset(opts: ResetOpts) {
       if (!host) {
         throwExpectedCliError("The hostname is unknown. Check this claw before using --yes.");
       }
-      if ((await promptText(`Type ${sanitizeTerminalText(host)} to continue: `)).trim() !== host) {
+      let answer: string;
+      try {
+        answer = await promptText(`Type ${sanitizeTerminalText(host)} to continue: `);
+      } catch (error) {
+        if (!(error instanceof PromptInputClosedError)) {
+          throw error;
+        }
+        throwExpectedCliError(
+          "Resetting this claw asks you to type its address, but stdin closed before an answer was received. Re-run in an interactive terminal, or add `--yes` to your original command after reviewing the impact above.",
+        );
+      }
+      if (answer.trim() !== host) {
         write({ state: "cancelled" }, "Hostname did not match. No reset started.");
         process.exitCode = 2;
         return;

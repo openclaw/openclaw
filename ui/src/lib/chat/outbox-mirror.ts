@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import { outboxPayloadTab } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
+import { recordingTarget } from "./recording-target.ts";
 
 const MIRROR_KEY_PREFIX = "openclaw.control.chatOutbox.v1:";
 const mirrored = new Map<string, { payload: string; saved: Promise<boolean> }>();
@@ -29,16 +30,11 @@ export function mirrorOutboxes(
   if (!storage || !globalThis.navigator?.locks) {
     return;
   }
-  const payload = outboxes.length
-    ? JSON.stringify(
-        Object.fromEntries(
-          outboxes.map(([key, { awaitingDefaults, queue, updatedAt }]) => [
-            key,
-            { awaitingDefaults, queue, updatedAt },
-          ]),
-        ),
-      )
-    : "";
+  const copied = outboxes.flatMap(([key, { awaitingDefaults, queue, updatedAt }]) => {
+    const sendable = queue?.filter((item) => !recordingTarget(item.attachments));
+    return sendable?.length ? [[key, { awaitingDefaults, queue: sendable, updatedAt }]] : [];
+  });
+  const payload = copied.length ? JSON.stringify(Object.fromEntries(copied)) : "";
   const previous =
     mirrored.get(targetKey)?.payload ??
     (listOutboxMirrors(storage, targetKey).length ? undefined : "");

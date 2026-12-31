@@ -2745,10 +2745,15 @@ ensure_pnpm() {
     npm_cmd="$(command -v npm)"
     lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
 
-    "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
+    "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || {
+        ui_error "Could not provision pnpm ${version} for ${repo_dir}"
+        echo "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error."
+        return 1
+    }
     set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
     if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
         ui_error "Could not provision pnpm ${version} for ${repo_dir}"
+        echo "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/"
         return 1
     fi
     ui_success "pnpm ready ($(pnpm_cmd_pretty))"

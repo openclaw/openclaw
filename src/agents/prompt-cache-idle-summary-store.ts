@@ -8,6 +8,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIdleSummaryDisabled } from "./prompt-cache-idle-compaction.js";
 import {
+  promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
@@ -43,6 +44,7 @@ function storedIdleSummary(
     },
     expiresAt,
     endedAt,
+    ...(idle.notesDue === "return" ? { notesOwed: true } : {}),
     result: {
       summary: result.summary,
       firstKeptEntryId: result.firstKeptEntryId,
@@ -74,6 +76,34 @@ export async function settleIdleSummaryNotes(
 /** Removes a summary no longer held from its session row. */
 export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
   return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
+}
+
+/** Leaves an applied summary on its session row until the turn's notes are saved. */
+export function persistAppliedIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
+  if (!idle.row) {
+    return Promise.resolve();
+  }
+  const { agentId, sessionKey } = idle.source;
+  promptCacheKeepWarmState.owedNotes.add(promptCacheKeepWarmCandidateKey(agentId, sessionKey));
+  return write(idle.row, { idleSummary: { ...storedIdleSummary(idle), applied: true } });
+}
+
+/** The history an applied summary replaced, while its notes are still due. */
+export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined) {
+  const stored = entry?.idleSummary;
+  return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
+}
+
+/** Whether a turn of this process applied an idle summary whose notes are still due. */
+export function owesIdleSummaryNotes(agentId: string, sessionKey: string): boolean {
+  return promptCacheKeepWarmState.owedNotes.has(
+    promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+  );
+}
+
+export function clearOwedNotes(key: string, row: SessionRow): Promise<void> {
+  promptCacheKeepWarmState.owedNotes.delete(key);
+  return write(row, { idleSummary: undefined });
 }
 
 // A row written before the key was reserved may hold another value under it; that one stays put.
@@ -108,12 +138,12 @@ export function restoreHeldIdleSummary(params: {
     if (current) {
       held.discard(key, current);
     }
-    if (!current?.row && isStoredIdleSummary(stored)) {
+    if (!current?.row && isStoredIdleSummary(stored) && !stored.applied) {
       void write(row, { idleSummary: undefined });
     }
     return undefined;
   }
-  if (current || !target || !isStoredIdleSummary(stored)) {
+  if (current || !target || !isStoredIdleSummary(stored) || stored.applied) {
     return current;
   }
   // Older transient checkpoints can name tools the returning agent cannot
@@ -121,7 +151,11 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = { ...stored, row, notesDue: "restored" };
+  const idle: PromptCacheIdleCompaction = {
+    ...stored,
+    row,
+    notesDue: stored.notesOwed ? "return" : "restored",
+  };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

@@ -925,6 +925,7 @@ export class CommandPaletteState {
       catalogSearchRead: this.catalogLoad?.read,
       modelSearchRead: this.modelSearchRead,
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
+      automationSearchFailed: this.gateway.connected && this.catalogFailures.has("automations"),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
       sessionSearchFailed: this.sessionSearchFailed,

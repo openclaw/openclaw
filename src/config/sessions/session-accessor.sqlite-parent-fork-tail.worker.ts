@@ -4,7 +4,7 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { SessionParentForkDecision } from "./session-accessor.sqlite-contract.js";
 import {
   estimateParentForkPromptTokens,
@@ -37,7 +37,7 @@ const MAX_TAIL_CHARS = 8 * 1024 * 1024;
 
 /** Decides from the newest usable token count and the rows after it. Undefined: read the whole chat. */
 export function needsParentForkIndex(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   parentEntry: SessionEntry,
   options: ParentForkTailOptions = {},
 ): boolean {
@@ -57,7 +57,7 @@ export function needsParentForkIndex(
 }
 
 export function decideSqliteParentForkFromTail(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   parentEntry: SessionEntry,
   { forkFrom, maxTokens, checkSelectedHistory }: ParentForkTailOptions = {},
 ): SessionParentForkDecision | undefined {

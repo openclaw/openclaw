@@ -175,6 +175,7 @@ class SubagentRunManager extends SubagentLaunchManager {
     reason?: string;
     suppressTaskDelivery?: boolean;
     suppressSessionEffects?: boolean;
+    rejectedRecovery?: true;
     session?: SubagentKillSession;
     killClaim?: NonNullable<SubagentRunRecord["killIntent"]>;
     withdrawQueuedReservation?: () => void;
@@ -316,6 +317,13 @@ class SubagentRunManager extends SubagentLaunchManager {
                 continue;
               }
               const { entry } = terminal;
+              if (
+                markParams.rejectedRecovery &&
+                entry.recoveryAttempt &&
+                !entry.recoveryAttempt.admission
+              ) {
+                entry.recoveryAttempt = { ...entry.recoveryAttempt, admission: "rejected" };
+              }
               if (terminal.withdrawQueuedCollector) {
                 queuedCollectorRunIds.push(runId);
               }
@@ -421,6 +429,7 @@ class SubagentRunManager extends SubagentLaunchManager {
             this.options.runs.get(entry.runId)?.killReconciliation?.supersededAt ===
               reconciliation.supersededAt;
           await persistSubagentAbortedLastRun({
+            runId: entry.runId,
             childSessionKey: entry.childSessionKey,
             session,
             abortedLastRun: true,

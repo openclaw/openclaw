@@ -13,7 +13,7 @@ function hasSharedBunClock(runtime: unknown): boolean {
   );
 }
 
-const threadsShareHostClock = !process.versions.bun || hasSharedBunClock(globalThis);
+export const threadsShareHostClock = !process.versions.bun || hasSharedBunClock(globalThis);
 const hostClock = process.hrtime;
 const readWallMs = Date.now;
 let wallMs = 0;

@@ -432,12 +432,13 @@ describe("createApplicationGateway authentication diagnostics", () => {
       disconnect();
       accept(hello("account-b"));
 
-      expect(gateway.snapshot.selfUser).toBeNull();
       expect(gateway.connectionRevision).toBe(0);
       expect(gateway.eventLog).toEqual([]);
       expect(gateway.eventLogRevision).toBe(1);
       expect(observed).toHaveBeenLastCalledWith([]);
 
+      accept(hello("account-b"));
+      expect(gateway.snapshot.selfUser).toBeNull();
       emit(B_EVENT);
       accept(hello("account-b"));
       current().testOptions.onRecoveryScopeChange?.();

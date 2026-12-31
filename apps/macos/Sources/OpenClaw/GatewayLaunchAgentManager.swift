@@ -224,8 +224,12 @@ enum GatewayLaunchAgentManager {
         let configAudit = service["configAudit"] as? [String: Any]
         let command = service["command"] as? [String: Any]
         let arguments = command?["programArguments"] as? [String] ?? []
+        let environment = command?["environment"] as? [String: Any]
+        let servicePort = self.gatewayPort(
+            arguments: arguments,
+            environmentPort: environment?["OPENCLAW_GATEWAY_PORT"] as? String)
         let reusablePID: Int32? = if self.configAuditAllowsReuse(configAudit),
-                                     self.gatewayPort(from: service) == port,
+                                     servicePort == port,
                                      arguments.contains("--allow-unconfigured") == allowUnconfigured
         {
             runningPID
@@ -694,21 +698,24 @@ extension GatewayLaunchAgentManager {
         return (service, json["lastError"] as? String)
     }
 
-    private static func gatewayPort(from service: [String: Any]) -> Int? {
-        guard let command = service["command"] as? [String: Any] else { return nil }
-        if let arguments = command["programArguments"] as? [String] {
-            for (index, argument) in arguments.enumerated() {
-                if argument == "--port" {
-                    guard arguments.indices.contains(index + 1) else { return nil }
-                    return self.validGatewayPort(arguments[index + 1])
-                }
-                if argument.hasPrefix("--port=") {
-                    return self.validGatewayPort(String(argument.dropFirst("--port=".count)))
-                }
+    static func installedGatewayPort() -> Int? {
+        guard let snapshot = self.launchdConfigSnapshot() else { return nil }
+        return self.gatewayPort(
+            arguments: snapshot.programArguments,
+            environmentPort: snapshot.environment["OPENCLAW_GATEWAY_PORT"])
+    }
+
+    private static func gatewayPort(arguments: [String], environmentPort: String?) -> Int? {
+        for (index, argument) in arguments.enumerated() {
+            if argument == "--port" {
+                guard arguments.indices.contains(index + 1) else { return nil }
+                return self.validGatewayPort(arguments[index + 1])
+            }
+            if argument.hasPrefix("--port=") {
+                return self.validGatewayPort(String(argument.dropFirst("--port=".count)))
             }
         }
-        let environment = command["environment"] as? [String: Any]
-        return self.validGatewayPort(environment?["OPENCLAW_GATEWAY_PORT"] as? String)
+        return self.validGatewayPort(environmentPort)
     }
 
     private static func validGatewayPort(_ raw: String?) -> Int? {

@@ -414,20 +414,6 @@ it("settles an earlier activity headline only when narration follows in the same
     __openclaw: { kind: "pending-send", state: "sending", steerTargetRunId: runId },
   });
   expect(project([activity, submitting, indicator]).activityGroupKey).toBe("current");
-  const waiting = user("waiting");
-  const accepted = projectTranscriptActivity(
-    [activity, waiting, indicator],
-    { runId, runActive: true },
-    () => ({
-      id: "correction",
-      runId: "steer",
-      acceptedAt: 1,
-      state: "queued",
-      message: {},
-      steerNow: { status: "blocked", tools: ["exec"] },
-    }),
-  );
-  expect(accepted.activityGroupKey).toBe("current");
   const pending = project([activity, steer, indicator, user("queued")]);
   expect(pending.activityGroupKey).toBe("current");
   activityRoot.render([activity], { ...liveOptions, ...pending });

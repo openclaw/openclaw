@@ -317,6 +317,7 @@ export async function buildBrowserGatewayConnectPlan({
           "hello-presence-self",
           "secret-store-owner",
           "session-scoped-events",
+          "session-file-stat-retry",
           "session-editor-attachment-warnings",
           ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
