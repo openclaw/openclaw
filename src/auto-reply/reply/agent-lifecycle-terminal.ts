@@ -47,7 +47,7 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
-  readonly hasDeferredErrorObservation: boolean;
+  hasDeferredErrorObservation: () => boolean;
   getDeferredErrorObservation: (
     metadata?: Record<string, unknown>,
   ) => ReturnType<typeof projectChatErrorDetail>;
@@ -105,7 +105,7 @@ export function resolveEmbeddedLifecycleTerminalMetadata(
     error.reason !== "rate_limit" ||
     error.rateLimitResetAt === undefined ||
     !agentMeta ||
-    terminal?.hasDeferredErrorObservation ||
+    terminal?.hasDeferredErrorObservation() ||
     Object.hasOwn(metadata, "errorObservation")
   ) {
     return metadata;
@@ -409,9 +409,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
-    get hasDeferredErrorObservation() {
-      return state.kind === "pending" && Object.hasOwn(state.metadata, "errorObservation");
-    },
+    hasDeferredErrorObservation: () =>
+      state.kind === "pending" && Object.hasOwn(state.metadata, "errorObservation"),
     getDeferredErrorObservation: (metadata) =>
       projectChatErrorDetail(
         metadata && Object.hasOwn(metadata, "errorObservation")

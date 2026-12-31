@@ -86,22 +86,34 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     });
   });
 
-  it("keeps the finishing observation ahead of a synthesized post-tool rate limit", () => {
-    const { result, error, rateLimitResetAt } = postToolRateLimit();
-    const terminal = createTerminal();
-    const errorObservation = {
-      provider: "fixture",
-      model: "fixture-model",
-      failoverReason: "rate_limit",
-      providerErrorCode: "rate_limit_exceeded",
-      httpStatus: 429,
-      rateLimitResetAt: rateLimitResetAt + 60_000,
-    };
-    finishing(terminal, { errorObservation });
-    const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message);
-    terminal.emit("error", error, deferred.metadata);
-    expect(emitted().data.errorObservation).toEqual(errorObservation);
-  });
+  it.each(["emit", "cron capture"])(
+    "keeps the finishing observation ahead of a synthesized post-tool rate limit on %s",
+    (route) => {
+      const { result, error, rateLimitResetAt } = postToolRateLimit();
+      const terminal = createTerminal();
+      const lifecycle = route === "cron capture" ? { ...terminal } : terminal;
+      const errorObservation = {
+        provider: "fixture",
+        model: "fixture-model",
+        failoverReason: "rate_limit",
+        providerErrorCode: "rate_limit_exceeded",
+        httpStatus: 429,
+        rateLimitResetAt: rateLimitResetAt + 60_000,
+      };
+      finishing(lifecycle, { errorObservation });
+      const deferred = resolveDeferredLifecycleTerminal(result, lifecycle, error.message);
+      if (route === "cron capture") {
+        lifecycle.capture("error", deferred.error, {
+          ...deferred.metadata,
+          executionStarted: true,
+        });
+        terminal.emit("end", result);
+      } else {
+        terminal.emit("error", error, deferred.metadata);
+      }
+      expect(emitted().data.errorObservation).toEqual(errorObservation);
+    },
+  );
 
   it.each([{ provider: "other", failoverReason: "auth" }, undefined])(
     "honors explicit observation replacement or suppression: %j",
