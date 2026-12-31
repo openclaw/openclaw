@@ -78,7 +78,12 @@ it.each<[string, AgentModelConfig | undefined]>([
     "stop before the provider",
   );
   expect(run).toHaveBeenCalledWith(
-    expect.objectContaining({ provider: "fixture", model: "small", authProfileId: "work" }),
+    expect.objectContaining({
+      provider: "fixture",
+      model: "small",
+      authProfileId: "work",
+      agentHarnessRuntimeOverride: "openclaw",
+    }),
   );
 });
 

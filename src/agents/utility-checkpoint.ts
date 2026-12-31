@@ -1,6 +1,7 @@
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { SAFETY_MARGIN } from "./sessions/context-token-pressure.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
@@ -25,17 +26,18 @@ export function resolveUtilityCheckpointRoute(params: {
   if (!config) {
     return undefined;
   }
-  const sessionPrimary = {
-    primaryProvider: route.provider,
-    primaryModelId: route.model,
-    primaryModelRef: `${route.provider}/${route.model}${route.authProfileId ? `@${route.authProfileId}` : ""}`,
-  };
   const setting = readUtilityModelSetting(config, agentId);
   const modelRefs =
     setting.kind === "disabled"
       ? []
       : [
-          resolveUtilityModelRefForAgent({ cfg: config, agentId, ...sessionPrimary }),
+          resolveUtilityModelRefForAgent({
+            cfg: config,
+            agentId,
+            primaryProvider: route.provider,
+            primaryModelId: route.model,
+            primaryModelRef: `${route.provider}/${route.model}${route.authProfileId ? `@${route.authProfileId}` : ""}`,
+          }),
           ...setting.fallbacks,
         ];
   for (const modelRef of modelRefs) {
@@ -47,7 +49,7 @@ export function resolveUtilityCheckpointRoute(params: {
       selection.modelId !== route.model &&
       (selection.profileId ?? route.authProfileId) === route.authProfileId
     ) {
-      return { provider: selection.provider, model: selection.modelId, modelRef, sessionPrimary };
+      return { provider: selection.provider, model: selection.modelId, modelRef };
     }
   }
   return undefined;
@@ -66,7 +68,7 @@ export async function createUtilityCheckpointWriter(params: {
   if (!config || !selected) {
     return undefined;
   }
-  const { modelRef, sessionPrimary, ...route } = selected;
+  const { modelRef, ...route } = selected;
   const window = resolveContextTokensForModel({ cfg: config, ...route });
   if (window === undefined) {
     return undefined;
@@ -77,8 +79,6 @@ export async function createUtilityCheckpointWriter(params: {
     cfg: config,
     agentId,
     modelRef,
-    sessionPrimary,
-    useUtilityModel: "required",
     preferredProfile: params.route.authProfileId,
   });
   const writer: UtilityCheckpointWriter = {
@@ -104,7 +104,7 @@ export async function createUtilityCheckpointWriter(params: {
         }
         const result = await runUtilityCompletion({
           ...prepared,
-          useUtilityModel: false,
+          agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
           purpose: "transcript-summary",
           systemPrompt: SYSTEM_PROMPT,
           prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,
