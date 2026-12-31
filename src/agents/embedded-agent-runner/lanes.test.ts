@@ -37,6 +37,8 @@ it("normalizes global lanes and isolates nested cron admission (#44805)", () => 
     ["  ", CommandLane.Main],
     ["  cron  ", CommandLane.CronNested],
     ["cron-nested", CommandLane.CronNested],
+    ["talk", CommandLane.Talk],
+    ["voice", CommandLane.Talk],
     ["background:core:review", "background:core:review"],
     [" custom ", "custom"],
     [" subagent ", "subagent:agent:main:parent", sessionContext("child", " agent:main:parent ")],

@@ -14,7 +14,8 @@ it.each(["access", "read", "stat"] as const)(
   "releases the same file after aborting a sandbox %s command",
   async (phase) => {
     const root = tempDirs.make("sandbox-file-queue-abort-");
-    await fs.writeFile(path.join(root, "same.txt"), "original\n");
+    await fs.writeFile(path.join(root, "target.txt"), "original\n");
+    await fs.symlink("target.txt", path.join(root, "same.txt"));
     await fs.writeFile(path.join(root, "other.txt"), "independent\n");
     const entered = createDeferred();
     const release = createDeferred();
@@ -54,7 +55,8 @@ it.each(["access", "read", "stat"] as const)(
                 code: 0,
               };
             }
-            return { stdout: Buffer.from(`${args[0]}\n`), stderr: Buffer.alloc(0), code: 0 };
+            const canonical = args[0]?.replace("/same.txt", "/target.txt");
+            return { stdout: Buffer.from(`${canonical}\n`), stderr: Buffer.alloc(0), code: 0 };
           },
         },
       },

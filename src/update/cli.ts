@@ -79,13 +79,11 @@ function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
 
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
-  request: CallGatewayOptions,
+  request: CallGatewayOptions<T>,
 ): Promise<T> {
   const remaining = requireUpdateBudget(deadline);
   const controller = new AbortController();
-  const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
-    controller.abort(deadline.expired),
-  );
+  const cancel = scheduleAbsoluteDeadline(deadline.at, () => controller.abort(deadline.expired));
   try {
     return await callGateway<T>({
       ...request,
@@ -97,12 +95,9 @@ async function callGatewayBeforeDeadline<T>(
       },
     });
   } catch (error) {
-    if (controller.signal.aborted && isAbortError(error)) {
-      throw deadline.expired;
-    }
-    throw error;
+    throw controller.signal.aborted && isAbortError(error) ? deadline.expired : error;
   } finally {
-    cancelDeadline();
+    cancel();
   }
 }
 
@@ -421,14 +416,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : await updateWithoutGateway(opts, deadline, installStatus, hooks);
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
-        (error: unknown) => {
-          if (error === deadline.expired) {
-            return null;
-          }
-          throw error;
-        },
-      );
+      const connection = await requestLocalGatewayRestart(deadline, restartConnection);
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -558,13 +546,15 @@ const connectBeforeUpdate = () =>
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
   prepared?: RestartConnection,
+  reason: "activation" | "plugins" = "activation",
 ): Promise<RestartConnection | null> {
-  requireUpdateBudget(deadline);
-  const connection = prepared ?? (await prepareLocalGatewayRestartConnection());
-  if (!connection) {
-    return null;
-  }
+  let connection: RestartConnection | undefined;
   try {
+    requireUpdateBudget(deadline);
+    connection = prepared ?? (await prepareLocalGatewayRestartConnection());
+    if (!connection) {
+      return null;
+    }
     const response = await callGatewayBeforeDeadline<{ ok: boolean; message?: string }>(deadline, {
       ...connection,
       method: "gateway.restart.request",
@@ -577,7 +567,14 @@ async function requestLocalGatewayRestart(
     }
     return connection;
   } catch (error) {
-    if (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error)) {
+    if (error === deadline.expired && reason === "plugins") {
+      throw new Error(
+        "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        { cause: error },
+      );
+    }
+    const unavailable = isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error);
+    if (error === deadline.expired || (connection && unavailable)) {
       return null;
     }
     throw error;
@@ -686,16 +683,34 @@ async function followRun(
   };
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
   return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
+    const pause = (active: AbortSignal) =>
+      sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal: active });
+    const poll = { method: "update.runs.get", params: { runId }, timeoutMs: 10_000 };
     while (remainingUpdateBudget(deadline) > 0) {
       try {
-        const { run } = await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+        await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
           ...connection,
-          method: "update.runs.get",
-          params: { runId },
-          timeoutMs: 10_000,
+          ...poll,
           signal,
+          async onResponse(request, connected, first, refresh) {
+            let response = first;
+            for (;;) {
+              record = response.run ?? prepared;
+              if (record) {
+                logProgress(record);
+                if (record.status !== "running") {
+                  return;
+                }
+              }
+              refresh?.();
+              await pause(connected);
+              requireUpdateBudget(deadline);
+              refresh?.();
+              response = await request(poll.method, poll.params, { signal: connected });
+            }
+          },
         });
-        record = run ?? prepared;
+        return record;
       } catch (error) {
         signal.throwIfAborted();
         if (error === deadline.expired) {
@@ -712,7 +727,6 @@ async function followRun(
           throw error;
         }
         const lock = await readUpdateLock().catch(() => null);
-        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
         const phase = await readTrialPhase();
         if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
           throw new Error(
@@ -721,15 +735,7 @@ async function followRun(
           );
         }
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
-      }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal,
-      }).catch(() => signal.throwIfAborted());
+      await pause(signal).catch(() => signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {
@@ -788,14 +794,7 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      if (error === deadline.expired) {
-        throw new Error(
-          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
-        );
-      }
-      throw error;
-    });
+    await requestLocalGatewayRestart(deadline, undefined, "plugins");
   }
   return await getUpdateRunAsync(runId);
 }

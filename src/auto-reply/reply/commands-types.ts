@@ -46,6 +46,7 @@ export type CommandContext = {
 export type HandleCommandsParams = {
   ctx: MsgContext;
   rootCtx?: MsgContext;
+  renderMediaBody?: (body: string) => string;
   cfg: OpenClawConfig;
   command: CommandContext;
   agentId: string;

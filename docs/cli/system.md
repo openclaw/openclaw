@@ -41,7 +41,8 @@ All subcommands accept these flags:
 | `--session-key <sessionKey>` | Target session, such as `agent:ops:main`. Default: the agent's main session. Subagent sessions are rejected. |
 
 The command returns when the Gateway accepts the event. It does not wait for the
-agent to finish. Ordinary system events are not saved across Gateway restarts.
+agent to finish. The agent can answer `NO_REPLY` when the event needs no reply.
+Ordinary system events are not saved across Gateway restarts.
 
 - **`--mode now`** runs the event after any work already in progress. Use this for
   most cases.
@@ -65,6 +66,12 @@ To run work at a set time, create an [automation](/automation/cron-jobs) instead
 - `last`: show the last heartbeat event.
 - `enable` / `disable`: turn on or off the proactive jobs that setup or Doctor
   created from heartbeat settings.
+
+`enable` and `disable` exit with code 1 and print a JSON error if the Gateway
+rejects the change or doesn't confirm the requested state. If confirmation is
+missing, some automations may already have changed. Run
+`openclaw automations list --all --json` against the same Gateway and check
+the affected automations' `enabled` values before retrying.
 
 These commands do not affect other automations or recreate deleted jobs. If no
 such job remains, use `openclaw automations`, or run Doctor to finish a pending

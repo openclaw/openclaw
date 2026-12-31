@@ -7,7 +7,6 @@ import type { ConversationEntry } from "../../../gateway/agent-prompt.js";
 import type { HistoryUsage, Model } from "../../../llm/types.js";
 import type { ReplyMessageJoinObservation } from "../../../sessions/session-controller.message-join-observation.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
-import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { FailoverError } from "../../failover/error.js";
@@ -24,6 +23,7 @@ import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { prepareEmbeddedThinking } from "../utils.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
+import type { MemoryCheckpointContext } from "./memory-checkpoint.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
@@ -66,18 +66,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
-  beforeRecoveryCompaction?: (context: {
-    sessionId: string;
-    provider: string;
-    model: string;
-    authProfileId?: string;
-    authProfileIdSource: "auto" | "user";
-    contextTokenBudget: number;
-    preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
-    onlyAccount?: ServedAccount;
-    reuseChatPrompt?: boolean;
-    signal?: AbortSignal;
-  }) => Promise<string>;
+  beforeRecoveryCompaction?: (context: MemoryCheckpointContext) => Promise<string>;
   disableCompactionRecovery?: true;
   reuseChatPrompt?: boolean;
   onlyAccount?: ServedAccount;
@@ -87,6 +76,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
+  thinkingTurnExplicit?: boolean;
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
@@ -162,6 +152,7 @@ export type EmbeddedRunAttemptInternalParams<
     compactionCountOwner?: "subscription" | "caller";
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
+    allowThinkLevelClamp?: boolean;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

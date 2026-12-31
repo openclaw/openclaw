@@ -73,6 +73,22 @@ function seedArchive(database: OpenClawAgentDatabase, archiveDirectory: string) 
   };
 }
 
+function seedArchivePair(state: OpenClawTestState) {
+  const options = { agentId: "main", env: state.env };
+  const original = openOpenClawAgentDatabase(options);
+  const replacement = openOpenClawAgentDatabase({
+    ...options,
+    path: path.join(state.root, "replacement.sqlite"),
+  });
+  const archiveDirectory = path.join(state.root, "original-archives");
+  const originalArchive = seedArchive(original, archiveDirectory);
+  const replacementArchive = seedArchive(
+    replacement,
+    path.join(state.root, "replacement-archives"),
+  );
+  return { options, original, replacement, archiveDirectory, originalArchive, replacementArchive };
+}
+
 function readArchives(database: OpenClawAgentDatabase) {
   return database.db
     .prepare(`SELECT archive_name, archive_sha256, generation, published_at, session_id
@@ -108,17 +124,8 @@ it.runIf(process.platform !== "win32")(
   "keeps retention bound to the inventory receipt when its alias changes before the page pass",
   async () => {
     await withBindingState(async (state) => {
-      const options = { agentId: "main", env: state.env };
-      const original = openOpenClawAgentDatabase(options);
-      const replacement = openOpenClawAgentDatabase({
-        ...options,
-        path: path.join(state.root, "replacement.sqlite"),
-      });
-      const originalArchive = seedArchive(original, path.join(state.root, "original-archives"));
-      const replacementArchive = seedArchive(
-        replacement,
-        path.join(state.root, "replacement-archives"),
-      );
+      const pair = seedArchivePair(state);
+      const { options, original, replacement } = pair;
       const alias = path.join(state.root, "alias.sqlite");
       fs.symlinkSync(original.path, alias);
       const readIdentity = databaseIdentity.readDatabasePathIdentitySync(alias);
@@ -132,8 +139,8 @@ it.runIf(process.platform !== "win32")(
           rules: [{ reason: "deleted", olderThanMs: 0 }],
         }),
       ).rejects.toThrow();
-      originalArchive.assertRetained();
-      replacementArchive.assertRetained();
+      pair.originalArchive.assertRetained();
+      pair.replacementArchive.assertRetained();
     });
   },
 );
@@ -142,18 +149,8 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
   "refuses %s replacement after the archive row reply and before unlink",
   async (kind) => {
     await withBindingState(async (state) => {
-      const options = { agentId: "main", env: state.env };
-      const original = openOpenClawAgentDatabase(options);
-      const replacement = openOpenClawAgentDatabase({
-        ...options,
-        path: path.join(state.root, "replacement.sqlite"),
-      });
-      const archiveDirectory = path.join(state.root, "original-archives");
-      const originalArchive = seedArchive(original, archiveDirectory);
-      const replacementArchive = seedArchive(
-        replacement,
-        path.join(state.root, "replacement-archives"),
-      );
+      const pair = seedArchivePair(state);
+      const { options, original, replacement } = pair;
       const alias = kind === "alias" ? path.join(state.root, "alias.sqlite") : original.path;
       const detached = path.join(state.root, "detached.sqlite");
       if (kind === "alias") {
@@ -186,7 +183,7 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
           ),
       );
       try {
-        await expect(prune({ ...options, path: alias }, archiveDirectory)).rejects.toThrow();
+        await expect(prune({ ...options, path: alias }, pair.archiveDirectory)).rejects.toThrow();
       } finally {
         if (kind === "canonical" && retargeted) {
           fs.unlinkSync(original.path);
@@ -194,8 +191,8 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
         }
       }
       expect(retargeted).toBe(true);
-      originalArchive.assertRetained();
-      replacementArchive.assertRetained();
+      pair.originalArchive.assertRetained();
+      pair.replacementArchive.assertRetained();
     });
   },
 );
@@ -297,17 +294,8 @@ it.runIf(process.platform !== "win32").each([false, true])(
     let fixtureRoot = "";
     await withBindingState(async (state) => {
       fixtureRoot = state.root;
-      const options = { agentId: "main", env: state.env };
-      const original = openOpenClawAgentDatabase(options);
-      const replacement = openOpenClawAgentDatabase({
-        ...options,
-        path: path.join(state.root, "replacement.sqlite"),
-      });
-      const originalArchive = seedArchive(original, path.join(state.root, "original-archives"));
-      const replacementArchive = seedArchive(
-        replacement,
-        path.join(state.root, "replacement-archives"),
-      );
+      const pair = seedArchivePair(state);
+      const { options, original, replacement } = pair;
       const pageSize = Number(original.db.prepare("PRAGMA page_size").get()?.page_size);
       // sqlite-allow-raw -- Synthetic free pages prove whether the real queued vacuum was authorized.
       original.db
@@ -380,8 +368,8 @@ it.runIf(process.platform !== "win32").each([false, true])(
           vacuumPasses: 1,
         });
       }
-      originalArchive.assertRetained();
-      replacementArchive.assertRetained();
+      pair.originalArchive.assertRetained();
+      pair.replacementArchive.assertRetained();
       if (retarget) {
         expect(readFreePages()).toBe(freePagesBefore);
       } else {

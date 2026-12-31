@@ -7,6 +7,7 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as recoverySource from "../operator-run-recovery-source.js";
 import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
@@ -284,5 +285,27 @@ it.each([
       : expect.not.objectContaining({
           __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
         }),
+  );
+});
+
+it.each([
+  ["keeps", "sessions_send", false],
+  ["does not keep", "message with run: true", true],
+])("%s the sender's access with input from %s", async (_outcome, _tool, deliver) => {
+  const source = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  using capture = vi
+    .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
+    .mockReturnValue(source);
+  await prepareTurn(sessionEntry, {
+    resolvedSessionKey: "agent:main:person",
+    request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+  expect(capture).toHaveBeenCalledTimes(deliver ? 0 : 1);
+  expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
+    deliver ? undefined : source,
   );
 });

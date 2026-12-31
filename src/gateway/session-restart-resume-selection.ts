@@ -11,12 +11,14 @@ import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subag
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
+  getLatestLiveSubagentRunByChildSessionKey,
   isSubagentRunLive,
   listLiveSubagentSessions,
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -45,7 +47,7 @@ import {
 } from "../sessions/session-controller.state.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 
 type IndependentExecution = {
@@ -71,6 +73,7 @@ export type SessionIdentity = {
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
+  sourcePolicy?: unknown;
 };
 
 export function resolveRestartSelectionForWrite(
@@ -240,6 +243,7 @@ export async function selectLiveRestartResumeSessions(
     }
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
+      selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
@@ -286,21 +290,24 @@ export async function selectLiveRestartResumeSessions(
       claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
         ? chatInputRunId
         : undefined;
-    const directChat =
-      parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      (chatInputRunId ||
-        (source?.internalEventExecution &&
-          provenance?.kind === "internal_system" &&
-          provenance.sourceTool === "restart"));
     const scheduledAutomation =
       claim?.sources.some((item) => item.run.scheduledAutomation) &&
       !readReplyOperationAcceptedUserReply(operation);
+    const needsResume =
+      !scheduledAutomation &&
+      !reset &&
+      (!operation.result || restartAborted) &&
+      !hasCommittedReplyOperationOutcome(operation);
+    const childRun = getLatestLiveSubagentRunByChildSessionKey(operation.key);
+    const directChat =
+      parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
+      (chatInputRunId || (needsResume && (!childRun || isRequesterSettleMemberReady(childRun))));
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
-      operatorSource: captureSessionRestartOperatorSource(operation),
+      ...captureSessionRestartSource(operation),
       sourceRunId,
       chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
@@ -311,11 +318,7 @@ export async function selectLiveRestartResumeSessions(
         : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
-      needsResume:
-        !scheduledAutomation &&
-        !reset &&
-        (!operation.result || restartAborted) &&
-        !hasCommittedReplyOperationOutcome(operation),
+      needsResume,
     });
   }
   const liveSources = new Map<string, string | null>();
