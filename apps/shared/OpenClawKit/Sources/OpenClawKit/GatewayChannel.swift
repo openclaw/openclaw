@@ -1351,7 +1351,7 @@ extension GatewayChannelActor {
             if evt.event == "tick" { self.lastTick = Date() }
             guard let text = self.liveTextProjection.project(evt),
                   let presence = self.presenceProjection.project(text),
-                  let projected = Self.restoreSessionFields(presence)
+                  let projected = Self.restoreSessionFields(presence, caps: self.connectOptions?.caps ?? [])
             else {
                 let error = Self.failure(8, "gateway event baseline missing")
                 await self.transitionToDisconnected(
@@ -1367,8 +1367,10 @@ extension GatewayChannelActor {
         }
     }
 
-    static func restoreSessionFields(_ event: EventFrame) -> EventFrame? {
+    static func restoreSessionFields(_ event: EventFrame, caps: [String]) -> EventFrame? {
         guard event.event == "sessions.changed" || event.event == "session.message",
+              caps.contains(OpenClawGatewayClientCapability.sessionEventFieldRefs),
+              !caps.contains("session-row-deltas"),
               var payload = event.payload?.dictionaryValue,
               let refs = payload["sessionFieldRefs"]
         else { return event }

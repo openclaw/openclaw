@@ -1088,6 +1088,9 @@ class GatewaySession(
   private inner class Connection(
     val target: DesiredConnection,
   ) {
+    private val standaloneSessionFields =
+      "session-event-field-refs" in target.options.caps && "session-row-deltas" !in target.options.caps
+
     var advertisedMethods: Set<String> = emptySet()
       private set
 
@@ -2352,7 +2355,10 @@ class GatewaySession(
       val event = gatewayEvent.event
       val rawPayload = frame["payload"]
       val payloadJson =
-        if ((event == "sessions.changed" || event == "session.message") && rawPayload is JsonObject && "sessionFieldRefs" in rawPayload) {
+        if (
+          standaloneSessionFields && (event == "sessions.changed" || event == "session.message") &&
+          rawPayload is JsonObject && "sessionFieldRefs" in rawPayload
+        ) {
           val restored = restoreSessionFields(rawPayload)
           if (restored == null) {
             if (currentConnection === this) recoverLiveEvents()

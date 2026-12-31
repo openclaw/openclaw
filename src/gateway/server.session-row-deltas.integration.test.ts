@@ -575,9 +575,15 @@ test("capable and legacy sockets produce identical session payloads and consumer
   let patches = 0;
   const resolvedBaseline = resolveLegacyAncestorRefs(baseline);
   expect(mobileFrames).toHaveLength(baseline.length);
-  expect(mobileFrames.some((frame) => asOptionalRecord(frame.payload)?.sessionFieldRefs)).toBe(
-    true,
-  );
+  const referenced = mobileFrames
+    .map((frame) => asOptionalRecord(frame.payload))
+    .find(
+      (payload) => Array.isArray(payload?.sessionFieldRefs) && payload.sessionFieldRefs.length > 0,
+    );
+  expect(referenced?.session).toMatchObject({
+    key: expect.any(String),
+    sessionId: expect.any(String),
+  });
   const mobileDecoder = new GatewayChatEvents(reconnect);
   const resolvedMobile = resolveLegacyAncestorRefs(
     mobileFrames.map((frame) => decodeFrame(mobileDecoder, frame)),

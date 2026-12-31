@@ -751,7 +751,13 @@ class GatewaySessionReconnectTest {
         checkNotNull(server.sockets.lastOrNull()).send("""{"type":"event","event":"$event","payload":$payload}""")
       }
       try {
-        connectSession(harness.session, server.port)
+        val refs = "session-event-field-refs"
+        connectSession(harness.session, server.port, caps = listOf(refs, "session-row-deltas"))
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
+        val patch = """{"session":{"key":"main","version":2,"base":1,"set":{},"remove":[]},"sessionFieldRefs":[11,35,46]}"""
+        send("session.message", patch)
+        assertEquals("session.message" to patch, nextEvent())
+        connectSession(harness.session, server.port, caps = listOf(refs))
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
         send("sessions.changed", """{"session":{"label":"Notes","key":"main","color":null},"sessionFieldRefs":[0,2]}""")
         val update = json.parseToJsonElement(checkNotNull(nextEvent().second)).jsonObject
@@ -3304,6 +3310,7 @@ class GatewaySessionReconnectTest {
     onReady: (() -> Unit)? = null,
     role: String = "node",
     scopes: List<String> = listOf("node:invoke"),
+    caps: List<String> = emptyList(),
   ) {
     session.connect(
       endpoint =
@@ -3321,7 +3328,7 @@ class GatewaySessionReconnectTest {
         GatewayConnectOptions(
           role = role,
           scopes = scopes,
-          caps = emptyList(),
+          caps = caps,
           commands = emptyList(),
           permissions = emptyMap(),
           client =
