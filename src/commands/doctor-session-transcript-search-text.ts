@@ -2,11 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { note } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveTargetSqliteOptions } from "../infra/session-sqlite-migration-readers.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -26,12 +22,13 @@ const NOTE_TITLE = "Chat search text";
 const NON_ASCII = /[^\0-\x7f]/u;
 
 type SearchTextDatabase = {
-  session_transcript_fts: { rowid: number; session_id: string; text: string | null };
+  session_transcript_fts: { rowid: number | bigint; session_id: string; text: string | null };
 };
 
-type SearchTextRepair = { rowid: number; sessionId: string; text: string; normalized: string };
+type SearchTextRepair = { rowid: bigint; sessionId: string; text: string; normalized: string };
 
-const REPAIR_PAGE_ROWS = 512;
+const READ_PAGE_ROWS = 1024;
+const REPAIR_BATCH_ROWS = 512;
 
 type SessionTranscriptSearchTextParams = {
   cfg: OpenClawConfig;
@@ -46,29 +43,45 @@ function scanParams(params: SessionTranscriptSearchTextParams) {
 
 function* searchTextRepairPages(
   database: DatabaseSync,
-  pageRows = REPAIR_PAGE_ROWS,
+  batchRows = REPAIR_BATCH_ROWS,
 ): Generator<SearchTextRepair[]> {
   const db = getNodeSqliteKysely<SearchTextDatabase>(database);
-  let page: SearchTextRepair[] = [];
-  for (const row of iterateSqliteQuerySync(
-    database,
-    db.selectFrom("session_transcript_fts").select(["rowid", "session_id", "text"]),
-  )) {
-    if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
-      continue;
+  const batch: SearchTextRepair[] = [];
+  let after = 0n;
+  for (;;) {
+    const rows = executeSqliteQuerySync(
+      database,
+      db
+        .selectFrom("session_transcript_fts")
+        .select(["rowid", "session_id", "text"])
+        .where("rowid", ">", after)
+        .orderBy("rowid")
+        .limit(READ_PAGE_ROWS),
+    ).rows;
+    if (rows.length === 0) {
+      break;
     }
-    const normalized = row.text.normalize("NFC");
-    if (normalized === row.text) {
-      continue;
+    after = BigInt(rows.at(-1)!.rowid);
+    for (const row of rows) {
+      if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
+        continue;
+      }
+      const normalized = row.text.normalize("NFC");
+      if (normalized !== row.text) {
+        batch.push({
+          rowid: BigInt(row.rowid),
+          sessionId: row.session_id,
+          text: row.text,
+          normalized,
+        });
+      }
     }
-    page.push({ rowid: row.rowid, sessionId: row.session_id, text: row.text, normalized });
-    if (page.length === pageRows) {
-      yield page;
-      page = [];
+    while (batch.length >= batchRows) {
+      yield batch.splice(0, batchRows);
     }
   }
-  if (page.length > 0) {
-    yield page;
+  if (batch.length > 0) {
+    yield batch;
   }
 }
 

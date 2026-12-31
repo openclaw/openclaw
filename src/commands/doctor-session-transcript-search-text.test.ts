@@ -8,6 +8,8 @@ import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../infra/sqlite-database-admission.js";
+import * as filesystem from "../infra/sqlite-wal-filesystem.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
 import * as agentDatabase from "../state/openclaw-agent-db.js";
 import {
   openOpenClawAgentDatabase,
@@ -192,5 +194,18 @@ describe("doctor chat search text repair", () => {
 
     expect(write).toHaveBeenCalledTimes(1);
     expect(indexRows()).toEqual(before);
+  });
+
+  it("repairs a large decomposed history on a store that uses rollback journaling", async () => {
+    closeOpenClawAgentDatabasesForTest();
+    vi.spyOn(filesystem, "resolvePathJournalPolicy").mockReturnValue("rollback");
+    database = openOpenClawAgentDatabase(databaseOptions);
+    expect(database.db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+    await seedDecomposedHistory(1_300);
+
+    await health(true);
+
+    expect(indexRows().filter((row) => row.text.normalize("NFC") !== row.text)).toEqual([]);
+    expect(await search("경비정산-1299.pdf")).toEqual(["bulk-1299"]);
   });
 });
