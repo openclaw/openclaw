@@ -212,7 +212,7 @@ function sandboxStopFailure(error: unknown): string {
 
 export function adoptSandboxGroup(
   parent: ProcessSession,
-  probe: () => Promise<boolean>,
+  probe: () => Promise<boolean | undefined>,
   terminate: () => Promise<void>,
   release?: () => void,
 ) {
@@ -237,7 +237,11 @@ export function adoptSandboxGroup(
     const check = async () => {
       let running = true;
       try {
-        running = await probe();
+        const result = await probe();
+        if (result === undefined) {
+          throw new Error("Sandbox scan tools are unavailable");
+        }
+        running = result;
         failedScans = 0;
       } catch {
         if (done) {

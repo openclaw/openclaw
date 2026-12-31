@@ -453,7 +453,8 @@ export async function runExecProcess({
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
   let retainSandboxGroup: (() => () => void) | undefined;
-  let probeSandboxProcess: (() => Promise<boolean>) | undefined;
+  let probeSandboxProcess: (() => Promise<boolean | undefined>) | undefined;
+  let terminateSandboxGroup: (() => Promise<void>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let releasePendingStop: ReturnType<typeof registerPendingSandboxStop> | undefined;
@@ -527,7 +528,7 @@ export async function runExecProcess({
         !session.independentService &&
         (earlyTermination || (!sandboxTermination && outcome.exitReason === "exit")) &&
         probeSandboxProcess &&
-        terminateSandboxProcess
+        terminateSandboxGroup
       ) {
         releasePendingStop ??= registerPendingSandboxStop(stopSandboxParent);
         finalOutcome = await settleSandboxDescendants(
@@ -535,7 +536,7 @@ export async function runExecProcess({
           outcome,
           opts.warnings,
           probeSandboxProcess,
-          terminateSandboxProcess,
+          terminateSandboxGroup,
           earlyTermination !== undefined,
           stopSandboxParent,
           () => {
@@ -625,6 +626,7 @@ export async function runExecProcess({
       const survivors = getSandboxSurvivors(cleanup);
       retainSandboxGroup = survivors?.retain;
       probeSandboxProcess = survivors?.probe;
+      terminateSandboxGroup = survivors?.terminate;
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,

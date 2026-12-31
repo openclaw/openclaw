@@ -425,6 +425,7 @@ it.each(["stopped", "retry", "empty after failure"])(
           env,
           terminate,
           [sandboxSurvivors]: {
+            terminate,
             probe: async () => {
               await probe.wait();
               return mode === "retry";
@@ -561,7 +562,7 @@ it.each([
         prepareProcessCleanup: (env) => ({
           env,
           terminate,
-          [sandboxSurvivors]: { probe, retain: retainSurvivors },
+          [sandboxSurvivors]: { probe, terminate, retain: retainSurvivors },
           interrupt: async () => false,
         }),
         buildExecSpec: async ({ env }) => ({
@@ -698,6 +699,54 @@ it.each([
   });
 });
 
+it.each([false, true])(
+  "leaves an unscannable image untracked without hiding a failed Stop (%s)",
+  async (stopFails) => {
+    queueRun(
+      async () =>
+        createRunExit(stopFails ? { reason: "manual-cancel", exitCode: null } : { exitCode: 0 }),
+      "",
+      (input) => {
+        if (stopFails) {
+          input.onCancel?.("manual-cancel");
+        }
+        return {};
+      },
+    );
+    const run = await runTestExecProcess({
+      scopeKey: "unscannable",
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate: async () => {
+            throw new Error("engine disconnected");
+          },
+          [sandboxSurvivors]: {
+            probe: async () => undefined,
+            terminate: async () => {
+              throw new Error("unexpected tracked Stop");
+            },
+          },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    const outcome = await run.promise;
+    expect(run.session.survivorGroup).toBeUndefined();
+    expect(run.session.finalizationFailed === true).toBe(stopFails);
+    expect(outcome.status).toBe(stopFails ? "failed" : "completed");
+    expect(listRunningSessions().filter((item) => item.scopeKey === "unscannable")).toEqual([]);
+  },
+);
+
 it.each([
   ["manual-cancel", false, false, "none"],
   ["overall-timeout", true, false, "none"],
@@ -733,7 +782,9 @@ it.each([
         prepareProcessCleanup: (env: Record<string, string>) => ({
           env: { ...env, CODEX_SANDBOX_EXEC_ID: marker },
           terminate,
-          ...(requestStop === "capture after empty probe" ? { [sandboxSurvivors]: { probe } } : {}),
+          ...(requestStop === "capture after empty probe"
+            ? { [sandboxSurvivors]: { probe, terminate } }
+            : {}),
           interrupt: async () => false,
         }),
         buildExecSpec: vi.fn(

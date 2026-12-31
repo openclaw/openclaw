@@ -74,7 +74,7 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
-      [sandboxSurvivors]: { probe },
+      [sandboxSurvivors]: { probe, terminate: async () => {} },
       terminate: async () => {},
       interrupt: async () => false,
     }),
@@ -113,7 +113,7 @@ it.each([
     const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
       prepareProcessCleanup: (env) => ({
         env,
-        [sandboxSurvivors]: { probe },
+        [sandboxSurvivors]: { probe, terminate },
         terminate,
         interrupt: async () => false,
       }),
@@ -141,7 +141,7 @@ it.each([
     expect(probe).toHaveBeenCalledTimes(exit === "natural" ? 2 : 1);
     expect(release).not.toHaveBeenCalled();
     if (retry === "Stop") {
-      await cleanup.terminate();
+      await survivors.terminate();
     }
     await expect(survivors.probe()).resolves.toBe(false);
     await expect(survivors.probe()).resolves.toBe(false);
@@ -164,7 +164,7 @@ it("leaves an empty initial scan to the launcher’s single checkpoint", async (
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
-      [sandboxSurvivors]: { probe: async () => false },
+      [sandboxSurvivors]: { probe: async () => false, terminate: async () => {} },
       terminate: async () => {},
       interrupt: async () => false,
     }),

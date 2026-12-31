@@ -272,7 +272,7 @@ export async function prepareLocalSandboxWorkspace(params: {
         );
       },
       retainCleanup: retainOwner,
-      probeCleanup: async (run: () => Promise<boolean>) => {
+      probeCleanup: async (run: () => Promise<boolean | undefined>) => {
         const release = retainOwner();
         try {
           return await withLocalWorkspaceProjection(owner, run, { provision: true });
@@ -349,11 +349,11 @@ export function bindLocalSandboxWorkspace(
       let adopted = false;
       let groupFinished = false;
       let settlement: Promise<void> | undefined;
-      const terminate = () =>
+      const settle = (stopGroup: () => Promise<void>) =>
         (settlement ??= projection
           .terminate(async () => {
             if (!groupFinished) {
-              await cleanup.terminate();
+              await stopGroup();
               groupFinished = true;
             }
           })
@@ -363,7 +363,7 @@ export function bindLocalSandboxWorkspace(
           }));
       return {
         env: cleanup.env,
-        ...(probe
+        ...(survivors && probe
           ? {
               [sandboxSurvivors]: {
                 probe: async () => {
@@ -372,14 +372,15 @@ export function bindLocalSandboxWorkspace(
                     (await (projection.probeCleanup
                       ? projection.probeCleanup(probe)
                       : projection.provision(probe)));
-                  if (adopted && !running) {
+                  if (adopted && running === false) {
                     groupFinished = true;
                   }
                   if (groupFinished) {
-                    await terminate();
+                    await settle(survivors.terminate);
                   }
                   return running;
                 },
+                terminate: () => settle(survivors.terminate),
                 retain: () => {
                   const release = (projection.retainCleanup ?? projection.retain)();
                   adopted = true;
@@ -388,7 +389,7 @@ export function bindLocalSandboxWorkspace(
               },
             }
           : {}),
-        terminate,
+        terminate: () => settle(() => cleanup.terminate()),
         interrupt: (timeoutMs) => {
           const signal = AbortSignal.timeout(timeoutMs);
           const deadline = performance.now() + timeoutMs;

@@ -3,8 +3,8 @@ import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createSandboxProcessCleanup, prepareSandboxProcessCleanup } from "./process-cleanup.js";
-import { sandboxSurvivors } from "./process-survivors.js";
+import { prepareSandboxProcessCleanup } from "./process-cleanup.js";
+import { createContainerProcessCleanup, sandboxSurvivors } from "./process-survivors.js";
 
 it("keeps internal survivor metadata out of SDK cleanup key maps", () => {
   expectTypeOf<keyof ReturnType<typeof prepareSandboxProcessCleanup>>().toEqualTypeOf<
@@ -39,9 +39,9 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup.terminate()).resolves.toBeUndefined();
   });
 
-  function fixture(preamble = "", neighbor = (marker: string) => `${marker}-extra`) {
+  function fixture(preamble = "") {
     const signals: string[] = [];
-    const cleanup = createSandboxProcessCleanup(async ({ script, args = [] }) => {
+    const cleanup = createContainerProcessCleanup(async ({ script, args = [] }) => {
       const cwd = mkdtempSync(join(tmpdir(), "sandbox-scan-"));
       try {
         mkdirSync(join(cwd, "proc/100"), { recursive: true });
@@ -49,7 +49,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
         mkdirSync(join(cwd, "proc/123"), { recursive: true });
         writeFileSync(join(cwd, "proc/123/environ"), `OTHER=value\0${args[0]}\0`);
         mkdirSync(join(cwd, "proc/456"));
-        writeFileSync(join(cwd, "proc/456/environ"), `${neighbor(args[0]!)}\0`);
+        writeFileSync(join(cwd, "proc/456/environ"), `${args[0]}-extra\0`);
         const uid = process.getuid?.() === 0 ? 65534 : undefined;
         if (uid !== undefined) {
           chownSync(cwd, uid, uid);
@@ -80,38 +80,35 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     return { cleanup, signals };
   }
 
-  it("skips unreadable entries and signals only the readable match", async () => {
+  it.each(["public", "tracked"])("%s Stop signals only the exact readable match", async (kind) => {
     const { cleanup, signals } = fixture();
-    await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(true);
+    const survivors = cleanup[sandboxSurvivors];
+    await expect(survivors.probe()).resolves.toBe(true);
     await expect(cleanup.interrupt(1_000)).resolves.toBe(true);
-    await expect(cleanup.terminate()).resolves.toBeUndefined();
+    await (kind === "public" ? cleanup : survivors).terminate();
     expect(signals).toEqual(["running", "-INT 123", "-TERM 123", "-KILL 123"]);
   });
 
   it("confirms an empty group despite an unreadable entry", async () => {
     const { cleanup, signals } = fixture('set -- "$1-missing"');
-    await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(false);
+    await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(false);
     await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
+    await expect(cleanup[sandboxSurvivors].terminate()).resolves.toBeUndefined();
     expect(signals).toEqual([]);
   });
 
   it.each([
-    ["tr", "grep() { return 2; }"],
-    ["grep", "tr() { return 2; }"],
+    ["tr", "grep() { return 1; }"],
+    ["grep", "tr() { return 0; }"],
     ["both tools", ""],
-  ])("finds and stops only marked processes without %s", async (_, available) => {
-    const { cleanup, signals } = fixture(
-      `PATH=/nonexistent\n${available}`,
-      (marker) => `${marker.slice(0, -1)}_`,
-    );
-    await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(true);
-    await expect(cleanup.interrupt(1_000)).resolves.toBe(true);
+  ])("leaves images without %s untracked and unsignaled", async (_, available) => {
+    const { cleanup, signals } = fixture(`PATH=/nonexistent\n${available}`);
+    await expect(cleanup[sandboxSurvivors].probe()).resolves.toBeUndefined();
+    await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
-    expect(signals).toEqual(["running", "-INT 123", "-TERM 123", "-KILL 123"]);
-    const missing = fixture('PATH=/nonexistent\nset -- "$1-missing"');
-    await expect(missing.cleanup[sandboxSurvivors]!.probe()).resolves.toBe(false);
-    expect(missing.signals).toEqual([]);
+    await expect(cleanup[sandboxSurvivors].terminate()).rejects.toThrow("failed with code 69");
+    expect(signals).toEqual([]);
   });
 
   it.each([
@@ -119,10 +116,11 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     "grep() { return 127; }",
     "grep() { return 2; }",
     "tr() { return 1; }",
-  ])("rejects a failed scan: %s", async (failure) => {
+  ])("keeps a failed scan uncertain only for tracked workers: %s", async (failure) => {
     const { cleanup } = fixture(failure);
-    await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow("Could not check");
-    await expect(cleanup.interrupt(1_000)).rejects.toThrow("interrupt failed");
-    await expect(cleanup.terminate()).rejects.toThrow("cleanup failed");
+    await expect(cleanup[sandboxSurvivors].probe()).rejects.toThrow("Could not check");
+    await expect(cleanup[sandboxSurvivors].terminate()).rejects.toThrow("cleanup failed");
+    await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
+    await expect(cleanup.terminate()).resolves.toBeUndefined();
   });
 });

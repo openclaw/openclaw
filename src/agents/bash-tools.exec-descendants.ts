@@ -30,7 +30,7 @@ export async function settleSandboxDescendants(
   session: ProcessSession,
   outcome: ExecProcessOutcome,
   warnings: string[],
-  probe: () => Promise<boolean>,
+  probe: () => Promise<boolean | undefined>,
   terminate: () => Promise<void>,
   earlyStopFailed: boolean,
   stopParent: () => Promise<StopOutcome>,
@@ -40,7 +40,11 @@ export async function settleSandboxDescendants(
 ): Promise<ExecProcessOutcome> {
   let uncertain = earlyStopFailed;
   try {
-    if (!(await probe())) {
+    const running = await probe();
+    if (running === undefined) {
+      return outcome;
+    }
+    if (!running) {
       onSettled("stopped");
       return outcome;
     }
