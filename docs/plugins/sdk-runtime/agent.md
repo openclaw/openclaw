@@ -587,33 +587,27 @@ Each `SessionTranscriptMessageEntry` contains:
     });
     ```
 
-    The result reports whether the session is sandboxed and whether its workspace
-    is unavailable, read-only, or writable. `confinementError` is set when the
-    effective Docker, tool, session, browser, or elevated policy can escape that
-    workspace. Use it so delegation does not grant a worker more access than its
-    caller. It does not replace checking the caller's own authorization.
+    The result reports sandbox status and workspace access (unavailable, read-only, or
+    writable). `confinementError` flags Docker, tool, session, browser, or elevated policy
+    that permits escape from the workspace. Check caller authorization and keep delegated
+    access within it.
 
-    `prepareWorkspaceAuthority(...)` also prepares the Docker sandbox for
-    `workspaceDir`, and rejects a running container whose config does not match the
-    requested mounts or policy. Pass only exact tool names that your plugin
-    confines.
+    `prepareWorkspaceAuthority(...)` prepares the Docker or Podman sandbox for
+    `workspaceDir` and rejects running containers with incompatible mounts or policy.
+    Pass exact names of tools your plugin confines.
 
     With sandboxing enabled, `prepareWorkspaceAuthority(...)` and
-    `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime`
-    must run in the process that owns the state directory. Otherwise they fail with
-    `code: "GATEWAY_STATE_OWNER_REQUIRED"`. Run the call inside that Gateway's
-    plugin runtime, or stop the Gateway, wait for embedded runs to finish, and
-    retry.
+    `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime` require
+    the process owning the state directory. On `code: "GATEWAY_STATE_OWNER_REQUIRED"`,
+    use that Gateway's plugin runtime, or stop the Gateway and wait for embedded runs
+    before retrying.
 
-    These calls check the Gateway's configured shared sandbox engines and protected
-    workspace paths, including the defaults, together with any additional settings in
-    `config`. Each engine is checked for the container and browser names from the settings
-    that selected it.
-    The Gateway's names also apply when its settings use the requested engine, even if
-    sandboxing is off, and to engines recorded for previous shared runtimes.
-    If different container or browser prefixes would interrupt
-    an active check for the Gateway's own settings, the call fails with an
-    `AbortError` in the error chain. Retry after the active check finishes.
+    Both calls check the Gateway's and caller's protected workspace paths (including
+    defaults) and shared engines. Each configuration's container and browser prefixes
+    apply to its selected engines. Gateway prefixes also apply whenever its backend
+    is requested, even with sandboxing off, and to engines recorded for previous shared
+    runtimes. If different prefixes conflict with an active Gateway check, the error
+    chain includes `AbortError`. Retry after the check finishes.
 
   </Accordion>
 </AccordionGroup>
