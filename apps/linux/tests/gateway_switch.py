@@ -701,7 +701,10 @@ class GatewaySwitchFixture(GatewayFixture):
         target = applications.parent / "custom-handler.desktop"
         target.write_bytes(without_type)
         other_row = "x-scheme-handler/openclaw-aot=isolated.desktop;"
-        for state in ("linked", "dangling", "invalid"):
+        for state in ("linked", "withdrawn", "dangling", "invalid"):
+            removals = withdrawal if state == "withdrawn" else only_package
+            preferences.write_bytes(removals)
+            extra = f"{generated.name};" if state == "withdrawn" else ""
             if state == "invalid":
                 generated.write_bytes(b"invalid desktop file\n")
             else:
@@ -709,9 +712,10 @@ class GatewaySwitchFixture(GatewayFixture):
                     target.unlink()
                 generated.symlink_to(target)
             original = generated.lstat()
-            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{remaining.name};\n{other_row}\n")
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{extra}{remaining.name};\n{other_row}\n")
             app = restart_for_registration()
-            if not os.path.samestat(original, generated.lstat()) or preferences.read_bytes() != only_package:
+            expect_handler(remaining.name)
+            if not os.path.samestat(original, generated.lstat()) or preferences.read_bytes() != removals:
                 raise RuntimeError("Package withdrawal replaced a user launcher or preference")
             if state == "invalid":
                 if generated.read_bytes() != b"invalid desktop file\n":
@@ -1552,6 +1556,20 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("An unchanged quoted command displaced the router")
                 if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The unchanged command blocked generic URL delivery")
+            # GIO still selects the added image. Generic XDG cannot use
+            # its quoted path in the former bare package's first slot.
+            added = package_removal + f"[Added Associations]\n{mime}={generated.name};\n".encode()
+            preferences.write_bytes(added)
+            local_package.write_bytes(package_bytes)
+            cache.write_text(package_first)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            if preferences.read_bytes() != added or local_package.read_bytes() != package_bytes:
+                raise RuntimeError("Reordering the cache changed the package or saved associations")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The added image lost its URL")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("The bare package slot took precedence over the router")
             cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")

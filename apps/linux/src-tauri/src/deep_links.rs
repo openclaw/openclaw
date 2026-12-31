@@ -2060,22 +2060,27 @@ fn register_handler(
         };
         update(&launcher, position, package_removal)
     };
-    if evict_package && (linked || commands.is_err()) {
-        finish()?;
-    }
-    let (command, registered) = commands?;
-    if linked {
-        return Ok(());
-    }
-    if matches!(action, Registration::IndexPackage) {
-        return finish();
-    }
     let mut cached = prior_order.contains(&generated);
     // Clearing a slot can follow a removed declaration or an explicit
     // opt-out. Match the original prefix before either ID disappears.
     let removed = matches!(action, Registration::Removed { .. });
     let clear = (cached && default.is_ok() && (removed || evict_package || !advertises))
         .then(|| withdrawal(true));
+    // Removal names a desktop ID. We can retire its slot even when
+    // we cannot read or do not own the file behind that ID.
+    if linked || commands.is_err() {
+        if removed && cached {
+            update(&generated, None, clear)?;
+        }
+        if evict_package {
+            finish()?;
+        }
+        return commands.map(|_| ()).map_err(Into::into);
+    }
+    let (command, registered) = commands?;
+    if matches!(action, Registration::IndexPackage) {
+        return finish();
+    }
     let mut local = Vec::new();
     let adjustment = match action {
         Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
@@ -2207,9 +2212,10 @@ fn register_handler(
                     order: &prior_order,
                     router,
                 }),
-            );
+            )
+            .map(|()| true);
         }
-        Ok(())
+        Ok(false)
     };
     // GIO can open a quoted path while generic XDG uses the fallback.
     let quoted_fallback = needs_quotes
@@ -2479,12 +2485,14 @@ fn register_handler(
         begin_write()?;
         entry.save_to_file(&file)?;
     }
-    follow_router(if record_only {
+    // Once the router leads, reusing the old bare package's position
+    // would put the quoted command back in front of it.
+    let quoted = if record_only {
         was_quoted
     } else {
         exec.starts_with('"')
-    })?;
-    if removed || preserve_discovery || selection_only {
+    };
+    if follow_router(quoted)? || removed || preserve_discovery || selection_only {
         return finish();
     }
     if offer {
