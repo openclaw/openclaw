@@ -125,7 +125,7 @@ struct ChatPeerAuthorsTests {
         model.healthOK = true
         model.sessionPresence.routeID = UUID()
         model.sessionPresence.viewerProfileID = "alpha"
-        model.applyTransportHealth(false)
+        model.resetSessionPresence()
         let history = OpenClawChatHistoryPayload(
             sessionKey: model.sessionKey, sessionId: "chat", messages: [], thinkingLevel: nil, hasMore: false)
         #expect(model.applyHistoryPayload(
