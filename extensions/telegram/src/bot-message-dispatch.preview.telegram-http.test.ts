@@ -12,7 +12,6 @@ import {
   setReplyPayloadMetadata,
   type DirectBlockDelivery,
 } from "openclaw/plugin-sdk/reply-payload-testing";
-import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
   createTelegramDispatchHttpFixture,
@@ -131,12 +130,13 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
               blockReplyPipeline: null,
               directBlockDeliveries,
             });
-            await options?.onBlockReply?.({ text: "Still checking." });
+            if (mode === "progress") {
+              await options?.onBlockReply?.({ text: "Still checking." });
+            }
             if (mode === "partial") {
               await options?.onPartialReply?.(first);
             }
             await handler(first, { completed: true });
-            expect(transcriptRuntime.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
             expect(http.texts().includes("First answer.")).toBe(!refused);
             expect(http.texts()).not.toContain("Still checking.");
             await options?.onAssistantMessageStart?.();

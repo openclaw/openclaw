@@ -21,7 +21,6 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   copyReplyPayloadMetadata,
-  getReplyPayloadMetadata,
   hasReplyPayloadFinalDeliveryCapture,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
@@ -399,6 +398,7 @@ export async function handlePreviewFinalizedResult(
   turn: Turn,
   result: LaneDeliveryResult,
   payload: ReplyPayload,
+  completedReply?: true,
 ): Promise<void> {
   if (result.kind !== "preview-finalized" && result.kind !== "preview-finalized-partial") {
     return;
@@ -415,8 +415,7 @@ export async function handlePreviewFinalizedResult(
       groupId: turn.context.isGroup ? String(turn.context.chatId) : undefined,
     });
     const transcriptMirror =
-      hasReplyPayloadFinalDeliveryCapture(payload) ||
-      getReplyPayloadMetadata(payload)?.completedReply
+      hasReplyPayloadFinalDeliveryCapture(payload) || completedReply
         ? undefined
         : createTelegramTranscriptMirror(turn);
     if (transcriptMirror && result.delivery.content) {
