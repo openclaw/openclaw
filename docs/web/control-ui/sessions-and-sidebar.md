@@ -320,7 +320,8 @@ color.
 | **⌘/** / **Ctrl+/**                                                     | Open or close keyboard-shortcuts help.            |
 
 These shortcuts work from the composer. Mac **Ctrl+B** and **Ctrl+K** stay
-available for text editing.
+available for text editing. In the macOS app, **⇧⌘N** opens another window for the
+frontmost Gateway, and **⇧⌘W** closes the focused window directly.
 
 ## Command palette
 

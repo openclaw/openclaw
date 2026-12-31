@@ -99,6 +99,11 @@ struct OpenClawApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("New Window") {
+                    AppNavigationActions.newWindow()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
                 Button("New Gateway Window…") {
                     AppNavigationActions.newGatewayWindow()
                 }
@@ -109,6 +114,12 @@ struct OpenClawApp: App {
                     }
                     .keyboardShortcut("n", modifiers: .command)
                 }
+            }
+            CommandGroup(after: .saveItem) {
+                Button("Close Window") {
+                    AppNavigationActions.closeWindow()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
