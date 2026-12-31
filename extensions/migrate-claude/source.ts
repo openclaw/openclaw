@@ -26,6 +26,7 @@ export type ClaudeSource = {
   confidence: "low" | "medium" | "high";
   homeDir?: string;
   projectDir?: string;
+  skillLinkLimit?: string;
   homeProjectsDir?: string;
   userSettingsPath?: string;
   userLocalSettingsPath?: string;
@@ -155,6 +156,8 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
   const inspectGlobal = !explicitInput || rootIsHome;
   const homeDir = inspectGlobal ? (rootIsHome ? root : defaultClaudeHome()) : undefined;
   const projectDir = rootIsHome ? undefined : root;
+  const skillLinkLimit =
+    projectDir ?? (root === path.resolve(defaultClaudeHome()) ? undefined : path.dirname(root));
   const archivePaths: ClaudeArchivePath[] = [];
 
   const userSettingsPath = homeDir ? path.join(homeDir, "settings.json") : undefined;
@@ -191,6 +194,7 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     ...(homeDir && (await isDirectory(homeDir)) ? { homeDir } : {}),
     ...(homeProjectsDir && (await isDirectory(homeProjectsDir)) ? { homeProjectsDir } : {}),
     ...(projectDir ? { projectDir } : {}),
+    ...(skillLinkLimit ? { skillLinkLimit } : {}),
   };
   for (const [key, candidate, probe] of [
     ["userSettingsPath", userSettingsPath, exists],
