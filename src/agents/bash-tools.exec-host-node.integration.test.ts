@@ -1250,10 +1250,14 @@ it.skipIf(process.platform === "win32").each([
       nodeHost.app = false;
     });
     vi.stubEnv("PATH", "/usr/bin:/bin");
-    const date = await fs.realpath("/bin/date");
+    const selectedDate = await fs.access("/usr/bin/date", fs.constants.X_OK).then(
+      () => "/usr/bin/date",
+      () => "/bin/date",
+    );
+    const date = await fs.realpath(selectedDate);
     if (command.startsWith("env ")) {
       const { launcher } = await privateEnvCommand();
-      const argPattern = mode === "bound launcher" ? `^${date} -u$` : "^date -u$";
+      const argPattern = mode === "bound launcher" ? `^${selectedDate} -u$` : "^date -u$";
       saveRules([{ pattern: date }, { pattern: launcher, argPattern }], {
         security: "full",
         ask: "off",
@@ -1281,6 +1285,9 @@ it.skipIf(process.platform === "win32").each([
     expect(result.details.status).toBe("completed");
     expect(capability).toHaveBeenCalledOnce();
     expect(calledRpc("exec.approval.request")).toBe(prompt);
+    if (command.startsWith("env ")) {
+      expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(` ${selectedDate} -u`);
+    }
     if (mode === "projected") {
       const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
