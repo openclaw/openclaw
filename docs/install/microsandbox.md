@@ -1,44 +1,161 @@
 ---
-summary: "Host OpenClaw on Microsandbox with persistent microVMs and SSH tunnel access"
+summary: "Run the OpenClaw Gateway on Microsandbox with persistent VMs and private SSH tunnel access"
 read_when:
   - Deploying OpenClaw to Microsandbox
-  - You want a hardware-isolated Linux microVM for OpenClaw with SSH-tunneled dashboard access
+  - You want an isolated Linux VM for OpenClaw with SSH-tunneled dashboard access
 title: "Microsandbox"
 ---
 
-Run a persistent OpenClaw Gateway on [Microsandbox](https://microsandbox.dev), a hardware-isolated Linux microVM platform with a dedicated kernel per sandbox.
-
-Keep the Gateway bound to loopback and access the dashboard privately over SSH port forwarding. Do not expose port `18789` directly to the public internet.
+Run the OpenClaw Gateway in a persistent [Microsandbox](https://microsandbox.dev) VM. Keep the Gateway on loopback and open the dashboard privately through an SSH tunnel. Do not expose port `18789` to the public internet.
 
 ## Prerequisites
 
 - [Microsandbox](https://microsandbox.dev) account on a paid plan (the Free plan only supports ephemeral sandboxes with a 1-hour limit that are removed on stop; see [pricing](https://docs.microsandbox.dev/cloud/pricing))
-- Microsandbox API key and the `msb` CLI ([Cloud overview](https://docs.microsandbox.dev/cloud/overview))
-- SSH client on your local machine
+- Microsandbox API key from the [dashboard](https://dashboard.microsandbox.dev/api-keys)
+- Model provider API key (Anthropic, OpenAI, etc.)
+- SSH key pair on your computer for private dashboard forwarding
 
-## Setup and Gateway access
+## Install and authenticate the CLI
 
-Microsandbox maintains its full CLI install and OpenClaw walkthrough in the [Microsandbox OpenClaw guide](https://docs.microsandbox.dev/how-to/agents/openclaw). Keep these OpenClaw-specific details in mind when setting up a hosted sandbox:
+Install the `msb` CLI ([installation docs](https://docs.microsandbox.dev/cli/overview)) and point it at the hosted backend:
 
-1. **Persist state on a volume:** Create a named volume (for example `openclaw-data`) and mount it at `/root/.openclaw` so onboarding config, credentials, sessions, and workspace survive sandbox restarts.
-2. **Connect privately over SSH:** Forward port `18789` to your machine using [Microsandbox SSH](https://docs.microsandbox.dev/sandboxes/ssh) (`ssh -L 18789:127.0.0.1:18789 ...`), then open `http://127.0.0.1:18789/`. See [Gateway remote access](/gateway/remote).
-3. **Use the onboarding Gateway token:** QuickStart writes `gateway.auth.token` into `/root/.openclaw`, which the Gateway prefers over a separate `OPENCLAW_GATEWAY_TOKEN` env var. Read the active token inside the sandbox before signing in:
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -fsSL https://install.microsandbox.dev | sh
+    export MSB_API_KEY="msb_..."
+    export MSB_BACKEND=remote
+    ```
+
+    On macOS, you can also install via Homebrew with `brew install superradcompany/tap/microsandbox`.
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    irm https://install.microsandbox.dev/windows | iex
+    $env:MSB_API_KEY = "msb_..."
+    $env:MSB_BACKEND = "remote"
+    ```
+  </Tab>
+</Tabs>
+
+To save the connection as a reusable profile instead of exporting variables in each shell, see the [Microsandbox Cloud overview](https://docs.microsandbox.dev/cloud/overview).
+
+## Create a persistent sandbox
+
+<Note>
+  **Choose how to provide your model key before creating the sandbox.** Any key pasted during `openclaw onboard` can be saved on the OpenClaw volume and read by processes inside the VM.
+
+  To keep raw provider keys out of guest files with [Microsandbox secrets](https://docs.microsandbox.dev/sandboxes/secrets), export your provider key on your computer (for example `ANTHROPIC_API_KEY`) and add `--secret 'ANTHROPIC_API_KEY@api.anthropic.com'` to `msb create` below. On hosted sandboxes, the CLI sends the key through Microsandbox's managed control plane at creation time; the VM receives a placeholder that the host proxy replaces on outbound TLS requests to the allowed API. During onboarding, choose your provider and accept the existing environment variable instead of pasting the real key. If you replace the sandbox later, pass `--secret` again.
+</Note>
+
+Create a named volume first so OpenClaw state survives sandbox replacement, then create the VM:
+
+```bash
+msb volume create openclaw-data
+msb create node:24-bookworm --name openclaw --cpus 2 --memory 4G --root-disk 8G --mount-named openclaw-data:/root/.openclaw
+```
+
+- `node:24-bookworm` includes Node.js 24, `npm`, `git`, and `curl`.
+- `--memory 4G` gives the OpenClaw Gateway and its workers comfortable memory headroom.
+- `--mount-named openclaw-data:/root/.openclaw` keeps config, credentials, sessions, and workspace on a named volume.
+
+## Connect, install, and onboard
+
+Open an interactive shell inside the sandbox:
+
+```bash
+msb ssh openclaw
+```
+
+Install the current OpenClaw release, check the version, and run onboarding without a daemon (container-based VMs do not run systemd):
+
+```bash
+curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
+openclaw --version
+openclaw onboard --no-install-daemon --skip-health --skip-ui
+```
+
+Follow the prompts to finish setup. If you configured `--secret` when creating the sandbox, choose your provider's API-key auth option and accept the existing environment variable (or pass `--secret-input-mode ref`) rather than pasting the real key.
+
+Onboarding writes a Gateway token into `/root/.openclaw`. Print it from this interactive `msb ssh openclaw` terminal before opening the dashboard:
 
 ```bash
 openclaw gateway auth-token --show
 ```
 
-## Credentials
+## Start the Gateway
 
-Model provider keys entered interactively during `openclaw onboard` are stored inside `/root/.openclaw` on the sandbox volume. If you want to keep raw provider keys out of guest memory and files, configure Microsandbox's host-side `--secret` substitution **before** running onboarding (on hosted sandboxes, the CLI transmits `--secret` values to Microsandbox's control plane at creation so the host proxy can inject them on outbound TLS requests). See [Microsandbox secrets](https://docs.microsandbox.dev/sandboxes/secrets).
+Keep the Gateway bound to loopback and start it in a detached session so it stays running after you disconnect from `msb ssh`:
+
+```bash
+openclaw config set gateway.bind loopback
+setsid openclaw gateway run </dev/null >/tmp/gateway.log 2>&1 &
+```
+
+Wait a few seconds for startup, then verify health:
+
+```bash
+openclaw gateway health
+```
+
+Check logs anytime with `tail -20 /tmp/gateway.log`.
+
+## Open the dashboard privately
+
+In the Microsandbox dashboard, open your `openclaw` sandbox, add your SSH public key under its **SSH Keys** tab (admins and owners can also add org-wide keys in [SSH Keys](https://dashboard.microsandbox.dev/ssh-keys)), and copy the sandbox slug shown in its SSH command (`<sandbox-slug>@msb.run`).
+
+From a local terminal, forward port `18789` over [Hosted SSH](https://docs.microsandbox.dev/sandboxes/ssh#hosted-ssh):
+
+```bash
+ssh -N -L 18789:127.0.0.1:18789 <sandbox-slug>@msb.run
+```
+
+Pass `-i ~/.ssh/id_ed25519` if your key is not your default SSH identity.
+
+While the tunnel stays open, open `http://127.0.0.1:18789/` and sign in with the token from `openclaw gateway auth-token --show`. If the first browser connection queues a device pairing request, check pending requests inside `msb ssh openclaw` and approve only the browser request you recognize:
+
+```bash
+openclaw devices list
+openclaw devices approve <REQUEST_ID>
+```
+
+Keep your Gateway token private. See [Gateway remote access](/gateway/remote).
+
+## Stop, start, and clean up
+
+Run these from your local terminal:
+
+```bash
+# Stop compute billing while keeping the disk and volume
+msb stop openclaw
+
+# Start the sandbox again later
+msb start openclaw
+```
+
+Stopping ends running processes and stops CPU and memory billing while keeping the root disk and `openclaw-data` volume (storage billing still applies). After `msb start openclaw`, reconnect with `msb ssh openclaw`, start the Gateway again, and reopen your SSH tunnel:
+
+```bash
+setsid openclaw gateway run </dev/null >/tmp/gateway.log 2>&1 &
+```
+
+Before deleting anything, back up state you want to keep; see [Backups](/install/backups). Remove the sandbox and volume when you no longer need them (`msb volume rm openclaw-data` permanently deletes your saved OpenClaw workspace, sessions, and credentials):
+
+```bash
+msb rm openclaw
+msb volume rm openclaw-data
+```
 
 <Note>
-  You can also run the same microVM locally with the `msb` CLI before deploying.
+  You can also run OpenClaw locally with the `msb` CLI. Microsandbox publishes a separate local-only walkthrough in the [Microsandbox OpenClaw guide](https://docs.microsandbox.dev/how-to/agents/openclaw) (its published-port flags and token steps apply only to local sandboxes, not the hosted workflow above).
 </Note>
 
 ## Related
 
-- [Microsandbox OpenClaw guide](https://docs.microsandbox.dev/how-to/agents/openclaw)
+- [Microsandbox Cloud overview](https://docs.microsandbox.dev/cloud/overview)
 - [Microsandbox SSH](https://docs.microsandbox.dev/sandboxes/ssh)
+- [Microsandbox secrets](https://docs.microsandbox.dev/sandboxes/secrets)
 - [Gateway remote access](/gateway/remote)
-- [VPS hosting](/vps)
+- [Gateway security](/gateway/security)
+- [Backups](/install/backups)
+- [Linux server](/vps)

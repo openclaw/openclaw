@@ -22,7 +22,7 @@ Run the OpenClaw Gateway on any Linux server or cloud VPS.
   <Card title="GCP" href="/install/gcp">Compute Engine</Card>
   <Card title="Hetzner" href="/install/hetzner">Docker on Hetzner VPS</Card>
   <Card title="Hostinger" href="/install/hostinger">VPS with one-click setup</Card>
-  <Card title="Microsandbox" href="/install/microsandbox">Hardware-isolated Linux microVMs</Card>
+  <Card title="Microsandbox" href="/install/microsandbox">Cloud and local VMs</Card>
   <Card title="Northflank" href="/install/northflank">One-click, browser setup</Card>
   <Card title="Oracle Cloud" href="/install/oracle">Always Free ARM tier</Card>
   <Card title="Railway" href="/install/railway">One-click, browser setup</Card>
