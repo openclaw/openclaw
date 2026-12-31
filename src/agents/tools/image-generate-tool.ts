@@ -519,6 +519,26 @@ export function createImageGenerateTool(
                 selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
                 : inferredResolution);
+            const fallbacks =
+              model === undefined && imageGenerationModelConfig.fallbacks?.length
+                ? imageGenerationModelConfig.fallbacks
+                : undefined;
+            const fallbackNeedsExplicitResolution =
+              inputImages.length > 0 &&
+              aspectRatio &&
+              fallbacks?.some((fallback) => {
+                const provider = resolveSelectedCapabilityProvider({
+                  providers: imageGenerationProviders,
+                  modelConfig: imageGenerationModelConfig,
+                  modelOverride: fallback,
+                });
+                const ref = parseImageGenerationModelRef(fallback);
+                return (
+                  provider &&
+                  resolveImageGenerationModelCapabilities(provider, ref?.model ?? fallback).edit
+                    .supportsInferredResolutionWithAspectRatio === false
+                );
+              });
             const requestKey = buildMediaGenerationRequestKey({
               tool: "image_generate",
               deliveryMode,
@@ -535,13 +555,10 @@ export function createImageGenerateTool(
               imageInputs,
               referenceInputs,
               timeoutMs,
-              fallbacks:
-                model === undefined && imageGenerationModelConfig.fallbacks?.length
-                  ? imageGenerationModelConfig.fallbacks
-                  : undefined,
+              fallbacks,
               size,
               aspectRatio,
-              resolution,
+              resolution: fallbackNeedsExplicitResolution ? explicitResolution : resolution,
               quality,
               outputFormat,
               background,

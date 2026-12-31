@@ -1569,23 +1569,42 @@ describe("createImageGenerateTool", () => {
     expect(JSON.stringify(resultDetails(result))).not.toContain("cmVmZXJlbmNl");
   });
 
-  it.each([undefined, false])(
-    "keys edits by effective resolution (inference with aspect ratio: %s)",
-    async (supportsInferredResolutionWithAspectRatio) => {
+  it.each([
+    { fallback: false, supportsInference: undefined, same: true },
+    { fallback: false, supportsInference: false, same: false },
+    { fallback: true, supportsInference: undefined, same: true },
+    { fallback: true, supportsInference: false, same: false },
+  ])(
+    "keys edits by effective resolution (fallback=$fallback, inference=$supportsInference)",
+    async ({ fallback, supportsInference, same }) => {
       const model = "openai/gpt-image-2";
+      const primary = fallback ? "fal-ai/nano-banana-2" : model;
+      const provider: ImageGenerationProvider = createFalEditProvider({
+        defaultModel: primary,
+        models: [primary, model],
+        supportsAspectRatio: true,
+        supportsInferredResolutionWithAspectRatio: fallback ? undefined : supportsInference,
+      });
+      if (fallback) {
+        provider.capabilitiesByModel = {
+          [model]: {
+            ...provider.capabilities,
+            edit: {
+              ...provider.capabilities.edit,
+              supportsInferredResolutionWithAspectRatio: supportsInference,
+            },
+          },
+        };
+      }
       vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
-        createFalEditProvider({
-          defaultModel: model,
-          models: [model],
-          supportsAspectRatio: true,
-          supportsInferredResolutionWithAspectRatio,
-        }),
+        provider,
       ]);
       vi.stubEnv("FAL_KEY", "fal-test");
       mockReferenceImage("reference", "image/png", { width: 1920, height: 1080 });
-      const tool = createToolWithPrimaryImageModel(`fal/${model}`, {
+      const tool = createToolWithPrimaryImageModel(`fal/${primary}`, {
         workspaceDir: process.cwd(),
         agentSessionKey: "agent:main:main",
+        ...(fallback ? { fallbacks: [`fal/${model}`] } : {}),
       });
       const taskStatus = await import("../media-generation-task-status.js");
       const lookup = vi
@@ -1605,7 +1624,8 @@ describe("createImageGenerateTool", () => {
         expect(lookup).toHaveBeenCalledTimes(2);
         const [inferred, explicit] = lookup.mock.calls.map(([, query]) => query?.requestKey);
         expect(inferred).toMatch(/^[a-f0-9]{64}$/u);
-        expect(explicit === inferred).toBe(supportsInferredResolutionWithAspectRatio !== false);
+        expect(explicit).toMatch(/^[a-f0-9]{64}$/u);
+        expect(explicit === inferred).toBe(same);
       } finally {
         lookup.mockRestore();
       }
