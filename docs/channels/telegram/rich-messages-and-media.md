@@ -145,8 +145,18 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
     bot may post, it may roll. Call the message tool with `action: "dice"`:
 
 ```json
-{ "action": "dice", "to": "-1001234567890", "diceEmoji": "🎲" }
+{
+  "action": "dice",
+  "target": "-1001234567890",
+  "threadId": "42",
+  "replyTo": "1234",
+  "diceEmoji": "🎲"
+}
 ```
+
+    Only `action` is required. Without `target` the roll goes to the current conversation, `threadId` selects a forum topic, and `replyTo` attaches the roll to a message.
+
+    By default, a confirmed roll in the conversation that started the turn completes the reply and ends the turn. Pass `final: false` when the agent should continue, for example to comment on the value or roll again.
 
     `diceEmoji` accepts 🎲 🎯 🏀 ⚽ 🎳 🎰 and defaults to 🎲; it carries its own name so the dice group does not retitle the `emoji` parameter reactions use. A trailing emoji presentation selector (⚽️) is accepted and normalized; any other value is rejected before the request is sent. Each emoji has its own value range (1-6 for 🎲 🎯 🎳, 1-5 for 🏀 ⚽, 1-64 for 🎰). The result carries `messageId`, `chatId`, `emoji`, and the rolled `value`, so the caller learns the outcome immediately without re-reading the chat.
 
