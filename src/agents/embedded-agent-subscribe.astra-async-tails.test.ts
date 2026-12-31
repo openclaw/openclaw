@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { runAgentLoop } from "../../packages/agent-core/src/agent-loop.js";
 import {
   captureAgent,
   makeAssistantMessage,
@@ -34,7 +35,6 @@ import { resolveSettledTurnFinalizationRequest } from "./embedded-agent-runner/r
 import { prepareEmbeddedRunTerminal } from "./embedded-agent-runner/run/terminal-preparation.js";
 import { createUsageAccumulator } from "./embedded-agent-runner/usage-accumulator.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
-import { runAgentLoop } from "./runtime/index.js";
 import { makeEmbeddedRunnerAttempt } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { extractStoredAssistantText } from "./tools/chat-history-text.js";
