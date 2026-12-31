@@ -419,6 +419,18 @@ describe("Codex app-server model catalog", () => {
       bound: true,
       expected: false,
     },
+    {
+      name: "custom model provider",
+      config: { model_provider: "fixture" },
+      bound: true,
+      expected: false,
+    },
+    {
+      name: "OpenAI provider override",
+      config: { model_providers: { openai: { base_url: "https://example.test/v1" } } },
+      bound: true,
+      expected: false,
+    },
   ])(
     "records native speed tiers only for a bound platform account ($name)",
     async ({ config, bound, empty, envBaseUrl, expected }) => {

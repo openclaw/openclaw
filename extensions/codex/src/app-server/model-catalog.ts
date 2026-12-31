@@ -384,8 +384,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         authProfileStore?.profiles[authProfileId]?.type === "api_key"
           ? authProfileId
           : undefined;
-      // The wire response can include bundled defaults. These rows establish native
-      // capability, not entitlement; the Gateway also requires same-profile platform evidence.
       const platformServiceTiers = platformProfile
         ? models.flatMap((model) =>
             model.serviceTiers?.length && model.id === model.model
