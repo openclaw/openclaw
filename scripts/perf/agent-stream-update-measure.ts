@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
@@ -24,7 +23,7 @@ import type { MutableAssistantMessageEventStream } from "../../src/agents/stream
 import { PluginInstance } from "../../src/plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { createPluginRecord } from "../../src/plugins/status.test-helpers.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -381,9 +380,7 @@ if (allocation) {
   if (values.profile) {
     writeFileSync(values.profile, JSON.stringify(profile));
   }
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
 }
 assert.equal(deliveries, events * turns);
 if (values.dispatch === "tool-end") {

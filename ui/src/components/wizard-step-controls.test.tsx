@@ -135,8 +135,8 @@ it("preserves model paragraphs, cancellation, and object-valued choices", () => 
     Array.from(container.querySelectorAll(".wizard-step__message p"), (p) => p.textContent),
   ).toEqual(["Choose a preset", "Synthetic preset details"]);
   const choices = container.querySelector('[role="group"]')!;
-  expect(container.querySelectorAll(".cancel")).toHaveLength(1);
-  choices.querySelector<HTMLButtonElement>(".cancel")?.click();
+  expect(Array.from(choices.children, (button) => button.textContent)).toEqual(["One", "Two"]);
+  container.querySelector<HTMLButtonElement>(".cancel")!.click();
   expect(cancel).toHaveBeenCalledOnce();
   const firstChoice = choices.querySelector<HTMLButtonElement>("button.primary")!;
   expect(firstChoice.hasAttribute("autofocus")).toBe(true);

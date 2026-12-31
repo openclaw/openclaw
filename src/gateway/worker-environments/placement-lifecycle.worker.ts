@@ -79,7 +79,7 @@ function startWorkerPlacementDispatch(
   input: WorkerSessionPlacementDispatchIdentity,
 ) {
   const identity = normalizeIdentity(input);
-  const executionMode = normalizeWorkerPlacementExecutionMode(input.executionMode);
+  const executionMode = normalizeWorkerPlacementExecutionMode(input.executionMode ?? "remote-exec");
   const db = runtime.read();
   const nowMs = runtime.now();
   const current = ensureLocal(db, identity, nowMs);

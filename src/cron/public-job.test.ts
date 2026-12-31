@@ -29,7 +29,7 @@ describe("toPublicCronJob", () => {
       queuedAtMs: 1_900,
       runningReceiptId: "pending-receipt",
       startupCatchupAtMs: 2_000,
-      restartRetryConsumed: true as const,
+      restartRetryConsumed: attempts > 0 ? { sessionId: "internal-session" } : (true as const),
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
       unreadNoticeThroughMs: 1_500,
@@ -68,6 +68,8 @@ describe("toPublicCronJob", () => {
     const fields: Partial<CronStoredJob> = {
       runtimeAuthority: { version: 1, runtimeId: "test", namespace: "test", payload: {} },
       runtimeAuthorityRecoveryRequired: true,
+      useTransferredOwnerAccount: true,
+      scopeLimit: ["operator.cron"],
       toolsAllowProvenance: { version: 1, source: "final-executable-surface" },
       toolsAllowExecTarget: target,
       toolsAllowExecTargetRequirement: { version: 1, target, grantIndex: 0 },

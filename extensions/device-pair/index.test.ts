@@ -705,4 +705,45 @@ describe("device-pair /pair approve", () => {
     });
     expect(approveDevicePairing).not.toHaveBeenCalled();
   });
+
+  it("shows the recovery message when a live node holds the identity", async () => {
+    const message =
+      "device metadata change not approved: a live node connection holds this identity: device=victim-phone " +
+      "holder=[name=node-a platform=linux family=Linux] requested=[name=node-b platform=macos family=Mac]; " +
+      "approving would disconnect the holder, so stop the holder first to hand the identity over, " +
+      "or give the requesting node its own state directory and pair it separately";
+    const pairing = manualPairing();
+    vi.mocked(pairing.approve).mockRejectedValue(
+      Object.assign(new Error(message), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "UNAVAILABLE",
+        details: { code: "DEVICE_IDENTITY_IN_USE", deviceId: device.deviceId },
+        retryable: false,
+      }),
+    );
+    await expect(
+      runPair({
+        args: "approve latest",
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      }),
+    ).resolves.toEqual({ text: `⚠️ ${message}` });
+  });
+
+  it("does not show other unavailable approvals as a pairing reply", async () => {
+    const pairing = manualPairing();
+    const unavailable = Object.assign(new Error("gateway restarting"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "UNAVAILABLE",
+      retryable: true,
+    });
+    vi.mocked(pairing.approve).mockRejectedValue(unavailable);
+    await expect(
+      runPair({
+        args: "approve latest",
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      }),
+    ).rejects.toBe(unavailable);
+  });
 });

@@ -4,8 +4,8 @@ import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { createWorkspaceMemoryFileClient } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { afterEach, expect, it, vi } from "vitest";
+import { commitMemoryContent } from "./memory-file-write.js";
 import { serveMemoryFiles } from "./remote/memory-files-worker.js";
-import { commitMemoryContent } from "./short-term-promotion-memory-write.js";
 import { createMemoryCoreTestHarness } from "./test-helpers.js";
 
 const { createTempWorkspace } = createMemoryCoreTestHarness();

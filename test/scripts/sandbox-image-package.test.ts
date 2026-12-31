@@ -6,6 +6,15 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it("uses the runtime image's pinned Node release for the standalone sandbox", () => {
+  const runtime = readFileSync("Dockerfile", "utf8");
+  const pinnedNode =
+    /^ARG OPENCLAW_NODE_TRIXIE_SLIM_IMAGE="docker\.io\/library\/(node:[^"]+)"$/m.exec(runtime);
+  expect(pinnedNode?.[1]).toMatch(/-trixie-slim@sha256:[a-f0-9]{64}$/);
+  const sandbox = readFileSync("scripts/docker/sandbox/Dockerfile", "utf8");
+  expect(sandbox).toContain(`FROM ${pinnedNode?.[1]} AS node-runtime`);
+});
+
 it("ships only the standalone sandbox builder and Dockerfile without test infrastructure", () => {
   const { files } = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8"),

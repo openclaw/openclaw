@@ -5,6 +5,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { forceFullGc } from "../../test-utils/retention.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 const log = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", () => ({ createSubsystemLogger: () => log }));
 import { runAgentEndSideEffectsAsync } from "./agent-end-side-effects.js";
@@ -71,13 +72,11 @@ describe("agent harness lifecycle hook helpers", () => {
   it.each(["agent_end", "before_agent_finalize"] as const)(
     "releases hydrated message-loader state while %s is still running",
     async (hook) => {
-      const entered = Promise.withResolvers<void>();
-      const pending = Promise.withResolvers<void>();
+      const gate = createEnteredGate();
       let receivedMessages: unknown[] | undefined;
       const dispatch = async (event: { messages: unknown[] }) => {
         receivedMessages = event.messages;
-        entered.resolve();
-        await pending.promise;
+        await gate.hold();
       };
       const hookRunner = {
         hasHooks: () => true,
@@ -102,7 +101,7 @@ describe("agent harness lifecycle hook helpers", () => {
       }
       const running = start();
       try {
-        await entered.promise;
+        await gate.entered;
         expect(receivedMessages).toEqual([{ role: "assistant", content: "completed" }]);
         const control = new WeakRef({});
         await setImmediate();
@@ -110,7 +109,7 @@ describe("agent harness lifecycle hook helpers", () => {
         expect(control.deref()).toBeUndefined();
         expect(running.reference.deref()).toBeUndefined();
       } finally {
-        pending.resolve();
+        gate.release();
         await running.completion;
       }
     },

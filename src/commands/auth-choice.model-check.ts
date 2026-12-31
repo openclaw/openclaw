@@ -3,11 +3,12 @@ import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles.js";
 import { createModelAuthAvailabilityResolver } from "../agents/model-auth-availability.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import {
-  NO_MODEL_CONFIGURED_MESSAGE,
+  formatNoModelConfiguredMessage,
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
 import { canonicalizeProviderModelId } from "../agents/provider-model-route.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderModelRouteAuthRequirement,
@@ -147,7 +148,9 @@ export async function warnIfModelConfigLooksOff(
   let warning: string | undefined;
   const authStatus = await resolveDefaultModelAuthStatus(config, options);
   if (authStatus.status === "unconfigured") {
-    warning = NO_MODEL_CONFIGURED_MESSAGE;
+    warning = formatNoModelConfiguredMessage(
+      formatCliCommand("openclaw models set <provider/model>"),
+    );
   } else if (authStatus.status === "missing") {
     warning = `No auth configured for provider "${authStatus.provider}". The agent may fail until credentials are added. ${buildProviderAuthRecoveryHint(
       {

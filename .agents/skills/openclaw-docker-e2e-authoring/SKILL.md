@@ -54,4 +54,4 @@ pnpm test:docker:<lane>
 ```
 
 For real-provider lanes, run the matching live Docker script after deterministic
-Docker is green. For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).
+Docker is green. For publication, follow the [local review route](../../../contributing/reference/pull-request-review-flow.md#local-review-before-a-pr).

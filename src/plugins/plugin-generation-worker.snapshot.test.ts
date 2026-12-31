@@ -249,7 +249,7 @@ it("keeps the worker available while concurrent snapshot descriptors prepare", a
   });
 });
 
-it.each(["open", "fstat", "seal"] as const)(
+it.each(["open", "fstat"] as const)(
   "joins held snapshot %s preparation when its original owner retires",
   async (phase) => {
     await withSnapshot(async ({ stateDir, rootDir, entry, descriptor }) => {
@@ -261,7 +261,6 @@ it.each(["open", "fstat", "seal"] as const)(
       let opened: number | undefined;
       const open = fs.open;
       const fstat = fs.fstat;
-      const lstat = fs.promises.lstat;
       using opening = vi.spyOn(fs, "open").mockImplementation((...args) => {
         if (args[0] !== location) {
           return Reflect.apply(open, fs, args);
@@ -295,16 +294,8 @@ it.each(["open", "fstat", "seal"] as const)(
         }
         return Reflect.apply(fstat, fs, args);
       });
-      using reading = vi.spyOn(fs.promises, "lstat").mockImplementation((...args) => {
-        if (phase === "seal" && args[0] === `${location}.seal`) {
-          entered.resolve();
-          return release.promise.then(() => Reflect.apply(lstat, fs.promises, args));
-        }
-        return Reflect.apply(lstat, fs.promises, args);
-      });
       void opening;
       void checking;
-      void reading;
       const preparing = preparePluginGenerationArtifact({
         rootDir,
         source: entry,

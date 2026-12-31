@@ -50,19 +50,37 @@ it.each([
   "last-part",
   "contact-without-preview",
   "contact-last-without-preview",
+  "quoted-contact",
+  "revoked-contact",
   "newer-native-preview",
 ] as const)("keeps queued WhatsApp quote context current (%s)", async (kind) => {
   const multipleQuestions = kind === "standalone" || kind === "late-mentioned-edit";
   const isLastContact = kind === "contact-last-without-preview";
-  const isContact = kind === "contact-without-preview" || isLastContact;
+  const revokedContact = kind === "revoked-contact";
+  const quotedContact = kind === "quoted-contact" || revokedContact;
+  const isContact = kind === "contact-without-preview" || isLastContact || quotedContact;
   const nativePreviewIsNewer = kind === "newer-native-preview";
   const reprojectedRevert = kind === "reprojected-revert";
-  const batched = kind === "first-part" || kind === "last-part" || isContact || reprojectedRevert;
+  const batched =
+    kind === "first-part" ||
+    kind === "last-part" ||
+    (isContact && !quotedContact) ||
+    reprojectedRevert;
   const contact: WhatsAppStructuredContactContext = {
     kind: "contact",
     total: 1,
     contacts: [{ name: "Dispatch Desk", phones: ["+12025550110", "+12025550120"] }],
   };
+  if (kind === "quoted-contact") {
+    contact.kind = "contacts";
+    contact.contacts.push(
+      ...Array.from({ length: 40 }, (_, index) => ({
+        name: `Example shared contact ${index}`,
+        phones: [`+120255501${30 + index}`],
+      })),
+    );
+    contact.total = contact.contacts.length;
+  }
   await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
     const group = "123@g.us";
     const cfg: OpenClawConfig = {
@@ -153,7 +171,9 @@ it.each([
         note.payload.body = parts.map((part) => part.body).join("\n");
         note.group!.batchedMessages = parts;
       }
-      await handler(note);
+      if (kind !== "quoted-contact") {
+        await handler(note);
+      }
       const edit = inbound("note", "Delivery is Friday", "111");
       edit.event.revision = "edit";
       const questionText = isContact
@@ -163,15 +183,23 @@ it.each([
       question.quote = {
         context: {
           id: "note",
-          body: isContact
-            ? "[quoted message unavailable]"
-            : nativePreviewIsNewer
-              ? "Delivery is Friday"
-              : "Delivery is Thursday",
+          body: quotedContact
+            ? "<contact>"
+            : isContact
+              ? "[quoted message unavailable]"
+              : nativePreviewIsNewer
+                ? "Delivery is Friday"
+                : "Delivery is Thursday",
           sender: { jid: "111@s.whatsapp.net", label: "Alice" },
+          ...(quotedContact ? { contact } : {}),
         },
       };
       await handler(question);
+      if (revokedContact) {
+        const revoke = inbound("note", "", "111");
+        revoke.event.revision = "revoke";
+        await handler(revoke);
+      }
       if (multipleQuestions) {
         const secondQuestion = inbound("ask-again", "@123 Confirm the delivery day?", "222");
         secondQuestion.quote = question.quote;
@@ -205,7 +233,15 @@ it.each([
       });
       expect(prompt).toContain(questionText);
       expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
-      if (isContact) {
+      if (revokedContact) {
+        for (const text of [prompt, ...projections.map((project) => project().text)]) {
+          expect(text).not.toMatch(/Dispatch Desk|\+12025550110|\+12025550120/);
+        }
+      } else if (isContact) {
+        if (quotedContact) {
+          expect(prompt).toContain("Example shared contact 20");
+          expect(prompt).toContain("+12025550150");
+        }
         expect(prompt).toContain("Dispatch Desk");
         expect(prompt).toContain("+12025550110");
         expect(prompt).toContain("+12025550120");

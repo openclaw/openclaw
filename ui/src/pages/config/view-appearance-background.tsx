@@ -122,7 +122,11 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
         <SettingsRow
           setting="local.background.presentation"
           title={t("configView.appearance.background.presentation")}
-          description={t(`configView.appearance.background.${presentation()}Hint`)}
+          description={
+            presentation() === "full-bleed"
+              ? t("configView.appearance.background.full-bleedHint")
+              : undefined
+          }
           stackedOnNarrow={true}
           control={
             <SettingsSegmented

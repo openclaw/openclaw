@@ -1,9 +1,7 @@
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
-import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
-import { readVisibleTranscriptStats } from "./session-accessor.sqlite-reset-window.js";
+import { readCachedVisibleTranscriptStats } from "./session-accessor.sqlite-reset-window.js";
 import { projectSessionActorContextMetadata } from "./session-actor-context-metadata.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
-import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 
 export function initializeSessionActorContextStats(
   database: OpenClawAgentDatabase,
@@ -44,20 +42,11 @@ export function initializeSessionActorContextStats(
     };
     return;
   }
-  try {
-    const result = readCurrentProjectionSnapshot(
+  if (state.transcript.projection?.indexedSeq === version.rawSeq) {
+    state.transcript.contextStats = readCachedVisibleTranscriptStats(
       database,
-      {
-        agentId: state.agentId,
-        path: state.path,
-        sessionKey: state.hot.target.sessionKey,
-        sessionId: state.hot.entry.sessionId,
-      },
-      (projection) => readVisibleTranscriptStats(projection),
-      state.transcript.complete ? projectSessionTranscriptFacts(state) : undefined,
+      state.hot.entry.sessionId,
+      version,
     );
-    if (result.kind === "value") {
-      state.transcript.contextStats = result.value;
-    }
-  } catch {}
+  }
 }

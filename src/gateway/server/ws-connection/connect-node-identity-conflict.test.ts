@@ -102,9 +102,18 @@ describe("checkNodeIdentityHolder", () => {
   });
 
   test("with no claiming connection, as for an approval, any live holder counts", async () => {
-    const holder = session("old");
+    // The holder carries the id a claiming connection would, so only an absent connId reports it.
+    const holder = session("new");
     const reg = registry([holder], { ok: true });
-    await expect(check(reg, true, undefined)).resolves.toEqual({ kind: "conflict", holder });
+    await expect(
+      checkNodeIdentityHolder({
+        registry: reg,
+        nodeId: "device-1",
+        metadataChange: true,
+        probeTimeoutMs: 50,
+      }),
+    ).resolves.toEqual({ kind: "conflict", holder });
+    await expect(check(reg, true, "new")).resolves.toEqual({ kind: "none" });
   });
 
   test("another platform against a holder that answers is a live conflict", async () => {

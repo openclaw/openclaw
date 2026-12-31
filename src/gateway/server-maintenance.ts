@@ -1,8 +1,12 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
-import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
+import { notifyPreparedModelRuntimeHostThaw } from "../agents/prepared-model-runtime.lifecycle.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
+import {
+  isSubagentArchiveProtectionConflict,
+  reconcileSubagentArchivePage,
+} from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -73,7 +77,6 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-ag
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import { sweepUnreachableSessionYields } from "./session-yield-sweep.js";
 import { checkGatewayInstallationReplacement } from "./stale-install.js";
-import { startWorktreeMaintenance } from "./worktree-maintenance.js";
 
 const DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS = 60 * 60_000;
 const MEDIA_CLEANUP_STARTUP_DELAY_MS = 130_000;
@@ -161,6 +164,7 @@ export function startGatewayMaintenanceTimers(params: {
         stores: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
         storeIndex: number;
         cursor?: string;
+        pageRetry?: "preservation" | WorkerTaskError["recheckCapacity"];
         archived: number;
       }
     | undefined;
@@ -216,6 +220,7 @@ export function startGatewayMaintenanceTimers(params: {
   let lastTickAtMs = scheduler.now();
   let lastCpuUsage = process.cpuUsage();
   let pendingFrozenMs: number | undefined;
+  let pendingRuntimeThawNotification = false;
   let pendingChannelRestart: PendingHostThawRestart | undefined;
   const isThawAdmissionClosed = () => scheduler.signal.aborted || isGatewayWorkAdmissionClosed();
   const runThawStep = async (label: string, step: () => void | Promise<unknown>) => {
@@ -276,6 +281,10 @@ export function startGatewayMaintenanceTimers(params: {
     if (deferForAdmission()) {
       return;
     }
+    if (pendingRuntimeThawNotification) {
+      pendingRuntimeThawNotification = false;
+      notifyPreparedModelRuntimeHostThaw();
+    }
     await runThawStep("event-loop reset", params.resetEventLoopHealth);
     if (deferForAdmission()) {
       return;
@@ -306,6 +315,7 @@ export function startGatewayMaintenanceTimers(params: {
         );
       } else {
         pendingFrozenMs = Math.max(pendingFrozenMs ?? 0, gapMs - TICK_INTERVAL_MS);
+        pendingRuntimeThawNotification = true;
         const targets = captureThawRestartTargets(
           params.channelManager,
           pendingChannelRestart?.targets,
@@ -404,6 +414,12 @@ export function startGatewayMaintenanceTimers(params: {
             return;
           }
           try {
+            if (typeof sweep.pageRetry === "function") {
+              const blocked = sweep.pageRetry();
+              if (blocked) {
+                throw new WorkerTaskError(blocked.message, "overloaded");
+              }
+            }
             const page = await reconcileSubagentArchivePage({
               cfg,
               store,
@@ -416,11 +432,27 @@ export function startGatewayMaintenanceTimers(params: {
             if (scheduler.signal.aborted) {
               return;
             }
+            // Both cases share one retry on the next admitted tick, with fresh protection checks.
+            if (!sweep.pageRetry && isSubagentArchiveProtectionConflict(error)) {
+              sweep.pageRetry = "preservation";
+              return;
+            }
+            if (
+              !sweep.pageRetry &&
+              error instanceof WorkerTaskError &&
+              error.code === "overloaded" &&
+              error.capacityAvailable &&
+              error.recheckCapacity
+            ) {
+              sweep.pageRetry = error.recheckCapacity;
+              return;
+            }
             sweep.cursor = undefined;
             params.logHealth.error(
               "Subagent archive maintenance deferred a store: " + formatError(error),
             );
           }
+          sweep.pageRetry = undefined;
           if (sweep.cursor === undefined) {
             sweep.storeIndex += 1;
           }
@@ -458,20 +490,6 @@ export function startGatewayMaintenanceTimers(params: {
     },
     true,
   );
-
-  const worktreeMaintenance = startWorktreeMaintenance({
-    scheduler: params.scheduler,
-    getRuntimeConfig: params.getRuntimeConfig,
-    onComplete: (result) => {
-      const message = formatWorktreeGcResult(result);
-      if (result.outcome === "partial") {
-        params.logHealth.error(message);
-      } else {
-        params.logHealth.info(message);
-      }
-    },
-    onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
-  });
 
   const mediaScheduler = params.scheduler.scope();
   const mediaCleanupAtMs = mediaScheduler.now() + MEDIA_CLEANUP_STARTUP_DELAY_MS;
@@ -719,7 +737,6 @@ export function startGatewayMaintenanceTimers(params: {
       restartDrainSignal.removeEventListener("abort", onRestartDrain);
       periodicTasksStopPromise = Promise.allSettled([
         measureGatewayPeriodicMaintenanceChild("scheduler", () => scheduler.stop()),
-        measureGatewayPeriodicMaintenanceChild("worktree", () => worktreeMaintenance.stop()),
         measureGatewayPeriodicMaintenanceChild("session-cold-storage", () =>
           sessionColdStorageMaintenance.stop(),
         ),

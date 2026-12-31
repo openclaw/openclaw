@@ -89,10 +89,11 @@ export function PreparedActivityRow(props: {
                   ? "squareTerminal"
                   : resolveToolDisplayIcon(props.activity.name ?? "")
             }
-            tool={{
-              toolName: props.activity.name ?? "",
-              pluginToolIcons: props.options.pluginToolIcons,
-            }}
+            tool={
+              props.activity.name
+                ? { toolName: props.activity.name, pluginToolIcons: props.options.pluginToolIcons }
+                : undefined
+            }
             style={{ display: "contents" }}
           />
         </span>

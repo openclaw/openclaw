@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeAssistantMessage } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   EmbeddedPluginApprovalBroker,
@@ -23,6 +22,7 @@ import {
   resetCodeModeTestState,
   resultDetails,
 } from "./code-mode.test-support.js";
+import { createTestCheckpoint, createEnteredGate } from "./entered-gate.test-support.js";
 import { Agent } from "./runtime/index.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
@@ -53,11 +53,9 @@ it.each(["node", "quickjs"] as const)(
   async (executor) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const harness = createSubscribedCodeModeHarness({ name: "github-deadline", executor });
-    const started = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const request = vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(async () => {
-      started.resolve();
-      await release.promise;
+      await gate.hold();
       return { status: "requested", requestId: "synthetic-publication" };
     });
     const target = createGitHubPublishTool({
@@ -75,7 +73,6 @@ it.each(["node", "quickjs"] as const)(
       surface.tools.find((tool) => tool.name === "exec"),
       "exec",
     );
-    let result: unknown;
     const execution = withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: harness.sessionKey },
       () =>
@@ -83,11 +80,9 @@ it.each(["node", "quickjs"] as const)(
           code: "try { return await github_publish({}); } catch (error) { return error.message; }",
           awaitResults: true,
         }),
-    ).then((value) => {
-      result = resultDetails(value);
-    });
+    );
     try {
-      await started.promise;
+      await gate.entered;
       await vi.waitFor(() =>
         expect(
           readSessionWatchdogFailure(
@@ -96,16 +91,13 @@ it.each(["node", "quickjs"] as const)(
         ).toHaveLength(1),
       );
       await vi.advanceTimersByTimeAsync(600_001);
-      await vi.waitFor(() =>
-        expect(result, JSON.stringify(result)).toMatchObject({ status: "completed" }),
-      );
-      expect(result).toMatchObject({
+      expect(resultDetails(await execution)).toMatchObject({
         status: "completed",
         value: expect.stringContaining("gateway request timeout for sessions.github.publish"),
       });
       expect(request).toHaveBeenCalledOnce();
     } finally {
-      release.resolve();
+      gate.release();
       await execution;
       harness.dispose();
     }
@@ -152,7 +144,7 @@ it("dispatches a real GitHub tool only after its target hook approval", async ()
       { hookName: "before_tool_call", handler: hook as (...args: unknown[]) => unknown },
     ]),
   );
-  const requested = createDeferred<PluginApprovalRequest>();
+  const requested = createTestCheckpoint<PluginApprovalRequest>();
   const broker = new EmbeddedPluginApprovalBroker((event) => {
     if (event.event === "plugin.approval.requested") {
       requested.resolve(event.payload);
@@ -195,8 +187,7 @@ it("dispatches a real GitHub tool only after its target hook approval", async ()
     () => agent.prompt("Create the approved synthetic issue."),
   );
   try {
-    const approval = await awaitGateBeforeSettlement(
-      requested.promise,
+    const approval = await requested.waitBefore(
       execution,
       "GitHub dispatch must wait for its target tool approval.",
     );

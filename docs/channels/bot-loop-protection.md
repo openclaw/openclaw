@@ -7,15 +7,13 @@ title: "Bot loop protection"
 sidebarTitle: "Bot loop protection"
 ---
 
-OpenClaw can accept messages written by other bots on channels that support `allowBots`, and on Telegram, which has no `allowBots` and admits another bot through the same sender checks as a person. Discord, Mattermost, and Slack default to accepting them under the normal mention and access rules; an explicit `allowBots: false` still disables bot-triggered turns. Bot messages can remain visible as conversation context independently of turn admission.
+OpenClaw can accept messages written by other bots. Discord, Mattermost, and Slack accept them by default under the normal mention and access rules; `allowBots: false` turns this off. Telegram has no `allowBots` and checks a bot's message like a person's.
 
-Pair loop protection bounds rapid exchanges between two bot identities. It is a sliding-window rate guard, so slower exchanges below the budget can continue.
-
-The guard is enforced by the core inbound reply runner. Each supporting channel maps its inbound event into generic facts: account or scope, conversation id, sender bot id, and receiver bot id. Core tracks the participant pair in both directions (A to B and B to A count as the same pair), applies a sliding-window budget, and suppresses the pair during a cooldown after the budget is exceeded.
+Loop protection stops two bots from replying to each other rapidly. It counts messages between a pair of bots, in both directions, in one conversation. When the pair exceeds the limit, OpenClaw ignores the pair during a cooldown. Slower exchanges can continue.
 
 ## Defaults
 
-Pair loop protection is active whenever a channel lets bot-authored messages reach dispatch. Built-in defaults:
+Loop protection is on for every supporting channel. Built-in defaults:
 
 | Key                  | Default | Meaning                                             |
 | -------------------- | ------- | --------------------------------------------------- |
@@ -24,11 +22,11 @@ Pair loop protection is active whenever a channel lets bot-authored messages rea
 | `windowSeconds`      | `60`    | Sliding window length.                              |
 | `cooldownSeconds`    | `60`    | Suppression time after the pair exceeds the budget. |
 
-The guard does not affect human-authored messages, single-bot deployments, self-message filtering, or bot replies that stay under the budget.
+It does not affect messages from people.
 
 ## Configure shared defaults
 
-Set `channels.defaults.botLoopProtection` once to give every supporting channel the same baseline. Channels may also expose narrower overrides; Feishu intentionally uses only this shared baseline.
+Set `channels.defaults.botLoopProtection` once to give every supporting channel the same baseline. Feishu and Telegram use only this shared setting.
 
 ```json5
 {
@@ -110,33 +108,23 @@ Supporting channels layer their own config over the shared default, key by key. 
 
 ## Channel support
 
-- Discord: native `author.bot` facts, keyed by Discord account, channel, and bot pair.
-- Feishu: native `sender_type=bot` facts for admitted bot-authored group messages, keyed by Feishu account, chat, and bot pair. Feishu uses only `channels.defaults.botLoopProtection`.
-- Google Chat: native `sender.type=BOT` facts for accepted bot-authored messages, keyed by account, space, and bot pair.
-- Matrix: configured Matrix bot accounts, keyed by Matrix account, room, and configured bot pair.
-- Mattermost: server-set `from_bot` post facts for accepted bot-authored posts, keyed by Mattermost account, channel, and bot pair. See [Mattermost](/channels/mattermost#posts-from-other-bots).
-- Slack: native `bot_id` facts for accepted bot-authored messages, keyed by Slack account, channel, and bot pair.
-- Telegram: native `from.is_bot` facts for messages another bot sends as itself, keyed by Telegram account, chat, and bot pair. One budget covers every topic of a forum chat, so a pair cannot reset it by changing topics, and its cooldown also holds the pair's turns in the chat's other topics. Each dropped turn writes a `telegram: bot-loop protection dropped message ...` line to the Gateway log. Telegram has no `allowBots`: a bot's message is admitted by the same `allowFrom`, `groupAllowFrom`, and `groupPolicy` checks as a person's. Messages sent on behalf of a chat name no bot author, so anonymous group admins, linked-channel forwards, and channel posts without a bot `from` never count. Two bots that only post as a channel are therefore not bounded by this guard. Telegram uses only `channels.defaults.botLoopProtection`.
+| Channel     | What counts                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Discord     | Messages from bot authors, per account and channel.                                                                       |
+| Feishu      | Accepted bot messages in groups, per account and chat. Shared setting only.                                               |
+| Google Chat | Accepted bot messages, per account and space.                                                                             |
+| Matrix      | Messages between configured Matrix bot accounts, per room.                                                                |
+| Mattermost  | Accepted bot posts, per account and channel. See [Mattermost](/channels/mattermost#posts-from-other-bots).                |
+| Slack       | Accepted bot messages, per account and channel.                                                                           |
+| Telegram    | Messages another bot sends as itself, per account and chat. One limit covers every topic of a forum. Shared setting only. |
 
-Channels that do not expose a reliable inbound bot identity keep using their normal self-message and access-policy filters. They should not opt into this guard until they can identify both participants in the bot pair.
+On Telegram, each dropped message writes a `telegram: bot-loop protection dropped message ...` line to the Gateway log. Messages posted on behalf of a chat, such as anonymous group admins and channel posts, do not count, so two bots that post only as a channel are not limited.
 
-See [SDK runtime](/plugins/sdk-runtime#reusable-runtime-utilities) for plugin implementation details.
+Plugin authors: see [SDK runtime](/plugins/sdk-runtime#reusable-runtime-utilities).
 
 ## Internal agent group rounds
 
-[Agent group threads](/channels/broadcast-groups) use a separate coordinator
-budget for participants sharing one inbound message. Qualified `broadcast`
-entries allow at most 4 rounds and 32 participant turns. `maxRounds` includes
-the initial round; `maxTurns` counts agent runs started, with slots reserved
-before parallel launch. Every participant passing, either limit, or
-cancellation stops further turns.
-
-A participant turn may produce several physical messages through chunking,
-previews, or message-tool sends. The coordinator does not count those messages.
-Its in-memory budget is scoped to the channel, account, conversation, thread,
-and root message, and cannot resume after a Gateway restart.
-
-Internal continuations have distinct identities so ordinary inbound dedupe does
-not suppress them. They do not change the transport pair guard’s thresholds or
-replace channel bot-admission and self-message policies. Keep those protections
-enabled for bot-authored messages arriving from the platform.
+[Agent group threads](/channels/broadcast-groups) have their own limits for agents that
+share one inbound message: at most 4 rounds (`maxRounds`) and 32 participant turns
+(`maxTurns`). These do not replace loop protection for messages from other bots; keep
+both enabled.

@@ -28,6 +28,7 @@ import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
 import { createCommandDevicePairing } from "./device-pairing-command.js";
 import { decideTurnGrant } from "./operator-admission.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 it("preserves manual pairing authorization, scope ceiling, and lifecycle for commands", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -194,5 +195,66 @@ it("preserves manual pairing authorization, scope ceiling, and lifecycle for com
     } finally {
       stop();
     }
+  });
+});
+
+it("returns the typed live-holder refusal to a channel owner approving a node metadata change", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const node = loadDeviceIdentity("command-holder");
+    const deviceId = node.identity.deviceId;
+    const request = async (platform: string, deviceFamily: string) =>
+      (
+        await requestDevicePairing({
+          deviceId,
+          publicKey: node.publicKey,
+          role: "node",
+          scopes: [],
+          platform,
+          deviceFamily,
+        })
+      ).request.requestId;
+    const holder = {
+      nodeId: deviceId,
+      connId: "conn-a",
+      displayName: "node-a",
+      platform: "linux",
+      deviceFamily: "Linux",
+      remoteIp: "192.0.2.10",
+      connectedAtMs: 1,
+    };
+    const nodeRegistry = {
+      get: vi.fn((id: string) => (id === deviceId ? holder : undefined)),
+      checkConnectivity: vi.fn(async () => ({ ok: true as const })),
+    } as unknown as GatewayRequestContext["nodeRegistry"];
+    const context = createDirectChatContext({
+      nodeRegistry,
+      invalidateClientsForDevice: vi.fn(),
+      disconnectClientsForDevice: vi.fn(),
+    });
+    // The bundled /pair command runs as the channel owner against the live Gateway context.
+    const pairing = createCommandDevicePairing({
+      channelOwner: true,
+      resolveGatewayContext: () => context,
+      assertCurrent: () => {},
+    });
+    if (!pairing) {
+      throw new Error("Expected pairing capability");
+    }
+    await pairing.approve(await request("linux", "Linux"));
+    const change = await request("macos", "Mac");
+
+    const refusal = await pairing.approve(change).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refusal).toMatchObject({
+      name: "GatewayClientRequestError",
+      gatewayCode: "UNAVAILABLE",
+      details: { code: "DEVICE_IDENTITY_IN_USE", deviceId },
+      message: expect.stringContaining("stop the holder first"),
+    });
+    expect((refusal as Error).message).not.toContain("192.0.2.10");
+    expect(await getPendingDevicePairing(change)).not.toBeNull();
+    expect((await getPairedDevice(deviceId))?.platform).toBe("linux");
   });
 });

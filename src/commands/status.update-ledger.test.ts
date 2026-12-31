@@ -171,8 +171,7 @@ describe("status update ledger evidence", () => {
         expect(rows[0]?.Value).toContain("Last update run failed (post-update-failed)");
         expect(rows[0]?.Value).not.toContain("openclaw update");
       } else {
-        expect(rows[0]?.Value).toContain("(post-update-failed)");
-        expect(rows[0]?.Value).toContain("gateway verification");
+        expect(rows[0]?.Value).not.toContain("(post-update-failed)");
         expect(rows[0]?.Value).toContain(
           "Gateway did not settle; startup phase: waiting for managed service",
         );
@@ -283,6 +282,20 @@ describe("status update ledger evidence", () => {
     expect(formatUpdateOneLiner(update)).not.toContain("up to date");
     expect(mocks.checkUpdateStatus).toHaveBeenCalledWith(
       expect.objectContaining({ fetchGit: false }),
+    );
+  });
+
+  it("omits the stale fetch-failure age when the recorded timestamp is zero", async () => {
+    recordRun({
+      status: "failed",
+      reason: "fetch-failed",
+      steps: [{ step: "git fetch", status: "failed", endedAtMs: 0, detail: "network error" }],
+    });
+    now += 300_000;
+    const update = await readStatus();
+    expect(update.git?.stale).toMatchObject({ failedAtMs: 0, detail: "network error" });
+    expect(formatUpdateOneLiner(update)).toContain(
+      "update check stale: last update fetch failed (network error)",
     );
   });
 
@@ -620,4 +633,17 @@ describe("update formatting", () => {
         : `Update available (${cached ? "git behind 2 (cached) · " : ""}npm ${latestVersion}). Run: openclaw update`,
     );
   });
+});
+
+it.each([
+  { error: "TimeoutError: request timed out", expected: "npm latest unknown (check timed out)" },
+  { error: "npm view failed: E503", expected: "npm latest unknown" },
+])("shows a failed release check as $expected", ({ error, expected }) => {
+  const line = formatUpdateOneLiner({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: null, error },
+  });
+  expect(line.endsWith(` · ${expected}`)).toBe(true);
 });

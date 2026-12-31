@@ -471,7 +471,6 @@ function createLiveNodeApprovalGuard(registry: GatewayRequestContext["nodeRegist
       if (!existing || !(pending.role === "node" || pending.roles?.includes("node"))) {
         return true;
       }
-      // A partial context (a plugin command) carries no node registry, so no session holds the identity.
       const holder = registry?.get(pending.deviceId.trim());
       if (!holder || staleConnIds.has(holder.connId)) {
         return true;

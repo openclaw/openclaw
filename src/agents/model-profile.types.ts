@@ -25,8 +25,18 @@ export type ToolDefaultsProjection<T> = Readonly<{
   origins: Readonly<Partial<Record<keyof T, AgentProfileV2Origin>>>;
 }>;
 
+export type ModelProfileWorkspaceContext = Readonly<{
+  totalMaxChars: number;
+  files: Readonly<Record<"AGENTS.md" | "SOUL.md" | "IDENTITY.md" | "USER.md", number>>;
+}>;
+
 export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
+  toolCatalog?: Readonly<{ mode: "compact"; origin: AgentProfileV2Origin }>;
+  workspaceContext?: Readonly<{
+    defaults: ModelProfileWorkspaceContext;
+    origin: AgentProfileV2Origin;
+  }>;
   toolSearch?: ToolDefaultsProjection<ModelProfileToolSearchDefaults>;
   codeMode?: ToolDefaultsProjection<CodeModeConfig>;
 }>;

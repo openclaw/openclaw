@@ -34,6 +34,7 @@ import {
 } from "./device-revocation.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
+  snapshotTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
@@ -307,7 +308,7 @@ export async function prepareGatewayOperatorRunAuthority(
     return undefined;
   }
   const openclawIdPrincipal = client.internal?.openclawIdPrincipal
-    ? structuredClone(client.internal.openclawIdPrincipal)
+    ? snapshotTunnelPrincipal(client.internal.openclawIdPrincipal)
     : undefined;
   const profileId =
     actor?.kind === "operator"
@@ -496,6 +497,7 @@ export async function prepareGatewayOperatorRunAuthority(
       clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,
       recoverySnapshotUnavailableReason,
+      openclawIdDeviceId: openclawIdPrincipal && client.connect.device?.id,
       device,
       deviceScopeCeiling: client.internal?.operatorDeviceScopeCeiling,
       authPolicy,

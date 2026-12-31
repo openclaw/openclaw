@@ -1,5 +1,7 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { modelKey, type ModelRef } from "../../agents/model-ref-shared.js";
 import {
@@ -118,13 +120,20 @@ export function resolveModelDirectiveSelection(params: {
       }
     }
 
+    // Only an exact alias for an undeclared model can also score its shortened
+    // spelling. Keep the existing fuzzy fallback inside the permitted candidates.
+    const aliasRef = aliasIndex.byAlias.get(fragment)?.ref;
+    const shortenedAliasKey =
+      aliasRef && !hasExactConfiguredProviderModel({ cfg: params.cfg, ...aliasRef })
+        ? modelKey(aliasRef.provider, aliasRef.model)
+        : undefined;
     const scored = candidates
       .map((candidate) => {
         const provider = normalizeProviderId(candidate.provider);
         const model = candidate.model;
         const modelLower = normalizeLowercaseStringOrEmpty(model);
         const haystack = `${provider}/${modelLower}`;
-        const key = modelKey(provider, model);
+        const key = buildModelCatalogRef(provider, model);
 
         const scoreFragment = (value: string, exact: number, starts: number, includes: number) => {
           if (value === fragment) {
@@ -146,7 +155,7 @@ export function resolveModelDirectiveSelection(params: {
           score += (3 - distModel) * 70;
         }
 
-        const aliases = aliasIndex.byKey.get(key) ?? [];
+        const aliases = aliasIndex.byKey.get(key) ?? (key === shortenedAliasKey ? [fragment] : []);
         for (const alias of aliases) {
           score += scoreFragment(normalizeLowercaseStringOrEmpty(alias), 140, 90, 60);
         }
@@ -198,10 +207,7 @@ export function resolveModelDirectiveSelection(params: {
     const bestScored = scored[0];
     const minScore = providerFilter ? 90 : 120;
     return bestScored && bestScored.score >= minScore
-      ? buildSelection(
-          bestScored,
-          aliasIndex.byKey.get(modelKey(bestScored.provider, bestScored.model))?.[0],
-        )
+      ? buildSelection(bestScored, aliasIndex.byKey.get(bestScored.key)?.[0])
       : undefined;
   };
 
@@ -241,18 +247,34 @@ export function resolveModelDirectiveSelection(params: {
     return { selection: explicitSelection };
   }
 
-  if (rawTrimmed.includes("/")) {
+  const deniedExplicit = rawTrimmed.includes("/") && !permitted;
+  const deniedDeclared =
+    deniedExplicit &&
+    (hasExactConfiguredProviderModel({ cfg: params.cfg, ...resolved.ref }) ||
+      policy.catalog.some(
+        (entry) =>
+          normalizeProviderId(entry.provider) === resolved.ref.provider &&
+          entry.id === resolved.ref.model,
+      ));
+
+  if (deniedExplicit && !deniedDeclared) {
     const slash = rawTrimmed.indexOf("/");
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
     const fuzzy = resolveFuzzy({ provider, fragment });
-    if (fuzzy) {
+    if (
+      fuzzy &&
+      (fuzzy.model === fragment ||
+        modelKey(fuzzy.provider, fuzzy.model) === fragment ||
+        (fuzzy.model.length > fragment.length &&
+          fuzzy.model.toLowerCase().includes(fragment.toLowerCase())))
+    ) {
       return { selection: fuzzy };
     }
   }
 
-  const selection = resolveFuzzy({ fragment: rawTrimmed });
-  if (selection) {
+  const selection = deniedDeclared ? undefined : resolveFuzzy({ fragment: rawTrimmed });
+  if (selection && (!deniedExplicit || selection.model === rawTrimmed)) {
     return { selection };
   }
   if (params.requireKnownModel && !isExactSelection) {

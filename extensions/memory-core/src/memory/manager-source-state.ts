@@ -47,9 +47,11 @@ export async function resolveMemorySourceFileEntries(params: {
     excludePaths?: readonly string[];
   };
   concurrency: number;
+  signal?: AbortSignal;
   onSkippedSymlinkRoot?: (root: string) => void;
-  files?: MemoryWorkspaceFiles;
+  files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemoryFileEntry[]> {
+  params.signal?.throwIfAborted();
   const files = await (params.files?.listFiles ?? listMemoryFiles)(
     params.workspaceDir,
     params.settings.extraPaths,
@@ -57,23 +59,24 @@ export async function resolveMemorySourceFileEntries(params: {
     params.onSkippedSymlinkRoot,
     params.settings.excludePaths,
   );
-  return (
-    await runWithConcurrency(
-      files.map(
-        (file) => async () =>
-          await (params.files?.inspectFile ?? buildFileEntry)(
-            file,
-            params.workspaceDir,
-            params.settings.multimodal,
-          ),
-      ),
-      params.concurrency,
-    )
-  ).filter((entry): entry is MemoryFileEntry => entry !== null);
+  const entries = await runWithConcurrency(
+    files.map((file) => async () => {
+      params.signal?.throwIfAborted();
+      return await (params.files?.inspectFile ?? buildFileEntry)(
+        file,
+        params.workspaceDir,
+        params.settings.multimodal,
+      );
+    }),
+    params.concurrency,
+  );
+  params.signal?.throwIfAborted();
+  return entries.filter((entry): entry is MemoryFileEntry => entry !== null);
 }
 
 export async function inspectMemorySourceState(params: {
   readIndexedRows: () => Promise<MemorySourceFileStateRow[]>;
+  signal?: AbortSignal;
   workspaceDir: string;
   settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
     excludePaths?: readonly string[];
@@ -86,7 +89,10 @@ export async function inspectMemorySourceState(params: {
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
   });
-  const indexedByPath = new Map((await params.readIndexedRows()).map((row) => [row.path, row]));
+  params.signal?.throwIfAborted();
+  const indexedRows = await params.readIndexedRows();
+  params.signal?.throwIfAborted();
+  const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
   return {
     source: "memory",
     dirty:

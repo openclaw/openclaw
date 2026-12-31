@@ -9,7 +9,11 @@ import {
   isTelegramSkippableChunkSendError,
   mergeTelegramPartialDeliveryError,
 } from "./chunk-delivery.js";
-import { rethrowTelegramSendError, isSafeToRetrySendError } from "./network-errors.js";
+import {
+  rethrowTelegramSendError,
+  isSafeToRetrySendError,
+  isTelegramFileRejection,
+} from "./network-errors.js";
 import {
   sendTelegramCaptionedMediaWithFallback,
   type TelegramOutboundMediaSender,
@@ -335,14 +339,18 @@ export function createTelegramPreparedSender(config: {
     try {
       delivery = await sendCaptioned(params, sender);
     } catch (error) {
-      if (sender.label !== "photo" || !isTelegramPhotoLimitError(error)) {
+      const forbidden = sender.label === "voice" && isTelegramVoiceMessagesForbiddenError(error);
+      const photoRejected = sender.label === "photo" && isTelegramPhotoLimitError(error);
+      if (!params.documentSender || (!forbidden && !photoRejected)) {
         throw error;
       }
       logVerbose(
-        `telegram sendPhoto exceeded photo limits; retrying as document: ${formatErrorMessage(error)}`,
+        `telegram ${sender.operation} rejected; retrying as document: ${formatErrorMessage(error)}`,
       );
-      sender = params.documentSender ?? sender;
-      delivery = await sendCaptioned(params, sender);
+      sender = params.documentSender;
+      delivery = await sendCaptioned(params, sender).catch((documentError: unknown) => {
+        throw forbidden && isTelegramFileRejection(documentError) ? error : documentError;
+      });
     }
     return {
       ...delivery.result,

@@ -11,6 +11,7 @@ import type {
 } from "../../lib/sessions/index.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import {
+  areStoredUiSessionKeysEquivalent,
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
   isUiGlobalSessionKey,
@@ -29,13 +30,15 @@ type ChatCommandSettingsContext = {
   agentId?: string;
 };
 type PendingChatPickerPatch = {
-  ready: Promise<boolean>;
+  accepted: Promise<boolean>;
+  settled: boolean;
   receipt: ReturnType<typeof createChatPickerPatchReceipt>;
 };
 const pendingChatPickerPatches = new WeakMap<
   SessionCapability,
   Map<string, PendingChatPickerPatch>
 >();
+const pickerRejections = new WeakMap<SessionCapability, Set<(key: string) => void>>();
 
 function createChatPickerPatchReceipt(sessions: SessionCapability) {
   const scope = sessions.captureConnectionScope();
@@ -95,7 +98,48 @@ export function getPendingChatPickerPatch(
   agentId?: string,
 ): Promise<boolean> | undefined {
   const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
-  return pendingChatPickerPatches.get(host.sessions)?.get(patchKey)?.ready;
+  const patch = pendingChatPickerPatches.get(host.sessions)?.get(patchKey);
+  return patch?.settled ? undefined : patch?.accepted;
+}
+
+// Stored outbox addresses retain their shipped folding; live picker writes stay distinct.
+export function getPendingStoredChatPickerPatch(
+  host: ChatPickerPatchHost,
+  sessionKey: string,
+  agentId?: string,
+): Promise<boolean> | undefined {
+  const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
+  const pending = [...(pendingChatPickerPatches.get(host.sessions) ?? [])]
+    .filter(([key, patch]) => !patch.settled && areStoredUiSessionKeysEquivalent(key, patchKey))
+    .map(([, patch]) => patch.accepted);
+  if (pending.length < 2) {
+    return pending[0];
+  }
+  return Promise.all(pending).then((results) => results.every(Boolean));
+}
+
+export function observeChatPickerPatches(
+  host: ChatPickerPatchHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  scope: "live" | "stored",
+) {
+  const key = resolveChatPickerPatchKey(host, sessionKey, agentId);
+  const observers = pickerRejections.get(host.sessions) ?? new Set<(key: string) => void>();
+  pickerRejections.set(host.sessions, observers);
+  let rejected = false;
+  const reject = (failedKey: string) => {
+    rejected ||=
+      scope === "stored" ? areStoredUiSessionKeysEquivalent(key, failedKey) : key === failedKey;
+  };
+  observers.add(reject);
+  const readPending =
+    scope === "stored" ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
+  return {
+    pending: () => readPending(host, sessionKey, agentId),
+    rejected: () => rejected,
+    dispose: () => observers.delete(reject),
+  };
 }
 
 export function formatChatSettingError(key: string, error: unknown): string {
@@ -112,6 +156,7 @@ export function patchChatSessionSettings(
     expectedSessionId?: string;
     ownsModelOverride?: () => boolean;
     canDispatch?: (receipt: SessionPatchResult | null) => boolean;
+    onAccepted?: () => void;
     onRejected?: (error: unknown, receipt: SessionPatchResult | null) => void;
   } = {},
 ): Promise<SessionPatchResult | null> {
@@ -121,34 +166,50 @@ export function patchChatSessionSettings(
     pendingChatPickerPatches.get(sessions) ?? new Map<string, PendingChatPickerPatch>();
   pendingChatPickerPatches.set(sessions, pendingBySession);
   const previous = pendingBySession.get(patchKey);
-  const waitFor = previous?.ready;
+  const waitFor = previous?.accepted;
   const receipt = previous?.receipt.isCurrent()
     ? previous.receipt
     : createChatPickerPatchReceipt(sessions);
   const canDispatch = options.canDispatch;
+  const { promise: accepted, resolve } = Promise.withResolvers<boolean>();
+  const pending: PendingChatPickerPatch = { accepted, settled: false, receipt };
+  const settle = (ok: boolean) => {
+    if (!ok && !pending.settled) {
+      for (const reject of pickerRejections.get(sessions) ?? []) {
+        reject(patchKey);
+      }
+    }
+    pending.settled = true;
+    resolve(ok);
+  };
   const operation = sessions.patch(sessionKey, patch, {
     agentId: options.agentId,
     expectedSessionId: options.expectedSessionId,
     ownsModelOverride: options.ownsModelOverride,
     canDispatch: canDispatch ? () => canDispatch(receipt.read()) : undefined,
-    onConfirmed: receipt.confirm,
+    onConfirmed: (result) => {
+      receipt.confirm(result);
+      if (result) {
+        settle(true);
+        options.onAccepted?.();
+      }
+    },
     onRejected: (error) => options.onRejected?.(error, receipt.read()),
     waitFor,
     ...(waitFor ? { predecessorReceipt: receipt } : {}),
   });
-  const pending: PendingChatPickerPatch = {
-    ready: operation.then(
+  pendingBySession.set(patchKey, pending);
+  void operation
+    .then(
       (result) => result !== null,
       () => false,
-    ),
-    receipt,
-  };
-  pendingBySession.set(patchKey, pending);
-  void pending.ready.finally(() => {
-    if (pendingBySession.get(patchKey) === pending) {
-      pendingBySession.delete(patchKey);
-    }
-  });
+    )
+    .then((ok) => {
+      settle(ok);
+      if (pendingBySession.get(patchKey) === pending) {
+        pendingBySession.delete(patchKey);
+      }
+    });
   return operation.then((result) => (result && "queued" in result ? null : result));
 }
 

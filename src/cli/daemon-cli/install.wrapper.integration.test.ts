@@ -3,7 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { withDaemonRuntimePinStore } from "../../daemon/runtime-pin-store.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
@@ -183,7 +183,6 @@ beforeEach(async () => {
   });
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   mockSystemAccountHome();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   resetRuntimeCapture();
   executor.current = true;
@@ -340,7 +339,6 @@ afterEach(() => {
   defaultRuntime.exit.mockImplementation(originalExit);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
 });
 

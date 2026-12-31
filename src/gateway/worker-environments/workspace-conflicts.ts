@@ -94,5 +94,5 @@ export function formatWorkspaceConflictSummary(
   const visible = visiblePaths.join(", ");
   const remainder =
     totalCount > visiblePaths.length ? ` (+${totalCount - visiblePaths.length} more)` : "";
-  return `Cloud result applied with ${totalCount} conflict(s); kept local versions: ${visible}${remainder}. Cloud versions staged at ${stagedResultRef}.`;
+  return `Cloud result applied with ${totalCount} conflict(s); kept local versions: ${visible}${remainder}. Cloud versions are kept for at least 30 days; view one with \`git show ${stagedResultRef}:<path>\` in this chat's workspace.`;
 }

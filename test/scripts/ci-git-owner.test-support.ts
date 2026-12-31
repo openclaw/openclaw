@@ -85,6 +85,7 @@ const defaults: Record<string, string> = {
   TARGET_SHA: candidate,
   RELEASE_GATE: "false",
   FROZEN_TARGET: "false",
+  PAIR_CORE_TYPE_STRIPES: "false",
   HISTORICAL_TARGET: "false",
   FORMAT_CHECK: "false",
   SKIP_NPM_LOCK: "false",

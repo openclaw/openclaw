@@ -3,12 +3,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsPatchResult } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
@@ -252,7 +252,6 @@ describe("dashboard default activation and personal layout persistence", () => {
         presentationId: "cross-tab-dashboard",
         presented: true,
         gatewaySnapshot: h.pane.context.gateway.snapshot,
-        setObserverVisibility: vi.fn(),
         updateSidebarLayout: h.state.updateSidebarLayout,
       });
       if (next !== undefined) {
@@ -635,9 +634,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       expect((await h.header()).querySelector(defaultAction)?.getAttribute("aria-disabled")).toBe(
         "true",
       );
-      const error = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Dashboard default denied",
+      const error = gatewayRequestError("UNAVAILABLE", "Dashboard default denied", {
         details: { reference: "synthetic-reference" },
       });
       reply.reject(error);
