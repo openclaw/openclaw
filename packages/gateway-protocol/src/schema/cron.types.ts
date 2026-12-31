@@ -32,6 +32,7 @@ export type CronCompactJob = Pick<
   | "agentId"
   | "cyberAccessProgram"
   | "enabled"
+  | "lifetime"
   | "updatedAtMs"
   | "streamExecutionHost"
   | "reauthorizationRequired"

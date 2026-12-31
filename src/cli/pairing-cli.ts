@@ -151,6 +151,9 @@ export function registerPairingCli(program: Command) {
     .option("--notify", "Notify the requester on the same channel", false)
     .option("--owner", "Also set the first command owner if none is configured", false)
     .action(async (codeOrChannel, code, opts) => {
+      if (opts.channel !== undefined && !opts.channel.trim()) {
+        throwExpectedCliError("--channel must not be blank");
+      }
       const defaultChannel = channels.length === 1 ? channels[0] : "";
       const usingPositionalChannel = !opts.channel && code != null;
       const channelRaw = opts.channel || (usingPositionalChannel ? codeOrChannel : defaultChannel);

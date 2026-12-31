@@ -151,7 +151,7 @@ evidence before activation; neither waits for ClawHub downloads. Do not manually
 un-draft a release to bypass a failed gate. The direct publisher's explicit
 `finalize_release_before_docker=true` option changes that ordering, not the validation requirements.
 
-Repair a stale beta floor through the dist-tag owner and inspect the failed
+Inspect the failed
 parent's exact children before rejecting stale gates or canceling them. Resume
 through the selected route with the same qualified bytes and inputs; direct
 publication uses the successful original core run, while prepared publication
@@ -164,11 +164,9 @@ attempts and required approvals. Do not substitute a manual child approval for
 the parent's authorization. See `$release-openclaw-ci` Publish children for
 stale-child cleanup.
 
-The parent waits up to 50 minutes for its own `sync_beta_to_stable` run
-(`RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS`). If it is still running at the
-deadline, the parent reports its URL and stops before verification judges the
-beta floor. Inspect that existing run before resuming; do not dispatch another
-sync merely because the parent's wait expired.
+Stable publication does not dispatch or wait for beta promotion. If an older
+parent dispatched a sync, inspect the run before manual promotion to avoid
+concurrent changes. Do not republish packages to repair a selector.
 
 Publication recovery keeps the original candidate and tag. For pre-publication
 tag changes, follow the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
@@ -490,10 +488,10 @@ retrying. Docker channel promotion remains a separate approval-gated
 `docker-channel-promote.yml` dispatch from `openclaw/openclaw` main with an
 existing extended-stable image tag; its channel is derived from that version.
 
-Immediately after publishing or promoting to `latest`, dispatch that same
-release-ledger workflow to repair the beta floor: raise missing or older beta
-selectors to each package's own latest, preserve newer betas, and verify the
-selected core/plugin roster. The scheduled repair is only a backstop. Use the
+After publishing or promoting to `latest`, handle beta promotion manually as a
+non-blocking follow-up until dist-tag automation supports trusted publishing.
+Raise missing or older beta selectors to each package's own latest, preserve
+newer betas, and verify the selected core/plugin roster. Use the
 documented owner recovery for packages the ledger does not cover; do not lower
 a newer beta merely to make the selectors equal.
 

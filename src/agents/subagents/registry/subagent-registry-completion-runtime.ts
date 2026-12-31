@@ -1,5 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { getCompletedSubagentRunTrace } from "../../../infra/diagnostic-events.js";
+import {
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   isGatewayRestartDraining,
@@ -39,6 +44,18 @@ import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run
 import { resolveSubagentRunEffectiveEndedAt } from "./subagent-run-timeout.js";
 
 const closedMessageWaits = new WeakSet<object>();
+const completionTraces = new WeakMap<object, DiagnosticTraceContext>();
+
+export function captureSubagentCompletionTrace(entry: SubagentRunRecord, phase: unknown) {
+  if (phase === "start") {
+    completionTraces.delete(getSubagentRunRuntimeKey(entry));
+  } else if (phase === "end" || phase === "error") {
+    const trace = getCompletedSubagentRunTrace(entry.runId);
+    if (trace) {
+      completionTraces.set(getSubagentRunRuntimeKey(entry), trace);
+    }
+  }
+}
 
 export async function persistWatchdogDecision<T>(params: {
   runId: string;
@@ -362,8 +379,11 @@ export function createSubagentRegistryCompletionRuntime(config: {
       },
     };
     try {
-      await runWithGatewayDetachedWorkContinuation(async () => {
-        await completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
+      await runWithGatewayDetachedWorkContinuation(() => {
+        const trace = completionTraces.get(getSubagentRunRuntimeKey(entry));
+        const complete = () =>
+          completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
+        return trace ? runWithDiagnosticTraceContext(trace, complete) : complete();
       }, "subagents:completion");
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

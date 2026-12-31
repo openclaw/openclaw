@@ -99,6 +99,7 @@ const secondLock = "lockfileVersion: '9.0'\n# second generation\n";
 const dependencyFile = "node_modules/dependency/index.js";
 const hostSecrets = [".env.local", ".npmrc"];
 const installerSecrets = [...hostSecrets, ".env.installer"];
+let backend: ReturnType<typeof createCopyWorktreeBackend>;
 let source: string;
 let baseCommit: string;
 let changedCommit: string;
@@ -173,7 +174,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.backend.mockResolvedValue(createCopyWorktreeBackend());
+  backend = createCopyWorktreeBackend();
+  mocks.backend.mockResolvedValue(backend);
   mocks.identity.mockResolvedValue({
     key: "pinned-guest-image",
     docker: { workdir: "/workspace" },
@@ -251,8 +253,6 @@ async function fixture(signal: AbortSignal) {
 it("refreshes source and lockfile changes without rewriting unchanged files", async ({
   signal,
 }) => {
-  const backend = createCopyWorktreeBackend();
-  mocks.backend.mockResolvedValue(backend);
   const clone = await fixture(signal);
   const log = { info: vi.fn<(message: string) => void>() };
   const timing = startChatSendDiagnostics(log);
@@ -626,8 +626,6 @@ it.for([
   "tracked source changed",
   "failed install changed tracked source",
 ])("caches a clean source-only fallback after %s", async (failure, { signal }) => {
-  const backend = createCopyWorktreeBackend();
-  mocks.backend.mockResolvedValue(backend);
   const sourceChanged = failure.includes("tracked source");
   mocks.install.mockImplementation(async ({ directory }) => {
     if (failure === "external virtual store") {
@@ -662,8 +660,6 @@ it("rebuilds source when an installer populates a submodule", async ({ signal })
   const nested = path.join(root, "nested");
   const marker = path.join(root, "filter-ran");
   const filter = path.join(root, "filter.cjs");
-  const backend = createCopyWorktreeBackend();
-  mocks.backend.mockResolvedValue(backend);
   await fs.mkdir(nested);
   await git(nested, "init", "--quiet", "--template=", "-b", "main");
   await git(nested, "config", "user.name", "OpenClaw Test");
@@ -717,6 +713,22 @@ function prewarmFixture() {
     prewarmLocalWorkspaceTemplates({ getConfig: () => config, signal });
   setRuntimeConfigSnapshot(config, config);
   const prewarmEnv = { ...process.env };
+  const templateRoot = path.join(state, "worktree-projections");
+  const clone = (name: string, commit: string, signal: AbortSignal) =>
+    withWorktreeAllocationLease({ env: prewarmEnv, signal }, (guard) =>
+      cloneLocalWorkspaceTemplate({
+        source,
+        repoRoot: source,
+        baseCommit: commit,
+        branch: `openclaw/${name}`,
+        destination: path.join(templateRoot, name),
+        temporaryRoot: templateRoot,
+        templateRoot,
+        env: prewarmEnv,
+        sandbox,
+        guard: { ...guard, signal: guard.signal ?? signal },
+      }),
+    );
   const seed = async (signal: AbortSignal) => {
     const usedAt = Date.now();
     using _ = vi.spyOn(Date, "now").mockReturnValue(usedAt);
@@ -727,26 +739,12 @@ function prewarmFixture() {
       provisionIgnoredFiles: false,
       signal,
     });
-    const templateRoot = path.join(state, "worktree-projections");
     await fs.mkdir(templateRoot, { recursive: true });
-    await withWorktreeAllocationLease({ env: prewarmEnv, signal }, (guard) =>
-      cloneLocalWorkspaceTemplate({
-        source,
-        repoRoot: source,
-        baseCommit,
-        branch: "openclaw/prior-session",
-        destination: path.join(templateRoot, "prior-session"),
-        temporaryRoot: templateRoot,
-        templateRoot,
-        env: prewarmEnv,
-        sandbox,
-        guard: { ...guard, signal: guard.signal ?? signal },
-      }),
-    );
+    await clone("prior-session", baseCommit, signal);
     mocks.install.mockClear();
     return usedAt;
   };
-  return { state, config, env: prewarmEnv, prepare, seed };
+  return { state, config, env: prewarmEnv, templateRoot, prepare, seed, clone };
 }
 
 function holdInstall() {
@@ -857,7 +855,7 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
   const warmed = prewarmFixture();
   const remote = await git(source, "remote", "get-url", "origin");
   const prior = await git(remote, "rev-parse", "refs/heads/main");
-  const templateRoot = path.join(warmed.state, "worktree-projections");
+  const { templateRoot } = warmed;
   const inputs = {
     source,
     repoRoot: source,
@@ -1034,7 +1032,7 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
 
 it("asks the container engine for the image only when a template can match", async ({ signal }) => {
   const warmed = prewarmFixture();
-  const templateRoot = path.join(warmed.state, "worktree-projections");
+  const { templateRoot } = warmed;
   await fs.mkdir(templateRoot, { recursive: true });
   const select = () =>
     prepareLocalWorkspaceTemplate({
@@ -1097,23 +1095,9 @@ it("joins background preparation through the allocation owner", async ({ signal 
   const preparation = warmed.prepare(signal);
   try {
     await waitForStart(preparation);
-    const templateRoot = path.join(warmed.state, "worktree-projections");
-    const destination = path.join(templateRoot, "first-session");
+    const destination = path.join(warmed.templateRoot, "first-session");
     const selectedCommit = await git(source, "rev-parse", "HEAD");
-    const cloning = withWorktreeAllocationLease({ env: warmed.env, signal }, (guard) =>
-      cloneLocalWorkspaceTemplate({
-        source,
-        repoRoot: source,
-        baseCommit: selectedCommit,
-        branch: "openclaw/first-session",
-        destination,
-        temporaryRoot: templateRoot,
-        templateRoot,
-        env: warmed.env,
-        sandbox,
-        guard: { ...guard, signal: guard.signal ?? signal },
-      }),
-    );
+    const cloning = warmed.clone("first-session", selectedCommit, signal);
     release.resolve();
     expect(await cloning).toMatchObject(
       await captureWorkspaceManifestDocument({
@@ -1141,23 +1125,8 @@ it("prepares the current base of a previously sandboxed project with sandbox mod
   signal,
 }) => {
   const warmed = prewarmFixture();
-  const templateRoot = path.join(warmed.state, "worktree-projections");
+  const { templateRoot } = warmed;
   await warmed.seed(signal);
-  const clone = (name: string, commit: string) =>
-    withWorktreeAllocationLease({ env: warmed.env, signal }, (guard) =>
-      cloneLocalWorkspaceTemplate({
-        source,
-        repoRoot: source,
-        baseCommit: commit,
-        branch: `openclaw/${name}`,
-        destination: path.join(templateRoot, name),
-        temporaryRoot: templateRoot,
-        templateRoot,
-        env: warmed.env,
-        sandbox,
-        guard: { ...guard, signal: guard.signal ?? signal },
-      }),
-    );
   const priorUse = (await listTemplatesAsync(warmed.env))[0]!.lastUsedAt;
   warmed.config.agents = {
     entries: { main: { workspace: path.join(warmed.state, "unused"), sandbox: { mode: "off" } } },
@@ -1191,7 +1160,7 @@ it("prepares the current base of a previously sandboxed project with sandbox mod
     () =>
       withWorktreePreparationTiming("sandbox", () => {
         markManagedWorktreePreparation();
-        return clone("first-after-advance", commit);
+        return warmed.clone("first-after-advance", commit, signal);
       }),
   );
   expect(phases).toContain("worktree.sandbox");
@@ -1213,27 +1182,13 @@ it.each([false, true])(
     const usedAt = await warmed.seed(signal);
     await warmed.prepare(signal);
     const commit = await git(source, "rev-parse", "HEAD");
-    const templateRoot = path.join(warmed.state, "worktree-projections");
     const guard = { commitGuard: () => {} };
     for (const record of (await listTemplatesAsync(warmed.env)).filter((row) =>
       row.backend.startsWith("sandbox-"),
     )) {
       await markTemplateReadyAsync(warmed.env, record.id, 1, guard.commitGuard);
     }
-    await withWorktreeAllocationLease({ env: warmed.env, signal }, (allocation) =>
-      cloneLocalWorkspaceTemplate({
-        source,
-        repoRoot: source,
-        baseCommit,
-        branch: "openclaw/pinned-session",
-        destination: path.join(templateRoot, "pinned-session"),
-        temporaryRoot: templateRoot,
-        templateRoot,
-        env: warmed.env,
-        sandbox,
-        guard: { ...allocation, signal: allocation.signal ?? signal },
-      }),
-    );
+    await warmed.clone("pinned-session", baseCommit, signal);
     const pinned = (await listTemplatesAsync(warmed.env)).find(
       (record) => record.backend.startsWith("sandbox-") && record.sourceCommit === baseCommit,
     )!;

@@ -372,6 +372,19 @@ describe("skills cli commands", () => {
     expectUnused(mocks.install, mocks.sourceInstall);
   });
   it.each([
+    ["@owner/calendar", "--version", ""],
+    ["@owner/calendar", "--version", "   "],
+    ["@owner/calendar", "--tag", ""],
+    ["@owner/calendar", "--tag", "   "],
+  ])("rejects a blank %s %s before verifying a skill", async (slug, flag, value) => {
+    const expected =
+      flag === "--version" ? "--version must not be blank" : "--tag must not be blank";
+    await expectFailure(["verify", slug, flag, value]);
+    expect(stdout.join("\n")).toContain(expected);
+    expectUnused(mocks.target, mocks.verify);
+  });
+
+  it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
