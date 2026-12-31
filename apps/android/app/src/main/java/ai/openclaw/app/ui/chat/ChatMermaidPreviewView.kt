@@ -1,8 +1,8 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.AppDialog
-import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawEmptyState
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -12,61 +12,31 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.DialogProperties
 
+/** A diagram that pinches to zoom inside the space it is given. */
 @Composable
 internal fun ChatMermaidPreview(
   svg: String,
   background: Color,
-  onDismiss: () -> Unit,
 ) {
   var failed by remember(svg) { mutableStateOf(false) }
-  AppDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-    Column(modifier = Modifier.fillMaxSize().background(background).windowInsetsPadding(WindowInsets.safeDrawing)) {
-      Surface(modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp), color = background) {
-        IconButton(onClick = onDismiss) {
-          Icon(Icons.Default.Close, contentDescription = nativeString("Close diagram preview"), modifier = Modifier.size(24.dp), tint = ClawTheme.colors.text)
-        }
-      }
-      Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-        if (failed) {
-          Text(
-            nativeString("Diagram preview unavailable"),
-            modifier = Modifier.align(Alignment.Center).padding(24.dp),
-            color = ClawTheme.colors.text,
-          )
-        } else {
-          MermaidSvgView(svg, background, onFailure = { failed = true })
-        }
-      }
-    }
+  if (failed) {
+    ClawEmptyState(title = nativeString("Diagram preview unavailable"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_broken_image))
+  } else {
+    MermaidSvgView(svg, background, onFailure = { failed = true })
   }
 }
 

@@ -2,8 +2,12 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawEmptyState
+import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawReaderSheet
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +34,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -39,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
@@ -52,10 +58,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import java.util.Locale
 
 /** Zero-based lines of the source, in reading order. */
 internal data class ChatLineRange(
@@ -92,6 +101,31 @@ private fun codeRangeTitle(lines: ChatLineRange): String {
   return if (first == last) nativeString("Line \$number", first) else nativeString("Lines \$first–\$last", first, last)
 }
 
+/** A drawn form of a source, offered beside the source itself. */
+private class RenderedSource(
+  val label: String,
+  val sourceLabel: String,
+  val content: @Composable (Modifier) -> Unit,
+)
+
+/** JSON opens as a tree and Mermaid as a diagram. Anything that cannot be drawn stays as source. */
+@Composable
+private fun rememberRenderedSource(
+  code: String,
+  language: String?,
+): RenderedSource? {
+  val hint = language?.trim()?.takeWhile { !it.isWhitespace() }?.lowercase(Locale.US)
+  val json by produceState<JsonElement?>(null, code, hint) {
+    if (hint == "json") value = withContext(Dispatchers.Default) { parseChatJson(code) }
+  }
+  val tree = json
+  return when {
+    tree != null -> RenderedSource(nativeString("Tree"), nativeString("Raw")) { modifier -> ChatJsonTree(tree, modifier) }
+    hint == "mermaid" -> rememberDiagramSource(code)
+    else -> null
+  }
+}
+
 /** All of a code block with numbered lines. Lines picked by number can be copied or quoted in the draft. */
 @Composable
 internal fun ChatCodeReader(
@@ -99,8 +133,12 @@ internal fun ChatCodeReader(
   language: String?,
   onQuote: ((String) -> Unit)?,
   onDismiss: () -> Unit,
+  renders: Boolean = true,
 ) {
   val context = LocalContext.current
+  val rendered = if (renders) rememberRenderedSource(code, language) else null
+  var showSource by remember { mutableStateOf(false) }
+  val source = showSource || rendered == null
   val title = codeLanguageName(language)
   val wrapByDefault = LocalChatWrapCode.current
   var wrap by remember { mutableStateOf(wrapByDefault) }
@@ -111,20 +149,22 @@ internal fun ChatCodeReader(
     title = title,
     onDismissRequest = onDismiss,
     actions = {
-      ReaderToggle(R.drawable.ic_symbol_checklist, nativeString("Select lines"), selecting) {
-        selecting = !selecting
-        if (!selecting) lines = null
+      if (source) {
+        ReaderToggle(R.drawable.ic_symbol_checklist, nativeString("Select lines"), selecting) {
+          selecting = !selecting
+          if (!selecting) lines = null
+        }
+        ReaderToggle(R.drawable.ic_symbol_wrap_text, nativeString("Wrap lines"), wrap) { wrap = !wrap }
       }
-      ReaderToggle(R.drawable.ic_symbol_wrap_text, nativeString("Wrap lines"), wrap) { wrap = !wrap }
       ClawPlainIconButton(
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_copy),
-        contentDescription = if (lines == null) nativeString("Copy code") else nativeString("Copy selection"),
-        onClick = { copyChatText(context, lines?.textOf(code) ?: code) },
+        contentDescription = if (lines == null || !source) nativeString("Copy code") else nativeString("Copy selection"),
+        onClick = { copyChatText(context, lines?.takeIf { source }?.textOf(code) ?: code) },
         iconSize = 20.dp,
       )
     },
     footer =
-      lines?.let { picked ->
+      lines?.takeIf { source }?.let { picked ->
         {
           PickedLines(
             title = codeRangeTitle(picked),
@@ -142,6 +182,16 @@ internal fun ChatCodeReader(
         }
       },
   ) {
+    rendered?.let {
+      Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ClawPill(it.label, selected = !source, onClick = { showSource = false })
+        ClawPill(it.sourceLabel, selected = source, onClick = { showSource = true })
+      }
+    }
+    if (!source) {
+      rendered.content(Modifier.weight(1f).fillMaxWidth())
+      return@ClawReaderSheet
+    }
     ChatCodeLines(
       code = code,
       language = language,
@@ -151,6 +201,42 @@ internal fun ChatCodeReader(
       modifier = Modifier.weight(1f).fillMaxWidth(),
       contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
     )
+  }
+}
+
+/** The drawing is kept while the person switches to its source and back. */
+@Composable
+private fun rememberDiagramSource(code: String): RenderedSource {
+  val background = ClawTheme.colors.surfaceRaised
+  val widthPx =
+    with(LocalDensity.current) {
+      (
+        LocalConfiguration.current.screenWidthDp.dp
+          .coerceAtMost(640.dp) - 40.dp
+      ).roundToPx()
+    }
+  var attempt by remember { mutableIntStateOf(0) }
+  val result = rememberChatDiagram(code, widthPx, background, attempt)
+  return RenderedSource(nativeString("Diagram"), nativeString("Source")) { modifier ->
+    Box(modifier, contentAlignment = Alignment.Center) {
+      when (result) {
+        null -> {
+          ClawSpinner(nativeString("Rendering diagram…"))
+        }
+
+        is ChatRichBlockResult.Success -> {
+          result.value.svg?.let { ChatMermaidPreview(it, background) }
+        }
+
+        ChatRichBlockResult.Failure, ChatRichBlockResult.TransientFailure -> {
+          ClawEmptyState(
+            title = nativeString("Couldn’t draw this diagram"),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_broken_image),
+            action = if (result == ChatRichBlockResult.TransientFailure) ({ ClawSecondaryButton(nativeString("Retry"), { attempt += 1 }) }) else null,
+          )
+        }
+      }
+    }
   }
 }
 
