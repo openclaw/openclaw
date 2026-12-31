@@ -5,6 +5,9 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     queue: {
+      pausedTitle: "Paused message",
+      pausedDescription:
+        "Stop paused this message in {conversation}. Copy the text or download the files before discarding it. Other queued messages won’t be discarded.",
       memoryOnlyTitle: "Unsent pending message",
       memoryOnlyDescription:
         "This pending message stays only in this tab. Copy its text or download its attachments before discarding the local copy to refresh. Discarding does not cancel a message already received by the Gateway.",

@@ -5,6 +5,10 @@ import {
 
 const parkedRows = new Map<string, Set<string>>();
 
+export function hasParkedChatQueueRows(ownerKey: string): boolean {
+  return [...parkedRows.keys()].some((key) => key.startsWith(`${ownerKey}\u0000`));
+}
+
 function pauseKey(ownerKey: string, scope: StoredChatOutboxScope): string {
   return `${ownerKey}\u0000${storedChatOutboxScopeKey(scope)}`;
 }

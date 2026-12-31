@@ -28,6 +28,7 @@ import {
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   getAcceptedChatHistorySession,
@@ -132,33 +133,36 @@ export type ChatRetryIntent =
   | { source: "user"; action?: "steer" }
   | { source: "automatic"; canDispatch: () => boolean };
 
-function protectUnverifiedRetry(
+function captureRetryVerification(
   host: ChatHost,
   owner: ReturnType<typeof chatOutboxOwner>,
   scope: StoredChatOutboxScope,
-  item: ChatQueueItem,
 ) {
   const route = resolveUiConversationIdentity(host, host.sessionKey, scope.agentId);
-  const claim = owner.admissions.track(route, item.sendRunId ?? item.id);
   const current = captureOutboxPayloadOwner(host, scope);
-  const eligible = (pane: ChatHost) => current(pane) && canVerifyChatSave(pane, route);
-  claim.row = item;
-  claim.parkable = true;
-  claim.isParked = () => true;
-  claim.verify = () => {
-    const target =
-      chatOutboxPaneBinding(host) !== null && eligible(host)
-        ? host
-        : findRecoveryPane(owner, eligible);
-    if (!target) {
-      return "unverified";
-    }
-    const outcome = verifyStoredChatQueueItem(target, scope, item);
-    if (outcome !== "unverified") {
-      claim.release();
-      owner.settleRetry(item, outcome);
-    }
-    return outcome;
+  const original = captureChatConnectionOwner(host, false);
+  const eligible = (pane: ChatHost) =>
+    current(pane) && canVerifyChatSave(pane, route, pane === host && original());
+  return (item: ChatQueueItem) => {
+    const claim = owner.admissions.track(route, item.sendRunId ?? item.id);
+    claim.row = item;
+    claim.parkable = true;
+    claim.isParked = () => true;
+    claim.verify = () => {
+      const target =
+        chatOutboxPaneBinding(host) !== null && eligible(host)
+          ? host
+          : findRecoveryPane(owner, eligible);
+      if (!target) {
+        return "unverified";
+      }
+      const outcome = verifyStoredChatQueueItem(target, scope, item);
+      if (outcome !== "unverified") {
+        claim.release();
+        owner.settleRetry(item, outcome);
+      }
+      return outcome;
+    };
   };
 }
 
@@ -338,6 +342,9 @@ export async function retryChatDelivery(
       setChatError(host, t("chat.queue.saveUnverified"));
       return;
     }
+    if (!canVerifyChatSave(host, pending.scope)) {
+      return;
+    }
   }
   const located = owner.locate(host, item.id);
   const wasVolatile = owner.hasVolatile(host, id);
@@ -388,7 +395,7 @@ export async function retryChatDelivery(
       admission,
       item,
       undefined,
-      localRetry ? (row) => protectUnverifiedRetry(host, owner, located.scope, row) : undefined,
+      localRetry ? captureRetryVerification(host, owner, located.scope) : undefined,
     );
     if (result !== "admitted") {
       if (

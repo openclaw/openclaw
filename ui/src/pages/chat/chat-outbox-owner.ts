@@ -56,7 +56,7 @@ import {
   type ChatOutboxReloadBinding,
   type CapturedChatOutboxInput,
 } from "./chat-outbox-reload-recovery.ts";
-import { forgetParkedChatQueueItem } from "./chat-queue-parked.ts";
+import { forgetParkedChatQueueItem, hasParkedChatQueueRows } from "./chat-queue-parked.ts";
 import {
   type StoredChatQueueReplacement,
   admitStoredChatComposerQueueItemResult,
@@ -827,6 +827,36 @@ class ChatOutboxGatewayOwner {
     }
     this.publishAttention();
   }
+  canReviewPaused(scope: Scope, item: ChatQueueItem): boolean {
+    const key = storedChatOutboxScopeKey(scope);
+    return (
+      !this.admissions.pending(item.id) &&
+      !this.volatile.has(item.id) &&
+      !this.savedInputs.has(item.id) &&
+      !this.readLive(key, item.id, item) &&
+      !hasWaitingModelProjection(this.hosts.values(), key, item.id) &&
+      !this.findPane((pane) => pane.chatQueuedEdit?.id === item.id)
+    );
+  }
+  finishPausedDiscard(host: Composer, scope: Scope, item: ChatQueueItem): void {
+    forgetParkedChatQueueItem(this.ownerGatewayKey, scope, item.id);
+    this.admissions.release(item.id);
+    this.publish(undefined, true);
+    this.finishDiscard(host, scope, item);
+    this.prune();
+  }
+  private finishDiscard(host: Composer, scope: Scope, item: ChatQueueItem): void {
+    if (item.sendRunId) {
+      this.admissions.cancelRequests(
+        host,
+        { sessionKey: item.routingSessionKey ?? scope.sessionKey, agentId: scope.agentId },
+        item.sendRunId,
+      );
+    }
+    for (const pane of this.panes) {
+      subscriptions.get(pane)?.onDiscard?.(item);
+    }
+  }
   remove(
     host: Host,
     id: string,
@@ -889,8 +919,12 @@ class ChatOutboxGatewayOwner {
         return null;
       }
     }
+    forgetParkedChatQueueItem(
+      this.ownerGatewayKey,
+      located?.scope ?? resolveStoredUiConversationIdentity(host, host.sessionKey),
+      id,
+    );
     if (located) {
-      forgetParkedChatQueueItem(this.ownerGatewayKey, located.scope, id);
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
@@ -902,19 +936,7 @@ class ChatOutboxGatewayOwner {
     }
     this.publish(undefined, true);
     if (located && options?.discard) {
-      if (located.item.sendRunId) {
-        this.admissions.cancelRequests(
-          host,
-          {
-            sessionKey: located.item.routingSessionKey ?? located.scope.sessionKey,
-            agentId: located.scope.agentId,
-          },
-          located.item.sendRunId,
-        );
-      }
-      for (const pane of this.panes) {
-        subscriptions.get(pane)?.onDiscard?.(located.item);
-      }
+      this.finishDiscard(host, located.scope, located.item);
     }
     return located?.item ?? null;
   }
@@ -1115,7 +1137,8 @@ class ChatOutboxGatewayOwner {
       !this.live.size &&
       !this.hosts.size &&
       !this.volatile.size &&
-      !this.admissions.hasRequests;
+      !this.admissions.hasRequests &&
+      !hasParkedChatQueueRows(this.ownerGatewayKey);
     if (empty()) {
       queueMicrotask(() => {
         if (empty() && owners.get(this.ownerGatewayKey) === this) {

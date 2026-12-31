@@ -210,6 +210,9 @@ const catalog = {
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
       waitingReloadBlocked:
         "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
+      pausedReloadBlocked:
+        "Reopen the conversation and choose Resume or Clear paused before reloading.",
+      pausedUpdateBlocked: "Review your paused message before reloading OpenClaw.",
       saveUnverified:
         "Couldn’t confirm whether your message was saved. Keep this tab open and check the queue before sending again.",
       editPendingSave:

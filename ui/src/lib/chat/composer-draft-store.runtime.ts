@@ -756,22 +756,23 @@ export type DurableChatComposerSnapshot = Omit<
 export async function retireSubmittedComposerDraft(
   durable: DurableChatComposerSnapshot,
   expectedDraftRevision: number,
-  recall?: { replyTarget: boolean; keepReferences: boolean },
+  sent: { replyTarget: boolean; keepReferences: boolean; recalled: boolean },
 ) {
   const draftRevision = nextDraftRevision(expectedDraftRevision);
   const writeId = `admitted:${durable.writeId}`;
-  const retained = recall?.keepReferences
-    ? durable.storedAttachments?.filter((attachment) => attachment.workContext)
-    : undefined;
-  const remaining: Parameters<typeof writeDurableComposerDraft>[1] = recall
+  const attachments = sent.keepReferences
+    ? (durable.storedAttachments?.filter((attachment) => attachment.workContext) ?? [])
+    : [];
+  const attachmentVersion = attachments.length ? writeId : undefined;
+  const remaining: Parameters<typeof writeDurableComposerDraft>[1] = sent.recalled
     ? durableComposerWriteArgs({
         ...durable,
         revision: draftRevision,
-        attachmentVersion: retained?.length ? writeId : undefined,
-        storedAttachments: retained ?? [],
-        replyTarget: recall.replyTarget ? undefined : durable.replyTarget,
+        attachmentVersion,
+        storedAttachments: attachments,
+        replyTarget: sent.replyTarget ? undefined : durable.replyTarget,
       })[1]
-    : { revision: draftRevision, text: "", attachments: [] };
+    : { revision: draftRevision, text: "", attachments, attachmentVersion };
   const result = await writeDurableComposerDraft(durable.scope, remaining, {
     writeId,
     expectedRevision: durable.revision,

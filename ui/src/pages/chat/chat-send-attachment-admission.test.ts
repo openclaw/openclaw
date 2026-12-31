@@ -84,6 +84,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
@@ -3794,6 +3795,60 @@ async function replaceRestoredPdf({ pane, state }: MountedAdmissionPane) {
     ]);
   });
 }
+
+it("keeps an unsent plugin reference when a parked PDF retires an evicted draft", async () => {
+  vi.stubGlobal("localStorage", createStorageMock());
+  const extra = ["agent:main:third", "agent:main:fourth"];
+  const { original, elsewhere, mountPage, visit, send } = mountedAdmissionFixture(extra);
+  const page = mountPage(original);
+  const { state } = await visit(page, original);
+  const origin = expectDefined(state.captureComposerRecoveryOwner?.(), "original composer");
+  const context = { page: "workboard", title: "Report card" };
+  const reference = createChatWorkContextAttachment(context);
+  onTestFinished(() => releaseChatAttachmentPayloads([reference]));
+  const referenceBytes = getChatAttachmentDataUrl(reference);
+  const file = createStagedAttachment("report");
+  const bytes = getChatAttachmentDataUrl(file)!;
+  state.chatRunId = "active-run";
+  state.chatAttachments = [file, reference];
+  state.handleChatDraftChange("/review-this");
+  state.composerDraftChanged?.();
+  const scope = expectDefined(resolveChatComposerDurableScope(state), "original draft scope");
+  await vi.waitFor(async () => {
+    expect(await readDurableComposerDraft(scope)).toMatchObject({
+      status: "found",
+      draft: {
+        text: "/review-this",
+        attachments: [{ fileName: "brief.pdf" }, { workContext: context }],
+      },
+    });
+  });
+  const gate = holdPayloadWrite();
+  const saving = handleSendChat(state, undefined, { followUpMode: "queue" });
+  try {
+    await enteredBeforeSettling(gate.entered.promise, saving);
+    await state.handleAbortChat({ scope: "session", preserveDraft: true });
+    state.chatRunId = null;
+    for (const route of [elsewhere, ...extra]) {
+      await visit(page, route);
+    }
+    await vi.waitFor(() => expect(origin.resolveOwner()).toBeUndefined());
+  } finally {
+    gate.release.resolve();
+    await saving;
+  }
+  expect(await saving).toBe(true);
+  const { state: restored, pane } = await visit(page, original);
+  const rows = listStoredChatOutboxes(restored).flatMap(({ queue }) => queue);
+  expect(rows).toMatchObject([{ text: "/review-this" }]);
+  expect(rows[0]?.workContext).toBeUndefined();
+  await expectPayload(restored, rows[0], [bytes]);
+  expect(pane.composerElement?.value).toBe("");
+  expect(restored.chatAttachments).toMatchObject([{ workContext: context }]);
+  expect(restored.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([referenceBytes]);
+  expect(send).not.toHaveBeenCalled();
+  clearChatQueue(restored, displayedPausedIds(restored));
+});
 
 it.each([
   "matching",

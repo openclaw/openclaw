@@ -12,6 +12,7 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
@@ -23,11 +24,16 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import {
+  resumeChatQueue,
+  resumeStoredChatOutboxes,
+  retryQueuedChatMessage,
+} from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 vi.mock("./components/private-composer-recovery-dialog.tsx", async (original) => ({
   ...(await original<typeof import("./components/private-composer-recovery-dialog.tsx")>()),
@@ -160,7 +166,7 @@ it("explains how to review memory-only input after an account switch without rev
 
 function failedRetryFixture() {
   const host = makeChatHost({ sessionKey: "agent:main:report", requestHandlers: {} });
-  const { gateway } = createApplicationGateway(
+  const { gateway, publish } = createApplicationGateway(
     createApplicationGatewaySnapshot({
       client: host.client,
       hello: host.hello,
@@ -186,8 +192,46 @@ function failedRetryFixture() {
     true,
     { draftText: "Original", attachments: [] },
   );
-  return { host, owner, scope, failed, detach };
+  return { host, owner, scope, failed, detach, gateway, publish };
 }
+
+it.each(["original connection", "another Retry", "reconnected"] as const)(
+  "verifies a Retry save after losing write access: %s",
+  async (scenario) => {
+    const { host, owner, failed, gateway, publish } = failedRetryFixture();
+    const recover = interruptQueueReadback(host, failed.text);
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    expect(canReloadControlUiDocument()).toBe(false);
+    if (scenario === "reconnected") {
+      host.connectionEpoch += 1;
+    }
+    const access = (scope: string) => {
+      host.hello = sessionMutationGatewayHello([scope]);
+      publish({ ...gateway.snapshot, hello: host.hello });
+    };
+    recover();
+    const restore = () => {
+      access("operator.write");
+      owner.syncHost(host);
+    };
+    onTestFinished(restore);
+    access("operator.read");
+    if (scenario === "another Retry") {
+      await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    } else {
+      owner.syncHost(host);
+    }
+    if (scenario === "reconnected") {
+      expect(canReloadControlUiDocument()).toBe(false);
+      expect(owner.failedDraft(failed.id)?.draftText).toBe(failed.text);
+      restore();
+    }
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(host.chatQueue).toMatchObject([{ id: failed.id, sendState: "failed" }]);
+    expect(host.request).not.toHaveBeenCalled();
+  },
+);
 
 it("protects an unverified Retry and offers Review only for confirmed local input", async () => {
   const { host, owner, scope, failed } = failedRetryFixture();
@@ -437,6 +481,50 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   expect(getChatAttachmentDataUrl(attachment)).toBeNull();
   expect(host.chatQueue).toBe(otherQueue);
 });
+
+it.each(["Resume", "Discard"] as const)(
+  "holds automatic reload after Stop during a PDF save until %s, even without a pane",
+  async (action) => {
+    const send = vi.fn();
+    const host = makeChatHost({
+      chatMessage: "Paused report",
+      chatAttachments: [createStagedAttachment("paused-report")],
+      chatRunId: "active-run",
+      chatFollowUpMode: "queue",
+      requestHandlers: { "sessions.abort": { status: "aborted" }, "chat.send": send },
+    });
+    const detach = chatOutboxOwner(host).subscribe(host);
+    onTestFinished(detach);
+    const saving = handleSendChat(host);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    expect(await saving).toBe(true);
+    const paused = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(paused).toMatchObject([{ text: "Paused report", sendAttempts: 0 }]);
+    onTestFinished(() => {
+      removeQueuedMessage(host, paused[0]!.id, { discard: true });
+    });
+    detach();
+    await Promise.resolve();
+    const reload = vi.fn();
+    expect(canReloadControlUiDocument(true)).toBe(false);
+    expect(vi.mocked(showToast).mock.lastCall?.[0]).toEqual({
+      severity: "error",
+      message: "Reopen the conversation and choose Resume or Clear paused before reloading.",
+    });
+    expect(await scheduleStaleChunkReload({ reload, reloadOnce: true })).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    host.connected = false;
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    if (action === "Resume") {
+      resumeChatQueue(host);
+    } else {
+      expect(removeQueuedMessage(host, paused[0]!.id, { discard: true })).toBe("removed");
+    }
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   "durable",

@@ -198,6 +198,11 @@ Unsaved work blocks automatic reloads:
   them, or **Keep drafts** to stay protected.
 - **Open queued-message edit**: choose **Review edit**, save or cancel, then
   **Refresh for full capabilities**.
+- **Queue paused** after **Stop**: reopen the conversation and choose **Resume**
+  or **Clear paused**. If an update disables the conversation, choose **Review
+  pending input**. Copy the text or download the files, then keep the message in
+  this tab or discard just that message. A manual browser reload ends the pause
+  and can send saved messages.
 - **Pending chat input**: keep the tab open. Switch back or reconnect to the
   original account if needed. If you left the chat, reopen the original
   conversation in that tab so the browser can check whether the message was

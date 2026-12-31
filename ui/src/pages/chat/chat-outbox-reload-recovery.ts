@@ -6,6 +6,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { showToast } from "../../lib/toast.ts";
+import { hasParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { preloadPrivateComposerRecovery } from "./components/private-composer-recovery-dialog.tsx";
 
 registerChatComposerEnglish();
@@ -49,24 +50,28 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     return readOfflineStorageScope(host) ? outboxOwnerKey(host) === options.ownerKey() : undefined;
   };
   const changed = () => {
-    if (options.inputs.size && binding) {
-      void Promise.all([preloadPrivateComposerRecovery(), loadPrivateDraftReview()]).catch(
-        () => undefined,
-      );
+    const paused = hasParkedChatQueueRows(options.ownerKey());
+    if (binding && (options.inputs.size || paused)) {
+      void Promise.all([
+        preloadPrivateComposerRecovery(),
+        loadPrivateDraftReview(),
+        paused ? import("./outbox-payloads.runtime.ts") : undefined,
+      ]).catch(() => undefined);
     }
     if (active && !active.current()) {
       active.controller.abort();
     }
   };
-  const review = async (entry: T) => {
+  const review = async (entry?: T) => {
     const selected = binding;
     if (disposed || active || !selected || !ownerIsCurrent(selected.gateway)) {
       return;
     }
     const { gateway } = selected;
-    const { client } = gateway.snapshot;
+    const { client, sessionKey, selfUser } = gateway.snapshot;
+    const generation = client?.connectionGeneration;
     const connection = gateway.connection;
-    const item = entry.item;
+    const item = entry?.item;
     const controller = new AbortController();
     const current = () =>
       !disposed &&
@@ -75,14 +80,24 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       gateway.snapshot.client === client &&
       gateway.connection === connection &&
       ownerIsCurrent(gateway) === true &&
-      !options.pending?.(item.id) &&
-      options.inputs.get(item.id) === entry &&
-      entry.item === item;
+      (entry && item
+        ? !options.pending?.(item.id) &&
+          options.inputs.get(item.id) === entry &&
+          entry.item === item
+        : gateway.snapshot.phase === "reload-required" &&
+          gateway.snapshot.sessionKey === sessionKey &&
+          gateway.snapshot.selfUser?.id === selfUser?.id &&
+          gateway.snapshot.selfUser?.identity?.id === selfUser?.identity?.id &&
+          client?.connectionGeneration === generation &&
+          !options.hasWaitingInput?.());
     active = { controller, current };
     const stop = gateway.subscribe(changed);
     try {
-      const { reviewOutboxDraft } = await loadPrivateDraftReview();
-      if (current()) {
+      const { reviewOutboxDraft, reviewPausedOutboxDraft } = await loadPrivateDraftReview();
+      if (!current()) {
+        return;
+      }
+      if (entry && item) {
         await reviewOutboxDraft(
           selected,
           item,
@@ -91,6 +106,8 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
           () => options.discard({ entry, item }),
           options.retainedAttachmentIds,
         );
+      } else {
+        await reviewPausedOutboxDraft(selected, current, controller, options.retainedAttachmentIds);
       }
     } catch {
       if (current()) {
@@ -102,22 +119,34 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     }
   };
   const unregister = registerControlUiReloadGuard(
-    () => options.inputs.size === 0 && !options.hasWaitingInput?.(),
+    () =>
+      options.inputs.size === 0 &&
+      !options.hasWaitingInput?.() &&
+      !hasParkedChatQueueRows(options.ownerKey()),
     () => {
       const owner = binding && ownerIsCurrent(binding.gateway);
       const entry = [...options.inputs.values()].find(({ item }) => !options.pending?.(item.id));
+      const paused =
+        !entry &&
+        binding?.gateway.snapshot.phase === "reload-required" &&
+        !options.hasWaitingInput?.() &&
+        hasParkedChatQueueRows(options.ownerKey());
       showToast({
         severity: "error",
         message: t(
           !entry && (!binding || owner)
-            ? "chat.queue.waitingReloadBlocked"
+            ? options.hasWaitingInput?.()
+              ? "chat.queue.waitingReloadBlocked"
+              : paused
+                ? "chat.queue.pausedUpdateBlocked"
+                : "chat.queue.pausedReloadBlocked"
             : owner
               ? "chat.queue.memoryOnlyReloadBlocked"
               : owner === false
                 ? "chat.queue.memoryOnlySwitchBack"
                 : "chat.queue.memoryOnlyReconnect",
         ),
-        ...(owner && entry
+        ...(owner && (entry || paused)
           ? {
               actionPrimary: true,
               actionLabel: t("chat.queue.memoryOnlyReview"),

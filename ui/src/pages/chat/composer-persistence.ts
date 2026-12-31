@@ -261,11 +261,10 @@ export class ChatComposerPersistence {
         ) {
           return;
         }
-        const cleared = await store.retireSubmittedComposerDraft(
-          durable,
-          captured.draftRevision,
-          recalled ? sent : undefined,
-        );
+        const cleared = await store.retireSubmittedComposerDraft(durable, captured.draftRevision, {
+          ...sent,
+          recalled,
+        });
         if (!cleared) {
           return;
         }
