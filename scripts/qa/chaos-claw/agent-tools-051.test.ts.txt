@@ -1,0 +1,138 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { it } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { getSession, markBackgrounded } from "./bash-process-registry.js";
+import { runExecProcess } from "./bash-tools.exec-runtime.js";
+import { createProcessTool } from "./bash-tools.process.js";
+
+const TITLE="resets the writable PTY idle hint on new output without reading stdin";
+const HINT="No new output; this session may be waiting for input.";
+const EMPTY="(no new output)";
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+function need(v:unknown):asserts v {if(!v)throw Error("incomplete PTY observation");}
+type Data=Record<string,any>;
+const lf=(s:string)=>s.replaceAll("\r\n","\n");
+const records=(s:string)=>{const x=lf(s).replace(/\n$/u,"");return x?x.split("\n"):[];};
+const quoted=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'";
+const pkgVersion="1.2.0-beta.19",platformPkg="@lydell/node-pty-linux-x64";
+function packageFacts(){
+  need(process.platform==="linux" && process.arch==="x64" && process.versions.node==="24.24.0");
+  const req=createRequire(import.meta.url),entry=realpathSync(req.resolve("@lydell/node-pty"));
+  const local=path.join(realpathSync(process.cwd()),"node_modules")+path.sep;
+  const manifest=(r:NodeJS.Require,id:string)=>{
+    for(const base of r.resolve.paths(id)??[]){let file:string;
+      try{file=realpathSync(path.join(base,id,"package.json"));}catch{continue;}
+      need(file.startsWith(local));const p=JSON.parse(readFileSync(file,"utf8"));
+      need(p.name===id && p.version===pkgVersion);return p;
+    }
+    throw Error("pinned PTY package unavailable");
+  };
+  need(entry.startsWith(local));
+  const facade=manifest(req,"@lydell/node-pty"),native=manifest(createRequire(entry),platformPkg);
+  need(facade.optionalDependencies?.[platformPkg]===pkgVersion &&
+    native.os?.includes("linux") && native.cpu?.includes("x64"));
+  return {wrapper:facade.version,platformPackage:native.name,platformVersion:native.version,os:process.platform,arch:process.arch};
+}
+
+it(TITLE,{timeout:120_000,retry:0},async ctx=>{
+  const a="amber-"+randomUUID(),b="blue-"+randomUUID();
+  const owner="agent:main:quiet-"+randomUUID(),origin=process.hrtime.bigint(),us=()=>Number((process.hrtime.bigint()-origin)/1000n)+1;
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,
+    run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const e:Data={...bind,owner:hash(owner),markers:[hash(a),hash(b)],samples:{}};
+  const diag:Data={...bind,last:"package",hold:null};const diagnostic=()=>{try{
+    writeFileSync("/evidence/diagnostic.tmp",JSON.stringify(diag));renameSync("/evidence/diagnostic.tmp","/evidence/diagnostic.json");
+  }catch{/* optional and never used to pass */}};
+  const mark=(s:string)=>{diag.last=s;diagnostic();};
+  let preparations=0;
+  await withOpenClawTestState({label:"quiet-pty"},async state=>{
+    try{
+      try{e.package=packageFacts();const native=await import("@lydell/node-pty");need(typeof native.spawn==="function");}
+      catch(err){diag.hold="pty-unavailable";throw err;}
+      // Do not shorten the clock, override the hint threshold, or feed the terminal.
+      need(process.env.OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS===undefined);
+      const program=[
+        'const tty=require("node:tty"),sleep=require("node:timers/promises").setTimeout;',
+        'const begin=process.hrtime.bigint();',
+        '(async()=>{if(![0,1,2].every(fd=>tty.isatty(fd))){process.exitCode=78;return;}',
+        'await sleep(19500);if(process.hrtime.bigint()-begin<=18000000000n){process.exitCode=77;return;}',
+        'process.stdout.write('+JSON.stringify(a+"\n")+');await sleep(26500);',
+        'process.stdout.write('+JSON.stringify(b+"\n")+');await sleep(8500);})().catch(()=>{process.exitCode=79;});'
+      ].join("");
+      const command="exec "+quoted(process.execPath)+" -e "+quoted(program),warnings:string[]=[];
+      const signal=AbortSignal.any([ctx.signal,AbortSignal.timeout(90_000)]);
+      mark("launch");e.launchUs=us();
+      const run=await runExecProcess({command,execCommand:command,usePty:true,scopeKey:owner,sessionKey:owner,agentId:"main",
+        workdir:state.workspaceDir,env:{HOME:state.home,PATH:path.dirname(process.execPath)+":/usr/bin:/bin",LANG:"C",TERM:"dumb"},
+        timeoutSec:75,notifyOnExit:false,maxOutput:4096,pendingMaxOutput:4096,processContinuationAvailable:true,warnings,
+        startupSignal:signal,beforeSpawn:async()=>{
+          if(++preparations!==1 || warnings.length){diag.hold="pty-fallback";diagnostic();throw Error("no second launch");}
+          return undefined;
+        }}).catch(err=>{diag.hold??="pty-launch";throw err;});
+      try{
+        markBackgrounded(run.session);const handle=run.session.id;
+        need(/^[^:\s]+:[0-9a-f]{12}$/u.test(handle) && getSession(handle)===run.session &&
+          run.session.backgrounded && run.session.scopeKey===owner && run.session.sessionKey===owner);
+        const writable=()=>{const input=run.session.stdin;return !!input && input.writable===true && !input.destroyed &&
+          !input.writableEnded && !input.writableFinished;};
+        if(warnings.length || preparations!==1 || !writable()){diag.hold="pty-unwritable";throw Error("unqualified PTY");}
+        e.handle=hash(handle);e.preparations=preparations;
+        const processTool=createProcessTool({scopeKey:owner,sessionKey:owner,agentId:"main",readOnly:true});
+        const act=(label:string,action:"log"|"poll")=>processTool.execute(label,{action,sessionId:handle,...(action==="poll"?{timeout:0}:{offset:0,limit:12})},signal);
+        const seen=async(label:string,action:"log"|"poll",fresh:string[],all:string[],waiting:boolean)=>{
+          mark(label);need(!run.session.exited && getSession(handle)===run.session);
+          const enter=us(), result=await act(label,action),end=us(),wall=Date.now(),d=result.details as Data;
+          need(d?.sessionId===handle && d.status==="running" && d.stdinWritable===true && writable() && d.waitingForInput===waiting &&
+            typeof d.output==="string" && !d.truncated);
+          const blocks=result.content.filter(x=>x.type==="text").map(x=>x.text);need(blocks.length===1 && blocks[0]===d.output);
+          const text=lf(d.output),first=text.split("\n\n",1)[0]!,payload=records(first),empty=action==="poll" && !fresh.length;
+          need(eq(payload,empty?[EMPTY]:fresh) && text.includes(HINT)===waiting);
+          const aggregate=action==="poll"?d.aggregated:run.session.aggregated;
+          need(typeof aggregate==="string" && eq(records(aggregate),all) && eq(records(run.session.aggregated),all));
+          const at=run.session.processActivity?.lastOutputAtMs;
+          need(typeof at==="number" && Number.isSafeInteger(at) && wall>=at && at>=run.startedAt && !run.session.exited);
+          e.samples[label]={action,handle:hash(d.sessionId),status:d.status,stdinWritable:d.stdinWritable,waitingForInput:d.waitingForInput,
+            hint:text.includes(HINT)?"may-be-waiting":"absent",payload:payload.map(hash),retained:records(aggregate).map(hash),empty,
+            enterUs:enter,returnUs:end,wallAgeMs:wall-run.startedAt,lastOutputMs:at-run.startedAt,idleMs:wall-at};
+          if(action==="poll")acknowledgeInternalToolResult(result);
+        };
+        const awaitRows=async(wanted:string[])=>{const limit=us()+34_000_000;
+          for(;;){signal.throwIfAborted();need(!run.session.exited && us()<limit);
+            if(eq(records(run.session.aggregated),wanted))return;
+            await delay(35,undefined,{signal});}};
+        mark("await-A");await awaitRows([a]);await seen("aLog","log",[a],[a],false);
+        await seen("aPoll","poll",[a],[a],false);e.drainedUs=us();
+        need(e.samples.aLog.lastOutputMs>18000 && e.samples.aLog.idleMs<3000 && e.samples.aPoll.idleMs<3000);
+        mark("silence");await delay(15300,undefined,{signal});await seen("idleLog","log",[a],[a],true);
+        await seen("idlePoll","poll",[],[a],true);
+        need(e.samples.idleLog.enterUs-e.drainedUs>=15_200_000 && e.samples.idleLog.idleMs>=15200);
+        mark("await-B");await awaitRows([a,b]);await seen("bPoll","poll",[b],[a,b],false);
+        await seen("bLog","log",[a,b],[a,b],false);need(e.samples.bPoll.idleMs<3000 && e.samples.bLog.idleMs<3000);
+        mark("exit");const done=await run.promise;
+        need(done.status==="completed" && done.exitCode===0 && done.exitSignal==null && done.exitReason==="exit" &&
+          eq(records(done.aggregated),[a,b]));
+        const terminal=await act("terminal","poll"),p=terminal.details as Data;
+        const log=await act("terminal-log","log"),l=log.details as Data;
+        need([p,l].every(x=>x.sessionId===handle && x.status==="completed" && x.exitCode===0 && x.exitReason==="exit" &&
+          x.exitSignal==null && !x.timedOut && !x.noOutputTimedOut && !x.finalizationFailed));
+        need(eq(records(p.aggregated),[a,b]) && eq(records(lf(l.output).split("\n\n",1)[0]!),[a,b]) &&
+          l.output.includes("Process exited with code 0.") && !l.truncated);
+        e.end={handle:hash(p.sessionId),logHandle:hash(l.sessionId),status:p.status,code:p.exitCode,reason:p.exitReason,signal:p.exitSignal??null,
+          aggregate:records(p.aggregated).map(hash),log:records(lf(l.output).split("\n\n",1)[0]!).map(hash),
+          outcome:records(done.aggregated).map(hash),atUs:us()};
+        need(!warnings.length && preparations===1);const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=7000);
+        writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");mark("complete");
+      }finally{
+        // A missed observation never causes another launch, input write or an artificial successful exit.
+        const outcome=await run.promise;
+        if(outcome.exitCode===78)diag.hold="not-a-tty";
+      }
+    }finally{diagnostic();}
+  });
+});
