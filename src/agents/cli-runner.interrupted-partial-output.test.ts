@@ -73,9 +73,14 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       .mockResolvedValue({ ok: true, target, messageId: "reply" });
   }
 
-  it.each(["", tail])(
-    "keeps narration between native records before restart (tail: %j)",
-    async (delta) => {
+  it.each([
+    { interim: true, delta: "" },
+    { interim: true, delta: tail },
+    { interim: false, delta: "" },
+    { interim: false, delta: tail },
+  ])(
+    "keeps narration between native records before restart (interim: $interim, tail: $delta)",
+    async ({ interim, delta }) => {
       const { context, stop } = interruptedRun();
       using append = spyOnAppend();
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
@@ -101,12 +106,18 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           claudeMessageStart(),
           claudeTextDelta("Done."),
           block("answer", "Done."),
-          { type: "result", result: "Done.", openclaw_interim_result: true },
         );
+        if (interim) {
+          finishCliFrames(parser, {
+            type: "result",
+            result: "Done.",
+            openclaw_interim_result: true,
+          });
+        }
         if (delta) {
           finishCliFrames(parser, claudeTextDelta(delta));
         }
-        const output = parser.getOutput();
+        const output = parser.getOutput({ interrupted: true });
         assert(output);
         stop.abort(restart);
         return { ...output, terminalInterruption: { reason: "aborted" } };
@@ -124,6 +135,38 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expect(messages[1]).toMatchObject({ endTurn: false, excludeFromContext: true });
     },
   );
+
+  it("keeps text streamed after an interim result without a native record", async () => {
+    const { context, stop } = interruptedRun();
+    using append = spyOnAppend();
+    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
+      finishCliFrames(
+        parser,
+        { type: "init", session_id: sessionId },
+        claudeMessageStart(),
+        claudeTextDelta("Interim."),
+        claudeMessageStop(),
+        { type: "result", result: "Interim.", openclaw_interim_result: true },
+        claudeMessageStart(),
+        claudeTextDelta("Still working."),
+      );
+      expect(parser.getOutput()?.text).toBe("Interim.");
+      const output = parser.getOutput({ interrupted: true });
+      assert(output);
+      stop.abort(restart);
+      return { ...output, terminalInterruption: { reason: "aborted" } };
+    });
+
+    await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
+    expect(append.mock.calls.map(([{ message }]) => message)).toMatchObject([
+      {
+        role: "assistant",
+        stopReason: "aborted",
+        content: [{ type: "text", text: "Interim.\n\nStill working." }],
+      },
+    ]);
+  });
 
   it.each([
     { name: "a complete block", expected: [recorded] },

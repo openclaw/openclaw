@@ -440,7 +440,7 @@ export async function executeCliProcess(params: {
   }
   const interruptedOutput = () => {
     streamingParser?.finish();
-    const output = streamingParser?.getOutput();
+    const output = streamingParser?.getOutput({ interrupted: true });
     if (output?.partialOutputRejected && output.errorText) {
       throw refuseStream(output.errorText, output, {
         code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
@@ -454,6 +454,7 @@ export async function executeCliProcess(params: {
   const pluginTimeout: { error?: FailoverError } = {};
   let pluginResponded = false;
   let terminalInterruption: CliTerminalInterruption | undefined;
+  let interruptedResult: CliOutput | undefined;
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
@@ -548,6 +549,7 @@ export async function executeCliProcess(params: {
           ) {
             return false;
           }
+          interruptedResult = partialOutput;
           terminalInterruption = { reason };
           return true;
         },
@@ -773,7 +775,7 @@ export async function executeCliProcess(params: {
     }
   }
 
-  const streamedJsonlOutput = streamingParser?.getOutput();
+  const streamedJsonlOutput = interruptedResult ?? streamingParser?.getOutput();
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),

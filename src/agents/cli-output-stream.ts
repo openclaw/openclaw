@@ -820,15 +820,17 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
-    getOutput: () =>
-      resolveCliStreamOutput({
+    getOutput(options?: { interrupted?: boolean }) {
+      const interrupted = options?.interrupted && claudeStreamJson && !terminalResultCount;
+      return resolveCliStreamOutput({
         params,
         output,
         parseErrorText,
+        interrupted: interrupted ? { segmentStart, preToolText } : undefined,
         diagnosticUsage: usageObserver.diagnosticUsage(),
         pendingNativeText,
         texts,
-        assistantText: assistantText.slice(nativeReplies.rejectedAt),
+        assistantText: assistantText.slice(interrupted ? segmentStart : nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,
         sessionId,
         usage,
@@ -838,6 +840,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         sawGeminiStructuredOutput,
         claudeStreamJson,
         finalStreamedMessageText,
-      }),
+      });
+    },
   };
 }
