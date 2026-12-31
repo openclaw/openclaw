@@ -20,6 +20,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import {
   AUTH_TOKEN,
   createResponse,
@@ -595,10 +596,53 @@ describe("anonymous public session HTTP boundary", () => {
 
   it("rechecks revocation after coalesced work before writing the response", async () => {
     shareActive.mockReturnValue(false);
-    const response = await send(createPublicGateway());
+    const response = await send(createPublicGateway(), { headers: { "accept-encoding": "br" } });
     expect(response.res.statusCode).toBe(404);
+    expect(responseHeader(response, "Content-Encoding")).toBeUndefined();
     expect(response.getBody()).toBe("This public session is unavailable.");
     expect(response.getBody()).not.toContain("The public viewer is ready.");
+  });
+
+  it("rechecks publication before falling back to identity after a compression failure", async () => {
+    const server = createPublicGateway();
+    const identity = await send(server);
+    const encoder = vi
+      .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+      .mockRejectedValueOnce(new Error("compression failed"))
+      .mockImplementationOnce(async () => {
+        shareActive.mockReturnValue(false);
+        throw new Error("compression failed during revocation");
+      });
+    try {
+      const live = await send(server, { headers: { "accept-encoding": "gzip" } });
+      expect(live.res.statusCode).toBe(200);
+      expect(responseHeader(live, "Content-Encoding")).toBeUndefined();
+      expect(live.getBody()).toBe(identity.getBody());
+      const revoked = await send(server, { headers: { "accept-encoding": "br" } });
+      expect(encoder).toHaveBeenCalledTimes(2);
+      expect(revoked.res.statusCode).toBe(404);
+      expect(responseHeader(revoked, "Content-Encoding")).toBeUndefined();
+      expect(revoked.getBody()).toBe("This public session is unavailable.");
+    } finally {
+      encoder.mockRestore();
+    }
+  });
+
+  it("keeps identity and conditional responses when no encoding matches", async () => {
+    const server = createPublicGateway();
+    const headers = { "accept-encoding": "*;q=0" };
+    const response = await send(server, { headers });
+    expect(response.res.statusCode).toBe(200);
+    expect(responseHeader(response, "Vary")).toBe("Accept-Encoding");
+    expect(responseHeader(response, "Content-Encoding")).toBeUndefined();
+    expect(response.getBody()).toContain("The public viewer is ready.");
+    const etag = responseHeader(response, "ETag");
+    expect(etag).toBeDefined();
+    const unchanged = await send(server, {
+      headers: { ...headers, "if-none-match": String(etag) },
+    });
+    expect(unchanged.res.statusCode).toBe(304);
+    expect(unchanged.getBody()).toBe("");
   });
 
   it("caps aggregate requests to one publication across clients", async () => {
@@ -615,10 +659,15 @@ describe("anonymous public session HTTP boundary", () => {
     const server = createPublicGateway();
     const first = await send(server);
     expect(first.res.statusCode).toBe(200);
-    const etag = responseHeader(first, "ETag");
-    for (const validator of [etag!, `W/${etag}`, `"stale", W/${etag}`, "*"]) {
-      const unchanged = await send(server, { headers: { "if-none-match": validator } });
+    const etag = responseHeader(first, "ETag") ?? "";
+    expect(etag).toMatch(/^W\/"[^"]+"$/u);
+    for (const validator of [etag, etag.slice(2), `"stale", ${etag}`, "*"]) {
+      const unchanged = await send(server, {
+        headers: { "if-none-match": validator, "accept-encoding": "br" },
+      });
       expect([unchanged.res.statusCode, unchanged.getBody()]).toEqual([304, ""]);
+      expect(responseHeader(unchanged, "Vary")).toBe("Accept-Encoding");
+      expect(responseHeader(unchanged, "Content-Encoding")).toBeUndefined();
     }
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);

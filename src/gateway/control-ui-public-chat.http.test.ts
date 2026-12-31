@@ -10,6 +10,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import { AUTH_TOKEN, createTestGatewayServer, sendRequest } from "./server-http.test-harness.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 const { resolveSession, reader, active, mediaToken, widgetToken } = vi.hoisted(() => ({
@@ -317,14 +318,40 @@ describe("canonical anonymous HTTP entry", () => {
     const instance = server();
     const hidden = await request(instance);
     const missing = await request(instance);
+    const refused = await request(instance, route, { "accept-encoding": "*;q=0" });
     resolveSession.mockResolvedValue({ key, agentId: "main" });
     active.mockReturnValue(false);
     const revoked = await request(instance);
     expect(hidden.res.statusCode).toBe(404);
     expect(hidden.getBody()).toBe(missing.getBody());
+    expect(refused.res.statusCode).toBe(404);
+    expect(refused.getBody()).toBe(hidden.getBody());
     expect(hidden.getBody()).toBe(revoked.getBody());
     expect(hidden.getBody()).toContain("Log in");
     expect(hidden.getBody()).not.toContain("Public launch notes");
+  });
+  it("keeps the canonical login page when its compression fails", async () => {
+    reader.mockResolvedValue(null);
+    const encoder = vi
+      .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+      .mockRejectedValueOnce(new Error("compression failed"));
+    try {
+      const instance = server();
+      const failed = await request(instance, route, { "accept-encoding": "gzip" });
+      expect(encoder).toHaveBeenCalledOnce();
+      expect(failed.res.statusCode).toBe(404);
+      expect(failed.setHeader).not.toHaveBeenCalledWith("Content-Encoding", expect.anything());
+      expect(failed.getBody()).toContain("Log in");
+      expect(failed.getBody()).toBe((await request(instance)).getBody());
+    } finally {
+      encoder.mockRestore();
+    }
+  });
+  it("serves the live chat as identity when no encoding matches", async () => {
+    const response = await request(server(), route, { "accept-encoding": "*;q=0" });
+    expect(response.res.statusCode).toBe(200);
+    expect(response.setHeader).not.toHaveBeenCalledWith("Content-Encoding", expect.anything());
+    expect(response.getBody()).toContain("Published answer");
   });
   it("revalidates publication before conditional reuse", async () => {
     const instance = server();

@@ -11,6 +11,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as publicAttachments from "./control-ui-public-session-attachments.js";
 import { publicReadBarrier } from "./control-ui-public-session-barrier.test-support.js";
 import { loadPublicSessionShareTokenCodec } from "./control-ui-public-session-token.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -101,8 +102,15 @@ it("serves public text and images through real publication, isolation, and revoc
       const validators = new Map<string, string>();
       for (const publicPath of paths) {
         const replies = await Promise.all(
-          Array.from({ length: 20 }, async () => {
-            const response = await fetch(`${origin}${publicPath}`);
+          Array.from({ length: 20 }, async (_, index) => {
+            const encoding = index === 0 ? "identity" : index % 2 ? "br" : "gzip";
+            const response = await fetch(`${origin}${publicPath}`, {
+              headers: { "Accept-Encoding": encoding },
+            });
+            expect(response.headers.get("content-encoding")).toBe(
+              encoding === "identity" ? null : encoding,
+            );
+            expect(response.headers.get("vary")).toBe("Accept-Encoding");
             return {
               status: response.status,
               etag: response.headers.get("etag"),
@@ -111,6 +119,7 @@ it("serves public text and images through real publication, isolation, and revoc
           }),
         );
         expect(replies.map((reply) => reply.status)).toEqual(Array(20).fill(200));
+        expect(new Set(replies.map((reply) => reply.body)).size).toBe(1);
         expect(replies.every((reply) => reply.body.includes("Public answer"))).toBe(true);
         expect(replies.every((reply) => reply.body.includes("/share/session/media?token="))).toBe(
           true,
@@ -125,7 +134,7 @@ it("serves public text and images through real publication, isolation, and revoc
           headers: { "If-None-Match": etag },
         });
         expect(unchanged.status).toBe(304);
-        await unchanged.arrayBuffer();
+        expect((await unchanged.arrayBuffer()).byteLength).toBe(0);
       }
       const image = await fetch(mediaUrl(token, "image"));
       expect(image.status).toBe(200);
@@ -157,14 +166,29 @@ it("serves public text and images through real publication, isolation, and revoc
           await barrier.hold();
           return bytes;
         });
+      const compression = publicReadBarrier(signal);
+      const compress = controlUiStatic.cachedCompressedControlUiHtml;
+      const heldCompression = vi
+        .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+        .mockImplementationOnce(async (...args) => {
+          await compression.hold();
+          return compress(...args);
+        });
       const pending = fetch(mediaUrl(token, "held-image"));
+      const pendingPage = fetch(`${origin}${path}`, { headers: { "Accept-Encoding": "br" } });
       try {
         await barrier.wait(pending, "Media request settled before reading the attachment");
+        await compression.wait(pendingPage, "Transcript request settled before compression");
         await patchSessionEntryCore(locator, () => ({ publicShare: undefined }));
       } finally {
         barrier.release();
+        compression.release();
         heldRead.mockRestore();
+        heldCompression.mockRestore();
       }
+      const deniedPage = await pendingPage;
+      expect(deniedPage.status).toBe(404);
+      expect(await deniedPage.text()).toBe("This public session is unavailable.");
       const deniedInFlight = await pending;
       expect([404, 503]).toContain(deniedInFlight.status);
       expect(deniedInFlight.headers.get("content-type")).toContain("text/plain");
@@ -176,9 +200,12 @@ it("serves public text and images through real publication, isolation, and revoc
       expect(await revokedImage.text()).toBe("This public session is unavailable.");
       for (const [publicPath, etag] of validators) {
         const revoked = await fetch(`${origin}${publicPath}`, {
-          headers: { "If-None-Match": etag },
+          headers: { "If-None-Match": etag, "Accept-Encoding": "gzip" },
         });
         expect(revoked.status).toBe(404);
+        if (publicPath.startsWith("/chat/")) {
+          expect(revoked.headers.get("content-encoding")).toBe("gzip");
+        }
         expect(await revoked.text()).not.toContain("Public answer");
       }
     } finally {

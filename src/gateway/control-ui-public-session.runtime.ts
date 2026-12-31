@@ -37,12 +37,28 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
+import {
+  cachedCompressedControlUiHtml,
+  resolveControlUiHtmlEncoding,
+} from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
 export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
+
+async function preparePublicSessionHtml(req: IncomingMessage, body: string) {
+  const encoding = resolveControlUiHtmlEncoding(req);
+  if (encoding !== "br" && encoding !== "gzip") {
+    return { body, encoding: undefined };
+  }
+  try {
+    return { body: await cachedCompressedControlUiHtml(body, encoding), encoding };
+  } catch {
+    return { body, encoding: undefined };
+  }
+}
 
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
@@ -130,34 +146,45 @@ export async function servePublicSessionRepresentation(params: {
           : {}),
       });
     },
-    consume: (representation) =>
-      withReadySessionRows(
+    consume: async (representation) => {
+      if (!representation) {
+        return 404 as const;
+      }
+      const { body, etag } = representation;
+      if (typeof body !== "string") {
+        return 503 as const;
+      }
+      const page = matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)
+        ? undefined
+        : await preparePublicSessionHtml(req, body);
+      return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
         () => {
-          if (!representation || !isPublicSessionShareActive(config, locator, projection)) {
+          if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
           }
           if (!representation.isCurrent()) {
             return false as const;
           }
-          const { body, etag } = representation;
-          if (typeof body !== "string") {
-            return 503 as const;
-          }
-          res.setHeader("ETag", etag);
-          if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
+          res.setHeader("Vary", "Accept-Encoding");
+          res.setHeader("ETag", `W/${etag}`);
+          if (!page) {
             res.statusCode = 304;
             res.end();
           } else {
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.setHeader("Content-Length", Buffer.byteLength(body));
-            res.end(body);
+            if (page.encoding) {
+              res.setHeader("Content-Encoding", page.encoding);
+            }
+            res.setHeader("Content-Length", Buffer.byteLength(page.body));
+            res.end(page.body);
           }
           return undefined;
         },
-      ),
+      );
+    },
   });
   if (result.kind !== "ok") {
     await unavailable(
@@ -210,7 +237,7 @@ export async function serveControlUiPublicChat(params: {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
-  const end = (status: number, body: string) => {
+  const end = (status: number, body: string | Buffer) => {
     res.statusCode = status;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Content-Length", Buffer.byteLength(body));
@@ -239,7 +266,10 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (
+    status: 404 | 429 | 503 = 404,
+    retryAfterSeconds = 1,
+  ): Promise<true> => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -249,20 +279,23 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
-    return end(
-      404,
-      renderPublicSessionDocument({
-        title: "Conversation unavailable",
-        messages: [],
-        truncated: false,
-        latestUrl: url.pathname,
-        entryUrl,
-        clientAuthBasePath,
-        assetBasePath: basePath,
-        cardUrl: `${origin}${basePath}/share/card.png`,
-        unavailable: true,
-      }),
-    );
+    const body = renderPublicSessionDocument({
+      title: "Conversation unavailable",
+      messages: [],
+      truncated: false,
+      latestUrl: url.pathname,
+      entryUrl,
+      clientAuthBasePath,
+      assetBasePath: basePath,
+      cardUrl: `${origin}${basePath}/share/card.png`,
+      unavailable: true,
+    });
+    const page = await preparePublicSessionHtml(req, body);
+    res.setHeader("Vary", "Accept-Encoding");
+    if (page.encoding) {
+      res.setHeader("Content-Encoding", page.encoding);
+    }
+    return end(404, page.body);
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {
