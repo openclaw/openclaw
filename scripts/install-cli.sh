@@ -428,10 +428,16 @@ ensure_git() {
 }
 
 parse_args() {
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--json" ]]; then
+      JSON=1
+      break
+    fi
+  done
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json)
-        JSON=1
         shift
         ;;
       --prefix|--version|--compatible-with|--node-version|--install-method|--method|--git-dir|--dir)
@@ -492,6 +498,9 @@ parse_args() {
         ;;
     esac
   done
+  if [[ "$NODE_ONLY" -eq 0 ]] && installer_version_is_blank "$INSTALL_METHOD" "$OPENCLAW_VERSION"; then
+    fail "Missing value for --version or OPENCLAW_VERSION. Rerun with a version, or omit --version and unset OPENCLAW_VERSION to use the default."
+  fi
 }
 
 os_detect() {

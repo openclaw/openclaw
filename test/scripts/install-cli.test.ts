@@ -1706,7 +1706,7 @@ esac
     expect(result.stdout).toBe("");
   });
 
-  it("keeps the same-version CLI runnable through failed Node repairs and a clean retry", () => {
+  it("repairs Node with a blank OpenClaw pin and keeps the CLI runnable through retries", () => {
     const f = makeFixture("same-version-repair");
     const runtime = "prefix/tools/node-v24.24.0";
     const runNode = 'if [[ "$1" == -v ]]; then echo v24.24.0; else exec "$FIXTURE_NODE" "$@"; fi';
@@ -1753,7 +1753,11 @@ esac
         }
         main --node-only --node-version 24.24.0 --prefix "$ROOT/prefix"
       `,
-        { DIGEST: createHash("sha256").update(archive).digest("hex") },
+        {
+          OPENCLAW_VERSION: " ",
+          OPENCLAW_INSTALL_METHOD: "npm",
+          DIGEST: createHash("sha256").update(archive).digest("hex"),
+        },
       );
     };
     for (const truncated of [true, false]) {
@@ -1889,6 +1893,14 @@ esac
       "Missing value for --prefix",
       "unbound variable",
     ],
+    ["empty version", 'parse_args --git --version ""', "Missing value for --version", ""],
+    [
+      "nonbreaking space",
+      'LC_ALL=C parse_args --version "\u00a0"',
+      "Missing value for --version",
+      "",
+    ],
+    ["blank version", 'parse_args --version "   "', "Missing value for --version", ""],
     [
       "missing required binary",
       "PATH=/nonexistent require_bin tar",
@@ -1917,6 +1929,22 @@ esac
     if (name === "npm source target") {
       expect(result.stdout).toContain("--install-method git --version main");
     }
+  });
+
+  it("preserves a Git ref that npm would trim when --git follows --version", () => {
+    const result = runInstallCliShell(`parse_args --version "\u00a0" --git
+      printf '%s:%s' "$INSTALL_METHOD" "$OPENCLAW_VERSION"`);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("git:\u00a0");
+  });
+
+  it("reports an empty version as one JSON error even when --json comes later", () => {
+    const result = runInstallCliShell('main --version "" --json --no-onboard');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe(
+      '{"event":"error","message":"Missing value for --version or OPENCLAW_VERSION. Rerun with a version, or omit --version and unset OPENCLAW_VERSION to use the default."}\n',
+    );
   });
 
   defineInstallerNpmRetryContract(installerContract);

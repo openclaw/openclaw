@@ -4699,6 +4699,13 @@ supports_macos_bun_gateway_refresh() {
     '
 }
 
+validate_install_version() {
+    if installer_version_is_blank "$INSTALL_METHOD" "$OPENCLAW_VERSION"; then
+        ui_error "Missing value for --version or OPENCLAW_VERSION. Rerun with a version, or omit --version and unset OPENCLAW_VERSION to use the default."
+        return 2
+    fi
+}
+
 install_with_bun() {
     if [[ "${INSTALL_METHOD:-npm}" == "git" ]]; then
         ui_error "--runtime bun cannot build git checkouts. Use --runtime node for git, or --install-method npm for Bun."
@@ -4709,6 +4716,7 @@ install_with_bun() {
         return 2
     fi
     INSTALL_METHOD=npm
+    validate_install_version || return $?
     detect_os_or_die
     local arch
     arch="$(gum_detect_arch)"
@@ -5014,6 +5022,7 @@ main() {
         exit 2
     fi
 
+    validate_install_version || return $?
     local final_git_dir=""
     if [[ "$INSTALL_METHOD" == "git" ]]; then
         final_git_dir="$GIT_DIR"

@@ -345,13 +345,33 @@ describe("install.sh", () => {
 
   it.each([
     ["--bogus", "Unknown option: --bogus"],
+    ['--version ""', "Missing value for --version"],
+    ['--version "   "', "Missing value for --version"],
+    [
+      '--version "\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"',
+      "Missing value for --version",
+    ],
     ["--version --no-onboard", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
     const result = runInstallShell(`${strictInstaller}
-      parse_args ${args}
+      parse_args --dry-run --no-prompt ${args}
+      main
     `);
     expect(result.status).toBe(2);
     expect(result.stdout + result.stderr).toContain(message);
+  });
+
+  it("preserves a Git ref that npm would trim when the checkout prompt selects Git", () => {
+    const result = runSuccessfulInstall(`unset OPENCLAW_INSTALL_METHOD
+      ${strictInstaller}
+      is_promptable() { return 0; }
+      choose_install_method_interactive() { echo prompted >&2; echo git; }
+      parse_args --version "\u00a0" --dry-run
+      main
+      printf '%s:%s' "$INSTALL_METHOD" "$OPENCLAW_VERSION"
+    `);
+    expect(result.stderr).toContain("prompted");
+    expect(result.stdout).toMatch(/git:\u00a0$/u);
   });
 
   it("stops before pnpm when the selected checkout refuses its source build", () => {
