@@ -1638,15 +1638,25 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         quoted.write_text(remaining.read_text().replace("/usr/bin/echo router", f"{menu_command.name} menu"))
         # After withdrawal the system index can serve both generic
         # openers while GIO keeps using the quoted image in the user row.
-        generated.symlink_to(target)
-        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{remaining.name};\n")
-        links.restart_for_registration()
-        links.expect_handler(generated.name)
-        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
-            raise RuntimeError("Package removal displaced the quoted image in GIO")
-        if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
-            raise RuntimeError("The system router did not receive the URL")
-        generated.unlink()
+        chosen = applications / target.name
+        for image, order in (
+            (generated, f"{launcher.name};{generated.name};{remaining.name};"),
+            (chosen, f"{chosen.name};{launcher.name};"),
+        ):
+            if image == generated:
+                image.symlink_to(target)
+            else:
+                image.write_bytes(target.read_bytes())
+            cache.write_text(f"[MIME Cache]\n{mime}={order}\n")
+            links.restart_for_registration()
+            links.expect_handler(image.name)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("Package removal displaced the quoted image in GIO")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+                raise RuntimeError("The system router did not receive the URL")
+            if launcher.name in cache.read_text() or preferences.read_bytes() != only_package:
+                raise RuntimeError("Package withdrawal changed preferences or kept the package")
+            image.unlink()
         # Restart outside the other menu. Its command can disappear
         # during startup and return before the next link is opened.
         for active, reconnect in product(("", "xfce-"), (False, True)):

@@ -2513,14 +2513,11 @@ fn register_handler(
     let withdraw = |include_generated| {
         let missing = stale_prefix(include_generated);
         let skip = missing.len();
-        // A later withdrawal must not promote a backup while the first
-        // router is offline. Deleted or withdrawn routers are in the prefix.
-        let keep_first = *visible
-            && skip == 0
-            && prior_order
-                .first()
-                .is_some_and(|id| id != &generated && id != &launcher);
-        if (removed || evict_package) && !keep_first && skip < prior_order.len() {
+        if (removed || evict_package) && skip < prior_order.len() {
+            // Removing a later ID cannot promote a backup past an installed
+            // router. The stale prefix already excludes deleted or withdrawn IDs.
+            let first = &prior_order[0];
+            let keep_first = *visible && skip == 0 && first != &generated && first != &launcher;
             let omit = include_generated || removed;
             // Without an index, generic XDG scans desktop declarations.
             // Keep a hidden row hidden if that scan still delivers the URL.
@@ -2555,7 +2552,9 @@ fn register_handler(
                                 &[&generated, &launcher],
                             )
                     });
-                if retained.is_some_and(|position| position < i) {
+                // A quoted first choice can keep GIO while the system index
+                // serves XDG. Keep an offline first choice visible for its return.
+                if retained.is_some_and(|position| position < i && (!keep_first || position == 0)) {
                     if !*visible && !expose {
                         return arrange(skip, skip, false);
                     }
@@ -2563,7 +2562,9 @@ fn register_handler(
                         return arrange(skip, prior_order.len(), false);
                     }
                 }
-                return arrange(skip, i, expose);
+                if !keep_first {
+                    return arrange(skip, i, expose);
+                }
             }
         }
         CacheAdjustment::Repair {
