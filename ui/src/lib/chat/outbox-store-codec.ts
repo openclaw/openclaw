@@ -158,19 +158,6 @@ export function normalizeStoredQueueItem(
   if (!isRecord(entry)) {
     return null;
   }
-  const paused = entry.sendPaused === true && entry.sendRequestStartedAtMs === undefined;
-  const pausedState = entry.sendPausedState;
-  const sendState =
-    paused &&
-    entry.sendState === "held" &&
-    !entry.sendAttempts &&
-    (pausedState === null ||
-      pausedState === "waiting-idle" ||
-      pausedState === "waiting-reconnect" ||
-      pausedState === "held" ||
-      pausedState === "failed")
-      ? (pausedState ?? undefined)
-      : entry.sendState;
   const id = normalizeOptionalString(entry.id);
   const text = typeof entry.text === "string" ? entry.text : "";
   const createdAt = asFiniteNumber(entry.createdAt) ?? Date.now();
@@ -300,7 +287,7 @@ export function normalizeStoredQueueItem(
   const legacySteer =
     entry.kind === "steered" ||
     normalizeOptionalString(entry.steerTargetRunId) !== undefined ||
-    sendState === "steering";
+    entry.sendState === "steering";
   const queueMode = legacySteer
     ? "steer"
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
@@ -321,25 +308,25 @@ export function normalizeStoredQueueItem(
     item.widgetPrompt = true;
   }
   if (
-    sendState === "executing-command" ||
-    (sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
+    entry.sendState === "executing-command" ||
+    (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
   ) {
     item.sendState = "failed";
     item.sendError = "Command was interrupted. Review the conversation before retrying.";
-  } else if (sendState === "steering") {
+  } else if (entry.sendState === "steering") {
     item.sendState = "waiting-reconnect";
-  } else if (sendState === "submitting") {
+  } else if (entry.sendState === "submitting") {
     item.sendState = "waiting-idle";
-  } else if (sendState === "sending") {
+  } else if (entry.sendState === "sending") {
     item.sendState = "waiting-reconnect";
   } else if (
-    sendState === "failed" ||
-    sendState === "held" ||
-    sendState === "waiting-idle" ||
-    sendState === "waiting-reconnect"
+    entry.sendState === "failed" ||
+    entry.sendState === "held" ||
+    entry.sendState === "waiting-idle" ||
+    entry.sendState === "waiting-reconnect"
   ) {
-    item.sendState = sendState;
-  } else if (sendState === "waiting-model") {
+    item.sendState = entry.sendState;
+  } else if (entry.sendState === "waiting-model") {
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
@@ -376,7 +363,11 @@ export function normalizeStoredQueueItem(
   if (agentId) {
     item.agentId = normalizeAgentId(agentId);
   }
-  if (paused && !item.sendAttempts) {
+  if (
+    entry.sendPaused === true &&
+    !item.sendAttempts &&
+    entry.sendRequestStartedAtMs === undefined
+  ) {
     item.sendPaused = true;
   }
   const attempted =
@@ -384,7 +375,7 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.offlineTarget === "guarded" &&
-    (sendState === "held" || sendState === "sending")
+    (entry.sendState === "held" || entry.sendState === "sending")
   ) {
     const stopped = normalizeOptionalString(entry.retryAbortedAttempt);
     if (stopped) {
@@ -395,7 +386,7 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.sendState !== "failed" &&
-    !(sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
+    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent
@@ -417,7 +408,7 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.offlineTarget === "guarded" &&
-    sendState !== "failed" &&
+    entry.sendState !== "failed" &&
     item.sendState === "failed"
   ) {
     item.sendState = "held";
@@ -491,21 +482,5 @@ export function normalizeStoredSession(
         : undefined,
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
-  };
-}
-
-export function serializeStoredComposerSession(
-  session: StoredComposerSession,
-): StoredComposerSession {
-  if (!session.queue?.some((item) => item.sendPaused)) {
-    return session;
-  }
-  return {
-    ...session,
-    queue: session.queue.map((item) =>
-      item.sendPaused
-        ? { ...item, sendState: "held", sendPausedState: item.sendState ?? null }
-        : item,
-    ),
   };
 }

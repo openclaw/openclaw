@@ -325,16 +325,9 @@ class ChatOutboxGatewayOwner {
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-    const stored = readStoredChatOutboxResult(host, scope);
-    const retainedSaved =
-      stored.status === "unavailable" && previousQueue.some((item) => item.sendPaused)
-        ? previousQueue.filter((item) => this.state(host).durableSeen.has(item.id))
-        : [];
-    const queue = this.snapshot(
-      host,
-      scope,
-      stored.status === "ready" ? (stored.outbox?.queue ?? []) : retainedSaved,
-    ).filter((item) => chatOutboxItemMatchesPane(host, scope, item));
+    const queue = this.snapshot(host, scope).filter((item) =>
+      chatOutboxItemMatchesPane(host, scope, item),
+    );
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
     }
@@ -463,11 +456,7 @@ class ChatOutboxGatewayOwner {
     }
   }
   private reconcile(host: Host, state: HostProjection): void {
-    const stored = listStoredChatOutboxesResult(host);
-    if (stored.status === "unavailable") {
-      return;
-    }
-    const outboxes = stored.outboxes;
+    const outboxes = listOutboxes(host);
     const durableIds = new Set(outboxes.flatMap((outbox) => outbox.queue.map((item) => item.id)));
     for (const { queue } of state.byScope.values()) {
       for (const item of queue) {
@@ -681,27 +670,19 @@ class ChatOutboxGatewayOwner {
     const key = storedChatOutboxScopeKey(scope);
     const stored = readStoredChatOutboxResult(host, scope);
     const durable = stored.status === "ready" ? (stored.outbox?.queue ?? []) : [];
-    const durableIds = new Set(durable.map((item) => item.id));
     const rebase = (committed: boolean) => {
-      const applied = new Set<string>(committed ? changed : []);
-      const apply = (item: ChatQueueItem, local = false) => {
+      const apply = (item: ChatQueueItem) => {
         const paused = parked.has(item.id);
-        if (changed.has(item.id) && (paused || local || (committed && durableIds.has(item.id)))) {
+        if (changed.has(item.id) && (paused || committed)) {
           item.sendPaused = paused ? true : undefined;
-          if (this.volatile.has(item.id) && !durableIds.has(item.id)) {
-            applied.add(item.id);
-          }
         }
       };
       for (const item of host.chatQueue ?? []) {
-        const local = this.volatile.has(item.id) && !durableIds.has(item.id);
-        if (durableIds.has(item.id) || local) {
-          apply(item, local);
-        }
+        apply(item);
       }
       for (const state of this.hosts.values()) {
         for (const item of state.byScope.get(key)?.queue ?? []) {
-          apply(item, this.staged.get(item)?.active);
+          apply(item);
         }
       }
       for (const { item } of this.live.get(key)?.values() ?? []) {
@@ -709,10 +690,10 @@ class ChatOutboxGatewayOwner {
       }
       for (const entry of this.volatile.values()) {
         if (storedChatOutboxScopeKey(entry.scope) === key) {
-          apply(entry.item, true);
+          apply(entry.item);
         }
       }
-      onApplied(applied);
+      onApplied(committed ? changed : new Set());
     };
     const updates = durable
       .filter((item) => changed.has(item.id) && Boolean(item.sendPaused) !== parked.has(item.id))

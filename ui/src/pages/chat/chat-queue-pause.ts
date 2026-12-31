@@ -26,12 +26,7 @@ function paneScope(host: Host): StoredChatOutboxScope {
   return resolveStoredUiConversationIdentity(host, host.sessionKey);
 }
 
-export function setChatQueuePaused(
-  host: Host,
-  paused: boolean,
-  scope = paneScope(host),
-  beforePersist?: () => void,
-): void {
+export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
   const key = pauseKey(host, scope);
   const retained = new Set([
     ...chatOutboxOwner(host).retainedQueueIds(host, scope),
@@ -60,22 +55,18 @@ export function setChatQueuePaused(
   } else {
     parkedRows.delete(key);
   }
-  try {
-    beforePersist?.();
-  } finally {
-    chatOutboxOwner(host).setPaused(host, scope, changed, rows, (applied) => {
-      for (const id of applied) {
-        if (!rows.has(id)) {
-          pending.delete(id);
-        }
+  chatOutboxOwner(host).setPaused(host, scope, changed, rows, (applied) => {
+    for (const id of applied) {
+      if (!rows.has(id)) {
+        pending.delete(id);
       }
-      if (pending.size) {
-        parkedRows.set(key, pending);
-      } else {
-        parkedRows.delete(key);
-      }
-    });
-  }
+    }
+    if (pending.size) {
+      parkedRows.set(key, pending);
+    } else {
+      parkedRows.delete(key);
+    }
+  });
 }
 
 export function parkedChatQueueRows(
