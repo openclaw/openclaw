@@ -2,7 +2,6 @@ import type { StoreSetter } from "solid-js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { Overlay } from "../../../components/overlay-lifecycle.ts";
 import { createTextareaTokenAnchor } from "../../../components/textarea-token-anchor.ts";
-import type { EmojiTarget } from "../../../lib/chat/emoji.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
@@ -10,20 +9,58 @@ import {
   selectComposerInput,
 } from "../../../lib/composer-input.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { EmojiMenuState } from "./chat-composer-emoji-state.ts";
+import type { ComposerSuggestionTarget, EmojiMenuState } from "./chat-composer-emoji-state.ts";
+import {
+  createSessionReferences,
+  findSessionTarget,
+  sessionPickEnd,
+  type SessionReferenceSource,
+} from "./chat-composer-session-references.ts";
+
+function sameToken(a: ComposerSuggestionTarget | null, b: ComposerSuggestionTarget | null) {
+  return a?.start === b?.start && a?.query === b?.query && a?.session === b?.session;
+}
 
 export function createComposerEmojiEngine(
   state: EmojiMenuState,
   setState: StoreSetter<EmojiMenuState>,
   emoji: typeof import("../../../lib/chat/emoji.ts"),
+  sessionSource: () => SessionReferenceSource | undefined,
 ) {
   const resolver = new emoji.EmojiTargetResolver();
+  const sessions = createSessionReferences(sessionSource, (items) => {
+    setState((draft) => {
+      const chosen = draft.index && draft.items[draft.index]?.id;
+      draft.items = items;
+      draft.index = chosen
+        ? Math.max(
+            0,
+            items.findIndex((item) => item.id === chosen),
+          )
+        : 0;
+    });
+  });
   let inserting = false;
   let acceptedEnter = false;
   let popup: Overlay | null = null;
   let unsubscribePopup: (() => void) | undefined;
   let textarea: HTMLTextAreaElement | null = null;
   const anchor = createTextareaTokenAnchor(() => dismiss(textarea));
+
+  function find(value: string, caret: number): ComposerSuggestionTarget | null {
+    return resolver.find(value, caret) ?? findSessionTarget(value, caret);
+  }
+
+  function suggest(target: ComposerSuggestionTarget) {
+    if (target.session) {
+      return sessions.suggest(target.query);
+    }
+    sessions.reset();
+    return emoji.suggestEmoji(target.query).map((name) => {
+      const replacement = emoji.emojiForShortcode(name) ?? "";
+      return { id: name, name: `:${name}:`, icon: replacement, replacement };
+    });
+  }
 
   function updatePresentation(target: HTMLTextAreaElement, start: number | null) {
     textarea = target;
@@ -54,6 +91,7 @@ export function createComposerEmojiEngine(
     draft.index = 0;
     draft.dismissed = null;
     resolver.reset();
+    sessions.reset();
     anchor.close();
     textarea = null;
   }
@@ -62,11 +100,14 @@ export function createComposerEmojiEngine(
     setState(reset);
   }
 
+  function dismissDraft(draft: EmojiMenuState, target: HTMLTextAreaElement | null) {
+    const token = draft.target?.session ? { ...draft.target } : undefined;
+    reset(draft);
+    draft.dismissed = target ? { value: target.value, caret: target.selectionStart, token } : null;
+  }
+
   function dismiss(target: HTMLTextAreaElement | null) {
-    close();
-    setState((draft) => {
-      draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
-    });
+    setState((draft) => dismissDraft(draft, target));
   }
 
   function update(target: HTMLTextAreaElement, enabled = true) {
@@ -84,26 +125,47 @@ export function createComposerEmojiEngine(
         !target.disabled &&
         !target.readOnly &&
         target.selectionStart === target.selectionEnd;
-      const next = eligible ? (resolver.find(target.value, target.selectionStart) ?? null) : null;
+      const next = eligible ? find(target.value, target.selectionStart) : null;
+      const dismissed = draft.dismissed?.token;
       if (
-        next?.start === draft.target?.start &&
-        next?.query === draft.target?.query &&
-        next?.end === draft.target?.end
+        draft.dismissed &&
+        dismissed &&
+        next?.session &&
+        next.start === dismissed.start &&
+        (next.query.startsWith(dismissed.query) || dismissed.query.startsWith(next.query))
       ) {
+        if (next.query) {
+          draft.dismissed.token = next;
+        }
+        return;
+      }
+      if (dismissed && target.value[dismissed.start] !== "#") {
+        draft.dismissed = null;
+      }
+      if (sameToken(next, draft.target) && next?.end === draft.target?.end) {
         if (next) {
           updatePresentation(target, next.start);
         }
         return;
       }
-      draft.target = next;
-      draft.items = next ? emoji.suggestEmoji(next.query) : [];
-      draft.index = 0;
       draft.dismissed = null;
+      draft.target = next;
+      if (next) {
+        draft.items = suggest(next);
+      } else {
+        draft.items = [];
+        sessions.reset();
+      }
+      draft.index = 0;
       updatePresentation(target, next?.start ?? null);
     });
   }
 
-  function insert(target: HTMLTextAreaElement, token: EmojiTarget, replacement: string) {
+  function insert(
+    target: HTMLTextAreaElement,
+    token: ComposerSuggestionTarget,
+    replacement: string,
+  ) {
     if (target.disabled || target.readOnly || inserting) {
       return false;
     }
@@ -162,14 +224,15 @@ export function createComposerEmojiEngine(
   }
 
   function selection(target: HTMLTextAreaElement, draft: EmojiMenuState, index = draft.index) {
-    const token = resolver.find(target.value, target.selectionStart);
-    const replacement = emoji.emojiForShortcode(draft.items[index] ?? "");
-    return token &&
-      replacement &&
-      token.start === draft.target?.start &&
-      token.query === draft.target.query
-      ? { token, emoji: replacement }
-      : null;
+    const token = find(target.value, target.selectionStart);
+    const item = draft.items[index];
+    if (!token || !item?.replacement || !sameToken(token, draft.target)) {
+      return null;
+    }
+    const end = token.session
+      ? sessionPickEnd(target.value, token.end, token.query, item.name)
+      : token.end;
+    return { token: { ...token, end }, replacement: item.replacement };
   }
 
   function select(target: HTMLTextAreaElement, index: number) {
@@ -178,7 +241,7 @@ export function createComposerEmojiEngine(
       chosen.value = selection(target, draft, index);
     });
     if (chosen.value) {
-      insert(target, chosen.value.token, chosen.value.emoji);
+      insert(target, chosen.value.token, chosen.value.replacement);
     }
   }
 
@@ -199,6 +262,7 @@ export function createComposerEmojiEngine(
       target.selectionStart !== target.selectionEnd ||
       event.shiftKey ||
       event.altKey ||
+      (state.target?.session && event.key === "Enter" && (event.ctrlKey || event.metaKey)) ||
       event.isComposing ||
       event.keyCode === 229
     ) {
@@ -208,16 +272,18 @@ export function createComposerEmojiEngine(
     const chosen: { value: ReturnType<typeof selection> } = { value: null };
     setState((draft) => {
       if (!draft.items.length) {
+        if (event.key === "Escape" && sessions.isPending()) {
+          event.preventDefault();
+          dismissDraft(draft, target);
+          handled = true;
+        }
         return;
       }
       handled = handleComposerMenuKeydown(event, {
         count: draft.items.length,
         index: draft.index,
         consumeEmpty: false,
-        close: () => {
-          reset(draft);
-          draft.dismissed = { value: target.value, caret: target.selectionStart };
-        },
+        close: () => dismissDraft(draft, target),
         move: (index) => {
           draft.index = index;
           return paneDomId(paneId, `emoji-option-${index}`);
@@ -228,7 +294,7 @@ export function createComposerEmojiEngine(
       });
     });
     if (chosen.value) {
-      insert(target, chosen.value.token, chosen.value.emoji);
+      insert(target, chosen.value.token, chosen.value.replacement);
     }
     if (handled) {
       acceptedEnter = event.key === "Enter";
@@ -250,10 +316,10 @@ export function createComposerEmojiEngine(
     popupRef,
     dispose() {
       textarea = null;
+      sessions.reset();
       popupRef();
     },
     updatePresentation,
     select,
-    emojiForShortcode: (name: string) => emoji.emojiForShortcode(name),
   };
 }

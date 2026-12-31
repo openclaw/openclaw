@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { polledCount, polledFocus } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI emoji entry" });
 
@@ -139,6 +141,83 @@ suite.define(() => {
       });
     },
   );
+  it("links a session from #, keeps Escape dismissed, and undoes the link", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const key = "agent:main:dashboard:release";
+      await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": sessionsListResponse([
+            sessionRow("agent:main:main", "Main", 2),
+            sessionRow(key, "Release checklist", 1),
+          ]),
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__composer-combobox > textarea");
+      const menu = page.getByRole("listbox", { name: "Session suggestions" });
+      await composer.pressSequentially("see #rel");
+      await menu.waitFor({ state: "visible" });
+      await composer.press("Escape");
+      await polledCount(menu).toBe(0);
+      await composer.fill("see #");
+      await composer.press("c");
+      await menu.waitFor({ state: "visible" });
+      await composer.press("Escape");
+      await composer.pressSequentially("h, then");
+      await polledCount(menu).toBe(0);
+      await composer.fill("compare and tell me why");
+      await composer.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(8, 8));
+      await composer.pressSequentially("#rel");
+      await menu.getByRole("option", { name: "Release checklist" }).waitFor();
+      await composer.press("Enter");
+      const linked = `compare [Release checklist](/chat?session=${key}) and tell me why`;
+      await expect.poll(() => composer.inputValue()).toBe(linked);
+      await page.locator(".chat-composer-editor").first().waitFor();
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(() => composer.inputValue()).toBe("compare #reland tell me why");
+    });
+  });
+  it("keeps Escape and the send shortcut working around a # search", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": sessionsListResponse([sessionRow("agent:main:main", "Main", 2)]),
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__composer-combobox > textarea");
+      const menu = page.getByRole("listbox", { name: "Session suggestions" });
+      await composer.fill("Keep this run active.");
+      await composer.press("Enter");
+      await gateway.waitForRequest("chat.send");
+      const older = sessionRow("agent:main:old", "Older notes", 1);
+      const search = async (query: string) => {
+        await gateway.deferNext("sessions.list", { search: query });
+        await composer.fill("");
+        await composer.pressSequentially(`#${query}`);
+        await gateway.waitForRequest("sessions.list", { match: { search: query } });
+      };
+
+      await search("older");
+      await composer.press("Escape");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([older]));
+      await page.waitForTimeout(300);
+      expect(await menu.count()).toBe(0);
+      expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+
+      await search("notes");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([older]));
+      await menu.getByRole("option", { name: "Older notes" }).waitFor();
+      await composer.press("ControlOrMeta+Enter");
+      await expect.poll(() => composer.inputValue()).toBe("");
+
+      await search("nothing");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([]));
+      await page.waitForTimeout(300);
+      await composer.press("Escape");
+      await gateway.waitForRequest("sessions.abort");
+    });
+  });
   it("dismisses the menu when its token is scrolled out of view", async () => {
     await suite.withPage({}, async ({ page }) => {
       await installMockGateway(page);

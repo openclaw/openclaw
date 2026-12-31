@@ -41,6 +41,7 @@ const catalog = {
         failed: "{title} couldn’t finish. Your draft is unchanged.",
       },
       emojiSuggestions: "Emoji suggestions",
+      sessionSuggestions: "Session suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
       responding: "{name} is responding",

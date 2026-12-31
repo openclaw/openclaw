@@ -4,12 +4,18 @@ import type { EmojiTarget } from "../../../lib/chat/emoji.ts";
 import { composerInputHasFocus } from "../../../lib/composer-input.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
+import type {
+  ComposerSuggestion,
+  SessionReferenceSource,
+} from "./chat-composer-session-references.ts";
+
+export type ComposerSuggestionTarget = EmojiTarget & { session?: boolean };
 
 export type EmojiMenuState = {
-  target: EmojiTarget | null;
-  items: string[];
+  target: ComposerSuggestionTarget | null;
+  items: ComposerSuggestion[];
   index: number;
-  dismissed: { value: string; caret: number } | null;
+  dismissed: { value: string; caret: number; token?: ComposerSuggestionTarget } | null;
 };
 
 export function createComposerEmojiMenu() {
@@ -25,6 +31,7 @@ export function createComposerEmojiMenu() {
   let textarea: HTMLTextAreaElement | null = null;
   let popup: Overlay | undefined;
   let emojiEnabled = true;
+  let sessionSource: SessionReferenceSource | undefined;
   const catalog = createIdleImport(
     () =>
       Promise.all([
@@ -32,7 +39,7 @@ export function createComposerEmojiMenu() {
         import("../../../lib/chat/emoji.ts"),
       ]),
     ([loaded, emoji]) => {
-      engine = loaded.createComposerEmojiEngine(state, setState, emoji);
+      engine = loaded.createComposerEmojiEngine(state, setState, emoji, () => sessionSource);
       engine.popupRef(popup);
       if (textarea) {
         engine.update(textarea, emojiEnabled);
@@ -55,6 +62,11 @@ export function createComposerEmojiMenu() {
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
+    if (engine) {
+      textarea = null;
+      engine.dismiss(target);
+      return;
+    }
     close();
     setState((draft) => {
       draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
@@ -82,7 +94,7 @@ export function createComposerEmojiMenu() {
         !target.disabled &&
         !target.readOnly &&
         target.selectionStart === target.selectionEnd &&
-        /:[a-z0-9_+-]+$/u.test(
+        /(?::[a-z0-9_+-]+|(?:^|[\s([{])#[^\n#]*)$/u.test(
           target.value.slice(Math.max(0, target.selectionStart - 64), target.selectionStart),
         )
       ) {
@@ -101,6 +113,9 @@ export function createComposerEmojiMenu() {
       return state.items.length > 0;
     },
     state,
+    connectSessions(source: SessionReferenceSource | undefined) {
+      sessionSource = source;
+    },
     close,
     dismiss,
     update,
@@ -110,7 +125,7 @@ export function createComposerEmojiMenu() {
     handleKeyup: (event: KeyboardEvent) => engine?.handleKeyup(event),
     activeId: (paneId: string) =>
       state.items.length ? paneDomId(paneId, `emoji-option-${state.index}`) : null,
-    activeLabel: () => (state.items.length ? `:${state.items[state.index]}:` : ""),
+    activeLabel: () => state.items[state.index]?.name ?? "",
     popupRef,
     dispose() {
       textarea = null;
@@ -126,7 +141,6 @@ export function createComposerEmojiMenu() {
         draft.index = index;
       });
     },
-    emojiForShortcode: (name: string) => engine?.emojiForShortcode(name),
   };
 }
 
