@@ -88,9 +88,7 @@ internal fun BrowserSignInScreen(
           }
         }
         if (!compact) {
-          Row(Modifier.fillMaxWidth().heightIn(max = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClawPrimaryButton(nativeString("Continue in OpenClaw"), onClick = onContinue, enabled = canContinue, modifier = Modifier.weight(1f))
-          }
+          ClawPrimaryButton(nativeString("Continue in OpenClaw"), onClick = onContinue, enabled = canContinue, modifier = Modifier.fillMaxWidth())
         }
       }
     }
