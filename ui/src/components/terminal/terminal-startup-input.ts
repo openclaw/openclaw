@@ -11,7 +11,7 @@ export function createTerminalStartupInput(
   getSessionId: () => string | undefined,
   captureDeliveryError: (action: "input" | "resize") => (error: unknown) => void,
   canSend: () => boolean,
-  onDelivered: () => void = () => {},
+  onSending: () => () => void = () => () => {},
 ) {
   const buffer = new BoundedBuffer<string>(
     MAX_PENDING_INPUT_CHARS,
@@ -28,6 +28,7 @@ export function createTerminalStartupInput(
       const sessionId = getSessionId();
       if (sessionId) {
         const onError = captureDeliveryError("input");
+        const onDelivered = onSending();
         void connection.input(sessionId, data).then(onDelivered, onError);
       } else {
         buffer.push(data);

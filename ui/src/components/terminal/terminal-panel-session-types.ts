@@ -27,6 +27,8 @@ export type TerminalPanelSessionTab = TerminalPanelTab &
     shell: string;
     host: HTMLDivElement;
     stagedInput?: TerminalStagedInput;
+    inputSent?: number;
+    inputConfirmed?: number;
     pendingOpen?: TerminalPanelOpenAction;
     cancelPendingIntent?: () => void;
     cancelled?: "close" | "lifecycle";
@@ -119,6 +121,10 @@ export function shellBasename(shell: string): string {
   return shell.split(/[\\/]/).pop()?.trim() || "shell";
 }
 
+export function hasUnconfirmedTerminalInput(tab: TerminalPanelSessionTab): boolean {
+  return Boolean(tab.inputUncertain) || (tab.inputSent ?? 0) > (tab.inputConfirmed ?? 0);
+}
+
 export function terminalFolderName(
   tab: TerminalPanelSessionTab,
   tabs: readonly TerminalPanelSessionTab[],
@@ -126,9 +132,16 @@ export function terminalFolderName(
 ): string {
   const folder = tab.cwd?.split(/[\\/]/).findLast(Boolean);
   const name = title?.trim() || folder || tab.cwd || shellBasename(tab.shell);
-  return tabs.some((entry) => entry !== tab && entry.folderName === name)
-    ? `${name} · ${tab.sequence}`
-    : name;
+  const taken = (candidate: string) =>
+    tabs.some((entry) => entry !== tab && entry.folderName === candidate);
+  if (!taken(name)) {
+    return name;
+  }
+  let number = tab.sequence;
+  while (taken(`${name} · ${number}`)) {
+    number += 1;
+  }
+  return `${name} · ${number}`;
 }
 
 export function forceTerminalRender(controller: GhosttyTerminalController): void {

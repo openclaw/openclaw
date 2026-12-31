@@ -4,7 +4,6 @@ import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { observeWindowResize } from "../../lib/reactive/window-resize.ts";
 import type { TabFocus } from "../../lib/tabs.ts";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
 import type { PanelTabStripTab } from "../panel-tab-strip-types.ts";
@@ -15,27 +14,6 @@ import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
 registerEnglishCatalog(registerTerminalEnglish);
-
-const KEYBOARD_MIN_HEIGHT = 120;
-
-function createKeyboardState() {
-  const [open, setOpen] = createSignal(false);
-  let width = 0;
-  let tallest = 0;
-  const measure = () => {
-    if (window.innerWidth !== width) {
-      width = window.innerWidth;
-      tallest = 0;
-    }
-    tallest = Math.max(tallest, window.innerHeight);
-    setOpen(tallest - window.innerHeight > KEYBOARD_MIN_HEIGHT);
-  };
-  onSettled(() => {
-    measure();
-    return observeWindowResize(window, measure);
-  });
-  return open;
-}
 
 function toolbarStatus(tab: TerminalPanelTab, connected: boolean): string {
   if (tab.status === "exited") {
@@ -87,8 +65,8 @@ export function TerminalToolbar(props: {
   viewportId: string;
   gatewayNameRef: (read: () => string) => void;
 }) {
-  const keyboardOpen = createKeyboardState();
   const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
+  const keyboardOpen = () => nativeHost().keyboardVisible === true;
   const gatewayName = () => nativeHost().gatewayName ?? "";
   props.gatewayNameRef(gatewayName);
   const [activeOutside, setActiveOutside] = createSignal(false);
@@ -409,14 +387,15 @@ export function TerminalToolbarStatus(props: {
         total: String(progress.total),
       });
     }
-    if (!progress.retryable && progress.error) {
-      return progress.error;
+    const reason = progress.retryable ? null : progress.error;
+    if (progress.completed === 0) {
+      return reason ?? t("terminal.uploadFileFailed", { file });
     }
-    return progress.completed === 0
-      ? t("terminal.uploadFileFailed", { file })
-      : progress.completed === 1
+    const outcome =
+      progress.completed === 1
         ? t("terminal.uploadPartFailed", { done: progress.completedName, file })
         : t("terminal.uploadPartsFailed", { count: String(progress.completed), file });
+    return reason ? `${outcome} ${reason}` : outcome;
   };
   return (
     <>
@@ -458,14 +437,21 @@ export function TerminalToolbarStatus(props: {
                   ? t("common.cancel")
                   : progress().retryable
                     ? t("terminal.retryUpload")
-                    : undefined
+                    : progress().canInsert
+                      ? t("terminal.insertUploadedPaths")
+                      : undefined
               }
               disabled={progress().state === "failed" && !props.state.connected}
-              onAction={() =>
-                progress().state === "uploading"
-                  ? props.state.upload.cancel()
-                  : props.state.upload.retry()
-              }
+              onAction={() => {
+                const { upload } = props.state;
+                if (progress().state === "uploading") {
+                  upload.cancel();
+                } else if (progress().retryable) {
+                  upload.retry();
+                } else {
+                  upload.insertCompleted();
+                }
+              }}
             />
             <Show when={progress().state === "failed"}>
               <button

@@ -47,6 +47,7 @@ export function captureTerminalDeliveryError(
   tab: TerminalPanelSessionTab,
   setError: (text: string) => void,
   action: "input" | "resize" = "input",
+  onInputFailed: (uncertain: boolean) => void = () => {},
 ): (error?: unknown) => void {
   const recoveryScope = client?.recoveryScope;
   return (error) => {
@@ -59,9 +60,8 @@ export function captureTerminalDeliveryError(
     ) {
       if (!host.inputs.toolbar) {
         setError(t("terminal.deliveryFailed"));
-      } else if (action === "input" && !(error instanceof TerminalInputPausedError)) {
-        tab.inputUncertain = true;
-        host.publish();
+      } else if (action === "input") {
+        onInputFailed(!(error instanceof TerminalInputPausedError));
       }
     }
   };
@@ -120,7 +120,7 @@ export async function bootTerminalPanelSession(params: {
     tab: TerminalPanelSessionTab,
     action: "input" | "resize",
   ) => (error: unknown) => void;
-  onDelivered: (tab: TerminalPanelSessionTab) => void;
+  onSendingInput: (tab: TerminalPanelSessionTab) => () => void;
 }) {
   const { panel, connection } = params;
   const host = document.createElement("div");
@@ -147,11 +147,7 @@ export async function bootTerminalPanelSession(params: {
       panel.inputs.gatewayConnected &&
       panel.inputs.available &&
       !tabReference.current?.controller.readOnly,
-    () => {
-      if (tabReference.current) {
-        params.onDelivered(tabReference.current);
-      }
-    },
+    () => (tabReference.current ? params.onSendingInput(tabReference.current) : () => {}),
   );
   const { createTerminalDefaultColorQueryResponder } =
     await import("@openclaw/libterminal/browser");

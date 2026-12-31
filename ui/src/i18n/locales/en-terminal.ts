@@ -28,6 +28,8 @@ const enTerminal = {
     uploadFileFailed: "Couldn’t add {file}.",
     uploadPartFailed: "{done} uploaded. Couldn’t add {file}.",
     uploadPartsFailed: "{count} files uploaded. Couldn’t add {file}.",
+    uploadShellClosed: "The shell closed before the files were added.",
+    uploadPaused: "The terminal was paused, so the files weren’t added. Choose them again.",
     allSessionsCount: "All sessions, {count}",
     showKeyboard: "Show keyboard",
     hideKeyboard: "Hide keyboard",

@@ -503,7 +503,13 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
             <openclaw-toast-host />
           </Show>
         </LazyRootBoundary>
-        <Show when={!connected() && snapshot().lastError === null && !(terminal() && available())}>
+        <Show
+          when={
+            !connected() &&
+            snapshot().lastError === null &&
+            !(terminal() && available() && nativeTerminalToolbar())
+          }
+        >
           <Splash />
         </Show>
         <Show when={!available() && (connected() || snapshot().lastError)}>
