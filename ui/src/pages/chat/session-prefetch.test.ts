@@ -235,28 +235,42 @@ describe("saved chat refresh", () => {
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([...keys, "agent:main:running"]);
   });
 
-  it("refreshes only the five other chats opened last", async () => {
+  it("refreshes only the five other chats the user opened last", async () => {
     const request = historyRequest();
-    const opened = Array.from({ length: 7 }, (_, index) => `agent:main:opened-${index}`);
+    const busy = "agent:main:busy";
+    const snoozed = "agent:main:snoozed";
+    const neverOpened = "agent:main:never-opened";
+    const opened = Array.from({ length: 6 }, (_, index) => `agent:main:opened-${index}`);
+    const current = opened.at(-1)!;
+    for (const sessionKey of [busy, ...opened.slice(0, 5), snoozed, current]) {
+      updatePrefetch(prefetchState(request, null, { openSessionKeys: [sessionKey] }));
+      cacheChatSessionSnapshot(cache, snapshotHost, { sessionKey }, historySnapshot(sessionKey));
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    appendChatMessageToCache(
+      cache,
+      snapshotHost,
+      { sessionKey: busy },
+      { role: "assistant", content: "Another reply" },
+    );
+    await store.flush();
+
     updatePrefetch(
       prefetchState(
         request,
         [
-          row("agent:main:never-opened", NOW + 100),
-          ...opened.map((key, index) => row(key, NOW + index)),
+          row(neverOpened, NOW + 100),
+          row(busy, NOW + 100),
+          { ...row(snoozed, NOW + 100), snoozedUntil: NOW + 3_600_000 },
+          ...opened.map((key) => row(key, NOW + 50)),
         ],
-        {
-          openSessionKeys: [opened[0]!],
-          lastOpenedSessionKeys: opened,
-        },
+        { openSessionKeys: [current], neverOpenedSessionKeys: [neverOpened] },
       ),
     );
-    for (const key of opened.slice(1, 6)) {
+    for (let index = 0; index < 8; index += 1) {
       await advancePrefetch();
-      expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
     }
-    await advancePrefetch(10_000);
-    expect(request).toHaveBeenCalledTimes(5);
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(opened.slice(0, 5).toReversed());
   });
 
   it("pauses while another page covers the chat page", async () => {
@@ -367,12 +381,7 @@ describe("saved chat refresh", () => {
 
   it("preserves presented snapshots while refreshing background sessions", async () => {
     const presentedSessionKey = "agent:main:presented";
-    cacheChatSessionSnapshot(
-      cache,
-      snapshotHost,
-      { sessionKey: presentedSessionKey },
-      historySnapshot("presented"),
-    );
+    vi.setSystemTime(NOW - 100);
     for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
       cacheChatSessionSnapshot(
         cache,
@@ -381,6 +390,13 @@ describe("saved chat refresh", () => {
         historySnapshot(`stale-${index}`),
       );
     }
+    vi.setSystemTime(NOW);
+    cacheChatSessionSnapshot(
+      cache,
+      snapshotHost,
+      { sessionKey: presentedSessionKey },
+      historySnapshot("presented"),
+    );
     await store.flush();
 
     const request = historyRequest();
@@ -394,7 +410,9 @@ describe("saved chat refresh", () => {
     for (const { key } of backgroundRows) {
       await advancePrefetch(1_000);
       await store.flush();
-      expect(store.readSavedAt(cacheKey(key))).not.toBeNull();
+      expect(await store.read(cacheKey(key))).toMatchObject({
+        messages: historySnapshot(key).messages,
+      });
     }
 
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
@@ -403,13 +421,13 @@ describe("saved chat refresh", () => {
     expect(
       readChatSessionSnapshot(cache, snapshotHost, { sessionKey: presentedSessionKey }),
     ).toEqual(historySnapshot("presented"));
-    expect(store.readSavedAt(cacheKey(presentedSessionKey))).not.toBeNull();
+    expect(await store.read(cacheKey(presentedSessionKey))).toEqual(historySnapshot("presented"));
 
     updatePrefetch({ client, openSessionKeys: [presentedSessionKey], rows });
     await advancePrefetch(31_000);
     await store.flush();
     expect(request).toHaveBeenCalledTimes(backgroundRows.length);
-    expect(store.readSavedAt(cacheKey("agent:main:background-0"))).not.toBeNull();
+    expect(await store.read(cacheKey("agent:main:background-0"))).not.toBeNull();
   });
 
   it("rewarms complete stored history after an interleaved append miss", async () => {

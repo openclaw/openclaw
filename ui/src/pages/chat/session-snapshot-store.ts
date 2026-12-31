@@ -270,7 +270,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   private cancelScheduledWrite: (() => void) | null = null;
   private writeChain = Promise.resolve();
   private draining: Promise<void> | null = null;
-  private savingInBackground = false;
 
   constructor(private readonly memoryCache?: ChatMessageCache) {}
 
@@ -380,8 +379,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
-  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
   warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
     if (this.warmed?.sessionKey !== sessionKey) {
       const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
@@ -452,12 +449,12 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
   }
 
-  saveInBackground(save: () => void): void {
-    this.savingInBackground = true;
-    try {
-      save();
-    } finally {
-      this.savingInBackground = false;
+  markOpened(sessionKey: string): void {
+    const openedAt = Date.now();
+    this.savedAtBySession.set(sessionKey, openedAt);
+    const pending = this.pending.get(sessionKey);
+    if (pending) {
+      pending.savedAt = openedAt;
     }
   }
 
@@ -547,7 +544,8 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           }
           for (const { metadata } of currentRecords) {
             if (scopes.get(metadata.sessionKey)!.isCurrent()) {
-              this.savedAtBySession.set(metadata.sessionKey, metadata.savedAt);
+              const openedAt = this.savedAtBySession.get(metadata.sessionKey) ?? 0;
+              this.savedAtBySession.set(metadata.sessionKey, Math.max(openedAt, metadata.savedAt));
             }
           }
           for (const sessionKey of evicted) {
@@ -604,7 +602,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: (this.savingInBackground && this.readSavedAt(sessionKey)) || Date.now(),
+      savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
     };

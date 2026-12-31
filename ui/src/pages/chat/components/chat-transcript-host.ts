@@ -103,11 +103,12 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   #placed = false;
   #reaching = false;
   #frameWork = false;
-  #steps: { direction: "up" | "down"; until: number; first: boolean } | null = null;
+  #steps: { direction: "up" | "down"; reach: number; until: number; first: boolean } | null = null;
   #skipped: { rowKey: string; top: number } | null = null;
   #programmatic = false;
   #focusedRowKey: string | null = null;
   #headerHeight = 0;
+  #paintedRetainedOffset = 0;
   #revealFrame: number | "done" | null = null;
   #inner: HTMLDivElement | null = null;
   #viewport: HTMLDivElement | null = null;
@@ -157,7 +158,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       get messages() {
         return read((host) => host.messageElements.elements.values());
       },
-      updateWindow: () => this.#updateWindow(),
+      updateWindow: (moving) => this.#updateWindow(moving),
       leaveEnd: () => this.callbacks.onReaderScroll?.(false),
     });
   }
@@ -287,6 +288,8 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
             this.#rowIndexes.clear();
             rows.forEach((row, index) => this.#rowIndexes.set(row.key, index));
           }
+          const retainedOffset = this.#retainedOffset();
+          this.#paintedRetainedOffset = retainedOffset;
           return this.renderer.render({
             applicationContext,
             messageElements: this.messageElements,
@@ -297,7 +300,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
             rows,
             window: this.#window.current,
             retainedIndex: this.#retainedIndex(),
-            retainedOffset: this.#retainedOffset(),
+            retainedOffset,
             getContent: this.renderer.contentFor(rows, renderRow),
             scrollElementRef: this.scrollElementRef,
             captureInteractionResize: this.#captureInteraction,
@@ -629,7 +632,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     return current === this.#window.current;
   }
 
-  #updateWindow(): boolean {
+  #updateWindow(moving: boolean): boolean {
     const viewport = this.scrollElement;
     if (!viewport?.clientHeight || !this.#inner || !this.#placed) {
       return false;
@@ -642,14 +645,22 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       viewport,
       content: this.#inner,
       following: this.position.following,
+      moving,
     });
     if (!step) {
+      const retainedOffset = this.#retainedOffset();
+      if (retainedOffset !== this.#paintedRetainedOffset) {
+        this.#paintedRetainedOffset = retainedOffset;
+        this.#repaint();
+        return true;
+      }
       this.#frameWork = false;
       return false;
     }
     if (step.direction) {
       this.#steps = {
         direction: step.direction,
+        reach: step.reach,
         until: performance.now() + step.budget,
         first: true,
       };
@@ -679,7 +690,8 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     if (
       steps &&
       !this.#target &&
-      (steps.first || performance.now() < steps.until) &&
+      (steps.first ||
+        (performance.now() < steps.until && !this.#window.reached(steps.direction, steps.reach))) &&
       this.#window.extend(steps.direction)
     ) {
       steps.first = false;
@@ -717,7 +729,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       return;
     }
     if (skipped <= ADJACENT_SCREENS * viewport.clientHeight) {
-      if (this.#window.extend("up")) {
+      if (this.#window.cover(skipped, viewport.clientHeight)) {
         this.#repaint();
       }
       return;

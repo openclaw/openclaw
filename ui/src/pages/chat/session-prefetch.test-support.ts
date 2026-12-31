@@ -31,7 +31,7 @@ export type SessionPrefetchUpdate = {
   loadingSessionKeys?: readonly string[];
   hiddenConversationSessionKeys?: readonly string[];
   pagePresented?: boolean;
-  lastOpenedSessionKeys?: readonly string[];
+  neverOpenedSessionKeys?: readonly string[];
   rows: readonly GatewaySessionRow[] | null;
 };
 
@@ -107,18 +107,18 @@ export function createSessionPrefetchFixture() {
     openSessionKeys: [],
     rows: null,
   };
-  const readSavedAt = store.readSavedAt.bind(store);
-  vi.spyOn(store, "readSavedAt").mockImplementation((snapshotKey) => {
-    const isRow = (key: string) =>
-      resolveChatSnapshotKey(prefetchSnapshotHost, { sessionKey: key }) === snapshotKey;
-    const opened = current.lastOpenedSessionKeys;
-    if (opened) {
-      const index = opened.findIndex(isRow);
-      return index < 0 ? null : PREFETCH_TEST_NOW - index;
+  const seenRows = new Set<string>();
+  function seedOpened({ key, ...activity }: GatewaySessionRow): void {
+    const snapshotKey = resolveChatSnapshotKey(prefetchSnapshotHost, { sessionKey: key });
+    if (seenRows.has(key) || store.readSavedAt(snapshotKey) !== null) {
+      return;
     }
-    const listed = current.rows?.find(({ key }) => isRow(key));
-    return readSavedAt(snapshotKey) ?? (listed ? sessionActivityAt(listed) : null);
-  });
+    seenRows.add(key);
+    const now = Date.now();
+    vi.setSystemTime(sessionActivityAt(activity));
+    store.markOpened(snapshotKey);
+    vi.setSystemTime(now);
+  }
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const context = {
     agents: { state: { agentsList: null } },
@@ -161,6 +161,9 @@ export function createSessionPrefetchFixture() {
 
   function updatePrefetch(update: SessionPrefetchUpdate): void {
     current = update;
+    update.rows
+      ?.filter(({ key }) => !update.neverOpenedSessionKeys?.includes(key))
+      .forEach(seedOpened);
     connection.transition({
       client: update.client,
       phase: update.client ? "connected" : "stopped",

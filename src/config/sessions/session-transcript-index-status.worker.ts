@@ -113,22 +113,30 @@ export function maintainSessionTranscriptIndexStatus(
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
   }
-  let statusChanged = resetPending || !state.complete;
-  const candidates = new Set(
-    resetPending
-      ? []
-      : executeSqliteQuerySync(
-          db,
-          temporary
-            .selectFrom("openclaw_transcript_index_pending")
-            .select("session_id")
-            .where("state", "=", 0)
-            .orderBy("session_id")
-            .limit(state.complete ? MAX_SESSIONS : MAX_SESSIONS / 2),
-        ).rows.map((row) => row.session_id),
-  );
+  const unclassified = temporary
+    .selectFrom("openclaw_transcript_index_pending")
+    .select("session_id")
+    .where("state", "=", 0);
+  const pendingAfter = state.complete ? state.after_session : null;
+  let candidates = resetPending
+    ? []
+    : executeSqliteQuerySync(
+        db,
+        (pendingAfter === null ? unclassified : unclassified.where("session_id", ">", pendingAfter))
+          .orderBy("session_id")
+          .limit(state.complete ? MAX_SESSIONS + 1 : MAX_SESSIONS / 2),
+      ).rows.map((row) => row.session_id);
   let reachedTraversalEnd = false;
-  if (!state.complete) {
+  if (state.complete) {
+    if (candidates.length > MAX_SESSIONS) {
+      candidates.pop();
+      state.after_session = candidates[MAX_SESSIONS - 1]!;
+    } else {
+      reachedTraversalEnd = pendingAfter !== null;
+      state.after_session = null;
+    }
+  } else {
+    const unique = new Set(candidates);
     const seeks = trackedPageSeeks(db);
     const scanned =
       scan &&
@@ -162,24 +170,26 @@ export function maintainSessionTranscriptIndexStatus(
       : (state.after_session === null ? seeks.first() : seeks.after(state.after_session)).rows;
     let consumed = 0;
     for (const row of batch) {
-      if (candidates.size === MAX_SESSIONS) {
+      if (unique.size === MAX_SESSIONS) {
         break;
       }
       state.after_session = row.session_id;
-      candidates.add(row.session_id);
+      unique.add(row.session_id);
       consumed++;
     }
+    candidates = [...unique];
     const consumedAll = consumed === batch.length;
     if (scanned && consumedAll) {
       state.after_session = scanned.through;
     }
     if (consumedAll && (scanned ? scanned.end : batch.length < MAX_SESSIONS)) {
       state.complete = 1;
+      state.after_session = null;
       reachedTraversalEnd = true;
       state.completed_traversals++;
     }
   }
-  const classified = classifyTranscriptIndexSessions(db, [...candidates]);
+  const classified = classifyTranscriptIndexSessions(db, candidates);
   const orphanIds = classified
     .filter((row) => row.needs_reconcile === null)
     .map((row) => row.session_id!);
@@ -225,12 +235,12 @@ export function maintainSessionTranscriptIndexStatus(
       session_id: row.session_id!,
       state: unfinished.has(row.session_id!) ? 0 : 1,
     }));
-  if (candidates.size > 0) {
+  if (candidates.length > 0) {
     executeSqliteQuerySync(
       db,
       temporary
         .deleteFrom("openclaw_transcript_index_pending")
-        .where("session_id", "in", [...candidates]),
+        .where("session_id", "in", candidates),
     );
   }
   if (pending.length > 0) {
@@ -241,29 +251,20 @@ export function maintainSessionTranscriptIndexStatus(
   }
   const hasUnknown =
     state.complete !== 0 &&
-    (resetPending
-      ? pending.some((row) => row.state === 0)
-      : executeSqliteQueryTakeFirstSync(
-          db,
-          temporary
-            .selectFrom("openclaw_transcript_index_pending")
-            .select("session_id")
-            .where("state", "=", 0)
-            .limit(1),
-        ) !== undefined);
+    (state.after_session !== null ||
+      unfinished.size > 0 ||
+      (reachedTraversalEnd &&
+        !resetPending &&
+        executeSqliteQueryTakeFirstSync(db, unclassified.limit(1)) !== undefined));
   const traversalComplete =
     siblingWriteRevision !== undefined &&
     (reachedTraversalEnd || (state.complete !== 0 && !hasUnknown));
-  if (
-    state.complete &&
-    (state.sibling_write_revision !== siblingWriteRevision || (hasUnknown && !reachedTraversalEnd))
-  ) {
+  if (state.complete && state.sibling_write_revision !== siblingWriteRevision) {
     state.complete = 0;
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
-    statusChanged = true;
   }
-  if (statusChanged) {
+  if (!state.complete || reachedTraversalEnd || state.after_session !== pendingAfter) {
     executeSqliteQuerySync(
       db,
       temporary

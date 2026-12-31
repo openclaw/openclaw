@@ -80,7 +80,7 @@ Idle summaries are on by default. Turn them off in the Control UI under **Settin
 }
 ```
 
-When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush).
+When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush). In direct chats with a memory plugin that has its own provider, such as Knowledge, the flush waits until you return: it runs after the reply and reads the summary and recent messages.
 
 At your next message:
 
@@ -106,7 +106,7 @@ The same routes and minimum prompt size as keep-warm apply, and the same setting
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine).
 
 <a id="worker-turns" />
 
@@ -192,7 +192,7 @@ Caching works by default on Model Studio and DashScope endpoints, with `"short"`
 
 ### OpenAI (direct API)
 
-Caching is automatic on supported models. OpenClaw also sends a `prompt_cache_key` that helps OpenAI find the cached prompt.
+Caching is automatic on supported models. OpenClaw sends a `prompt_cache_key` on direct requests and on GPT Responses routes discovered at the default [ClawRouter](/providers/clawrouter) endpoint. ClawRouter sends the lifetime only when the catalog lists the OpenAI Platform API as the only eligible product. Subscription, mixed, and unannotated routes send only the key. Selecting a lifetime does not enable idle refreshes on ClawRouter.
 
 | `cacheRetention` | Effect                                                                                                   |
 | ---------------- | -------------------------------------------------------------------------------------------------------- |
