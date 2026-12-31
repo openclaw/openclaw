@@ -252,6 +252,7 @@ it.skipIf(process.platform === "win32")(
         const gateway = await startPairedNodeWorkerGateway({
           owner: gatewayOwner,
           providerBaseUrl: "http://127.0.0.1:1",
+          useRepoCli: false,
           nativeWorkerDeviceId: identity.deviceId,
           requiredProfile: "native",
           mockAuthAgentIds: [],

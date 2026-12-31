@@ -25,6 +25,7 @@ import {
 } from "./paired-node-worker-wire-fixture.js";
 
 const [providerId, modelId] = MODEL_REF.split("/");
+const EDIT_CALL_ID = "editagents";
 type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> };
 
 it("finds the worker command before trailing context without replaying an answered turn", () => {
@@ -61,7 +62,7 @@ it.skipIf(process.platform === "win32")(
               tool_calls: [
                 {
                   index: 0,
-                  id: "edit-agents",
+                  id: EDIT_CALL_ID,
                   type: "function",
                   function: {
                     name: "exec",
@@ -179,7 +180,7 @@ it.skipIf(process.platform === "win32")(
         const edits = requests
           .slice(first)
           .flatMap((request) => request.messages)
-          .filter((message) => message.role === "tool" && message.tool_call_id === "edit-agents");
+          .filter((message) => message.role === "tool" && message.tool_call_id === EDIT_CALL_ID);
         expect(edits.map((message) => wireMessageText(message).trim())).toEqual(["edit-ok"]);
         await turn("pin-3", "Reply OK again");
         const third = requests.length;
