@@ -13,10 +13,12 @@ import {
   type SessionTranscriptMessageEvent,
 } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
+  readVisibleMessageRange,
   selectVisibleMessageRanges,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { isOnActivePathInProjection } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
 import { assertTranscriptNavigationValid } from "../config/sessions/transcript-predicate-fields.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
@@ -93,6 +95,7 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
             ? (sources ??= resolveGatewaySessionStoreReadSources(discovery).sources)
             : undefined,
       );
+      const covered = params.previous?.coveredMessages ?? 0;
       return selectActivitySummaryBatch({
         previous: params.previous,
         snapshot,
@@ -100,6 +103,9 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
           generation: projection.version.generation,
           maxSeq: projection.version.rawSeq,
         },
+        rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(params.scope),
+        coveredRawSeq:
+          covered > 0 ? readVisibleMessageRange(projection, covered - 1, covered)[0]?.eventSeq : 0,
         isOnActivePath: (entryId) => isOnActivePathInProjection(projection, entryId),
         subagentCoordination,
         recoveryRows: (start, end) =>

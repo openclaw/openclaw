@@ -6,6 +6,10 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import {
+  transcriptRewritePreservesCoveredPrefix,
+  type TranscriptRewriteHop,
+} from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import {
   extractAssistantTextForPhase,
@@ -72,6 +76,8 @@ export function selectActivitySummaryBatch(params: {
   previous: SessionActivitySummaryBatchInput["previous"];
   snapshot: Batch["snapshot"];
   watermark: Batch["watermark"];
+  rewriteHops?: readonly TranscriptRewriteHop[];
+  coveredRawSeq?: number;
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
   messageById: (id: string) => Row | undefined;
@@ -86,7 +92,13 @@ export function selectActivitySummaryBatch(params: {
   let previous = params.previous;
   if (
     previous &&
-    (previous.generation !== (snapshot.snapshot.generation ?? null) ||
+    ((previous.generation !== (snapshot.snapshot.generation ?? null) &&
+      !transcriptRewritePreservesCoveredPrefix({
+        hops: params.rewriteHops ?? [],
+        previousGeneration: previous.generation,
+        currentGeneration: snapshot.snapshot.generation ?? null,
+        coveredRawSeq: params.coveredRawSeq,
+      })) ||
       previous.coveredMessages > snapshot.totalMessages ||
       (previous.leafEntryId && !params.isOnActivePath(previous.leafEntryId)))
   ) {

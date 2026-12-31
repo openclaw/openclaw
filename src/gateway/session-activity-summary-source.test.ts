@@ -7,7 +7,11 @@ import {
 } from "../config/sessions/activity-summary.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../config/sessions/session-accessor.sqlite-active-context.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
-import { replaceSqliteTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  replaceSqliteTranscriptEventsInTransaction,
+  rewriteSqliteTranscriptEventRowsInTransaction,
+} from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import {
   createSessionActorReplica,
   retainSessionActorTranscriptReplica,
@@ -180,6 +184,139 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       } finally {
         reads.restore();
       }
+    } finally {
+      replica.close();
+    }
+  }));
+
+it("keeps replica and worker recap coverage across later-row generation rotations", () =>
+  withActor(async (f) => {
+    assert(f.target.database.kind === "file", "Summary replica requires a durable actor");
+    const events = Array.from({ length: 70 }, (_, index) => ({
+      type: "message",
+      id: `message-${index}`,
+      parentId: index === 0 ? null : `message-${index - 1}`,
+      timestamp: "2026-01-01T00:00:00Z",
+      message: { role: index % 2 ? "assistant" : "user", content: `Outcome ${index}` },
+    }));
+    runSqliteImmediateTransactionSync(f.database.db, () => {
+      writeSessionEntry(f.database, f.target.sessionKey, {
+        sessionId: f.scope.sessionId,
+        updatedAt: 1,
+      });
+      replaceSqliteTranscriptEventsInTransaction(f.database, f.scope, [
+        {
+          type: "session",
+          id: f.scope.sessionId,
+          version: 3,
+          timestamp: "2026-01-01T00:00:00Z",
+          cwd: "/synthetic",
+        },
+        ...events,
+      ]);
+    });
+    const replica = createSessionActorReplica({
+      target: { ...f.target, database: f.target.database },
+      lifetime: { assertCurrent() {}, assertReadable() {} },
+      currentGeneration: () => "summary-rewrite-fixture",
+    });
+    const seedReplica = () => {
+      const limits = { maxBytes: 1024 * 1024, maxEvents: 200 };
+      let residentRows: Extract<
+        PreparedSessionTranscriptHydration,
+        { kind: "bounded" }
+      >["residentRows"];
+      const snapshot = readSessionTranscriptBoundedActiveContextCore(f.scope, {
+        ...limits,
+        onRead: (_projection, rows) => {
+          residentRows = rows;
+        },
+      });
+      const hot = f.read();
+      expect(replica.beginRead()(hot)).toBe(true);
+      const retained = seedSessionActorTranscriptContext(
+        undefined,
+        hot,
+        { kind: "bounded", snapshot, residentRows },
+        limits,
+      );
+      assert(retained, "Canonical bounded context did not seed the actor replica");
+      retainSessionActorTranscriptReplica(hot, retained);
+      return hot;
+    };
+    const rewrite = (eventId: string, update: (message: Record<string, unknown>) => unknown) => {
+      const row = readTranscriptEventRows(f.database, f.scope.sessionId).find((candidate) => {
+        const event: unknown = JSON.parse(candidate.eventJson);
+        return isRecord(event) && event.id === eventId;
+      });
+      assert(row, `Missing transcript row ${eventId}`);
+      const event: unknown = JSON.parse(row.eventJson);
+      assert(isRecord(event) && isRecord(event.message), "Expected a stored message");
+      runSqliteImmediateTransactionSync(f.database.db, () => {
+        rewriteSqliteTranscriptEventRowsInTransaction(f.database, f.scope, [
+          {
+            seq: row.seq,
+            expectedEventJson: row.eventJson,
+            event: { ...event, message: update(event.message) },
+          },
+        ]);
+      });
+    };
+    try {
+      const hot = seedReplica();
+      const previous = (
+        coveredMessages: number,
+        generation: string | null,
+      ): SessionActivitySummary => ({
+        version: 1,
+        formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+        text: "Earlier work",
+        updatedAt: 1,
+        sessionId: f.scope.sessionId,
+        generation,
+        maxSeq: hot.transcript.version.rawSeq,
+        leafEntryId: "message-69",
+        coveredMessages,
+        totalMessages: 70,
+        omittedContent: false,
+      });
+      const saved = previous(64, hot.transcript.version.generation);
+      rewrite("message-69", (message) => ({
+        ...message,
+        __openclaw: {
+          modelPromptProjection: {
+            version: 1,
+            text: `${String(message.content)}\nActive Memory intentionally skipped deep recall because this turn did not ask for past context.`,
+          },
+        },
+      }));
+      rewrite("message-69", (message) => ({
+        ...message,
+        __openclaw: {
+          ...(isRecord(message["__openclaw"]) ? message["__openclaw"] : {}),
+          mirrorIdentity: "message-69:prompt",
+          mirrorOrigin: "codex-app-server",
+          mirrorSourceFingerprint: "codex-fingerprint",
+          runId: "codex-run",
+          upstreamUserText: message.content,
+        },
+      }));
+      seedReplica();
+      const input = { scope: f.scope, previous: saved };
+      expect(readActivitySummaryBatchFromReplica(input)?.covered).toBe(64);
+      expect(readActivitySummaryBatch(input)?.covered).toBe(64);
+
+      rewrite("message-10", (message) => ({
+        ...message,
+        content: "Rewritten covered question",
+      }));
+      seedReplica();
+      const afterCoveredRewrite = {
+        scope: f.scope,
+        previous: previous(64, saved.generation),
+      };
+      expect(readActivitySummaryBatchFromReplica(afterCoveredRewrite)?.covered).toBe(0);
+      expect(readActivitySummaryBatch(afterCoveredRewrite)?.covered).toBe(0);
     } finally {
       replica.close();
     }

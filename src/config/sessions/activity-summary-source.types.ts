@@ -1,5 +1,6 @@
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
+import type { TranscriptRewriteHop } from "./session-transcript-rewrite-continuity.js";
 
 export type SessionActivitySummaryBatchInput = {
   history?: Pick<PreparedSessionHistoryReadTarget, "stateDatabase" | "sourceDiscovery">;
@@ -11,6 +12,7 @@ export type SessionActivitySummaryBatchInput = {
     env?: NodeJS.ProcessEnv;
   };
   previous?: SessionActivitySummary;
+  rewriteHops?: readonly TranscriptRewriteHop[];
 };
 
 export type SessionActivitySummaryBatchResult =

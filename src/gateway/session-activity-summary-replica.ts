@@ -5,6 +5,7 @@ import type {
 } from "../config/sessions/activity-summary-source.types.js";
 import { readSessionActorCompleteTranscriptFromReplica } from "../config/sessions/session-actor-replica.js";
 import { hasTranscriptMessage } from "../config/sessions/session-transcript-projection-append.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import {
   ACTIVITY_SUMMARY_MAX_BYTES,
@@ -47,6 +48,7 @@ export function readActivitySummaryBatchFromReplica(
     const row = messages[position];
     return !row || isOversized(row) ? undefined : { event: row.event, seq: position + 1 };
   };
+  const covered = params.previous?.coveredMessages ?? 0;
   return structuredClone(
     selectActivitySummaryBatch({
       previous: params.previous,
@@ -56,6 +58,8 @@ export function readActivitySummaryBatchFromReplica(
         snapshot: { generation: current.snapshot.transcript.version.generation ?? undefined },
       },
       watermark: current.snapshot.transcript.watermark,
+      rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(scope),
+      coveredRawSeq: covered > 0 ? messages[covered - 1]?.rawSeq : 0,
       isOnActivePath: (entryId) =>
         current.rows.some(
           ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
