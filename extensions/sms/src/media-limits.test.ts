@@ -230,7 +230,6 @@ describe("SMS replies with attachments", () => {
 
   type ReplyResolver = NonNullable<ChannelInboundTurnPlan["replyResolver"]>;
 
-  /** Runs core's real routed turn; only the model's answer is scripted. */
   async function receiveText(kind: "block" | "final", ...replies: ReplyPayload[]) {
     const { channel } = createPluginRuntimeMock();
     const replyResolver: ReplyResolver = async (_ctx, options) => {
