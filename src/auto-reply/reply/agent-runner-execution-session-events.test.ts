@@ -90,6 +90,41 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
+describe("helper turns an agent drives", () => {
+  it.each([
+    { name: "its parent's queued continuation", kind: "inter_session", hidden: true },
+    { name: "a Gateway wake", kind: "internal_system", hidden: true },
+    { name: "a person's message", kind: "external_user", hidden: undefined },
+  ] as const)("marks $name as hidden: $hidden", async ({ kind, hidden }) => {
+    const registry = await import("../../infra/agent-run-registry.js");
+    const registration = vi.mocked(registry.registerAgentRunContext);
+    const runId = `helper-turn-${kind}`;
+    const followupRun = createFollowupRun({
+      inputProvenance: { kind, sourceTool: kind === "external_user" ? undefined : "sessions_send" },
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "Next step done." }],
+      meta: {},
+    });
+    const { replyOperation } = createMockReplyOperation();
+
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun, replyOperation, opts: { runId } }),
+      sessionKey: "agent:main:subagent:helper-turn",
+      activeSessionStore: undefined,
+      getActiveSessionEntry: () => ({
+        sessionId: "helper-session",
+        updatedAt: Date.now(),
+        spawnedBy: "agent:main:main",
+      }),
+    });
+
+    const context = registration.mock.calls.find(([id]) => id === runId)?.[1];
+    expect(context).toBeDefined();
+    expect(context?.hiddenHelper).toBe(hidden);
+  });
+});
+
 describe("ordinary session event execution", () => {
   it.for([
     ["user turn", "main", () => ({})],

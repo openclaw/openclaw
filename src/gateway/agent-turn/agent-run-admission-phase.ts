@@ -16,6 +16,7 @@ import {
 import { registerPreparedModelRuntimePublicationListener } from "../../agents/prepared-model-runtime.publication-events.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
+import { isAgentDrivenHelperTurn } from "../../agents/subagents/hidden-helper-turn.js";
 import type {
   SubagentRunRecord,
   SubagentAdmissionRejection,
@@ -351,10 +352,16 @@ export async function prepareAgentRunDispatch(
           : {}),
         replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
-        ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
-        !params.request.deliver &&
-        params.request.sessionEffects !== "visible" &&
-        isSubagentSessionKey(params.resolvedSessionKey)
+        ...((params.client?.internal?.agentRunTracking === "native_subagent" &&
+          !params.request.deliver &&
+          params.request.sessionEffects !== "visible" &&
+          isSubagentSessionKey(params.resolvedSessionKey)) ||
+        (!params.request.deliver &&
+          isAgentDrivenHelperTurn({
+            sessionKey: params.resolvedSessionKey,
+            entry: params.sessionEntry,
+            inputProvenance: params.inputProvenance,
+          }))
           ? { hiddenHelper: true }
           : {}),
       });

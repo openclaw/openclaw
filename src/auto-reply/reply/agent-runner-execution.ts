@@ -22,6 +22,7 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { suspendSession } from "../../agents/session-suspension.js";
+import { isAgentDrivenHelperTurn } from "../../agents/subagents/hidden-helper-turn.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -184,6 +185,13 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.inputProvenance,
         shouldSurfaceToControlUi,
       ),
+      ...(isAgentDrivenHelperTurn({
+        sessionKey: params.sessionKey,
+        entry: params.activeSessionStore?.[params.sessionKey] ?? params.getActiveSessionEntry(),
+        inputProvenance: params.followupRun.run.inputProvenance,
+      })
+        ? { hiddenHelper: true }
+        : {}),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
       }),

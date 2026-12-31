@@ -284,6 +284,34 @@ describe("notification intents", () => {
     expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
   });
 
+  it("still asks people for a hidden helper's questions and approvals", () => {
+    const { intents, destination } = recordingDestination();
+    const delivery = createNotificationDelivery([destination]);
+    const sessionKey = "agent:main:subagent:helper-asks";
+    registered("run-helper-asks", { sessionKey, hiddenHelper: true });
+    const scope = { agentId: "main", sessionKeys: [sessionKey], ...run("run-helper-asks") };
+    delivery.handleEvent(
+      "question.requested",
+      { id: "q-helper", sessionKey, questions: [{ question: "Which branch?" }] },
+      scope,
+    );
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-helper-asks", sessionKey, message: reply },
+      scope,
+    );
+    expect(intents.map((intent) => intent.category)).toEqual(["agent-question"]);
+
+    const approval = approvalNotificationIntent({
+      approvalId: "approval-helper",
+      terminal: false,
+      agentId: "main",
+      sessionKey,
+      canReceive: () => true,
+    });
+    expect(approval.category).toBe("approval-requested");
+  });
+
   it("announces agent finished as session news, only for a run that replied", () => {
     const { intents, destination } = recordingDestination();
     const delivery = createNotificationDelivery([destination]);

@@ -240,6 +240,97 @@ describe("gateway server agent", () => {
     expect(category).toBe(alert);
   });
 
+  test.each([
+    {
+      name: "helper its parent continues with sessions_send",
+      spawned: true,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:main",
+      },
+      alert: "none",
+    },
+    {
+      name: "helper woken by the host",
+      spawned: true,
+      inputProvenance: { kind: "internal_system", sourceTool: "subagent_announce" },
+      alert: "none",
+    },
+    {
+      name: "person writing in a helper's chat",
+      spawned: true,
+      inputProvenance: { kind: "external_user" },
+      alert: "agent-finished",
+    },
+    {
+      name: "helper's chat with no recorded provenance",
+      spawned: true,
+      inputProvenance: undefined,
+      alert: "agent-finished",
+    },
+    {
+      name: "chat no agent spawned, written to by another session",
+      spawned: false,
+      inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      alert: "agent-finished",
+    },
+  ])(
+    "completion alert for a continued $name: $alert",
+    async ({ name, spawned, inputProvenance, alert }) => {
+      await prepareGatewayReplyRuntimeForTest();
+      const runId = `idem-continued-${name.replace(/[^a-z]+/g, "-")}`;
+      const sessionKey = `agent:main:subagent:${runId}`;
+      await setTestSessionStore({
+        [sessionKey]: {
+          ...sessionEntry(`sess-${runId}`),
+          ...(spawned
+            ? {
+                spawnedBy: "agent:main:main",
+                completionOwnerSessionKey: "agent:main:main",
+                spawnDepth: 1,
+              }
+            : {}),
+        },
+      });
+      let category = "run not started";
+      agentCommandMock.mockImplementationOnce(async () => {
+        const intent = resolveEventNotificationIntent(
+          "chat",
+          {
+            state: "final",
+            runId,
+            sessionKey,
+            message: { role: "assistant", content: [{ type: "text", text: "Next step done." }] },
+          },
+          {
+            agentId: "main",
+            sessionKeys: [sessionKey],
+            notificationRun: captureNotificationRunFacts(runId),
+          },
+        );
+        category = intent?.category ?? "none";
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      const { kernel } = gatewaySuite;
+      await kernel.connectionWork.track(() =>
+        dispatchGatewayMethodInProcess(
+          "agent",
+          {
+            sessionKey,
+            message: "next step",
+            idempotencyKey: runId,
+            deliver: false,
+            ...(inputProvenance ? { inputProvenance } : {}),
+          },
+          { resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext },
+        ),
+      );
+      await waitForAgentCommandCall(runId);
+      expect(category).toBe(alert);
+    },
+  );
+
   test("agent rejects an ownerless bare key before session preparation", async () => {
     await setExplicitOwnership();
     await rejectedAgent(
