@@ -137,11 +137,12 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
     } else {
       await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
     }
+    const configuredChannels = facts ? undefined : write.configuredChannels;
     const snapshot: CronJobMutationSnapshot = {
       nowMs: facts ? state.deps.nowMs() : (write.nowMs ?? state.deps.nowMs()),
-      scheduler: await captureCronSchedulerSnapshot(
+      scheduler: captureCronSchedulerSnapshot(
         state,
-        facts ? undefined : write.configuredChannels,
+        configuredChannels ?? (await state.deps.listConfiguredChannels?.()),
         source,
       ),
       confirmedChannels: facts?.confirmed,
