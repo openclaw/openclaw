@@ -644,8 +644,10 @@ class ChatComposerLayoutTest {
     assertTrue("Long status must stay in its bounded upper remainder", statusBounds.bottom <= 430 && statusBounds.height > 0)
     assertTrue("Status cannot consume the reader floor", chatWindowBounds(readerTranscript()).height >= with(renderedDensity) { 48.dp.roundToPx() })
     readerTranscript().performTouchInput { swipeDown() }
-    val jump = chatWindowBounds(readerControl("Jump to latest").assertIsDisplayed())
-    assertTrue("Keep the full jump target above the status", jump.height >= with(renderedDensity) { 48.dp.roundToPx() } && jump.bottom <= statusBounds.top)
+    readerControl("Jump to latest").assertDoesNotExist()
+    readerControl("Chat actions").performClick()
+    composeRule.onNode(hasText(nativeString("Jump to latest")) and hasClickAction()).assertIsDisplayed().performClick()
+    assertEquals(0f, readerTranscript().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
     status.performTouchInput { swipeUp() }
     assertTrue(chatWindowBounds(editor).top >= 450)
   }
