@@ -14,6 +14,7 @@ import {
   labelForMediaPath,
 } from "../../../lib/media-file-extension.ts";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
+import { isCanonicalInboundMediaSource } from "./chat-message-local-media.ts";
 import type {
   AttachmentItem,
   AssistantAttachmentItem,
@@ -214,14 +215,17 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     factIndex,
   } of readTranscriptMediaEntries(message)) {
     const hasDimensions = width !== undefined && height !== undefined;
-    if (hasDimensions || (validLayout && fileName)) {
+    if (hasDimensions || validLayout) {
       for (const image of images) {
         const matches = validLayout ? image.factIndex === factIndex : image.url === mediaPath;
         if (!matches) {
           continue;
         }
-        if (validLayout && fileName) {
+        if (validLayout) {
           image.fileName ??= fileName;
+          if (image.url === undefined && isCanonicalInboundMediaSource(mediaPath)) {
+            image.inboundOriginal = mediaPath;
+          }
         }
         if (hasDimensions && ((image.width ?? 0) <= 0 || (image.height ?? 0) <= 0)) {
           Object.assign(image, { width, height });
