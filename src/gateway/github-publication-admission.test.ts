@@ -423,7 +423,10 @@ describe("project issue creation through the guest tool and registered Gateway m
   }
 
   installGitHubPublicationTestHarness({ creatorEmail: publicationGuestEmail, sandbox: "required" });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
   it("files as the selected publisher without a worktree, then refuses if the project goes private", async () => {
     const { invoke, visibility } = await fixture();
     const result = await invoke(input);
@@ -506,12 +509,20 @@ describe("project issue creation through the guest tool and registered Gateway m
     expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("POST"))).toHaveLength(1);
   });
   const comment = { action: "create_comment", issueNumber: 7, body: "Fixed in **main**." };
+  const dispatchSecond = Math.ceil(Date.now() / 1000) * 1000;
+  const createdAt = (seconds: number) =>
+    new Date(dispatchSecond + seconds * 1000).toISOString().replace(".000Z", "Z");
+  const lostResponseFixture = async () => {
+    const prepared = await fixture();
+    vi.useFakeTimers({ now: dispatchSecond + 100, toFake: ["Date"] });
+    return prepared;
+  };
   const postedComment = {
     id: 900,
     url: "https://github.com/Example/Handbook/pull/7#issuecomment-900",
     body: comment.body,
     authorId: 42,
-    createdAt: "2099-01-01T00:00:00Z",
+    createdAt: createdAt(0),
   };
   const otherComment = {
     ...postedComment,
@@ -524,14 +535,14 @@ describe("project issue creation through the guest tool and registered Gateway m
     title: input.title,
     body: input.body,
     authorId: 42,
-    createdAt: "2099-01-01T00:00:00Z",
+    createdAt: createdAt(0),
   };
   it.each([
     { name: "comment", args: comment, item: postedComment, status: "posted" },
     { name: "issue", args: input, item: filedIssue, status: "created" },
   ])("returns the $name GitHub accepted when its response was lost", async (scenario) => {
     const { args, item, status } = scenario;
-    const { invoke } = await fixture();
+    const { invoke } = await lostResponseFixture();
     mocks.runCommand
       .mockRejectedValueOnce(new Error("connection closed"))
       .mockResolvedValueOnce(
@@ -546,8 +557,12 @@ describe("project issue creation through the guest tool and registered Gateway m
     { name: "nothing matches", items: [{ ...postedComment, authorId: 7 }] },
     { name: "two comments match", items: [postedComment, otherComment] },
     {
+      name: "an identical comment follows a second later",
+      items: [postedComment, { ...otherComment, createdAt: createdAt(1) }],
+    },
+    {
       name: "the match is older",
-      items: [{ ...postedComment, createdAt: "2020-01-01T00:00:00Z" }],
+      items: [{ ...postedComment, createdAt: createdAt(-1) }],
     },
     {
       name: "the list is incomplete",
@@ -557,7 +572,7 @@ describe("project issue creation through the guest tool and registered Gateway m
       ],
     },
   ])("keeps a lost comment unconfirmed when $name", async ({ items }) => {
-    const { invoke } = await fixture();
+    const { invoke } = await lostResponseFixture();
     mocks.runCommand
       .mockRejectedValueOnce(new Error("connection closed"))
       .mockResolvedValueOnce(commandResult(JSON.stringify(items)));

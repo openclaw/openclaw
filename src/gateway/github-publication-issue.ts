@@ -262,7 +262,7 @@ export async function postSessionGitHubProjectItem(
         (item) =>
           isRecord(item) &&
           typeof item.createdAt === "string" &&
-          item.createdAt > (dispatchedAt ?? "") &&
+          item.createdAt >= (dispatchedAt ?? "\uffff") &&
           item.authorId === identity.account.accountId &&
           (item.body ?? "") === (params.body ?? "") &&
           (isComment || item.title === params.title),
