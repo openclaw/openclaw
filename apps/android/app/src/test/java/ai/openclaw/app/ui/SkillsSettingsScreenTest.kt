@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayClawHubSkillSearchState
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -12,6 +11,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
+import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -20,13 +20,14 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +39,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -50,59 +52,81 @@ class SkillsSettingsScreenTest {
   val composeRule = createComposeRule()
 
   @Test
-  fun auditDetailsRemainReadableForSuccessAndRejection() {
+  fun browseInstallsTheReviewedReleaseOnceAndOpensThatSkill() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val originalRuntime = app.peekRuntime()
-    val prefs = SecurePrefs(app, app.getSharedPreferences("skills-settings-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val prefs = SecurePrefs(app, app.getSharedPreferences("skills-browse-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     val viewModels = ViewModelStore()
     val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.Live)
     val gateway = NodeRuntimeGatewayTestFixture(runtime)
     val mounted = mutableStateOf(true)
+    val installed = AtomicBoolean(false)
     try {
       bindNodeRuntimeTestFixture(app, runtime)
-      val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
-
-      @Suppress("UNCHECKED_CAST")
-      val state =
-        NodeRuntime::class.java
-          .getDeclaredField("_clawHubSkillSearchState")
-          .apply { isAccessible = true }
-          .get(runtime) as MutableStateFlow<GatewayClawHubSkillSearchState>
-
       gateway.respond = { wire ->
-        """{"skills":[{"skillKey":"alpha","name":"Alpha","source":"openclaw-managed","eligible":true}]}""".takeIf { wire.method == "skills.status" }
+        when (wire.method) {
+          "skills.status" -> {
+            val linkCheck =
+              """,{"skillKey":"link-check","name":"Link check","source":"openclaw-workspace","eligible":true,"clawhub":{"valid":true,"slug":"link-check","ownerHandle":"studio","installedVersion":"1.2.0"}}"""
+            """{"skills":[{"skillKey":"review","name":"Review","source":"openclaw-workspace","eligible":true}${if (installed.get()) linkCheck else ""}]}"""
+          }
+
+          "skills.search" -> {
+            """{"results":[{"slug":"link-check","installRef":"@studio/link-check","ownerHandle":"studio","displayName":"Link check","version":"1.2.0"},{"slug":"link-check","installRef":"@library/link-check","ownerHandle":"library","displayName":"Link check","version":"2.0.0"}]}"""
+          }
+
+          "skills.detail" -> {
+            val library = "library" in wire.params.toString()
+            """{"selectedRelease":{"version":"${if (library) "2.0.0" else "1.2.0"}"},"moderation":{"isMalwareBlocked":$library}}"""
+          }
+
+          "skills.install" -> {
+            installed.set(true)
+            """{"version":"1.2.0"}"""
+          }
+
+          else -> {
+            null
+          }
+        }
       }
-      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status")) }
-      viewModel.refreshSkills()
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status", "skills.search", "skills.detail", "skills.install")) }
+      val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
       composeRule.setContent {
         if (mounted.value) {
           ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
         }
       }
-      composeRule.waitUntil {
-        runtime.skillsState.value.summary
-          ?.size == 1
+
+      fun await(text: String) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isEmpty()) {
+          check(System.nanoTime() < deadline) { "\"$text\" never appeared" }
+          shadowOf(Looper.getMainLooper()).idle()
+          composeRule.waitForIdle()
+          Thread.sleep(10)
+        }
       }
+      await("Browse")
       composeRule.onNodeWithText("Browse").performClick()
 
-      for (isError in listOf(false, true)) {
-        val message = if (isError) "Blocked by ClawHub." else "Installed @alice/alpha."
-        composeRule.runOnIdle {
-          state.value =
-            GatewayClawHubSkillSearchState(
-              errorText = "$message\n\nClawHub audit details.".takeIf { isError },
-              messageText = "$message\n\nClawHub audit details.".takeUnless { isError },
-            )
-        }
+      await("@library · 2.0.0")
+      composeRule.onNodeWithText("@library · 2.0.0").performClick()
+      await("ClawHub blocked this release.")
+      composeRule.onNodeWithText("Verify and install").assertDoesNotExist()
+      composeRule.onNodeWithText("Dismiss").performClick()
+      composeRule.onNodeWithText("Blocked").assertExists()
 
-        composeRule.onNodeWithText(message).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("ClawHub audit details.").assertDoesNotExist()
-        composeRule.onNodeWithText("Review").performScrollTo().performClick()
-        composeRule.onNodeWithText("ClawHub audit details.").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Acknowledge Gateway warning and install").assertDoesNotExist()
-        composeRule.onNodeWithText("Dismiss").performScrollTo().performClick()
-        composeRule.onNodeWithText(message).assertDoesNotExist()
-      }
+      composeRule.onNodeWithText("@studio · 1.2.0").performClick()
+      await("Verify and install")
+      composeRule.onNodeWithText("Verify and install").performClick()
+      await("Installed on ")
+      composeRule.onNodeWithText("View skill").performClick()
+      composeRule.onNodeWithText("ClawHub · @studio · 1.2.0").assertExists()
+
+      composeRule.onNodeWithContentDescription("Back").performClick()
+      composeRule.onNodeWithText("@studio · 1.2.0").assertExists()
+      assertEquals(1, gateway.requests.count { it.method == "skills.install" })
     } finally {
       try {
         composeRule.runOnIdle { mounted.value = false }
