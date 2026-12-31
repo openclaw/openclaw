@@ -936,6 +936,39 @@ it.for([false, true])(
   },
 );
 
+test("reads a fresh session despite a failed explicit refresh of its batch", async ({
+  usage: { agentId, files, read, request, newScope, refresh, hold, event },
+}) => {
+  const warm = await useRealRefresh();
+  await fs.writeFile(files[0], usageLine("cached"));
+  await warm({ config, agentId, sessionFiles: [files[0]] });
+  const retry = hold("refreshed");
+  const error = new Error("other file failed");
+  refresh.mockRejectedValueOnce(error).mockReturnValueOnce(retry.promise);
+  request({ sessionFiles: files });
+  const batch = read(files[0], { sessions: files.map((sessionFile) => ({ sessionFile })) });
+  const rejected = expect(batch).rejects.toBe(error);
+  await tick(1, 2);
+  const captured = event();
+  const single = newScope().track(() =>
+    loadSessionCostSummary({
+      config,
+      agentId,
+      sessionFile: files[0],
+      onSourceCaptured: () => captured.resolve(),
+    }),
+  );
+  await awaitGateBeforeSettlement(
+    captured.promise,
+    single,
+    "Expected the fresh session to be captured",
+  );
+  const fresh = expect(single).resolves.toMatchObject({ totalTokens: 10, totalCost: 1 });
+  retry.reject(error);
+  await Promise.all([rejected, fresh]);
+  expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([files, files]);
+});
+
 test("reads fresh costs while a failed append waits for full recovery", async ({
   usage: { agentId, files, scope, refresh, dirty, hold, event },
 }) => {
@@ -1337,7 +1370,7 @@ async function writeUsageSession(agentId: string) {
   return { logical, physical, storePath, target, now, append };
 }
 
-it.for(["missed", "notified"] as const)(
+it.for(["missed", "notified", "recovery"] as const)(
   "repairs a SQLite append after the worker commits its rollup (%s)",
   async (mode, { signal }) => {
     await withRefreshFixture(
@@ -1377,21 +1410,31 @@ it.for(["missed", "notified"] as const)(
           });
         }
         await tick(0, 1);
-        if (mode === "notified") {
+        if (mode !== "missed") {
           request({ storePath, sessionFiles: [physical], coalesce: true });
         }
+        if (mode === "recovery") {
+          refresh
+            .mockRejectedValueOnce(new Error("alias failed"))
+            .mockRejectedValueOnce(new Error("discovery failed"));
+        }
         settle.resolve();
-        if (mode === "notified") {
+        if (mode !== "missed") {
           await tick(29_999, 1);
         }
         await tick(1, 2);
+        if (mode === "recovery") {
+          await tick(1, 3);
+          await tick(1, 4);
+        }
         await withinTest(
           scope.runWhenIdle(() => {}),
           signal,
         );
-        expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([
+        expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([
           [logical],
           [mode === "missed" ? logical : physical],
+          ...(mode === "recovery" ? [undefined, [physical]] : []),
         ]);
         expect(await withinTest(reading ?? read(logical), signal)).toMatchObject({
           cacheStatus: { status: "fresh" },
@@ -2427,6 +2470,48 @@ test.for(["coalesced", "explicit", "notified", "queued", "running"] as const)(
     });
   },
 );
+
+test("keeps a stale report observed during the last targeted retry", async ({
+  signal,
+  usage: {
+    agentId,
+    files: [file],
+    dirty,
+    read,
+    scope,
+    newScope,
+    refresh,
+    hold,
+  },
+}) => {
+  await useRealRefresh();
+  await fs.writeFile(file, usageLine("late"));
+  const last = hold("refreshed");
+  const error = new Error("retry failed");
+  refresh
+    .mockRejectedValueOnce(new Error("first attempt failed"))
+    .mockReturnValueOnce(last.promise);
+  dirty(file);
+  const reader = newScope();
+  const report = () => reader.track(() => readSession(agentId, file, { maxPublicationWaitMs: 0 }));
+  expect((await report()).cacheStatus.status).toBe("refreshing");
+  const rejected = expect(read(file)).rejects.toBe(error);
+  await tick(1, 2);
+  expect((await report()).cacheStatus.status).toBe("refreshing");
+  last.reject(error);
+  await rejected;
+  await tick(29_998, 2);
+  await tick(1, 3);
+  await withinTest(
+    scope.runWhenIdle(() => {}),
+    signal,
+  );
+  expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([[file], [file], [file]]);
+  expect(await read(file, { maxPublicationWaitMs: 0 })).toMatchObject({
+    cacheStatus: { status: "fresh" },
+    summaries: [{ totalTokens: 10 }],
+  });
+});
 
 test.for(["full", "retry", "reader"] as const)(
   "retains another report's repair after a targeted failure (%s)",

@@ -371,12 +371,12 @@ async function flushPendingUsageCostRefresh(
     sessionFiles,
     repairFiles,
     maxPublicationWaitMs = Infinity,
-    coverage = "include-full",
+    dirtyOnly = false,
   }: {
     sessionFiles?: string[];
     repairFiles?: string[];
     maxPublicationWaitMs?: number;
-    coverage?: "pending" | "include-full";
+    dirtyOnly?: boolean;
   } = {},
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
@@ -494,20 +494,21 @@ async function flushPendingUsageCostRefresh(
       }
       for (const requested of requests?.keys() ?? state.dirtySessionFiles) {
         const equivalents = aliases(requested);
-        const files = requests
-          ? equivalents.filter((file) =>
-              state === source
-                ? state.pendingSessionFiles.has(file)
-                : hasUsagePublication(state, file),
-            )
-          : hasUsagePublication(state, requested)
-            ? [requested]
-            : [];
+        // Before the first cache read, only a dirty write can invalidate a
+        // fresh report. Repairs and replacement reads can join explicit work.
+        if (
+          dirtyOnly &&
+          !source &&
+          !equivalents.some((file) => state.dirtySessionFiles.has(file))
+        ) {
+          continue;
+        }
+        const files = (requests ? equivalents : [requested]).filter((file) =>
+          state === source ? state.pendingSessionFiles.has(file) : hasUsagePublication(state, file),
+        );
         if (
           !source &&
           !files.length &&
-          (coverage === "include-full" ||
-            equivalents.some((file) => state.dirtySessionFiles.has(file))) &&
           (state.fullRefreshRequested || state.runningSessionFiles === "all")
         ) {
           files.push(requested);
@@ -813,7 +814,7 @@ export async function runUsageReportAfterRefresh<
   await flushPendingUsageCostRefresh(prepared, losses, {
     sessionFiles: params.sessionFiles,
     maxPublicationWaitMs: remaining(),
-    coverage: "pending",
+    dirtyOnly: true,
   });
   const first = await read(true);
   const refresh = request(first);
@@ -1280,12 +1281,19 @@ function usageCostRetryWindow(
 function requeueUsageRepair(
   state: UsageCostRefreshState,
   file: string,
-  outcome: "published" | "failed",
+  phase: "recovery" | "settlement",
 ): boolean {
   const aliases =
     state.staleDuringRefresh.get(file) ??
-    (outcome === "failed" && state.requestedSessionFiles.has(file) ? [file] : undefined);
-  if (!aliases || aliases.some((alias) => state.pendingSessionFiles.has(alias))) {
+    (phase === "recovery" && state.requestedSessionFiles.has(file) ? [file] : undefined);
+  if (!aliases) {
+    return false;
+  }
+  // A queued SQLite alias owns the next publication. Keep its deadline
+  // and carry the report's request through a failed discovery scan.
+  const queued = aliases.find((alias) => state.pendingSessionFiles.has(alias));
+  if (queued !== undefined) {
+    state.requestedSessionFiles.add(queued);
     return false;
   }
   state.pendingSessionFiles.set(file, usageCostRetryWindow(state, file));
@@ -1525,7 +1533,7 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
-              if (!missing.includes(file) && requeueUsageRepair(state, file, "published")) {
+              if (!missing.includes(file) && requeueUsageRepair(state, file, "settlement")) {
                 continue;
               }
               state.requestedSessionFiles.delete(file);
@@ -1578,7 +1586,7 @@ async function runQueuedUsageCostRefresh(
         } else if (partialBatch && !recoveredPartialFailure && !failure) {
           recoveredPartialFailure = true;
           for (const file of selected.keys()) {
-            requeueUsageRepair(state, file, "failed");
+            requeueUsageRepair(state, file, "recovery");
           }
           state.fullRefreshRequested ||= "recovery";
           continue;
@@ -1608,12 +1616,17 @@ async function runQueuedUsageCostRefresh(
           } else {
             state.readingSessionFiles.get(file)?.reject(error);
           }
+          state.readingSessionFiles.delete(file);
+          // A report can discover stale data while the last attempt runs.
+          // Settle its readers but keep that new request, without restarting discovery.
+          if (!memoryFailure && requeueUsageRepair(state, file, "settlement")) {
+            continue;
+          }
           deferredArchives.delete(file);
           reselectedArchives.delete(file);
           state.pendingRebuildRows.delete(file);
           state.requestedSessionFiles.delete(file);
           state.dirtySessionFiles.delete(file);
-          state.readingSessionFiles.delete(file);
         }
       } finally {
         state.runningSessionFiles = new Map();
