@@ -302,9 +302,11 @@ it("preserves valid workspace sender names when qualifying the same channel", as
   };
   const before = structuredClone(cfg);
   const qualified = "team:T11111111:channel:CMAIN0001";
-  const next = await configureChannels(cfg, [qualified], "work");
-  expect(next.channels?.slack?.accounts?.work?.channels).toEqual({ [qualified]: rule });
-  expect(cfg).toEqual(before);
+  for (const input of [qualified, qualified.toLowerCase()]) {
+    const next = await configureChannels(cfg, [input], "work");
+    expect(next.channels?.slack?.accounts?.work?.channels).toEqual({ [qualified]: rule });
+    expect(cfg).toEqual(before);
+  }
 });
 
 it("returns stable channel ids without listing a workspace", async () => {

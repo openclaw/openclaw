@@ -28,7 +28,7 @@ import {
   SLACK_CHANNEL as channel,
   type SlackSetupChannelAllowlist,
 } from "./setup-shared.js";
-import { parseSlackTarget, type SlackTarget } from "./target-parsing.js";
+import { formatSlackTarget, parseSlackTarget, type SlackTarget } from "./target-parsing.js";
 
 type SlackSetupCredentialValues = { botToken?: string; userToken?: string };
 
@@ -185,6 +185,11 @@ async function resolveSlackGroupAllowlist(params: {
     const target = entry.resolved && entry.id ? parseSlackTarget(entry.id) : undefined;
     if (target?.kind === "channel") {
       if (target.teamId && additions.includes(entry.input)) {
+        target.raw = formatSlackTarget({
+          kind: "channel",
+          teamId: target.teamId.toUpperCase(),
+          id: target.id.toUpperCase(),
+        });
         try {
           assertEnterpriseSlackPolicyConfig({
             accountId: account.accountId,

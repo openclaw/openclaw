@@ -7,7 +7,6 @@ import { normalizeSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import {
   createAccountScopedAllowFromSection,
-  createAccountScopedGroupAccessSection,
   createAllowlistSetupWizardProxy,
   createPatchedAccountSetupAdapter,
   createStandardChannelSetupStatus,
@@ -418,26 +417,22 @@ export function createSlackSetupWizardBase(handlers: {
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
     groupAccess: {
-      ...createAccountScopedGroupAccessSection<SlackSetupChannelAllowlist | undefined>({
-        channel,
-        label: t("wizard.slack.channelsLabel"),
-        placeholder: "#general, #private, C123",
-        currentPolicy: ({ cfg, accountId }) =>
-          inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
-        currentEntries: ({ cfg, accountId }) =>
-          Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
-            .filter(([, value]) => value?.enabled !== false)
-            .map(([key]) => key),
-        updatePrompt: ({ cfg, accountId }) =>
-          Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
-        fallbackResolved: () => undefined,
-        applyAllowlist: ({ cfg, accountId, resolved }) => {
-          if (!resolved) {
-            throw slackSetupError("Slack channel setup is unavailable. Try again.");
-          }
-          return patchSlackSetupAccount(cfg, accountId, { channels: resolved });
-        },
-      }),
+      label: t("wizard.slack.channelsLabel"),
+      placeholder: "#general, #private, C123",
+      currentPolicy: ({ cfg, accountId }) =>
+        inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
+      currentEntries: ({ cfg, accountId }) =>
+        Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
+          .filter(([, value]) => value?.enabled !== false)
+          .map(([key]) => key),
+      updatePrompt: ({ cfg, accountId }) =>
+        Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
+      applyAllowlist: ({ cfg, accountId, resolved }) => {
+        if (!resolved) {
+          throw slackSetupError("Slack channel setup is unavailable. Try again.");
+        }
+        return patchSlackSetupAccount(cfg, accountId, { channels: resolved });
+      },
       resolveAllowlist: handlers.resolveGroupAllowlist,
       setPolicy: ({ cfg, accountId, policy }) =>
         patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
