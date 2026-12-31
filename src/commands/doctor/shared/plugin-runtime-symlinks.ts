@@ -4,6 +4,7 @@ import path from "node:path";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { note } from "../../../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { HealthFinding } from "../../../flows/health-checks.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { capturePathRemovalGuard, removePathWithinRoot } from "../../../infra/fs-safe-remove.js";
@@ -58,7 +59,7 @@ async function collectStalePluginRuntimeSymlinks(
 }
 
 export async function collectStalePluginRuntimeSymlinkHealthFindings(
-  params: { packageRoot?: string | null } = {},
+  params: { packageRoot?: string | null; env?: NodeJS.ProcessEnv } = {},
 ): Promise<HealthFinding[]> {
   return (await collectStalePluginRuntimeSymlinks(params.packageRoot)).map(
     (item): HealthFinding => ({
@@ -68,7 +69,7 @@ export async function collectStalePluginRuntimeSymlinkHealthFindings(
       path: item.path,
       target: item.path,
       requirement: "stale-plugin-runtime-symlink-removed",
-      fixHint: "Run `openclaw doctor --fix` to remove stale plugin-runtime symlinks.",
+      fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", params.env)}\` to remove stale plugin-runtime symlinks.`,
     }),
   );
 }
@@ -92,7 +93,9 @@ export async function noteStalePluginRuntimeSymlinks(
   if (stale.length > MAX_REPORTED) {
     lines.push(`  - ...and ${stale.length - MAX_REPORTED} more`);
   }
-  lines.push("- Repair: run `openclaw doctor --fix` to remove the dangling symlinks.");
+  lines.push(
+    `- Repair: run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to remove the dangling symlinks.`,
+  );
   note(lines.join("\n"), "Plugin-runtime symlinks");
 }
 
