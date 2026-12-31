@@ -27,7 +27,7 @@ export type TemplateScriptReceipt = z.infer<typeof receiptSchema>;
 export function readTemplateScriptsInDatabase(db: EngineConnection, workspace: string) {
   const row = executeSqliteQueryTakeFirstSync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
       .selectFrom("cache_entries")
       .select("value_json")
       .where("scope", "=", scope)
@@ -44,7 +44,7 @@ export function saveTemplateScriptsInDatabase(
   withSqliteDatabaseWriteScope(db, [], () =>
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
+      getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
         .insertInto("cache_entries")
         .values({ scope, key: input.workspace, ...data })
         .onConflict((c) => c.columns(["scope", "key"]).doUpdateSet(data)),
@@ -56,7 +56,9 @@ export function deleteTemplateScriptsInDatabase(db: EngineConnection) {
   withSqliteDatabaseWriteScope(db, [], () =>
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db).deleteFrom("cache_entries").where("scope", "=", scope),
+      getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
+        .deleteFrom("cache_entries")
+        .where("scope", "=", scope),
     ),
   );
 }

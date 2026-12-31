@@ -130,7 +130,7 @@ describe("resolveTransientCronRetryDecision", () => {
           {
             kind: "auto-disabled",
             noticeMode: "owner-post",
-            text: expect.stringContaining('toolsAllowMode to "exact"'),
+            text: expect.stringContaining("ask the agent to save this automation's tools again"),
           },
         ]);
         expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
@@ -262,7 +262,7 @@ describe("resolveTransientCronRetryDecision", () => {
         {
           kind: "failure-alert",
           noticeMode: "post-or-queue",
-          payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
+          payload: { text: expect.stringContaining("human owner no longer exists") },
         },
       ]);
     });
@@ -367,6 +367,15 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
     },
   );
+
+  it("retries a one-shot whose unattributed failure is a versioned HTTP 5xx (#197710)", async () => {
+    const job = makeJob("at");
+    await executeAndApply(job, {
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "error" as const, error: "HTTP/2 502" })),
+    });
+    expect(job.enabled).toBe(true);
+    expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
+  });
 
   it.each([
     { reason: "auth_permanent", consecutiveErrors: 1, expected: "permanent error" },

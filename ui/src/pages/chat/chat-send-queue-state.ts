@@ -7,6 +7,7 @@ import {
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryDestination,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -50,25 +51,22 @@ import {
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasDirectSessionRun, hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
-export function chatSendDisplayTarget(
+export function chatSendJoinsRun(
   host: ChatHost,
   runId: string | undefined,
   canJoinRun: boolean,
-): Pick<ChatQueueItem, "displayTargetRunId" | "waitingForInjection"> {
+): true | undefined {
   const finishing =
     host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
-  if (canJoinRun && !finishing && hasDirectSessionRun(host)) {
-    const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
-    const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
-    if (activeRunId !== runId && !(runId && ids?.includes(runId))) {
-      return { waitingForInjection: true, displayTargetRunId: activeRunId ?? null };
-    }
+  if (!canJoinRun || finishing || (!hasDirectSessionRun(host) && !isChatBusy(host))) {
+    return undefined;
   }
-  return { displayTargetRunId: null, waitingForInjection: undefined };
+  const ids = host.chatRunId ? [host.chatRunId] : chatProviderReviewRow(host)?.activeRunIds;
+  return runId && ids?.includes(runId) ? undefined : true;
 }
 
 export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
@@ -105,6 +103,27 @@ export function resolveQueuedChatLeaf(
     )
     ? resolveDisplayedLeafEntryId(host)
     : undefined;
+}
+
+function historyAwaitsResult(host: ChatHost): boolean {
+  const accepted = getAcceptedChatHistorySession(host);
+  if (!accepted || !isSessionAwaitingResult(accepted)) {
+    return false;
+  }
+  const row = chatProviderReviewRow(host);
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return !row || readAt(accepted) > readAt(row);
+}
+
+export function canSteerSessionTurn(host: ChatHost): boolean {
+  return hasOpenSessionTurn(host) || historyAwaitsResult(host);
+}
+
+export function canJoinSessionTurn(host: ChatHost, mode: string | undefined): boolean {
+  return mode === "steer" || mode === "interrupt"
+    ? canSteerSessionTurn(host)
+    : hasDirectSessionRun(host);
 }
 
 export function waitForQueuedChatHistory(
@@ -190,7 +209,7 @@ export function waitForQueuedChatHistory(
       current.sendState !== "failed" &&
       !current.sendAttempts &&
       session?.hasActiveRun === false &&
-      !hasDirectSessionRun(host)
+      !canJoinSessionTurn(host, current.queueMode)
         ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
             ...entry,
             queueMode: undefined,
@@ -346,7 +365,7 @@ export function finishChatDeliveryAdmission(
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
       (isChatBusy(host) ||
-        hasDirectSessionRun(host) ||
+        (options?.idleConfirmed ? hasDirectSessionRun(host) : canSteerSessionTurn(host)) ||
         (refresh && getAcceptedChatHistorySession(host)?.hasActiveRun)))
   ) {
     if (

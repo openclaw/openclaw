@@ -26,7 +26,7 @@ import {
 } from "./runtime-process-core-build-entries.mts";
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
-import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
+import { isCiLikeEnv } from "./vitest-child-env.mts";
 import { batchVitestWork, sendVitestWork } from "./vitest-work-progress.mts";
 import {
   hashVitestWorkerArtifact,

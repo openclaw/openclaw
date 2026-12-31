@@ -636,7 +636,7 @@ it("keeps a failed older load blocked across layout and retry-boundary scrolling
   const { pane, thread, request, scrollToOffset } = historyPane(
     Promise.reject(new Error("history unavailable")),
   );
-  pane.transcriptScrollTop = 500;
+  pane.transcriptEndDistance = 1_000;
   const event = new Event("scroll");
   Object.defineProperty(event, "target", { value: thread });
 
@@ -890,10 +890,10 @@ it("loads another short page only after the reader continues upward", () => {
   const thread = appendChatThread(pane, { scrollHeight: 900, clientHeight: 600, scrollTop: 300 });
   const load = vi.spyOn(pane, "loadOlderMessages").mockResolvedValue(true);
   const scroll = scrollTo(pane, thread);
-  pane.transcriptScrollTop = 300;
+  pane.transcriptEndDistance = 0;
   scroll(200);
   expect(load).toHaveBeenCalledExactlyOnceWith(true);
-  const maintenance = vi.spyOn(pane.transcript, "isMaintenanceScroll", "get");
+  const maintenance = vi.spyOn(pane.transcript, "isProgrammaticScroll", "get");
   maintenance.mockReturnValue(true);
   for (const top of [260, 180, 220]) {
     scroll(top);
@@ -933,7 +933,7 @@ it.each(["initial placement", "programmatic reveal"])(
       placement === "programmatic reveal",
     );
     const thread = appendChatThread(pane, { scrollTop: 80 });
-    pane.transcriptScrollTop = 100;
+    pane.transcriptEndDistance = 1_400;
     const event = new Event("scroll");
     Object.defineProperty(event, "target", { value: thread });
     pane.handleTranscriptScroll(event);
@@ -984,7 +984,7 @@ it("keeps offset-only scrolling on the normal history edge", async () => {
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
   const scroll = scrollTo(pane, thread);
-  pane.transcriptScrollTop = 1_400;
+  pane.transcriptEndDistance = 2_000;
   scroll(1_300);
   expect(request).not.toHaveBeenCalled();
   scroll(1_200);
@@ -1121,7 +1121,7 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   scroll(1_250);
   expect(request).toHaveBeenCalledOnce();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
-  vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
+  vi.spyOn(pane.transcript, "isProgrammaticScroll", "get").mockReturnValue(true);
   scroll(0);
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
   expect(request).toHaveBeenCalledOnce();

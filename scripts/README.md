@@ -1328,6 +1328,27 @@ use. Only the selected guard rules affect the exit status.
 
 ## Script Families
 
+`pnpm check:source-comments --base origin/main` checks changed first-party JS and TS
+under `src`, `extensions`, `packages`, `ui/src`, `scripts` and `test`. Use `--staged`
+to check the index against `HEAD`. Agents run this before handoff; `pnpm lint`,
+`pnpm check:changed` and CI compare parsed comments with the base per file, so moving
+existing code does not force unrelated cleanup. New `@ts-ignore` and `@ts-nocheck`
+suppressions fail; fix the type error or use `@ts-expect-error` for a negative type
+test. Lint disables must name explicit rule(s); blanket or ruleless disables fail.
+`// SAFETY:` is accepted only when bound directly to a production non-const,
+non-unknown `as`/`<T>` assertion (the same consumer `check:assertion-safety` uses);
+detached, stacked, test-file, `as const` and `as unknown` `SAFETY:` comments fail.
+Replace narration, PR-history notes and regex restatements with clear code or a
+focused test. Keep legal notices, type tags and consumer-verified tool directives.
+Use `@module-tag` on Vitest test files.
+Put `// mock-isolation: reason` immediately above the first-party mock factory
+that needs isolation. A blank line breaks the association. The guard keeps
+JSDoc summaries attached to exported functions, classes, interfaces and type aliases
+and their public signature members. It still checks implementation comments,
+detached blocks, private members and untyped tag descriptions. If a required
+annotation is flagged, verify its consumer and add a narrow regression case rather
+than deleting it. The check never rewrites files.
+
 The database-worker ratchet always analyzes current sources, including personal
 credential writers. Its historical inventory reuses the build-artifact cache
 under `.artifacts`: the key includes the base Git tree, analyzer/config source,

@@ -6,6 +6,7 @@ import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.j
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { capturePostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import { getPostgresPool } from "../infra/postgres-sync/pool.js";
+import { threadsShareHostClock } from "../infra/process-clock.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { acquireSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
@@ -20,7 +21,10 @@ import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getPluginExecutionFrame } from "../plugins/plugin-instance-invocation.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
+import {
+  CLI_ADMISSION_BUDGET_REQUEST,
+  prepareStateReadAdmission,
+} from "./artifact-preserving-state-reads.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
   registerOpenClawStateDatabaseLifecycleListener,
@@ -309,6 +313,11 @@ class StateReadTransport {
       ) {
         getPostgresPool();
       }
+      const deadline = authority.cliAdmissionDeadlineNs;
+      const hostBudget =
+        checkFreshAdmission && deadline !== undefined && !threadsShareHostClock
+          ? () => ({ input: deadline - process.hrtime.bigint() })
+          : undefined;
       const request: OpenClawStateReadRequest = {
         ...(postgresTrace ? { postgresTrace } : {}),
         context: {
@@ -319,6 +328,7 @@ class StateReadTransport {
           liveStateReads: context.liveStateReads,
         },
         databasePath: context.admission.databasePath,
+        cliAdmissionDeadlineNs: hostBudget ? "host" : deadline,
         location,
         checkFreshAdmission,
         expectedIdentity,
@@ -371,11 +381,7 @@ class StateReadTransport {
         }
       };
       const task = pool.pool.runTask(
-        prepareStateReadAdmission(
-          context.admission.databasePath,
-          authority.signal,
-          prepareDispatch,
-        ),
+        prepareStateReadAdmission(context.admission.databasePath, authority, prepareDispatch),
         {
           signal: authority.signal,
           inputBytes: requestBytes(request),
@@ -386,9 +392,12 @@ class StateReadTransport {
                   value: unknown,
                   { signal: taskSignal }: { signal: AbortSignal },
                 ) => {
-                  authority.assertCurrent();
                   const signal = AbortSignal.any([authority.signal, taskSignal]);
                   signal.throwIfAborted();
+                  if (hostBudget && value === CLI_ADMISSION_BUDGET_REQUEST) {
+                    return hostBudget();
+                  }
+                  authority.assertCurrent();
                   this.pendingChunks += 1;
                   try {
                     await onChunkAsync(value, signal);
@@ -403,10 +412,17 @@ class StateReadTransport {
                   }
                 },
               }
-            : onChunk
+            : onChunk || hostBudget
               ? {
                   onRequestSync(value: unknown) {
+                    if (hostBudget && value === CLI_ADMISSION_BUDGET_REQUEST) {
+                      authority.signal.throwIfAborted();
+                      return hostBudget();
+                    }
                     authority.assertCurrent();
+                    if (!onChunk) {
+                      throw new Error("Unexpected state read chunk");
+                    }
                     onChunk(value);
                     return { input: null, timeoutMs: 300_000 };
                   },

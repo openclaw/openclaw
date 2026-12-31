@@ -34,7 +34,7 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
-  restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
+  restartSource?: SessionEntry["resumeAfterRestart"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
   expectedWriter?: {
@@ -123,7 +123,10 @@ export function restartResumeSkipReason(
   if (isAcpSessionKey(sessionKey) || entry?.acp || entry?.modelSelectionLocked) {
     return "external-owner";
   }
-  if (isSubagentSessionKey(sessionKey) || (entry?.createdVia === "spawn" && !directChat)) {
+  if (
+    isSubagentSessionKey(sessionKey) ||
+    (entry?.createdVia === "spawn" && !entry.createdIndependently && !directChat)
+  ) {
     return "subagent";
   }
   if (entry?.archivedAt !== undefined) {
@@ -442,7 +445,8 @@ export function projectSessionLifecyclePatch(
   ) {
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
-      operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+      ...params.restartSource,
     });
   } else if (
     eventRunId &&
@@ -470,7 +474,7 @@ export function projectSessionLifecyclePatch(
         : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       sourceRunId,
-      operatorSource: params.restartOperatorSource,
+      ...params.restartSource,
     });
   }
   if (

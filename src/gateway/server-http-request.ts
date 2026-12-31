@@ -98,7 +98,11 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
 } from "./server-http-plugin-auth.js";
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
-import { runWithGatewayHttpTrace } from "./server-http-trace.js";
+import {
+  type GatewayHttpRoute,
+  runWithGatewayHttpTrace,
+  stageGatewayHttpRoute,
+} from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
@@ -482,13 +486,21 @@ export function createGatewayHttpRequestHandler(
         Boolean(opts.handleWatchNodeRequest) && scopedRequestPath.startsWith("/api/nodes/watch/"),
         () => opts.handleWatchNodeRequest?.(req, res) ?? false,
       );
-      addAdmittedStage(
-        openAiCompatEnabled &&
-          (scopedRequestPath === "/v1/models" || scopedRequestPath.startsWith("/v1/models/")),
-        async () =>
-          (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
+      const addOpenAiRoute = (
+        enabled: boolean,
+        path: GatewayHttpRoute,
+        stage: GatewayHttpRequestStage,
+      ) => {
+        const detail = path === "/v1/models" && scopedRequestPath.startsWith("/v1/models/");
+        addAdmittedStage(enabled && (scopedRequestPath === path || detail), () => {
+          stageGatewayHttpRoute(res, detail ? "/v1/models/{id}" : path);
+          return stage();
+        });
+      };
+      addOpenAiRoute(openAiCompatEnabled, "/v1/models", async () =>
+        (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
       );
-      addAdmittedStage(openAiCompatEnabled && scopedRequestPath === "/v1/embeddings", async () =>
+      addOpenAiRoute(openAiCompatEnabled, "/v1/embeddings", async () =>
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
@@ -546,19 +558,17 @@ export function createGatewayHttpRequestHandler(
           "resource",
         );
       }
-      addAdmittedStage(openResponsesEnabled && scopedRequestPath === "/v1/responses", async () =>
+      addOpenAiRoute(openResponsesEnabled, "/v1/responses", async () =>
         (await getOpenResponsesHttpModule()).handleOpenResponsesHttpRequest(req, res, {
           ...operatorAuth(),
           config: openResponsesConfig,
         }),
       );
-      addAdmittedStage(
-        openAiChatCompletionsEnabled && scopedRequestPath === "/v1/chat/completions",
-        async () =>
-          (await getOpenAiHttpModule()).handleOpenAiHttpRequest(req, res, {
-            ...operatorAuth(),
-            config: openAiChatCompletionsConfig,
-          }),
+      addOpenAiRoute(openAiChatCompletionsEnabled, "/v1/chat/completions", async () =>
+        (await getOpenAiHttpModule()).handleOpenAiHttpRequest(req, res, {
+          ...operatorAuth(),
+          config: openAiChatCompletionsConfig,
+        }),
       );
       const approvalDocument = isControlUiApprovalDocumentPath({
         basePath: controlUiBasePath,

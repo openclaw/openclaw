@@ -806,9 +806,19 @@ final class ChatTypingFocusTests: XCTestCase {
             "The typing test requires an active app scene; an offscreen host cannot establish keyboard focus.")
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let appModel = NodeAppModel()
-        appModel.enterScreenshotFixtureMode()
+        if changesAccount { appModel.enterScreenshotFixtureMode() }
         appModel.gatewayDefaultAgentId = nil
         appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-first-account")
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        if !changesAccount {
+            let databases = try OpenClawClientDatabases(directoryURL: directory)
+            let restore = ChatLaunchRestore()
+            restore.finish(.init(databases: databases, snapshot: nil, portraits: [:]))
+            appModel.finishChatLaunchRestore(restore, within: .seconds(5))
+            appModel.apply(.attemptStarted, to: .operator, route: nil)
+            XCTAssertFalse(appModel.hasVerifiedChatOfflineRoutingIdentity)
+        }
         let owner = appModel.chatPresentation
         defer { owner.viewModel?.detachTransport() }
         owner.sync(appModel: appModel)
@@ -861,6 +871,9 @@ final class ChatTypingFocusTests: XCTestCase {
             return
         }
 
+        if !changesAccount {
+            appModel.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+        }
         appModel.gatewayDefaultAgentId = "main"
         if changesAccount {
             appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-second-account")

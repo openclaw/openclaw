@@ -28,7 +28,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-type CallGatewayRequest = Parameters<typeof gatewayCall>[0];
+type CallGatewayRequest<T = unknown> = Parameters<typeof gatewayCall<T>>[0];
 const SESSION_LINK_BASE = "http://127.0.0.1:18789/control";
 const SESSION_LINK_RULE = describeSessionLinkRule(SESSION_LINK_BASE);
 const MAIN = "agent:main:main";
@@ -211,7 +211,7 @@ describe("sessions_search tool", () => {
       vi.useFakeTimers();
       const entered = createDeferred();
       const response = createDeferred<{ results: Array<Record<string, unknown>> }>();
-      const tool = searchTool(async <T>(request: CallGatewayRequest): Promise<T> => {
+      const tool = searchTool(async <T>(request: CallGatewayRequest<T>): Promise<T> => {
         const pending = waitForGatewayDispatch(
           request.method,
           response.promise,

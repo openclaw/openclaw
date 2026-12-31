@@ -207,7 +207,11 @@ export function executeSessionActorMemoryReportCommand(
       if (settled) {
         return commit(false, { abortedPartial: { skipped: true } });
       }
-      if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
+      if (
+        entry.activeWriterRunId !== undefined &&
+        entry.activeWriterRunId !== partial.runId &&
+        entry.activeWriterRunId !== partial.previousWriterRunId
+      ) {
         throw new SessionTranscriptWriterClaimReboundError();
       }
       const append = appendMessage({

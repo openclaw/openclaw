@@ -6,7 +6,8 @@ struct ChatSubagentWaitRow: View {
     let onOpenSubagents: () -> Void
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .callout) private var labelSize: CGFloat = 16
+    private let iconColumn = ChatTranscriptIconColumn()
+    @ScaledMetric(relativeTo: .body) private var labelSize = OpenClawChatTypography.transcriptWorkSize
 
     var body: some View {
         if let wait = self.viewModel.transcriptSubagentWait {
@@ -25,23 +26,23 @@ struct ChatSubagentWaitRow: View {
                 }
             } label: {
                 let halfCap = OpenClawChatTypography.bodyUIFont.withSize(self.labelSize).capHeight / 2
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: self.iconColumn.spacing) {
                     Group {
                         if let child = wait.child {
-                            OpenClawSubagentAvatar(key: child.key, size: 20)
+                            OpenClawSubagentAvatar(key: child.key, size: 16)
                         } else {
                             ChatSubagentBotGlyph()
                                 .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                                .frame(width: 20, height: 20)
+                                .frame(width: 16, height: 16)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(width: 22, height: 22)
+                    .frame(width: self.iconColumn.width, height: self.iconColumn.width)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
                     .accessibilityHidden(true)
                     HStack(alignment: .lastTextBaseline, spacing: 6) {
                         label
-                            .font(OpenClawChatTypography.callout)
+                            .font(OpenClawChatTypography.transcriptWork)
                             .lineLimit(self.typeSize.isAccessibilitySize ? nil : 1)
                             .chatTextShimmer(true)
                         Image(systemName: "chevron.forward")
@@ -50,7 +51,8 @@ struct ChatSubagentWaitRow: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                .chatActionRow()
+                .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -63,7 +65,7 @@ struct ChatSubagentWaitRow: View {
         if let child {
             var label = AttributedString(String(format: String(localized: "Waiting on %@"), child.name))
             if let name = label.range(of: child.name, options: .backwards) {
-                label[name].font = OpenClawChatTypography.callout.weight(.medium)
+                label[name].font = OpenClawChatTypography.transcriptWork.weight(.medium)
             }
             return Text(label)
         }
