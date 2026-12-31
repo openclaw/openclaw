@@ -26,6 +26,10 @@
       "label": "Firecrawl Search Base URL",
       "help": "Firecrawl Search base URL override."
     },
+    "webSearch.lang": {
+      "label": "Firecrawl Search Language",
+      "help": "Optional Firecrawl search language, such as en-US. Defaults to en-US."
+    },
     "webFetch.apiKey": {
       "label": "Firecrawl Fetch API Key",
       "help": "Optional for hosted keyless scraping; add a key for higher limits (fallback: FIRECRAWL_API_KEY env var).",
@@ -68,6 +72,9 @@
             "type": ["string", "object"]
           },
           "baseUrl": {
+            "type": "string"
+          },
+          "lang": {
             "type": "string"
           }
         }

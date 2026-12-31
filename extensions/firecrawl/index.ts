@@ -100,6 +100,12 @@ const FirecrawlSearchToolSchema = Type.Object(
         description: 'ISO country code for geo-targeting, for example "US", "DE", or "JP".',
       }),
     ),
+    lang: Type.Optional(
+      Type.String({
+        description:
+          'Search language, for example "en-US". Defaults to the configured Firecrawl webSearch.lang or en-US.',
+      }),
+    ),
     scrapeResults: Type.Optional(
       Type.Boolean({
         description: "Include scraped result content when Firecrawl returns it.",
@@ -148,6 +154,7 @@ export default definePluginEntry({
             tbs: readStringParam(rawParams, "tbs"),
             location: readStringParam(rawParams, "location"),
             country: readStringParam(rawParams, "country"),
+            lang: readStringParam(rawParams, "lang"),
             scrapeResults: rawParams.scrapeResults === true,
             cfg: api.config,
             ...(signal ? { signal } : {}),

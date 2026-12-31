@@ -74,6 +74,20 @@ it.each(["active", "captured", "configured"] as const)(
   },
 );
 
+it("forwards the generic language argument to the selected provider", async () => {
+  mocks.runWebSearch.mockResolvedValueOnce({ provider: "brave", result: { ok: true } });
+  const tool = createWebSearchTool({
+    config: { tools: { web: { search: { provider: "brave" } } } },
+  });
+
+  const result = await tool?.execute("call-search", { query: "openclaw", language: "en-GB" });
+
+  expect(result?.details).toEqual({ kind: "raw", provider: "brave", data: { ok: true } });
+  expect(mocks.runWebSearch).toHaveBeenCalledWith(
+    expect.objectContaining({ args: { query: "openclaw", language: "en-GB" } }),
+  );
+});
+
 it("honors late-bound disabled search config at execute time", async () => {
   mocks.getActiveSecretsRuntimeConfigSnapshot.mockReturnValue({
     config: { tools: { web: { search: { enabled: false } } } },

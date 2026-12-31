@@ -9,7 +9,10 @@ import {
   WEB_SEARCH_QUERY_COUNT_PROPERTIES,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const FIRECRAWL_CREDENTIAL_PATH = "plugins.entries.firecrawl.config.webSearch.apiKey";
 
@@ -19,6 +22,11 @@ const GenericFirecrawlSearchSchema = {
   type: "object",
   properties: {
     ...WEB_SEARCH_QUERY_COUNT_PROPERTIES,
+    language: {
+      type: "string",
+      description:
+        "Search language, for example en-US. Defaults to the configured Firecrawl webSearch.lang or en-US.",
+    },
   },
   additionalProperties: false,
 } satisfies Record<string, unknown>;
@@ -108,6 +116,7 @@ function createFirecrawlSearchProvider(keyless: boolean): WebSearchProviderPlugi
               message: "count must be an integer from 1 to 10",
               max: 10,
             }) ?? searchConfig?.maxResults,
+          lang: normalizeOptionalString(args.language) ?? undefined,
           timeoutSeconds: searchConfig?.timeoutSeconds,
           ...(keyless ? { access: "keyless" as const } : {}),
           ...(executionContext?.signal ? { signal: executionContext.signal } : {}),

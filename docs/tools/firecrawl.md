@@ -59,6 +59,7 @@ Gateway environment, or add it to the config.
           webSearch: {
             apiKey: "FIRECRAWL_API_KEY_HERE",
             baseUrl: "https://api.firecrawl.dev",
+            lang: "en-US", // Optional search language override.
           },
         },
       },
@@ -71,7 +72,8 @@ Notes:
 
 - You can also choose Firecrawl in onboarding or with `openclaw configure --section web`.
 - For the free tier, set `provider: "firecrawl-free"`.
-- `web_search` with Firecrawl supports `query` and `count`. For more options, use `firecrawl_search`.
+- `web_search` with Firecrawl supports `query`, `count`, and `language`. For more options, use `firecrawl_search`.
+- Search language defaults to `webSearch.lang`, then `en-US`. Override it per call with `language` for `web_search`, or `lang` for `firecrawl_search`.
 - Searches time out after 30 seconds. `firecrawl_search` accepts `timeoutSeconds` per call.
 - Results are cached for 15 minutes. Set `tools.web.search.cacheTtlMinutes` to change this, or to `0` to turn
   the cache off. Firecrawl's own cache is separate.
@@ -139,6 +141,7 @@ Parameters:
 - `includeDomains` / `excludeDomains` (hostnames only; mutually exclusive)
 - `tbs` (time filter, for example `qdr:d`, `qdr:w`, `sbd:1`)
 - `location` and `country` (geo-targeting)
+- `lang` (search language, for example `en-US`)
 - `scrapeResults`
 - `timeoutSeconds`
 

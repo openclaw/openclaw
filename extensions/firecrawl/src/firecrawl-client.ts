@@ -57,6 +57,7 @@ const DEFAULT_FIRECRAWL_MAX_AGE_MS = 172_800_000;
 const FIRECRAWL_API_KEY_ENV_VAR = "FIRECRAWL_API_KEY";
 
 const DEFAULT_SEARCH_COUNT = 5;
+const DEFAULT_FIRECRAWL_SEARCH_LANG = "en-US";
 const FIRECRAWL_SEARCH_MAX_RESULTS = 100;
 const FIRECRAWL_SEARCH_MAX_CONTENT_CHARS = 20_000;
 const DEFAULT_SCRAPE_MAX_CHARS = 50_000;
@@ -376,6 +377,7 @@ export async function runFirecrawlSearch(params: {
   tbs?: string;
   location?: string;
   country?: string;
+  lang?: string;
   access?: "credential" | "keyless";
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
@@ -405,6 +407,10 @@ export async function runFirecrawlSearch(params: {
   const tbs = normalizeOptionalString(params.tbs);
   const location = normalizeOptionalString(params.location);
   const country = normalizeOptionalString(params.country);
+  const lang =
+    normalizeOptionalString(params.lang) ??
+    normalizeOptionalString(resolveProviderWebSearchPluginConfig(params.cfg, "firecrawl")?.lang) ??
+    DEFAULT_FIRECRAWL_SEARCH_LANG;
   const baseUrl = connection.baseUrl;
   const cacheKey = JSON.stringify({
     type: "firecrawl-search",
@@ -420,6 +426,7 @@ export async function runFirecrawlSearch(params: {
     tbs,
     location,
     country,
+    lang,
     scrapeResults,
   });
   const cacheTtlMs = resolveSearchCacheTtlMs(params.cfg?.tools?.web?.search);
@@ -438,6 +445,7 @@ export async function runFirecrawlSearch(params: {
     ...(tbs ? { tbs } : {}),
     ...(location ? { location } : {}),
     ...(country ? { country } : {}),
+    lang,
     ...(scrapeResults ? { scrapeOptions: { formats: ["markdown"] } } : {}),
   };
 
