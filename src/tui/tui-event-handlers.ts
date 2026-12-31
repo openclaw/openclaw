@@ -2,6 +2,7 @@ import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import {
@@ -63,7 +64,6 @@ type EventHandlerContext = Omit<
   hasPendingHistory?: () => boolean;
   pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
   invalidateOpeningHistory?: () => void;
-  matchesSessionOccurrence?: (sessionId: string, revision: string) => boolean | undefined;
   onSessionSnapshot?: (sessionId: string, row: TuiSessionRow) => void;
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
@@ -410,9 +410,16 @@ export function createEventHandlers(context: EventHandlerContext) {
       nextSessionId && row?.sessionId === nextSessionId && matchesTuiSessionMetadata(state, row)
         ? row
         : undefined;
+    const occurrence = state.sessionOccurrence;
     const sameOccurrence =
-      nextSessionId && state.currentSessionId === nextSessionId && snapshot?.lifecycleRevision
-        ? context.matchesSessionOccurrence?.(nextSessionId, snapshot.lifecycleRevision)
+      nextSessionId &&
+      state.currentSessionId === nextSessionId &&
+      snapshot?.lifecycleRevision &&
+      occurrence
+        ? isSameSessionOccurrence(occurrence, {
+            sessionId: nextSessionId,
+            lifecycleRevision: snapshot.lifecycleRevision,
+          })
         : undefined;
     const replacesKnownSession =
       sameOccurrence === false ||

@@ -3158,6 +3158,123 @@ describe("runTui progressive non-blocking startup", () => {
     },
   );
 
+  it("rejects stale opening history after a live user message identifies a replacement", async () => {
+    const key = "agent:main:main";
+    const sessionId = "shared";
+    const session = { key, sessionId, lifecycleRevision: "current", updatedAt: 2 };
+    const ctrl = createControlledBackend();
+    const loadHistory = vi
+      .mocked(ctrl.backend.loadHistory)
+      .mockReturnValueOnce(ctrl.historyGate.promise)
+      .mockResolvedValue({
+        sessionInfo: session,
+        messages: [{ role: "assistant", content: "replacement transcript" }],
+      });
+    const { term, close } = await startGatewayTui(ctrl, { session: key });
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledOnce());
+      const row = { sessionKey: key, sessionId, session, updatedAt: session.updatedAt };
+      ctrl.backend.onEvent?.({
+        event: "session.message",
+        payload: { ...row, messageId: "live", message: { role: "user", content: "new question" } },
+      });
+      await vi.waitFor(() => expect(term.renderedText()).toContain("new question"));
+      ctrl.backend.onEvent?.({ event: "sessions.changed", payload: { ...row, reason: "reset" } });
+      ctrl.historyGate.resolve({
+        sessionInfo: { ...session, lifecycleRevision: "old", updatedAt: 1 },
+        messages: [{ role: "assistant", content: "retired transcript" }],
+      });
+      await vi.waitFor(
+        () => {
+          const screen = term.renderedText();
+          expect(screen).not.toContain("retired transcript");
+          expect(screen).toContain("replacement transcript");
+        },
+        { timeout: 5_000 },
+      );
+      expect(loadHistory).toHaveBeenCalledTimes(2);
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+  });
+
+  it("waits for a paste announced before buffered Enter when the MIME list finishes later", async () => {
+    const ctrl = createControlledBackend();
+    const { term, close } = await startGatewayTui(ctrl, {
+      session: "agent:main:main",
+      submitBurstWindowMs: 50,
+    });
+    try {
+      ctrl.resolveAgents();
+      ctrl.resolveMainHistory();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+      const b64 = (value: string) => Buffer.from(value).toString("base64");
+      const packet = (body: string) =>
+        term.emitInput(`\u001b]5522;type=read:status=${body}\u001b\\`);
+      const pw = b64("paste");
+      term.emitInput("describe the picture");
+      packet(`OK:pw=${pw}`);
+      packet(`DATA:mime=${b64(".")}:pw=${pw};${b64("image/png")}`);
+      term.emitInput("\r");
+      packet(`DONE:pw=${pw}`);
+      expect(term.writes.some((value) => value.includes("type=read:id=oc-1:"))).toBe(true);
+      packet("OK:id=oc-1");
+      packet(`DATA:id=oc-1:mime=${b64("image/png")};${secondImage}`);
+      packet("DONE:id=oc-1");
+      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
+      expect(ctrl.sendChat.mock.calls[0]![0]).toMatchObject({
+        message: "describe the picture",
+        attachments: [{ type: "image", content: secondImage }],
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  it("keeps a recalled launch command literal when a global chat resolves to a parked Home editor", async () => {
+    const session = "agent:main:global";
+    const home = "agent:main:main";
+    const reply = (key: string, content: string) => ({
+      sessionInfo: { key, sessionId: key },
+      messages: [{ role: "assistant", content }],
+    });
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockRejectedValueOnce(new Error("history unavailable"))
+      .mockResolvedValueOnce(reply(home, "first Home visit"))
+      .mockResolvedValueOnce(reply(session, "global ready"))
+      .mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValue(reply(home, "returned Home"));
+    const ctrl = createControlledBackend({ loadHistory });
+    const { term, close } = await startGatewayTui(ctrl, { session, message: "/new" });
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(term.renderedText()).toContain("initial message not sent"));
+      term.emitInput(`/session ${home}`);
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("first Home visit"));
+      term.emitInput(`/session ${session}`);
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("global ready"));
+      term.emitInput("\u001b[A");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("/new"));
+      term.emitInput("\x14");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("returned Home"));
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
+      expect(ctrl.sendChat.mock.calls[0]![0]).toMatchObject({ message: "/new", sessionKey: home });
+      expect(ctrl.backend.createSession).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+  });
+
   it("preserves canonical multiline /stop admission while a send is pending", () => {
     expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
     expect(

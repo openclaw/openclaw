@@ -716,6 +716,10 @@ async function runConfiguredTui(
       }
       currentSessionId = value;
     },
+    get sessionOccurrence() {
+      const identity = generationForSession().identity;
+      return identity?.fromSnapshot ? identity : undefined;
+    },
     get sessionGenerationSignal() {
       return generationForSession().lifetime.signal;
     },
@@ -936,9 +940,6 @@ async function runConfiguredTui(
     work: (clearGeneration: number) => void | Promise<void>,
     source?: CustomEditor,
   ) => {
-    if (target === editor) {
-      submitBurst.flush();
-    }
     const clearGeneration = getEditorClearGeneration(target);
     const pending: PendingDraftWork = pendingDraftWork.get(target) ?? {
       tail: Promise.resolve(),
@@ -1035,6 +1036,7 @@ async function runConfiguredTui(
     const text = from.getExpandedText();
     if (text) {
       to.insertTextAtCursor((separate && to.getExpandedText() ? "\n" : "") + text);
+      restoreDraftMetadata(to, editorDrafts.get(from));
     }
     for (const draft of recoverableDrafts.get(from) ?? []) {
       rememberDraft(to, draft);
@@ -1797,12 +1799,6 @@ async function runConfiguredTui(
     pendingHistoryRecovery: sessionActions.pendingHistoryRecovery,
     invalidateOpeningHistory: sessionActions.invalidateOpeningHistory,
     onSessionSnapshot: observeSession,
-    matchesSessionOccurrence: (sessionId, lifecycleRevision) => {
-      const current = generationForSession().identity;
-      return current?.fromSnapshot
-        ? isSameSessionOccurrence(current, { sessionId, lifecycleRevision })
-        : undefined;
-    },
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -2073,6 +2069,7 @@ async function runConfiguredTui(
       tui.requestRender();
       return;
     }
+    submitBurst.flush();
     const target = editor;
     await enqueueDraftWork(target, (clearGeneration) =>
       attachImagePaths(target, parsed, clearGeneration),
@@ -2089,12 +2086,17 @@ async function runConfiguredTui(
 
   const osc5522Clipboard = createOsc5522ClipboardController<Osc5522PasteTarget>({
     write: (data) => tui.terminal.write(data),
-    capturePasteTarget: () => ({
-      editor,
-      focused: tui.getFocusedComponent(),
-      clearGeneration: getEditorClearGeneration(editor),
-      draft: getEditorDraft(editor),
-    }),
+    capturePasteTarget: () => {
+      // OSC 5522 announces the paste before the transfer starts. Only Enter
+      // pressed before that announcement belongs to the previous draft.
+      submitBurst.flush();
+      return {
+        editor,
+        focused: tui.getFocusedComponent(),
+        clearGeneration: getEditorClearGeneration(editor),
+        draft: getEditorDraft(editor),
+      };
+    },
     onPasteTransfer: (done, target) => {
       if (!target || getEditorClearGeneration(target.editor) !== target.clearGeneration) {
         return;
@@ -2105,6 +2107,9 @@ async function runConfiguredTui(
           await target.attach?.();
         }
       });
+      if (target.editor === editor) {
+        submitBurst.flush();
+      }
     },
     onPasteImage: ({ bytes, mimeType, target }) => {
       if (target) {
@@ -2165,6 +2170,7 @@ async function runConfiguredTui(
       return;
     }
     clipboardPasteInFlight = true;
+    submitBurst.flush();
     const target = editor;
     try {
       await enqueueDraftWork(target, async (clearGeneration) => {
@@ -2630,6 +2636,7 @@ async function runConfiguredTui(
       if (!paths) {
         return false;
       }
+      submitBurst.flush();
       void enqueueDraftWork(boundEditor, (clearGeneration) =>
         attachImagePaths(boundEditor, paths, clearGeneration),
       );

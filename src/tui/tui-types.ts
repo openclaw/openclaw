@@ -3,7 +3,7 @@ import type { SessionProjectionState } from "../../packages/gateway-client/src/s
 import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
-import type { SessionGoal } from "../config/sessions/types.js";
+import type { SessionEntry, SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayAgentRuntime } from "../shared/session-types.js";
@@ -228,6 +228,7 @@ export type TuiStateAccess = {
   currentSessionKey: string;
   currentSessionId: string | null;
   sessionGeneration?: number;
+  readonly sessionOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   readonly sessionGenerationSignal?: AbortSignal;
   sessionProjection?: SessionProjectionState;
   liveTerminalErrors?: ReadonlyMap<string, string>;

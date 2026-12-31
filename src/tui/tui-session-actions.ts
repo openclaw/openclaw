@@ -6,6 +6,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
@@ -541,6 +542,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     const selection = captureTuiSessionSelection(state);
+    const openingOccurrence = state.sessionOccurrence;
     let sessionGeneration = state.sessionGeneration ?? 0;
     const ownsSelection = () => !signal.aborted && matchesTuiSessionSelection(state, selection);
     const isCurrentLoad = () =>
@@ -629,6 +631,26 @@ export function createSessionActions(context: SessionActionContext) {
         runtimePluginsPrewarm?: { status?: string; error?: string };
       };
       const sessionInfo = record.sessionInfo;
+      const sessionId =
+        typeof sessionInfo?.sessionId === "string"
+          ? sessionInfo.sessionId
+          : typeof record.sessionId === "string"
+            ? record.sessionId
+            : null;
+      // During a cold read a live message can identify a replacement before the
+      // reset event arrives. An older reply must not overwrite that projection.
+      const observed = state.sessionOccurrence;
+      if (
+        !openingOccurrence &&
+        observed &&
+        (!sessionId ||
+          !isSameSessionOccurrence(observed, {
+            sessionId,
+            lifecycleRevision: sessionInfo?.lifecycleRevision,
+          }))
+      ) {
+        return superseded();
+      }
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
       if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
@@ -638,12 +660,7 @@ export function createSessionActions(context: SessionActionContext) {
         sessionInfo && sessionInfo.thinkingLevel === undefined && record.thinkingLevel !== undefined
           ? { ...sessionInfo, thinkingLevel: record.thinkingLevel }
           : sessionInfo;
-      state.currentSessionId =
-        typeof sessionInfo?.sessionId === "string"
-          ? sessionInfo.sessionId
-          : typeof record.sessionId === "string"
-            ? record.sessionId
-            : null;
+      state.currentSessionId = sessionId;
       applySessionInfo({
         entry: historySessionInfo ?? {
           sessionId: record.sessionId,
