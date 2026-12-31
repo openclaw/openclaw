@@ -104,13 +104,18 @@ export default defineSingleProviderPluginEntry({
       staticRun: async (ctx) => ({ provider: buildFireworksProvider(ctx.manifestModelDefaults) }),
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
-    normalizeResolvedModel: ({ model }) =>
-      isFireworksNativeModel(model)
-        ? applyModelCompatPatch(model, {
-            supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
-            supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
-          })
-        : model,
+    normalizeResolvedModel: ({ model }) => {
+      if (!isFireworksNativeModel(model)) {
+        return model;
+      }
+      const normalized = applyModelCompatPatch(model, {
+        supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
+        supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
+      });
+      return normalized.compat?.supportsPromptCacheKey && !normalized.promptCacheKeyScope
+        ? { ...normalized, promptCacheKeyScope: "session" }
+        : normalized;
+    },
     wrapStreamFn(ctx) {
       if (
         !isFireworksProviderId(ctx.provider) ||
