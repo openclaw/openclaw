@@ -4,6 +4,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -281,6 +282,9 @@ class SecurePrefs(
 
   private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
+
+  private val _chatFollowUpMode = MutableStateFlow(ChatFollowUpMode.fromRawValue(plainPrefs.getString("chat.followUpMode", null)))
+  internal val chatFollowUpMode: StateFlow<ChatFollowUpMode> = _chatFollowUpMode
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -964,6 +968,11 @@ class SecurePrefs(
   fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
 
   fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
+  internal fun setChatFollowUpMode(value: ChatFollowUpMode) {
+    plainPrefs.edit { putString("chat.followUpMode", value.rawValue) }
+    _chatFollowUpMode.value = value
+  }
 
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 

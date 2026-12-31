@@ -844,6 +844,7 @@ class MainViewModel internal constructor(
   val chatWrapCodeLines: StateFlow<Boolean> = prefs.chatWrapCodeLines
   val chatEndPullEnabled: StateFlow<Boolean> = prefs.chatEndPullEnabled
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = prefs.chatEndPullDestination
+  internal val chatFollowUpMode: StateFlow<ChatFollowUpMode> = prefs.chatFollowUpMode
   internal val chatVerbosity: StateFlow<ChatVerbosityState> = runtimeState(initial = ChatVerbosityState()) { it.chatSettings.verbosity }
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> =
     runtimeState(initial = GatewayExecApprovalInboxState()) { it.execApprovalInbox }
@@ -1897,6 +1898,8 @@ class MainViewModel internal constructor(
   fun setChatEndPullEnabled(value: Boolean): Unit = prefs.setChatEndPullEnabled(value)
 
   fun setChatEndPullDestination(value: ChatEndPullDestination): Unit = prefs.setChatEndPullDestination(value)
+
+  internal fun setChatFollowUpMode(value: ChatFollowUpMode): Unit = prefs.setChatFollowUpMode(value)
 
   internal fun setChatDisplayPreference(
     preference: ChatDisplayPreference,

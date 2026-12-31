@@ -7,6 +7,11 @@ enum class ChatFollowUpMode(
   Automatic("automatic"),
   WaitForReply("followup"),
   SendNow("steer"),
+  ;
+
+  companion object {
+    fun fromRawValue(raw: String?): ChatFollowUpMode = entries.firstOrNull { it.rawValue == raw } ?: Automatic
+  }
 }
 
 /**

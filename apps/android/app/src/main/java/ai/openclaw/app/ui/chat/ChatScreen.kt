@@ -1421,7 +1421,7 @@ internal fun ChatScreen(
           )
         },
         onAbort = viewModel::abortChat,
-        onSend = { submitDraft(composerOwner) },
+        onSend = { submitDraft(composerOwner, viewModel.chatFollowUpMode.value) },
         onOpenSendOptions =
           if (healthOk && selectedActiveRun.count > 0 && !selectedActiveRun.stopping) {
             { sendOptions.open(composerOwner, sessionKey) }
