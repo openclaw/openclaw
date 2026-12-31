@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -176,6 +177,7 @@ internal fun ChatInfoScreen(
   var contextOpen by remember(owner) { mutableStateOf(false) }
 
   ChatInfoContent(
+    modifier = if (filesOpen) Modifier.clearAndSetSemantics {} else Modifier,
     state =
       ChatInfoState(
         title = title,
@@ -335,11 +337,12 @@ internal fun canManageChat(
 internal fun ChatInfoContent(
   state: ChatInfoState,
   actions: ChatInfoActions,
+  modifier: Modifier = Modifier,
   files: @Composable () -> Unit = {},
   automations: @Composable () -> Unit = {},
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize()) {
       ClawTopBar(title = nativeString("Chat info"), onNavigate = actions.onBack) {
         if (state.canManage && !state.main && !state.archived) {
           ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_edit), nativeString("Rename chat"), actions.onRename)
