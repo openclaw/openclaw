@@ -24,6 +24,7 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -46,6 +47,7 @@ import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
@@ -924,6 +926,7 @@ internal fun ChatScreen(
     sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
     sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
   }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -994,7 +997,14 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = activeSession == null && isLocalChatKey(sessionKey),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&

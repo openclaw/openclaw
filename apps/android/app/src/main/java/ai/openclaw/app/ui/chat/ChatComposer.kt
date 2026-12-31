@@ -148,12 +148,12 @@ internal class ChatComposerTextDraftStore(
   /** Resolves every parked alias, including drafts not visited since gateway hello. */
   fun migrateMatching(
     to: ChatComposerOwner,
-    mainSessionKey: String,
+    matches: (ChatComposerOwner) -> Boolean,
   ): Set<ChatComposerOwner> {
     val guardedOwners = synchronized(restoreGuards) { restoreGuards.values.toList() }
     val sources =
       (drafts.map { it.first } + pendingSends.values.map(PendingChatComposerSend::owner) + guardedOwners)
-        .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+        .filterTo(linkedSetOf(), matches)
     sources.forEach { source -> migrate(from = source, to = to) }
     return sources
   }

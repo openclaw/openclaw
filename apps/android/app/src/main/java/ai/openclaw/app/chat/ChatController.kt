@@ -2677,6 +2677,14 @@ class ChatController internal constructor(
     }
   }
 
+  private data class NewChatOrigin(
+    val gatewayId: String,
+    val agentId: String,
+    val sessionKey: String,
+  )
+
+  private var newChatOrigin: NewChatOrigin? = null
+
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
       if (generation != chatSelectionGeneration.value || generation != newChatFocusGeneration) return@synchronized false
@@ -2685,31 +2693,43 @@ class ChatController internal constructor(
     }
 
   fun startNewChat(worktree: Boolean = false): Boolean {
-    val gateway = currentCacheScope()
-    if (!worktree && captureRequestLease(gateway) == null) {
-      synchronized(gatewayScopeApplyLock) {
-        if (gateway == null || gateway != currentCacheScope() || _isCreatingSession.value) return false
-        val parent = currentSessionActionSnapshot(_sessionKey.value) ?: return false
-        val agent = parent.ownerAgentId
-        val key = newLocalChatKey(agent)
-        if (!isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent))) {
-          // A chat the Gateway does not have yet cannot be a parent, so its own origin stands in.
-          scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(parent.sessionKey) ?: parent.sessionKey) } }
-        }
-        beginHistoryLoad(
-          key = key,
-          ownerAgentId = agent,
-          markLoading = false,
-          rememberSelection = true,
-          refreshHealth = false,
-        )
-        newChatFocusGeneration = chatSelectionGeneration.value
-      }
-    } else {
-      scope.launch { startNewChatAwait(worktree = worktree) }
+    if (worktree) {
+      scope.launch { startNewChatAwait(worktree = true) }
+      return true
     }
-    return true
+    return synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope() ?: return false
+      val parent = currentSessionActionSnapshot(_sessionKey.value) ?: return false
+      val agent = parent.ownerAgentId
+      if (!isUnsentLocalChat()) {
+        newChatOrigin =
+          NewChatOrigin(gateway.gatewayId, agent, parent.sessionKey)
+            .takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
+      }
+      openLocalChat(agent)
+    }
   }
+
+  internal fun isUnsentLocalChat(): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val key = _sessionKey.value
+      isLocalChatKey(key) && _messages.value.isEmpty() && _outboxItems.value.none { it.sessionKey == key } && _sessions.value.none { it.key == key }
+    }
+
+  internal fun openLocalChat(agentId: String): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope()
+      if (gateway == null || _isCreatingSession.value) return false
+      val key = newLocalChatKey(agentId)
+      newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }?.let { origin ->
+        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(origin.sessionKey) ?: origin.sessionKey) } }
+      }
+      val connected = captureRequestLease(gateway) != null
+      val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
+      newChatFocusGeneration = chatSelectionGeneration.value
+      if (connected) bootstrap(sessionKey = key, generation = generation)
+      true
+    }
 
   /**
    * Creates a chat started on this phone with the model, effort and tools of the chat it came from.
@@ -3048,6 +3068,9 @@ class ChatController internal constructor(
         updateErrorText(null)
       }
       val capturedLease = lease ?: throw GatewayRequestNotEnqueued("not connected")
+      settingsKey.ownerAgentId?.let { agentId ->
+        if (!createLocalChat(settingsKey.sessionKey, agentId, settingsKey.gatewayScope)) throw GatewayRequestNotEnqueued("chat not created")
+      }
       val params =
         buildJsonObject {
           put("key", JsonPrimitive(settingsKey.sessionKey))

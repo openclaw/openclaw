@@ -70,40 +70,13 @@ internal fun AgentPicker(
   state: AgentPickerState,
   onSelectAgent: (String) -> Unit,
   modifier: Modifier = Modifier,
+  trigger: @Composable (open: () -> Unit) -> Unit = { open -> AgentPickerButton(state, open) },
 ) {
   val selectedAgentId = state.selectedAgentId ?: return
-  val label = agentPickerLabel(state) ?: return
   var expanded by remember { mutableStateOf(false) }
 
   Box(modifier = modifier) {
-    Surface(
-      onClick = { expanded = true },
-      modifier = Modifier.widthIn(max = 160.dp).heightIn(min = ClawTheme.spacing.touchTarget),
-      shape = RoundedCornerShape(ClawTheme.radii.pill),
-      color = ClawTheme.colors.surfaceRaised.copy(alpha = 0f),
-      contentColor = ClawTheme.colors.text,
-      border = null,
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 5.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        state.selected?.let { selected -> AgentPickerAvatar(agent = selected, size = 22) }
-        Text(
-          text = label,
-          modifier = Modifier.weight(1f),
-          style = ClawTheme.type.caption,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Icon(
-          imageVector = Icons.Default.KeyboardArrowDown,
-          contentDescription = null,
-          modifier = Modifier.size(15.dp),
-        )
-      }
-    }
+    trigger { expanded = true }
 
     AppDropdownMenu(
       expanded = expanded,
@@ -137,7 +110,43 @@ internal fun AgentPicker(
 }
 
 @Composable
-private fun AgentPickerAvatar(
+private fun AgentPickerButton(
+  state: AgentPickerState,
+  open: () -> Unit,
+) {
+  val label = agentPickerLabel(state) ?: return
+  Surface(
+    onClick = open,
+    modifier = Modifier.widthIn(max = 160.dp).heightIn(min = ClawTheme.spacing.touchTarget),
+    shape = RoundedCornerShape(ClawTheme.radii.pill),
+    color = ClawTheme.colors.surfaceRaised.copy(alpha = 0f),
+    contentColor = ClawTheme.colors.text,
+    border = null,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 5.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      state.selected?.let { selected -> AgentPickerAvatar(agent = selected, size = 22) }
+      Text(
+        text = label,
+        modifier = Modifier.weight(1f),
+        style = ClawTheme.type.caption,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Icon(
+        imageVector = Icons.Default.KeyboardArrowDown,
+        contentDescription = null,
+        modifier = Modifier.size(15.dp),
+      )
+    }
+  }
+}
+
+@Composable
+internal fun AgentPickerAvatar(
   agent: GatewayAgentSummary,
   size: Int,
 ) {

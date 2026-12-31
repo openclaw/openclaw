@@ -2112,6 +2112,14 @@ class MainViewModel internal constructor(
     handleAssistantLaunch(AssistantLaunchRequest(source = "system-agent", prompt = null, autoSend = false))
   }
 
+  internal fun changeNewChatAgent(agentId: String) {
+    val from = currentChatComposerOwner() ?: return
+    if (from.agentId == agentId || !ensureRuntime().changeNewChatAgent(agentId)) return
+    val to = currentChatComposerOwner() ?: return
+    chatComposerState.moveOwners(to) { it == from }
+    chatShareDraftQueue.migrateOwner(from = from, to = to)
+  }
+
   fun selectChatAgent(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId)
 
   suspend fun fetchChatSessionList(
