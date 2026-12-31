@@ -55,6 +55,8 @@ import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedd
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
 import {
+  type DiagnosticEventPayload,
+  type DiagnosticEventPrivateData,
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
@@ -107,6 +109,13 @@ function respond(response: Response) {
   vi.stubGlobal("fetch", upstream.fetch);
 }
 
+function respondOllama(body: BodyInit) {
+  upstream.guardedFetch.mockResolvedValue({
+    response: new Response(body),
+    release: async () => {},
+  });
+}
+
 function registeredProvider(target: Model) {
   const provider = registry.getApiProvider(target.api);
   if (!provider) {
@@ -127,20 +136,109 @@ function model<A extends Api>(api: A, provider = "openai", id = "gpt-5.5") {
   });
 }
 
+type DiagnosticSource = Parameters<typeof wrapStreamFnWithDiagnosticModelCallEvents>[0];
+
+function observedCall(
+  target: Model,
+  runId: string,
+  callId: string,
+  source: DiagnosticSource,
+  config?: Parameters<typeof wrapStreamFnWithDiagnosticModelCallEvents>[1]["config"],
+) {
+  return wrapStreamFnWithDiagnosticModelCallEvents(source, {
+    runId,
+    provider: target.provider,
+    model: target.id,
+    api: target.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => callId,
+    config,
+  });
+}
+
+function enableModelDiagnostics(runId?: string) {
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const ended: Array<{
+    event: Extract<DiagnosticEventPayload, { type: "model.call.completed" | "model.call.error" }>;
+    privateData: DiagnosticEventPrivateData;
+  }> = [];
+  const unsubscribe =
+    runId &&
+    onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
+      if (
+        (event.type === "model.call.completed" || event.type === "model.call.error") &&
+        event.runId === runId
+      ) {
+        ended.push({ event, privateData });
+      }
+    });
+  return {
+    ended,
+    [Symbol.dispose]() {
+      if (unsubscribe) {
+        unsubscribe();
+      }
+      setDiagnosticsEnabledForProcess(enabled);
+    },
+  };
+}
+
+function providerClock(
+  start: number,
+  arrivals: number[],
+  driver: "activity" | "pull" = "activity",
+) {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const last = arrivals.at(-1) ?? start;
+  const tick = () => {
+    clock.mockReturnValue(arrivals.shift() ?? last);
+  };
+  const { signal } = new AbortController();
+  const stop = driver === "activity" ? onLlmRequestActivity(signal, tick) : undefined;
+  return {
+    signal,
+    tick,
+    clock,
+    [Symbol.dispose]() {
+      stop?.();
+    },
+  };
+}
+
+async function expectProducerStop(
+  stream: Awaited<ReturnType<DiagnosticSource>>,
+  finalClock: number,
+) {
+  const timings = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta" || event.type === "done") {
+      timings.push([event.type, getAssistantEventTimes(event)?.last]);
+    }
+  }
+  const result = await stream.result();
+  expect(result.stopReason, result.errorMessage).toBe("stop");
+  expect(Date.now()).toBe(finalClock);
+  expect(timings).toEqual([
+    ["text_delta", 100],
+    ["done", 160],
+  ]);
+  return result;
+}
+
 it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
   "stops %s generation at the terminal record but drains the response",
   async (provider) => {
     const started = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(started);
-    const { signal } = new AbortController();
     const anthropic = provider !== "bedrock";
     const target = anthropic ? { ...anthropicModel, reasoning: false } : bedrockModel();
     const times = anthropic
       ? [20, 40, 100, 110, 160, provider === "anthropic" ? 160 : 810, 810]
       : [20, 100, 160, 810];
-    const stopClock = onLlmRequestActivity(signal, () => {
-      clock.mockReturnValue(started + (times.shift() ?? 810));
-    });
+    using clock = providerClock(
+      started,
+      times.map((offset) => started + offset),
+    );
     if (anthropic) {
       respond(
         createAnthropicResponse([
@@ -165,46 +263,33 @@ it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
         { metadata: { usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 } } },
       ]);
     }
-    const completed: unknown[] = [];
-    const enabled = areDiagnosticsEnabledForProcess();
-    setDiagnosticsEnabledForProcess(true);
-    const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
-      if (event.type === "model.call.completed" && event.runId === "terminal-record") {
-        completed.push(event);
-      }
-    });
-    try {
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(
-        anthropic
-          ? createAnthropicMessagesTransportStreamFn()
-          : (_model, ctx, request) =>
-              streamBedrockForTest(bedrockModel(), ctx, { ...request, region: "us-east-1" }),
-        {
-          runId: "terminal-record",
-          provider: target.provider,
-          model: target.id,
-          api: target.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "terminal-call",
-        },
-      );
-      const stream = await call(target, context, { ...options, signal });
-      for await (const _ of stream) {
-      }
-      expect(await stream.result()).toMatchObject({
-        stopReason: "stop",
-        content: [{ type: "text", text: "reply" }],
-        usage: { output: 1 },
-      });
-      await waitForDiagnosticEventsDrained();
-      expect(completed).toMatchObject([
-        { timeToFirstTokenMs: 100, generationDurationMs: 60, durationMs: 810 },
-      ]);
-    } finally {
-      unsubscribe();
-      stopClock();
-      setDiagnosticsEnabledForProcess(enabled);
+    using diagnostics = enableModelDiagnostics("terminal-record");
+    const call = observedCall(
+      target,
+      "terminal-record",
+      "terminal-call",
+      anthropic
+        ? createAnthropicMessagesTransportStreamFn()
+        : (_model, ctx, request) =>
+            streamBedrockForTest(bedrockModel(), ctx, { ...request, region: "us-east-1" }),
+    );
+    const stream = await call(target, context, { ...options, signal: clock.signal });
+    for await (const _ of stream) {
     }
+    expect(await stream.result()).toMatchObject({
+      stopReason: "stop",
+      content: [{ type: "text", text: "reply" }],
+      usage: { output: 1 },
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(diagnostics.ended.map(({ event }) => event)).toMatchObject([
+      {
+        type: "model.call.completed",
+        timeToFirstTokenMs: 100,
+        generationDurationMs: 60,
+        durationMs: 810,
+      },
+    ]);
   },
 );
 
@@ -219,10 +304,7 @@ describe("model stream timing", () => {
         done: index === 2,
       }),
     );
-    upstream.guardedFetch.mockResolvedValue({
-      response: new Response(lines.join("\n") + "\n"),
-      release: async () => {},
-    });
+    respondOllama(lines.join("\n") + "\n");
     const invoke = wrapStreamFnTextTransforms({
       streamFn: createOllamaStreamFn("http://127.0.0.1:11434"),
       output: [{ from: "Hello ", to: "" }],
@@ -239,8 +321,7 @@ describe("model stream timing", () => {
   });
   const sdk = installRealOtelSdkTestHarness();
   it("preserves byte histograms without producer timing for metrics-only OpenTelemetry", async () => {
-    const enabled = areDiagnosticsEnabledForProcess();
-    setDiagnosticsEnabledForProcess(true);
+    const diagnostics = enableModelDiagnostics();
     try {
       const { reader } = installTestMeter();
       await startOtelService({ metrics: true, traces: false });
@@ -248,24 +329,14 @@ describe("model stream timing", () => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(100);
       const message = createAssistantOutput(target);
       message.content = [{ type: "text", text: "hello" }];
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(
-        () => {
-          const source = createAssistantMessageEventStream();
-          for (const delta of ["he", "llo"]) {
-            source.push({ type: "text_delta", contentIndex: 0, delta });
-          }
-          source.push({ type: "done", reason: "stop", message });
-          return source;
-        },
-        {
-          runId: "metrics",
-          provider: target.provider,
-          model: target.id,
-          api: target.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "metrics",
-        },
-      );
+      const call = observedCall(target, "metrics", "metrics", () => {
+        const source = createAssistantMessageEventStream();
+        for (const delta of ["he", "llo"]) {
+          source.push({ type: "text_delta", contentIndex: 0, delta });
+        }
+        source.push({ type: "done", reason: "stop", message });
+        return source;
+      });
       const stream = await call(target, context);
       clock.mockReturnValue(120);
       const received = [];
@@ -287,87 +358,86 @@ describe("model stream timing", () => {
       expect(sdk.exporter.getFinishedSpans()).toHaveLength(0);
       expect(received).toEqual([["hello", undefined]]);
     } finally {
-      setDiagnosticsEnabledForProcess(enabled);
+      diagnostics[Symbol.dispose]();
     }
   });
+  const suffix = "Visible text that crosses the sanitizer window. ".repeat(14);
+  const prefix = "Hello " + suffix;
+  const hello = { from: "Hello ", to: "" };
+  const dropPrefix = { from: prefix, to: "" };
+  const stripAnswer = { from: "Answer:", to: "" };
+  const kept = [prefix, "Ready", "!"];
+  const released = [suffix, "Ready", "!"];
+  const removed = ["", "Ready", "!"];
+  const at = (first: number) => [first, undefined, 100 - first];
+  const bound = (ms: number) => [undefined, ms, undefined];
+  type AppendCase = [
+    rewrite: string,
+    rules: Array<{ from: string | RegExp; to: string }>,
+    delivery: string[],
+    timing: Array<number | undefined>,
+    releaseAt: number,
+    trimmedInput?: string,
+  ];
+  const appends: AppendCase[] = [
+    ["keep", [{ from: "absent", to: "" }], kept, bound(60), 60],
+    ["literal", [dropPrefix], removed, at(80), 60],
+    [
+      "pattern",
+      [{ from: /^Hello (?:Visible text that crosses the sanitizer window[.] ){14}/u, to: "" }],
+      removed,
+      at(80),
+      60,
+    ],
+    ["remove live", [dropPrefix, { from: "Ready", to: "" }], ["", "", "!"], at(90), 60],
+    ["unmodified", [], kept, bound(60), 60],
+    ["held literal", [hello], released, at(70), 70],
+    ["held pattern", [{ from: /^Hello /u, to: "" }], released, at(70), 70],
+    ["held capture", [{ from: /^Hello (.*)$/u, to: "$1" }], released, at(70), 70],
+    ["held named capture", [{ from: /^Hello (?<live>.*)$/u, to: "$<live>" }], released, at(70), 70],
+    ["held contiguous capture", [{ from: /^Hello (\S+)(.*)$/u, to: "$1$2" }], released, at(70), 70],
+    ["held partial", [{ from: "Hell", to: "" }], ["o " + suffix, "Ready", "!"], bound(70), 70],
+    [
+      "held replacement",
+      [{ from: "Hello ", to: "Hi " }],
+      ["Hi " + suffix, "Ready", "!"],
+      bound(70),
+      70,
+    ],
+    [
+      "held trimmed",
+      [stripAnswer, { from: /^ {2}/u, to: "" }],
+      ["", "OK", " Ready", "!"],
+      at(70),
+      70,
+      "OK ",
+    ],
+    ["held trimmed keep", [stripAnswer], ["", "  OK", "   Ready", "!"], bound(70), 70, "OK   "],
+  ];
   it.each(
     ["immediate", "queued"].flatMap((schedule) =>
-      [
-        "keep",
-        "literal",
-        "pattern",
-        "remove live",
-        "unmodified",
-        "held literal",
-        "held pattern",
-        "held capture",
-        "held named capture",
-        "held contiguous capture",
-        "held partial",
-        "held replacement",
-        "held trimmed",
-        "held trimmed keep",
-      ].map((rewrite) => ({
+      appends.map(([rewrite, rules, expected, expectedTiming, releaseAt, trimmedInput]) => ({
         schedule,
         rewrite,
+        rules,
+        expected,
+        expectedTiming,
+        releaseAt,
+        trimmedInput,
       })),
     ),
   )(
     "times the first retained Ollama append: $schedule / $rewrite",
-    async ({ schedule, rewrite }) => {
+    async ({ schedule, rules, expected, expectedTiming, releaseAt, trimmedInput }) => {
       const started = 1_800_000_000_000;
-      const clock = vi.spyOn(Date, "now").mockReturnValue(started);
       const target = model("ollama", "ollama", "kimi-k2.6:cloud");
-      const prefix = "Hello " + "Visible text that crosses the sanitizer window. ".repeat(14);
-      const removed = rewrite === "literal" || rewrite === "pattern" || rewrite === "remove live";
-      const trimmed = rewrite.startsWith("held trimmed");
-      const capture = rewrite.endsWith("capture");
-      const held =
-        capture ||
-        rewrite === "held literal" ||
-        rewrite === "held pattern" ||
-        rewrite === "held trimmed";
-      const partial = rewrite === "held partial";
-      const replace = rewrite === "held replacement";
-      const replacements = capture
-        ? [
-            rewrite === "held contiguous capture"
-              ? { from: /^Hello (\S+)(.*)$/u, to: "$1$2" }
-              : rewrite === "held capture"
-                ? { from: /^Hello (.*)$/u, to: "$1" }
-                : { from: /^Hello (?<live>.*)$/u, to: "$<live>" },
-          ]
-        : trimmed
-          ? [{ from: "Answer:", to: "" }, ...(held ? [{ from: /^ {2}/u, to: "" }] : [])]
-          : rewrite === "unmodified"
-            ? []
-            : [
-                {
-                  from: partial
-                    ? "Hell"
-                    : rewrite === "held pattern"
-                      ? /^Hello /u
-                      : held || replace
-                        ? "Hello "
-                        : rewrite === "pattern"
-                          ? /^Hello (?:Visible text that crosses the sanitizer window[.] ){14}/u
-                          : removed
-                            ? prefix
-                            : "absent",
-                  to: replace ? "Hi " : "",
-                },
-                ...(rewrite === "remove live" ? [{ from: "Ready", to: "" }] : []),
-              ];
       let input: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           input = controller;
         },
       });
-      upstream.guardedFetch.mockResolvedValue({
-        response: new Response(body),
-        release: async () => {},
-      });
+      respondOllama(body);
       const send = (content: string, done = false) => {
         input.enqueue(
           new TextEncoder().encode(
@@ -383,119 +453,77 @@ describe("model stream timing", () => {
           input.close();
         }
       };
-      const { signal } = new AbortController();
-      const releaseAt = rewrite.startsWith("held ") ? 70 : 60;
-      const arrivals = [30, releaseAt, 80, 90, 100];
-      const stopClock = onLlmRequestActivity(signal, () =>
-        clock.mockReturnValue(started + (arrivals.shift() ?? 100)),
+      using clock = providerClock(
+        started,
+        [30, releaseAt, 80, 90, 100].map((offset) => started + offset),
       );
-      const enabled = areDiagnosticsEnabledForProcess();
-      setDiagnosticsEnabledForProcess(true);
-      const timings: unknown[] = [];
-      const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
-        if (event.type === "model.call.completed" && event.runId === "ollama-append") {
-          timings.push([
-            event.timeToFirstTokenMs,
-            event.timeToFirstTokenUpperBoundMs,
-            event.generationDurationMs,
-          ]);
-        }
-      });
-      try {
-        await startOtelService({ traces: true });
-        const native = createOllamaStreamFn("http://127.0.0.1:11434");
-        let produced: Promise<unknown> | undefined;
-        const call = wrapStreamFnWithDiagnosticModelCallEvents(
-          wrapStreamFnTextTransforms({
-            streamFn: async (...args) => {
-              const raw = await native(...args);
-              produced = raw.result();
-              return raw;
-            },
-            output: replacements,
-          }),
-          {
-            runId: "ollama-append",
-            provider: target.provider,
-            model: target.id,
-            api: target.api,
-            trace: createDiagnosticTraceContext(),
-            nextCallId: () => "append",
+      using diagnostics = enableModelDiagnostics("ollama-append");
+      await startOtelService({ traces: true });
+      const native = createOllamaStreamFn("http://127.0.0.1:11434");
+      let produced: Promise<unknown> | undefined;
+      const call = observedCall(
+        target,
+        "ollama-append",
+        "append",
+        wrapStreamFnTextTransforms({
+          streamFn: async (...args) => {
+            const raw = await native(...args);
+            produced = raw.result();
+            return raw;
           },
-        );
-        const stream = await call(target, context, { signal });
-        const iterator = stream[Symbol.asyncIterator]();
-        const delivered: string[] = [];
-        const readDelta = async () => {
-          for (;;) {
-            const next = await iterator.next();
-            if (next.done) {
-              return false;
-            }
-            if (next.value.type === "text_delta") {
-              delivered.push(next.value.delta);
-              return true;
-            }
+          output: rules,
+        }),
+      );
+      const stream = await call(target, context, { signal: clock.signal });
+      const iterator = stream[Symbol.asyncIterator]();
+      const delivered: string[] = [];
+      const readDelta = async () => {
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) {
+            return false;
           }
-        };
-        if (!trimmed) {
-          send("Hello ");
-        }
-        for (const content of trimmed
-          ? ["hidden ".repeat(14) + "\uFE0F Answer:  ", held ? "OK " : "OK   ", "Ready", "!"]
-          : [prefix.slice(6), "Ready", "!"]) {
-          send(content);
-          if (schedule === "immediate") {
-            expect(await readDelta()).toBe(true);
+          if (next.value.type === "text_delta") {
+            delivered.push(next.value.delta);
+            return true;
           }
         }
-        send("", true);
-        await produced;
-        while (await readDelta()) {}
-        const expected = trimmed
-          ? ["", held ? "OK" : "  OK", held ? " Ready" : "   Ready", "!"]
-          : [
-              held
-                ? prefix.slice(6)
-                : partial
-                  ? prefix.slice(4)
-                  : replace
-                    ? "Hi " + prefix.slice(6)
-                    : removed
-                      ? ""
-                      : prefix,
-              rewrite === "remove live" ? "" : "Ready",
-              "!",
-            ];
-        expect(delivered).toEqual(schedule === "queued" ? [expected.join("")] : expected);
-        expect((await stream.result()).content).toMatchObject([
-          { type: "text", text: expected.join("") },
-        ]);
-        await waitForDiagnosticEventsDrained();
-        const expectedTiming = held
-          ? [70, undefined, 30]
-          : removed
-            ? rewrite === "remove live"
-              ? [90, undefined, 10]
-              : [80, undefined, 20]
-            : [undefined, releaseAt, undefined];
-        expect.soft(timings).toEqual([expectedTiming]);
-        await sdk.provider.forceFlush();
-        const spans = sdk.exporter
-          .getFinishedSpans()
-          .filter((s) => s.name === "openclaw.model.call");
-        expect(spans).toHaveLength(1);
-        const attrs = spans[0]?.attributes;
-        expect([
-          attrs?.["openclaw.model_call.time_to_first_token_ms"],
-          attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
-          attrs?.["openclaw.model_call.generation_duration_ms"],
-        ]).toEqual(expectedTiming);
-      } finally {
-        stopClock();
-        unsubscribe();
-        setDiagnosticsEnabledForProcess(enabled);
+      };
+      if (!trimmedInput) {
+        send("Hello ");
       }
+      for (const content of trimmedInput
+        ? ["hidden ".repeat(14) + "\uFE0F Answer:  ", trimmedInput, "Ready", "!"]
+        : [suffix, "Ready", "!"]) {
+        send(content);
+        if (schedule === "immediate") {
+          expect(await readDelta()).toBe(true);
+        }
+      }
+      send("", true);
+      await produced;
+      while (await readDelta()) {}
+      expect(delivered).toEqual(schedule === "queued" ? [expected.join("")] : expected);
+      expect((await stream.result()).content).toMatchObject([
+        { type: "text", text: expected.join("") },
+      ]);
+      await waitForDiagnosticEventsDrained();
+      const timings = diagnostics.ended.map(({ event }) => [
+        event.type,
+        event.timeToFirstTokenMs,
+        event.timeToFirstTokenUpperBoundMs,
+        event.generationDurationMs,
+      ]);
+      expect.soft(timings).toEqual([["model.call.completed", ...expectedTiming]]);
+      await sdk.provider.forceFlush();
+      const spans = sdk.exporter.getFinishedSpans().filter((s) => s.name === "openclaw.model.call");
+      expect(spans).toHaveLength(1);
+      const attrs = spans[0]?.attributes;
+      expect([
+        attrs?.["openclaw.model_call.time_to_first_token_ms"],
+        attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
+        attrs?.["openclaw.model_call.generation_duration_ms"],
+      ]).toEqual(expectedTiming);
     },
   );
 });
@@ -541,10 +569,7 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
       },
       { highWaterMark: 0 },
     );
-    upstream.guardedFetch.mockResolvedValue({
-      response: new Response(body),
-      release: async () => {},
-    });
+    respondOllama(body);
     const stream = await createOllamaStreamFn("http://127.0.0.1:11434")(
       { ...model("ollama", "ollama", "qwen3.5"), reasoning: true },
       { ...context, tools: [{ name: "ls", description: "list", parameters: { type: "object" } }] },
@@ -585,42 +610,20 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
 
 async function expectRequestAddress(
   target: Model,
-  source: Parameters<typeof wrapStreamFnWithDiagnosticModelCallEvents>[0],
+  source: DiagnosticSource,
   expected: string | undefined,
 ) {
-  const addresses: Array<string | undefined> = [];
-  const enabled = areDiagnosticsEnabledForProcess();
-  setDiagnosticsEnabledForProcess(true);
-  const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
-    if (
-      (event.type === "model.call.completed" || event.type === "model.call.error") &&
-      event.runId === "transport-endpoint"
-    ) {
-      addresses.push(data.modelServerAddress);
-    }
+  using diagnostics = enableModelDiagnostics("transport-endpoint");
+  const call = observedCall(target, "transport-endpoint", "endpoint-call", source, {
+    diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress: true } },
   });
-  try {
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(source, {
-      runId: "transport-endpoint",
-      provider: target.provider,
-      model: target.id,
-      api: target.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "endpoint-call",
-      config: {
-        diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress: true } },
-      },
-    });
-    const stream = await call(target, context);
-    const result = await stream.result();
-    await waitForDiagnosticEventsDrained();
-
-    expect(addresses).toEqual([expected]);
-    return result;
-  } finally {
-    unsubscribe();
-    setDiagnosticsEnabledForProcess(enabled);
-  }
+  const stream = await call(target, context);
+  const result = await stream.result();
+  await waitForDiagnosticEventsDrained();
+  expect(diagnostics.ended.map(({ privateData }) => privateData.modelServerAddress)).toEqual([
+    expected,
+  ]);
+  return result;
 }
 
 it.each([
@@ -746,10 +749,7 @@ it.each([false, true])(
 
 it("attributes the Azure address to the selected request endpoint rather than the catalog", async () => {
   const target = model("azure-openai-responses", "azure-openai-responses");
-  const provider = registry.getApiProvider(target.api);
-  if (!provider) {
-    throw new Error("Unregistered response client");
-  }
+  const provider = registeredProvider(target);
   vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://selected.openai.azure.com/openai/v1");
   respond(responsesResponse(true));
   try {
@@ -776,12 +776,11 @@ it.each([
 ])("keeps the $api stop time when usage or EOF arrives later", async (target) => {
   const { api } = target;
   const provider = registeredProvider(target);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
-  const { signal } = new AbortController();
-  const times = [100, 160, 810];
-  const tick = () => {
-    clock.mockReturnValue(times.shift() ?? 810);
-  };
+  using clock = providerClock(
+    100,
+    [100, 160, 810],
+    api === "google-interactions" ? "pull" : "activity",
+  );
   if (api === "google-generative-ai") {
     upstream.google.mockResolvedValue(
       events(
@@ -808,7 +807,7 @@ it.each([
         new ReadableStream(
           {
             pull(controller) {
-              tick();
+              clock.tick();
               const event = records.shift();
               if (event) {
                 controller.enqueue(
@@ -825,12 +824,7 @@ it.each([
       ),
     );
   } else {
-    const chunk = {
-      id: "chatcmpl-contract",
-      object: "chat.completion.chunk",
-      created: 1,
-      model: target.id,
-    };
+    const chunk = completionChunk("chatcmpl-contract", target.id);
     respond(
       sseResponse(
         {
@@ -848,28 +842,11 @@ it.each([
       ),
     );
   }
-  const stop = api === "google-interactions" ? undefined : onLlmRequestActivity(signal, tick);
-  try {
-    const stream = provider.streamSimple(target, context, { ...options, signal });
-    const timings = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta" || event.type === "done") {
-        timings.push([event.type, getAssistantEventTimes(event)?.last]);
-      }
-    }
-    expect(await stream.result()).toMatchObject({
-      stopReason: "stop",
-      usage: { output: 1 },
-      content: [{ type: "text", text: "reply" }],
-    });
-    expect(Date.now()).toBe(810);
-    expect(timings).toEqual([
-      ["text_delta", 100],
-      ["done", 160],
-    ]);
-  } finally {
-    stop?.();
-  }
+  const stream = provider.streamSimple(target, context, { ...options, signal: clock.signal });
+  expect(await expectProducerStop(stream, 810)).toMatchObject({
+    usage: { output: 1 },
+    content: [{ type: "text", text: "reply" }],
+  });
 });
 
 it.each(["", "visible\n", "```\n"])(
@@ -927,11 +904,11 @@ it.each(["", "visible\n", "```\n"])(
 );
 
 it("ends managed Responses timing before terminal accounting", async () => {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  using producer = providerClock(100, [100, 100, 160]);
   const target = model("openai-responses");
   const request = { ...options, serviceTier: "priority" as const, sessionId: "timed-response" };
   responsesServiceTierObserver.set(request, () => {
-    clock.mockReturnValue(180);
+    producer.clock.mockReturnValue(180);
   });
   const item = { type: "message", id: "msg", role: "assistant", content: [] };
   respond(
@@ -949,32 +926,11 @@ it("ends managed Responses timing before terminal accounting", async () => {
       },
     ),
   );
-  const { signal } = new AbortController();
-  const times = [100, 100, 160];
-  const stop = onLlmRequestActivity(signal, () => {
-    clock.mockReturnValue(times.shift() ?? 160);
+  const stream = await createOpenAIResponsesTransportStreamFn()(target, context, {
+    ...request,
+    signal: producer.signal,
   });
-  try {
-    const stream = await createOpenAIResponsesTransportStreamFn()(target, context, {
-      ...request,
-      signal,
-    });
-    const timings = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta" || event.type === "done") {
-        timings.push([event.type, getAssistantEventTimes(event)?.last]);
-      }
-    }
-    const result = await stream.result();
-    expect(result.stopReason, result.errorMessage).toBe("stop");
-    expect(Date.now()).toBe(180);
-    expect(timings).toEqual([
-      ["text_delta", 100],
-      ["done", 160],
-    ]);
-  } finally {
-    stop();
-  }
+  await expectProducerStop(stream, 180);
 });
 
 it("times a managed Completions stream at a split DONE marker before cleanup", async () => {
@@ -982,10 +938,7 @@ it("times a managed Completions stream at a split DONE marker before cleanup", a
   const target = model("openai-completions");
   const encoder = new TextEncoder();
   const chunk = {
-    id: "chatcmpl-stop",
-    object: "chat.completion.chunk",
-    created: 1,
-    model: target.id,
+    ...completionChunk("chatcmpl-stop", target.id),
     choices: [{ index: 0, delta: { role: "assistant", content: "reply" }, finish_reason: null }],
   };
   let sink: ReadableStreamDefaultController<Uint8Array>;
@@ -1018,12 +971,13 @@ it("times a managed Completions stream at a split DONE marker before cleanup", a
   expect(timings).toEqual([100, 160]);
 });
 
+function completionChunk(id: string, modelId: string) {
+  return { id, object: "chat.completion.chunk", created: 1, model: modelId };
+}
+
 function completionsResponse(withUsage: boolean) {
   return sseResponse({
-    id: "chatcmpl-contract",
-    object: "chat.completion.chunk",
-    created: 1,
-    model: "contract",
+    ...completionChunk("chatcmpl-contract", "contract"),
     choices: [{ index: 0, delta: { role: "assistant", content: "hello" }, finish_reason: "stop" }],
     ...(withUsage ? { usage: { prompt_tokens: 37, completion_tokens: 5, total_tokens: 42 } } : {}),
   });
@@ -1093,10 +1047,7 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
   "times only surviving snapshot text through %s output replacements",
   async (api) => {
     const target = model(api, api === "azure-openai-responses" ? api : "openai");
-    const provider = registry.getApiProvider(api);
-    if (!provider) {
-      throw new Error("Unregistered response client");
-    }
+    const provider = registeredProvider(target);
     const transform = (
       from: string | RegExp,
       to: string,
@@ -1179,8 +1130,7 @@ type Row = {
   name: string;
   api?: Api;
   field: string;
-  measured: number;
-  total: number;
+  counts?: readonly [prompt: number, total: number];
   requiresUsage?: boolean;
   unmeasuredCase?: string;
   run: (withUsage: boolean) => Promise<AssistantMessage>;
@@ -1191,8 +1141,6 @@ const rows: Row[] = [
     name: "anthropic-messages",
     api: "anthropic-messages",
     field: "message.usage.input_tokens + cache_read_input_tokens + cache_creation_input_tokens",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(
         createAnthropicResponse([
@@ -1230,8 +1178,6 @@ const rows: Row[] = [
     name: "openai-completions",
     api: "openai-completions",
     field: "usage.prompt_tokens",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(completionsResponse(withUsage));
       return builtin(model("openai-completions"));
@@ -1241,15 +1187,10 @@ const rows: Row[] = [
     name: "mistral-conversations",
     api: "mistral-conversations",
     field: "usage.prompt_tokens",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(
         sseResponse({
-          id: "mistral-contract",
-          object: "chat.completion.chunk",
-          created: 1,
-          model: "mistral-large-latest",
+          ...completionChunk("mistral-contract", "mistral-large-latest"),
           choices: [
             { index: 0, finish_reason: "stop", delta: { role: "assistant", content: "hello" } },
           ],
@@ -1266,8 +1207,6 @@ const rows: Row[] = [
       name: api,
       api,
       field: "response.usage.input_tokens",
-      measured: 37,
-      total: 42,
       run: async (withUsage) => {
         respond(responsesResponse(withUsage));
         return builtin(
@@ -1281,8 +1220,6 @@ const rows: Row[] = [
     name: api,
     api,
     field: "usageMetadata.promptTokenCount",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       upstream.google.mockResolvedValue(
         events([Object.assign(new GenerateContentResponse(), geminiChunk(withUsage))]),
@@ -1296,8 +1233,6 @@ const rows: Row[] = [
     name: "google-interactions",
     api: "google-interactions",
     field: "interaction.usage.total_input_tokens",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(
         sseResponse(
@@ -1319,8 +1254,6 @@ const rows: Row[] = [
   {
     name: "bedrock",
     field: "metadata.usage.inputTokens",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       mockStream([
         startEvent,
@@ -1336,21 +1269,16 @@ const rows: Row[] = [
   {
     name: "ollama",
     field: "prompt_eval_count",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
-      upstream.guardedFetch.mockResolvedValue({
-        response: new Response(
-          JSON.stringify({
-            model: "qwen3.5",
-            message: { role: "assistant", content: "hello" },
-            done: true,
-            done_reason: "stop",
-            ...(withUsage ? { prompt_eval_count: 37, eval_count: 5 } : {}),
-          }) + "\n",
-        ),
-        release: async () => {},
-      });
+      respondOllama(
+        JSON.stringify({
+          model: "qwen3.5",
+          message: { role: "assistant", content: "hello" },
+          done: true,
+          done_reason: "stop",
+          ...(withUsage ? { prompt_eval_count: 37, eval_count: 5 } : {}),
+        }) + "\n",
+      );
       const stream = await createOllamaStreamFn("http://127.0.0.1:11434")(
         model("ollama", "ollama", "qwen3.5"),
         context,
@@ -1362,8 +1290,6 @@ const rows: Row[] = [
   {
     name: "lmstudio",
     field: "usage.prompt_tokens (delegated openai-completions)",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(completionsResponse(withUsage));
       const run = wrapLmstudioInferencePreload({
@@ -1391,8 +1317,7 @@ const rows: Row[] = [
   {
     name: "radius",
     field: "done.usage.input + cacheRead + cacheWrite",
-    measured: 64,
-    total: 76,
+    counts: [64, 76],
     unmeasuredCase: "zero prompt usage (terminal requires numeric counts)",
     run: async (withUsage) => {
       respond(
@@ -1427,8 +1352,6 @@ const rows: Row[] = [
   {
     name: "apple-fm",
     field: "native result.inputTokens (required by resultSchema)",
-    measured: 37,
-    total: 42,
     requiresUsage: true,
     run: async () => {
       const stream = await createAppleFmStream({
@@ -1445,8 +1368,6 @@ const rows: Row[] = [
   {
     name: "google-plugin",
     field: "usageMetadata.promptTokenCount",
-    measured: 37,
-    total: 42,
     run: async (withUsage) => {
       respond(sseResponse(geminiChunk(withUsage)));
       const stream = await createGoogleGenerativeAiTransportStreamFn()(
@@ -1473,7 +1394,7 @@ describe("completed transport context-usage contract", () => {
   });
 
   const cases = rows.flatMap(
-    ({ name, field, run, measured, total, requiresUsage, unmeasuredCase }) =>
+    ({ name, field, run, counts: [measured, total] = [37, 42], requiresUsage, unmeasuredCase }) =>
       (requiresUsage ? [true] : [true, false]).map((withUsage) => ({
         name,
         field,

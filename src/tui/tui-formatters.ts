@@ -33,9 +33,12 @@ export function formatTuiFooter(params: {
   sessionInfo: SessionInfo;
   thinkingLevel?: string | null;
   deliver: boolean;
+  literalModel?: boolean;
 }): string {
   const { sessionInfo } = params;
-  const model = splitTrailingAuthProfile(sessionInfo.model ?? "").model || "unknown";
+  const rawModel = sessionInfo.model ?? "";
+  const model =
+    (params.literalModel ? rawModel.trim() : splitTrailingAuthProfile(rawModel).model) || "unknown";
   const thinkingLevel = params.thinkingLevel?.trim();
   const fastLabel =
     sessionInfo.fastMode === "auto" || sessionInfo.fastMode === "ultrafast"

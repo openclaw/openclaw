@@ -89,6 +89,7 @@ import {
   prepareSessionEventTargetForHost as prepareTarget,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
+  readSessionEventTargetTurnSender,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
@@ -1571,6 +1572,18 @@ describe("session event requester origin", () => {
     ["scheduled caller drops", { runId: "s1", scheduled: true }, undefined],
     ["cron source drops", { source: "cron" }, undefined],
   ];
+
+  it("keeps the sender of a turn that has no conversation of its own", ({
+    receiptState: { env },
+  }) =>
+    withCaller({ origin: { ...noConv, senderName: "Alice" } }, async () => {
+      const target = await captureTarget("main", sessionKey, {
+        env,
+        retainRequesterOwner: true,
+      });
+      expect(readSessionEventTargetRequesterOrigin(target)).toBeUndefined();
+      expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
+    }));
 
   it.for(originCases)(
     "%s",

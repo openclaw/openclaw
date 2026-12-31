@@ -63,28 +63,10 @@ it.each([
         state,
         job.id,
         "ownerProfileId" in patch ? { ownerProfileId: owners.bob } : patch,
+        "ownerProfileId" in patch ? { saver: { profileId: owners.bob } } : undefined,
       );
-      if (enabled && "ownerProfileId" in patch) {
-        expect(signal?.aborted).toBe(false);
-        const offered = await readJob();
-        expect(offered).toMatchObject({
-          ownerProfileId: owners.alice,
-          pendingOwnerProfileId: owners.bob,
-          enabled: true,
-        });
-        if (!offered) {
-          throw new Error("offered job missing");
-        }
-        await update(
-          state,
-          job.id,
-          { ownerProfileId: owners.bob },
-          {
-            expectedOfferedOwner: owners.bob,
-            saver: { profileId: owners.bob },
-          },
-        );
-        expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled: true });
+      if ("ownerProfileId" in patch) {
+        expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled });
       }
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);

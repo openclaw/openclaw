@@ -73,7 +73,6 @@
   overflow-anchor: none;
   scrollbar-gutter: stable both-edges;
   padding: var(--chat-thread-padding-top) 0 var(--chat-thread-padding-bottom);
-  margin: 0 0 0 0;
   min-height: 0;
   border-radius: var(--radius-md);
   background: transparent;

@@ -520,7 +520,7 @@ describe("WebChat message tool internal source reply", () => {
         "explicit-reply": { reply_to: "other-message" },
       })) {
         await expect(tool.execute(id, { ...send, channel: "webchat", ...route })).rejects.toThrow(
-          'Unknown channel "webchat"',
+          "WebChat replies stay in the current conversation",
         );
       }
       await tool.execute("target-only", send);

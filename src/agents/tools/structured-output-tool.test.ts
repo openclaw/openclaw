@@ -2,12 +2,12 @@ import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { validateStructuredOutputSchema } from "../subagents/swarm/swarm-output-schema.js";
-import { isToolResultError } from "../tool-result-error.js";
 import {
   consumeSwarmStructuredOutput as consume,
-  createStructuredOutputTool,
   peekSwarmStructuredOutput as peek,
-} from "./structured-output-tool.js";
+} from "../subagents/swarm/swarm-structured-output.js";
+import { isToolResultError } from "../tool-result-error.js";
+import { createStructuredOutputTool } from "./structured-output-tool.js";
 
 const runId = "structured-output-tool-test";
 const fieldSchema = (key: string, type: string) => ({

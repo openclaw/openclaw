@@ -236,6 +236,19 @@ struct RootSearchRankingTests {
         }
     }
 
+    @Test func `a search during indexing says so until the next query`() async {
+        let model = RootSearchModel(debounce: {})
+        model.query = "orchid"
+        await model.runServerSearch(agentID: "main") { request in
+            guard request.method == "sessions.search" else { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data(#"{"results":[],"indexing":true}"#.utf8)
+        }
+        #expect(model.messagePhase == .done)
+        #expect(model.isIndexing)
+        model.query = "tulip"
+        #expect(!model.isIndexing)
+    }
+
     @Test func `the message search reports loading from the first keystroke it will ask about`() {
         let model = RootSearchModel()
         model.query = "s"

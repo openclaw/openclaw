@@ -14,7 +14,10 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
@@ -56,6 +59,7 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
+  clearPromptCacheKeepWarmState,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
@@ -3294,6 +3298,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3344,6 +3349,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3596,8 +3602,42 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
-  it("discards a cold idle summary and compacts once under the history guard", async () => {
+  it("names the history guard when a prepared summary is used for it", async () => {
     const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValue({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it.each([
+    { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    {
+      name: "a chat with background summaries off",
+      key: "agent:main:main",
+      config: { agents: { defaults: { promptCacheKeepWarm: false } } },
+      noted: 0,
+    },
+  ])("notes a large history only where a summary can start: $name", async (row) => {
+    promptCacheKeepWarmState.nearHistoryGuard.clear();
+    const { manager } = await storedManager();
+    vi.spyOn(manager, "isNearHistoryGuard").mockReturnValue(true);
+    const f = await fixture({ history: manager, config: row.config, sessionKey: row.key });
+    await f.prepareRequest(100);
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(row.noted);
+    clearPromptCacheKeepWarmState();
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(0);
+  });
+
+  it("discards a cold idle summary that leaves too much history under the guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "fitsHistoryGuardFrom").mockReturnValue(false);
     vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
       shouldCompact: true,
       historyDropped: false,
@@ -3702,6 +3742,22 @@ describe("idle summary held by keep-warm", () => {
     await f.submit("what is the codeword?");
     expect(checkpoint).toHaveBeenCalledOnce();
     expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
+  it("leaves the notes that need the returning owner until after a cold return", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.notesDue = "return";
+    held.row = f.scope;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(heldFor(f.manager)).toBeUndefined();
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
     expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 

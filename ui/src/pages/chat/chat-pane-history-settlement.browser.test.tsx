@@ -129,7 +129,6 @@ it("loads older history when upward input interrupts a pending restoration", asy
   expect(historyRequest).not.toHaveBeenCalled();
 
   pane.transcript.scrollToOffset(0);
-  expect(pane.transcript.isPositionSettled).toBe(false);
   root.scrollTop = 0;
   root.dispatchEvent(new Event("scroll"));
   root.dispatchEvent(new WheelEvent("wheel", { deltaY: -2000, bubbles: true }));

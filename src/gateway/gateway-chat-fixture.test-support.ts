@@ -5,6 +5,7 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -141,6 +142,7 @@ export function createChatFixture(
         throw new Error("chat fixture has not started");
       }
       await disconnectGatewayClient(gateway.client);
+      markGatewayRestartDraining();
       await gateway.server.close({ reason: "prompt-prefix restart proof" });
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),

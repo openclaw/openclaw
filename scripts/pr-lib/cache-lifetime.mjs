@@ -857,6 +857,11 @@ export function recoverDependencyCache(planPath, planSha256) {
   );
 }
 
+function reportCacheMetadataWait(started, finished) {
+  const seconds = ((finished - started) / 1_000).toFixed(3);
+  console.error(`openclaw-pr-timing phase=dependency-cache-metadata-wait seconds=${seconds}`);
+}
+
 function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
   let created = false;
   if (initialize) {
@@ -872,6 +877,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   }
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
+  const timeMetadataWait = process.env.OPENCLAW_PR_PHASE_TIMINGS === "1";
   const started = performance.now();
   let deadline = started + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -905,6 +911,9 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     // Validation or a completed retirement may consume the wait budget without
     // contention. Bound failed acquisition, not the first admissible attempt.
     if (performance.now() >= deadline) {
+      if (timeMetadataWait) {
+        reportCacheMetadataWait(started, performance.now());
+      }
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
         ? `metadata is busy after ${Math.round(performance.now() - started)} ms`
         : "ledger is missing";
@@ -979,6 +988,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     const pollMs = now - started < 1_000 ? 10 : 100;
     Atomics.wait(pause, 0, 0, Math.max(0, Math.min(pollMs, deadline - now)));
   }
+  const acquired = timeMetadataWait ? performance.now() : started;
   assertCache();
   const identity = directory(path);
   const owner = join(path, `owner-${process.pid}-${randomUUID()}`);
@@ -994,6 +1004,9 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   let context;
   try {
     processLifetime(["shared", "6"], null, mutexFd);
+    if (timeMetadataWait) {
+      reportCacheMetadataWait(started, acquired);
+    }
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }

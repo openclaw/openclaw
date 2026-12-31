@@ -6,7 +6,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removedWorkspacesStateCheck as check } from "./doctor-removed-workspaces-state-check.js";
 
 const runtime = { log() {}, error() {}, exit() {} };
-const context = (cfg: OpenClawConfig = {}) => ({ mode: "fix" as const, runtime, cfg });
+const context = (cfg: OpenClawConfig = {}, env: NodeJS.ProcessEnv = {}) => ({
+  mode: "fix" as const,
+  runtime,
+  cfg,
+  env,
+});
 
 let root: string;
 let staleDir: string;
@@ -90,3 +95,20 @@ it.each(["retired directory", "symlink beneath state", "ancestor of state"])(
     await expect(fs.stat(preserved)).resolves.toBeDefined();
   },
 );
+
+it("keeps the selected profile in the repair hint", async () => {
+  await fingerprint();
+  for (const [profile, command] of [
+    ["work", "openclaw --profile work doctor --fix"],
+    ["default", "openclaw --profile default doctor --fix"],
+    [undefined, "openclaw doctor --fix"],
+  ] as const) {
+    const findings = await check.detect({
+      ...context({}, profile ? { OPENCLAW_PROFILE: profile } : {}),
+      mode: "lint",
+    });
+    expect(findings).toMatchObject([
+      { fixHint: `Run \`${command}\` to remove the stale plugin state.` },
+    ]);
+  }
+});

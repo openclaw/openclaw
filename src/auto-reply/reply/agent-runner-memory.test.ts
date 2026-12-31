@@ -22,6 +22,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { buildAttemptMemoryCheckpoint } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
@@ -492,6 +493,78 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ fastMode }),
     );
+  });
+
+  it.each([
+    { from: "the turn", run: {}, fallback: undefined },
+    {
+      from: "one message",
+      run: { fastMode: "ultrafast", fastModeOverride: true },
+      fallback: "ultrafast",
+    },
+  ] as const)("hands a speed from $from to the fallback only if it was chosen", async (speed) => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    runEmbeddedAgentMock.mockRejectedValueOnce(new Error("primary failed"));
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      await params
+        .run("anthropic", "claude", {
+          modelRoutingProvenance: modelRoutingProvenance("anthropic", "claude"),
+        })
+        .catch(() => undefined);
+      return {
+        result: await params.run("openai", "flexible", {
+          modelRoutingProvenance: modelRoutingProvenance("anthropic", "claude", "fallback"),
+        }),
+        provider: "openai",
+        model: "flexible",
+        attempts: [],
+      };
+    });
+    const followupRun = createTestFollowupRun({
+      ...speed.run,
+      thinkingCatalog: [
+        { provider: "anthropic", id: "claude", input: ["text"] },
+        { provider: "openai", id: "flexible", input: ["text"] },
+      ],
+    });
+    const checkpoint = buildAttemptMemoryCheckpoint(
+      {
+        sessionId: "session",
+        provider: "anthropic",
+        modelId: "claude",
+        beforeRecoveryCompaction: async ({ servedSpeed, ...recovery }) => {
+          const { outcome } = await runDefaultMemoryFlush(sessionEntry, {
+            storePath,
+            replyOperation: undefined,
+            recoveryContextTokenBudget: recovery.contextTokenBudget,
+            servedSpeed,
+            followupRun: { ...followupRun, run: { ...followupRun.run, ...recovery } },
+            cfg: {
+              agents: {
+                defaults: { models: { "openai/flexible": { params: { serviceTier: "flex" } } } },
+                entries: { main: {} },
+              },
+            },
+          });
+          return outcome;
+        },
+      },
+      8_192,
+      undefined,
+      () => "ultrafast",
+    );
+    await checkpoint?.();
+    expect(
+      runEmbeddedAgentMock.mock.calls.map(([run]) => ({
+        model: run.model,
+        fastMode: run.fastMode,
+      })),
+    ).toEqual([
+      { model: "claude", fastMode: "ultrafast" },
+      { model: "flexible", fastMode: speed.fallback },
+    ]);
   });
 
   it.each([false, true])(

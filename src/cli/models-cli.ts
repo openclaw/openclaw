@@ -399,10 +399,11 @@ export function registerModelsCli(program: Command) {
       .command(name)
       .description(description)
       .argument("<model>", "Model id or alias")
-      .action(async (model: string, _opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (model: string, opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, name, async ({ defaultRuntime }) => {
           const { modelsSetCommand } = await import("../commands/models/set.js");
-          await modelsSetCommand(model, defaultRuntime, field);
+          await modelsSetCommand(model, defaultRuntime, field, { json: hasJsonOutput(opts) });
         });
       });
   }
@@ -683,7 +684,12 @@ export function registerModelsCli(program: Command) {
       )
       .option("--agent <id>", mutationAgentHelp)
       .requiredOption("--provider <name>", `Provider id (e.g. ${exampleProvider})`)
-      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)");
+      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)", (value) => {
+        if (!value.trim()) {
+          throwExpectedCliError("--profile-id must not be blank");
+        }
+        return value;
+      });
     if (name === "paste-token") {
       paste.option(
         "--expires-in <duration>",
