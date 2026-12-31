@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 
@@ -247,6 +248,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
+            if (span.key !in expandedWorkKeys) addAll(span.workRowIndexes.asReversed().flatMap { rows[it].finishedQuestions(questions) })
             add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
           }
           rowIndex = span.start - 1
@@ -263,7 +265,7 @@ internal fun PreparedChatHistory.buildTimeline(
           .forEach { (index, prompt) -> add(index, ChatTimelineItem.QuestionPrompt(prompt, inHistory = true)) }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls).flatMap { it.finishedQuestions(questions) + it }
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -292,6 +294,25 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
+
+/** The transcript keeps a finished question under its work after the Gateway or the app forgets the live one. */
+private fun ChatTimelineItem.finishedQuestions(live: List<ChatQuestionPrompt>): List<ChatTimelineItem.QuestionPrompt> =
+  (this as? ChatTimelineItem.ToolActivity)
+    ?.tools
+    .orEmpty()
+    .mapNotNull { tool ->
+      val asked = tool.activity.askedQuestions.ifEmpty { return@mapNotNull null }
+      val outcome = tool.activity.questionOutcome ?: return@mapNotNull null
+      val runId = tool.key.removeSuffix(":${tool.activity.toolCallId}")
+      val shown =
+        live.any { prompt ->
+          (runId.isEmpty() || prompt.record.runId == null || prompt.record.runId == runId) &&
+            prompt.record.questions.map { it.questionId to it.question } == asked.map { it.questionId to it.question }
+        }
+      if (shown) return@mapNotNull null
+      val record = QuestionRecord(id = tool.key, questions = asked, createdAtMs = 0, expiresAtMs = 0, status = outcome.status, answers = outcome.answers)
+      ChatTimelineItem.QuestionPrompt(ChatQuestionPrompt(record, answeredLocally = true), inHistory = true)
+    }.asReversed()
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
@@ -749,6 +770,8 @@ private fun mergeToolActivity(
     result = next.result ?: previous.result,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
+    askedQuestions = previous.askedQuestions.ifEmpty { next.askedQuestions },
+    questionOutcome = next.questionOutcome ?: previous.questionOutcome,
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )

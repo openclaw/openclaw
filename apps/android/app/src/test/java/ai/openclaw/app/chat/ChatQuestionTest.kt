@@ -10,6 +10,10 @@ import ai.openclaw.app.gateway.QuestionListResult
 import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.gateway.QuestionSecretStore
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.PreparedChatHistory
+import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.questionCountdown
 import ai.openclaw.app.ui.chat.submittedAnswer
 import kotlinx.coroutines.CompletableDeferred
@@ -19,6 +23,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -173,6 +178,35 @@ class ChatQuestionTest {
       )
 
     assertEquals(ChatQuestionStatus.AnsweredElsewhere, prompt.status(nowMs = Long.MAX_VALUE))
+  }
+
+  @Test
+  fun finishedQuestionsReturnFromTheTranscriptWithoutRepeatingLiveOnes() {
+    fun history(result: String): PreparedChatHistory {
+      val blocks =
+        json.parseToJsonElement(
+          """{"content":[{"type":"toolCall","id":"c","name":"ask_user","arguments":{"questions":[{"id":"meal","header":"Meal","question":"Choose dinner","options":[{"label":"Pizza"},{"label":"Tacos"}]}]}},{"type":"toolResult","toolCallId":"c","toolName":"ask_user","content":[{"type":"text","text":${JsonPrimitive(result)}}]}]}""",
+        )
+      return prepareChatHistory(listOf(ChatMessage(id = "m", role = "assistant", content = parseChatMessageContents(blocks.jsonObject), timestampMs = 1, runId = "run")), "main", "main")
+    }
+
+    fun shown(
+      result: String,
+      live: List<ChatQuestionPrompt> = emptyList(),
+    ) = history(result)
+      .buildTimeline(0, emptyList(), null, questions = live)
+      .items
+      .filterIsInstance<ChatTimelineItem.QuestionPrompt>()
+      .map { it.prompt }
+
+    val answered = "Meal: Tacos\n\n{\"status\":\"answered\",\"answers\":{\"answers\":{\"meal\":[\"Tacos\"]}}}"
+    val restored = shown(answered).single()
+    assertEquals("Tacos", submittedAnswer(restored, restored.record.questions.single(), restored.status()))
+    assertEquals(ChatQuestionStatus.Expired, shown("No answer arrived; proceed with best judgment.\n\n{\"status\":\"no_answer\"}").single().status())
+    assertEquals(ChatQuestionStatus.Cancelled, shown("The question was cancelled; proceed with best judgment.\n\n{\"status\":\"no_answer\"}").single().status())
+    assertTrue(shown(answered.dropLast(9)).isEmpty())
+    val live = ChatQuestionPrompt(record(status = "answered").copy(runId = "run"))
+    assertEquals(listOf(live), shown(answered, listOf(live)))
   }
 
   @Test

@@ -9980,6 +9980,8 @@ private fun parseToolActivityContent(
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
+        askedQuestions = if (isAskUserTool(displayCall.name)) parseAskedQuestions(displayCall.args) else emptyList(),
+        questionOutcome = if (resultBlock && (name.isEmpty() || isAskUserTool(name))) parseQuestionOutcome(obj["content"] ?: obj["result"] ?: obj["text"]) else null,
       ),
   )
 }
