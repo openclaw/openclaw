@@ -6,6 +6,7 @@ import { isWithinDir } from "@openclaw/fs-safe/path";
 import { isControlUiFocusPath } from "@openclaw/session-url-contract";
 import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
@@ -437,6 +438,14 @@ export async function handleControlUiHttpRequest(
           respondControlUiNotAcceptable(res);
           return true;
         }
+        res.setHeader(
+          "X-OpenClaw-Saved-Page-Wait-Ms",
+          resolveTimeoutMs(
+            "control-ui.saved-page",
+            3_000,
+            opts?.getRuntimeConfig?.() ?? opts?.config,
+          ),
+        );
         respondHeadForControlUiFile(res, "index.html", {
           encoding: encoding === "identity" ? undefined : encoding,
         });

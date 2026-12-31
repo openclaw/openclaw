@@ -926,7 +926,8 @@ describe("Control UI offline app shell", () => {
   });
 
   it.each([
-    ["complete", "", 3_000],
+    ["complete", "", 1_500],
+    ["complete", "", 8_000],
     ["partial", "", 10_000],
     ["password-protected", "", 10_000],
     ["signed-out", "", 10_000],
@@ -939,7 +940,10 @@ describe("Control UI offline app shell", () => {
       worker.fetch.mockImplementation(async (_url, options) =>
         options?.credentials === "omit" && copy === "password-protected"
           ? new Response("", { status: 401, headers: { "WWW-Authenticate": "Basic" } })
-          : new Response("build asset", { status: copy === "partial" ? 404 : 200 }),
+          : new Response("build asset", {
+              status: copy === "partial" ? 404 : 200,
+              headers: { "X-OpenClaw-Saved-Page-Wait-Ms": String(query ? 1_500 : waitMs) },
+            }),
       );
       for (const signedIn of copy === "signed-out" ? [true, false] : [true]) {
         const preparation = worker.probe({ saveData: false }, signedIn);

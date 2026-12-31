@@ -9,7 +9,6 @@ const CACHE_VERSION =
     : URL_CACHE_VERSION) || "dev";
 const OFFLINE_BOOT = null;
 const NAVIGATION_TIMEOUT_MS = 10_000;
-const SAVED_SHELL_TIMEOUT_MS = 3_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
 const SCOPE_URL = new URL(self.registration.scope);
@@ -312,12 +311,13 @@ function prepareDeferredAssets() {
         credentials: "omit",
         cache: "no-store",
         redirect: "manual",
-        signal: AbortSignal.timeout(NAVIGATION_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
-      if (!signedIn || isHttpSignIn(signedOut)) {
-        await cache.delete(EARLY_OPEN_URL);
+      const waitMs = signedOut.headers.get("X-OpenClaw-Saved-Page-Wait-Ms");
+      if (signedIn && waitMs) {
+        await cache.put(EARLY_OPEN_URL, new Response(waitMs));
       } else {
-        await cache.put(EARLY_OPEN_URL, new Response());
+        await cache.delete(EARLY_OPEN_URL);
       }
     })()
       .catch(() => {})
@@ -516,30 +516,28 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
     : response;
 }
 
-function isHttpSignIn(response) {
-  return response.status === 401 && response.headers.has("WWW-Authenticate");
-}
-
 async function fetchNavigation(request, url, sessionEntry) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  const startedAt = Date.now();
   let waiting = true;
-  const savedShellTimeout =
-    sessionEntry || url.searchParams.has("offset")
-      ? undefined
-      : setTimeout(async () => {
-          try {
-            const early = await caches.match(EARLY_OPEN_URL, { cacheName: CACHE_NAME });
-            if (early && waiting) {
-              controller.abort();
-            }
-          } catch {}
-        }, SAVED_SHELL_TIMEOUT_MS);
+  let savedPageTimeout;
+  if (!sessionEntry && !url.searchParams.has("offset")) {
+    savedPageTimeout = setTimeout(async () => {
+      try {
+        const early = await caches.match(EARLY_OPEN_URL, { cacheName: CACHE_NAME });
+        const waitMs = Number(await early?.text());
+        if (waitMs && waiting) {
+          savedPageTimeout = setTimeout(() => controller.abort(), startedAt + waitMs - Date.now());
+        }
+      } catch {}
+    }, 0);
+  }
   try {
     const response = await (sessionEntry
       ? fetchChatNavigation(request, url, controller.signal)
       : fetch(request, { signal: controller.signal }));
-    if (isHttpSignIn(response)) {
+    if (response.status === 401 && response.headers.has("WWW-Authenticate")) {
       url.searchParams.set(NATIVE_AUTH_PARAM, "1");
       return Response.redirect(url.href);
     }
@@ -552,7 +550,7 @@ async function fetchNavigation(request, url, sessionEntry) {
   } finally {
     waiting = false;
     clearTimeout(timeout);
-    clearTimeout(savedShellTimeout);
+    clearTimeout(savedPageTimeout);
   }
 }
 
