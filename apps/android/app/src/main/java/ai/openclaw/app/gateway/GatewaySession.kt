@@ -240,6 +240,9 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val bootId: String? = null,
+  val recoveryScope: String? = null,
+  val appliedConfigHash: String? = null,
 )
 
 internal data class GatewaySessionRouting(
@@ -615,6 +618,17 @@ class GatewaySession(
   /** Wakes transport backoff without overriding a deliberate auth-failure pause. */
   internal fun retryAfterNetworkRestore() {
     signalReconnect(resumeAuthPaused = false)
+  }
+
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.cancelTransport()
+    }
   }
 
   internal fun checkConnectionOnForeground() {
@@ -1650,6 +1664,10 @@ class GatewaySession(
         socket
       }
 
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
+
     fun closeQuietly() {
       cancelSocket(retire())
     }
@@ -2169,6 +2187,9 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            bootId = server?.get("bootId").asJsonStringOrNull(),
+            recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
+            appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
           ),
       )
     }

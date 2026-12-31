@@ -2,7 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "./provider-types.js";
 import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.js";
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
-import type { StreamOptions } from "./types.js";
+import type { StreamOptions, ToolCall } from "./types.js";
 
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
@@ -44,6 +44,106 @@ export const measuredRequestPressure = {
       pressure.systemPrompt === context.systemPrompt
       ? pressure.tokens
       : undefined;
+  },
+};
+
+type ToolAdmission = (contentIndex: number, pendingId?: string) => boolean;
+
+export type ProviderRequestObservation = {
+  observeOutputTiming?: boolean;
+  onCompletionChunk?: (chunk: unknown) => void;
+  completionEndAt?: number;
+  onEndpoint?: (endpoint: string) => void;
+  onDispatch?: (origin: string) => void;
+  allowsToolTiming?: ToolAdmission;
+  admittedToolAt?: (index: number) => ToolCall | undefined;
+  requireToolAdmission?: boolean;
+  deferredToolIndices?: Set<number>;
+  retainedTextEndAt?: number;
+  toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
+  confirmedSnapshot?: { kind: "initial" | "subsequent"; timestamp: number; ordinal: number };
+  snapshotOrdinal?: number;
+  snapshot?: {
+    contentIndex?: number;
+    kind: "buffered" | "initial" | "subsequent";
+    timestamp: number;
+    projected?: true;
+  };
+};
+
+export function observesOutputTiming(observation: ProviderRequestObservation | undefined) {
+  return observation !== undefined && observation.observeOutputTiming !== false;
+}
+
+const observationKey = Symbol.for("openclaw.providerRequestObservation");
+const admissionsKey = Symbol.for("openclaw.toolAdmissions");
+type ObservationCarrier = object & {
+  [observationKey]?: ProviderRequestObservation;
+  [admissionsKey]?: Pick<ProviderRequestObservation, "allowsToolTiming" | "admittedToolAt">;
+};
+
+export const providerRequestObservation = {
+  timingInterest(options: ObservationCarrier | undefined): boolean | undefined {
+    const observation = options?.[observationKey];
+    return observation && observesOutputTiming(observation);
+  },
+  tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
+    return observesOutputTiming(options?.[observationKey]) && Boolean(options?.[snapshotTextKey]);
+  },
+  trackToolAdmissions(
+    options: ObservationCarrier,
+    allowsToolTiming: ToolAdmission,
+    admittedToolAt?: ProviderRequestObservation["admittedToolAt"],
+  ): void {
+    options[admissionsKey] = { allowsToolTiming, admittedToolAt };
+  },
+  get(options: ObservationCarrier | undefined): ProviderRequestObservation | undefined {
+    return options?.[observationKey];
+  },
+  attach<T extends ObservationCarrier>(
+    options: T,
+    observation: ProviderRequestObservation | undefined,
+  ): T {
+    if (observation) {
+      if (options[admissionsKey]) {
+        observation.allowsToolTiming = options[admissionsKey].allowsToolTiming;
+        observation.admittedToolAt = options[admissionsKey].admittedToolAt;
+      }
+      options[observationKey] = observation;
+    }
+    return options;
+  },
+};
+
+const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
+export type SnapshotTextProjection = (
+  text: string,
+  partEnds?: number[],
+  phase?: "settled",
+) => string | undefined;
+type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
+
+export const providerSnapshotText = {
+  get(owner: SnapshotTextCarrier | undefined): SnapshotTextProjection | undefined {
+    return owner?.[snapshotTextKey];
+  },
+  withProjection<T extends SnapshotTextCarrier>(owner: T, project: SnapshotTextProjection) {
+    const outer = owner[snapshotTextKey];
+    return {
+      ...owner,
+      [snapshotTextKey]: outer
+        ? (text: string, partEnds?: number[], phase?: "settled") => {
+            const prefix = project(text, partEnds, phase);
+            return prefix === undefined ? undefined : outer(prefix, partEnds, phase);
+          }
+        : project,
+    };
+  },
+  copy(source: SnapshotTextCarrier | undefined, target: SnapshotTextCarrier): void {
+    const project = source?.[snapshotTextKey];
+    if (project) {
+      target[snapshotTextKey] = project;
+    }
   },
 };
 

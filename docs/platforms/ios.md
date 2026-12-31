@@ -83,7 +83,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Multiple Gateways
 
-**Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
+**Settings → Gateway** shows the selected Gateway first, with its status and **Reconnect** below the address. Only this Gateway receives device commands. Under **Other Gateways**, tap a name to switch or choose **Keep connected** from its menu for an operator session.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
 - The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
@@ -168,7 +168,7 @@ Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-
 
 The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
+Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
 
 Long-press a session for these actions:
 
@@ -199,7 +199,7 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
 
 ## Share extension
 

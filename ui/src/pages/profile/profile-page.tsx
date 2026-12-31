@@ -287,6 +287,8 @@ export function ProfilePage(route: { routeData?: string | null }) {
           });
           const canUpload = () => configuration()?.read().uploadsEnabled !== false;
           const canEditIdentity = () => latest(canWrite);
+          const displayNameChanged = () =>
+            view().displayName.trim() !== (profile().displayName ?? "");
           const isOwnerProfile = () => profile().id === GATEWAY_OWNER_PROFILE_ID;
           return (
             <div id={PROFILE_SETTINGS_TARGET_IDS.identity}>
@@ -401,7 +403,11 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 <SettingsRow
                   setting="profile.displayName"
                   title={t("profilePage.identity.displayName")}
-                  description={t("profilePage.identity.displayNameDescription")}
+                  description={
+                    displayNameChanged()
+                      ? t("common.unsavedChanges")
+                      : t("profilePage.identity.displayNameDescription")
+                  }
                   control={
                     <form
                       class="identity-name-control"
@@ -428,11 +434,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                       <button
                         type="submit"
                         class="btn btn--sm"
-                        disabled={
-                          !canEditIdentity() ||
-                          busy() !== null ||
-                          view().displayName.trim() === (profile().displayName ?? "")
-                        }
+                        disabled={!canEditIdentity() || busy() !== null || !displayNameChanged()}
                       >
                         {busy() === "display-name" ? t("common.saving") : t("common.save")}
                       </button>

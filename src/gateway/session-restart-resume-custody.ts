@@ -6,6 +6,7 @@ import {
   mutateRequesterCompletionBatch,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import { settleRequesterBatchMemberDelivery } from "../agents/subagents/completion/subagent-completion-mutation.kernel.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import {
   disarmDiscardedRun,
@@ -532,7 +533,45 @@ async function settleRefusedRestartCompletions(params: {
 }): Promise<number> {
   const { chat, refused, notice, assertCurrent } = params;
   const now = Date.now();
-  const recent = refused.filter(
+  const isConsumed = (child: SubagentRunRecord) =>
+    hasConsumedRequesterInput(child) && isRequesterSettleMemberReady(child);
+  const settle = (children: readonly SubagentRunRecord[]) =>
+    mutateSubagentRuns(
+      children.map((child) => child.runId),
+      (rows) => {
+        const postimages = new Map<string, SubagentRunRecord>();
+        for (const child of children) {
+          const current = rows.get(child.runId);
+          if (!current || !isSameSubagentRunOwner(current, child)) {
+            continue;
+          }
+          const next: SubagentRunRecord = { ...current, suppressCompletionDelivery: true };
+          if (current.delivery && isConsumed(current)) {
+            next.delivery = { ...current.delivery, queueId: undefined };
+            settleRequesterBatchMemberDelivery(next, now);
+          } else {
+            next.delivery = {
+              ...current.delivery,
+              status: "discarded",
+              discardedAt: now,
+              queueId: undefined,
+              nextAttemptAt: undefined,
+              lastError: notice,
+            };
+          }
+          disarmDiscardedRun(next);
+          postimages.set(next.runId, next);
+        }
+        return { value: undefined, postimages };
+      },
+      { assertCurrent },
+    );
+  const consumed = refused.filter(isConsumed);
+  if (consumed.length) {
+    await settle(consumed);
+  }
+  const undelivered = refused.filter((child) => !isConsumed(child));
+  const recent = undelivered.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
@@ -566,33 +605,8 @@ async function settleRefusedRestartCompletions(params: {
       );
     }
   }
-  await mutateSubagentRuns(
-    refused.map((child) => child.runId),
-    (rows) => {
-      const postimages = new Map<string, SubagentRunRecord>();
-      for (const child of refused) {
-        const current = rows.get(child.runId);
-        if (!current || !isSameSubagentRunOwner(current, child)) {
-          continue;
-        }
-        const next: SubagentRunRecord = {
-          ...current,
-          suppressCompletionDelivery: true,
-          delivery: {
-            ...current.delivery,
-            status: "discarded",
-            discardedAt: now,
-            queueId: undefined,
-            nextAttemptAt: undefined,
-            lastError: notice,
-          },
-        };
-        disarmDiscardedRun(next);
-        postimages.set(next.runId, next);
-      }
-      return { value: undefined, postimages };
-    },
-    { assertCurrent },
-  );
-  return refused.length - recent.length;
+  if (undelivered.length) {
+    await settle(undelivered);
+  }
+  return undelivered.length - recent.length;
 }
