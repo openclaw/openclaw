@@ -5,6 +5,8 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
 import android.annotation.SuppressLint
@@ -13,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
@@ -20,10 +23,13 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -31,17 +37,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,7 +53,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,7 +60,6 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +71,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -126,21 +128,6 @@ internal fun ControlUiScreenFrame(
   }
 }
 
-@Composable
-internal fun ControlUiUnavailable(
-  title: String,
-  detail: String,
-) {
-  Column(
-    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 48.dp, end = 24.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
-    Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text, textAlign = TextAlign.Center)
-    Text(text = detail, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted, textAlign = TextAlign.Center)
-  }
-}
-
 /** Authenticated, hardened WebView host for gateway-served Control UI pages. */
 @SuppressLint("SetJavaScriptEnabled")
 // Deprecated file-URL settings are still force-disabled defensively, like the canvas host.
@@ -155,6 +142,8 @@ internal fun ControlUiWebView(
   onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
   onDocumentTitle: ((String?) -> Unit)? = null,
+  pageName: String? = null,
+  onAuthRefused: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
@@ -163,6 +152,7 @@ internal fun ControlUiWebView(
   val currentExternalLink by rememberUpdatedState(onExternalLink)
   val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
   val currentDocumentTitle by rememberUpdatedState(onDocumentTitle)
+  val currentAuthRefused by rememberUpdatedState(onAuthRefused)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
   val download = if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) rememberDashboardDownload() else null
 
@@ -172,6 +162,8 @@ internal fun ControlUiWebView(
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
   key(page, currentUrl, darkAppearance, rendererGeneration) {
     var activeView by remember { mutableStateOf<WebView?>(null) }
+    var load by remember { mutableStateOf(ControlUiLoad.Opening) }
+    val covered = pageName != null && load != ControlUiLoad.Shown
     if (onUnhandledBack != null) {
       BackHandler {
         val view = activeView ?: return@BackHandler onUnhandledBack()
@@ -180,92 +172,134 @@ internal fun ControlUiWebView(
         }
       }
     }
-    AndroidView(
-      modifier = modifier,
-      factory = {
-        val webView =
-          object : WebView(controlUiWebViewContext(context, darkAppearance)) {
-            override fun onDetachedFromWindow() {
-              releaseControlUiInputFocus(this, focusManager)
-              super.onDetachedFromWindow()
+    Box(modifier) {
+      AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = {
+          val webView =
+            object : WebView(controlUiWebViewContext(context, darkAppearance)) {
+              override fun onDetachedFromWindow() {
+                releaseControlUiInputFocus(this, focusManager)
+                super.onDetachedFromWindow()
+              }
             }
+          // WRAP_CONTENT forces a zero-height CSS viewport even when Compose measures the view exactly.
+          webView.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+          val webSettings = webView.settings
+          webSettings.setAllowContentAccess(false)
+          webSettings.setAllowFileAccess(false)
+          webSettings.setAllowFileAccessFromFileURLs(false)
+          webSettings.setAllowUniversalAccessFromFileURLs(false)
+          webSettings.setSafeBrowsingEnabled(true)
+          webSettings.javaScriptEnabled = true
+          webSettings.domStorageEnabled = true
+          webSettings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+          webSettings.builtInZoomControls = false
+          webSettings.displayZoomControls = false
+          webSettings.setSupportZoom(false)
+          if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(webSettings, false)
           }
-        // WRAP_CONTENT forces a zero-height CSS viewport even when Compose measures the view exactly.
-        webView.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        val webSettings = webView.settings
-        webSettings.setAllowContentAccess(false)
-        webSettings.setAllowFileAccess(false)
-        webSettings.setAllowFileAccessFromFileURLs(false)
-        webSettings.setAllowUniversalAccessFromFileURLs(false)
-        webSettings.setSafeBrowsingEnabled(true)
-        webSettings.javaScriptEnabled = true
-        webSettings.domStorageEnabled = true
-        webSettings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        webSettings.builtInZoomControls = false
-        webSettings.displayZoomControls = false
-        webSettings.setSupportZoom(false)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-          WebSettingsCompat.setAlgorithmicDarkeningAllowed(webSettings, false)
-        }
-        webView.overScrollMode = View.OVER_SCROLL_NEVER
-        // The same client protects both terminal and dashboard pages. A pinned
-        // gateway never admits embedded pages; see the refusal in installAuth.
-        val client =
-          ControlUiWebViewClient(
-            page = page,
-            navigationUrl = url.takeIf { onExternalLink != null },
-            onExternalLink = { currentExternalLink?.invoke(it) },
-            onNavigate = { nextUrl ->
-              val leaveRoute = currentLeaveRoute
-              if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
-                leaveRoute()
+          webView.overScrollMode = View.OVER_SCROLL_NEVER
+          // The same client protects both terminal and dashboard pages. A pinned
+          // gateway never admits embedded pages; see the refusal in installAuth.
+          val client =
+            ControlUiWebViewClient(
+              page = page,
+              navigationUrl = url.takeIf { onExternalLink != null },
+              onExternalLink = { currentExternalLink?.invoke(it) },
+              onNavigate = { nextUrl ->
+                val leaveRoute = currentLeaveRoute
+                if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
+                  leaveRoute()
+                } else {
+                  currentUrl = nextUrl
+                  rendererGeneration += 1
+                }
+              },
+              onRendererGone = { rendererGeneration += 1 },
+              onLoad = { load = it },
+              onAuthRefused = { currentAuthRefused?.invoke() },
+            )
+          webView.webViewClient = client
+          if (onDocumentTitle != null) {
+            webView.webChromeClient =
+              object : WebChromeClient() {
+                override fun onReceivedTitle(
+                  view: WebView,
+                  title: String?,
+                ) {
+                  currentDocumentTitle?.invoke(title.takeIf { client.isGatewayPage(view.url) })
+                }
+              }
+          }
+          if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
+            if (onUnhandledBack != null) activeView = webView
+            webView.loadUrl(client.authenticatedUrl(currentUrl))
+          } else if (pageName != null) {
+            webView.post { currentAuthRefused?.invoke() }
+          } else {
+            // Never silently create a separately paired browser identity for an invalid route.
+            // A pinned connection is an intentional restriction, so reconnecting cannot clear it.
+            val message =
+              if (client.refusesPinnedGateway) {
+                nativeString("Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead.")
               } else {
-                currentUrl = nextUrl
-                rendererGeneration += 1
+                "Reconnect the app to reopen this gateway page."
               }
-            },
-            onRendererGone = { rendererGeneration += 1 },
-          )
-        webView.webViewClient = client
-        if (onDocumentTitle != null) {
-          webView.webChromeClient =
-            object : WebChromeClient() {
-              override fun onReceivedTitle(
-                view: WebView,
-                title: String?,
-              ) {
-                currentDocumentTitle?.invoke(title.takeIf { client.isGatewayPage(view.url) })
-              }
-            }
-        }
-        if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
-          if (onUnhandledBack != null) activeView = webView
-          webView.loadUrl(client.authenticatedUrl(currentUrl))
-        } else {
-          // Never silently create a separately paired browser identity for an invalid route.
-          // A pinned connection is an intentional restriction, so reconnecting cannot clear it.
-          val message =
-            if (client.refusesPinnedGateway) {
-              nativeString("Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead.")
-            } else {
-              "Reconnect the app to reopen this gateway page."
-            }
-          webView.loadData(message, "text/plain", "UTF-8")
-        }
-        webView
-      },
-      update = { webView ->
-        if (!interactive) releaseControlUiInputFocus(webView, focusManager)
-        webView.importantForAccessibility = if (interactive) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        webView.isFocusable = interactive
-        webView.isFocusableInTouchMode = interactive
-      },
-      onRelease = { webView ->
-        (webView.webViewClient as? ControlUiWebViewClient)?.release(webView)
-      },
-    )
+            webView.loadData(message, "text/plain", "UTF-8")
+          }
+          webView
+        },
+        update = { webView ->
+          if (!interactive) releaseControlUiInputFocus(webView, focusManager)
+          webView.importantForAccessibility = if (interactive && !covered) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+          webView.isFocusable = interactive
+          webView.isFocusableInTouchMode = interactive
+        },
+        onRelease = { webView ->
+          (webView.webViewClient as? ControlUiWebViewClient)?.release(webView)
+        },
+      )
+      if (pageName != null && covered) ControlUiLoadCover(pageName, load, onReload = { rendererGeneration += 1 })
+    }
   }
 }
+
+private enum class ControlUiLoad { Opening, Shown, Failed }
+
+/** A slow page keeps loading. Reload appears beside it instead of replacing the attempt. */
+@Composable
+private fun ControlUiLoadCover(
+  pageName: String,
+  load: ControlUiLoad,
+  onReload: () -> Unit,
+) {
+  var slow by remember { mutableStateOf(false) }
+  LaunchedEffect(Unit) {
+    delay(SLOW_PAGE_MS)
+    slow = true
+  }
+  Box(Modifier.fillMaxSize().background(ClawTheme.colors.surfaceRaised)) {
+    if (load == ControlUiLoad.Failed) {
+      WorkspaceMessage(
+        title = nativeString("Couldn’t open \$page", pageName),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        iconSize = 38.dp,
+        iconTint = ClawTheme.colors.danger,
+      ) {
+        ClawSecondaryButton(nativeString("Try again"), onReload)
+      }
+    } else {
+      WorkspacePending(
+        text = nativeString("Opening \$page", pageName),
+        action = if (slow) ({ ClawTextButton(nativeString("Reload"), onReload) }) else null,
+      )
+    }
+  }
+}
+
+private const val SLOW_PAGE_MS = 10_000L
 
 private fun releaseControlUiInputFocus(
   webView: WebView,
@@ -399,7 +433,10 @@ private class ControlUiWebViewClient(
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,
   private val onRendererGone: () -> Unit,
+  private val onLoad: (ControlUiLoad) -> Unit = {},
+  private val onAuthRefused: () -> Unit = {},
 ) : WebViewClient() {
+  private var documentFailed = false
   private var released = false
   private var navigationRetired = false
   private var authInstalled = false
@@ -527,8 +564,50 @@ private class ControlUiWebViewClient(
         put("error", "Invalid gateway challenge")
       } catch (error: IllegalStateException) {
         put("error", "Reconnect the app to authenticate this page")
+        onAuthRefused()
       }
     }.toString()
+  }
+
+  override fun onPageCommitVisible(
+    view: WebView,
+    url: String?,
+  ) {
+    if (!documentFailed) onLoad(ControlUiLoad.Shown)
+  }
+
+  override fun onReceivedError(
+    view: WebView,
+    request: WebResourceRequest,
+    error: WebResourceError,
+  ) {
+    if (request.isForMainFrame) failDocument()
+  }
+
+  override fun onReceivedHttpError(
+    view: WebView,
+    request: WebResourceRequest,
+    errorResponse: WebResourceResponse,
+  ) {
+    if (!request.isForMainFrame) return
+    // A proxy in front of the Gateway answers for the missing sign-in, not for the page.
+    if (errorResponse.statusCode == 401 || errorResponse.statusCode == 403) onAuthRefused()
+    failDocument()
+  }
+
+  override fun onReceivedSslError(
+    view: WebView,
+    handler: SslErrorHandler,
+    error: SslError,
+  ) {
+    handler.cancel()
+    failDocument()
+  }
+
+  private fun failDocument() {
+    if (released || navigationRetired) return
+    documentFailed = true
+    onLoad(ControlUiLoad.Failed)
   }
 
   override fun onPageFinished(

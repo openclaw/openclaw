@@ -22,17 +22,30 @@ internal fun DesktopScreen(
   session: String? = null,
   onBack: () -> Unit,
 ) {
-  val isConnected by viewModel.isConnected.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
+  val methods by viewModel.gatewayMethods.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   var documentTitle by remember(controlPage, source, session) { mutableStateOf<String?>(null) }
   ControlUiScreenFrame(
-    title = desktopTitle(documentTitle.takeIf { isConnected }),
+    title = desktopTitle(documentTitle.takeIf { connection.isConnected }),
     onBack = onBack,
     // Keep the viewer's touch toolbar above the soft keyboard.
     modifier = Modifier.imePadding(),
     fullWidthContent = true,
   ) {
-    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session, onDocumentTitle = { documentTitle = it }, onBack = onBack)
+    DesktopViewer(
+      page = controlPage,
+      isConnected = connection.isConnected,
+      source = source,
+      session = session,
+      gatewayName = gatewayName,
+      isReconnecting = connection.isConnecting,
+      unavailable = !gatewayOffersAdminPage(methods, isAdmin, "desktop.observe"),
+      onDocumentTitle = { documentTitle = it },
+      onBack = onBack,
+    )
   }
 }
 
@@ -50,33 +63,36 @@ internal fun DesktopViewer(
   source: String? = null,
   session: String? = null,
   interactive: Boolean = true,
+  gatewayName: String? = null,
+  isReconnecting: Boolean = false,
+  unavailable: Boolean = false,
   onDocumentTitle: ((String?) -> Unit)? = null,
   onBack: () -> Unit,
 ) {
-  if (isConnected && page != null) {
-    if (page.tlsFingerprintSha256 != null) {
-      ControlUiUnavailable(
-        title = nativeString("Desktop unavailable"),
-        detail = nativeString("Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead."),
+  val name = nativeString("Desktop")
+  HostedPage(
+    name = name,
+    page = page,
+    isConnected = isConnected,
+    gatewayName = gatewayName,
+    onBack = onBack,
+    isReconnecting = isReconnecting,
+    unavailable = unavailable,
+    unavailableDetail = nativeString("\$name doesn’t offer Desktop on this connection.", gatewayName ?: nativeString("Gateway")),
+  ) { hosted, onAuthRefused ->
+    // GatewayControlPage equality includes its native operator owner and the accepted TLS pin.
+    key(hosted, source, session) {
+      ControlUiWebView(
+        page = hosted,
+        url = desktopUrl(baseUrl = hosted.baseUrl, source = source, session = session),
+        modifier = Modifier.fillMaxSize(),
+        interactive = interactive,
+        onLeaveRoute = onBack,
+        onDocumentTitle = onDocumentTitle,
+        pageName = name,
+        onAuthRefused = onAuthRefused,
       )
-    } else {
-      // GatewayControlPage equality includes its native operator owner and the accepted TLS pin.
-      key(page, source, session) {
-        ControlUiWebView(
-          page = page,
-          url = desktopUrl(baseUrl = page.baseUrl, source = source, session = session),
-          modifier = Modifier.fillMaxSize(),
-          interactive = interactive,
-          onLeaveRoute = onBack,
-          onDocumentTitle = onDocumentTitle,
-        )
-      }
     }
-  } else {
-    ControlUiUnavailable(
-      title = nativeString("Desktop needs a connected gateway"),
-      detail = nativeString("Connect to your gateway to view a machine screen."),
-    )
   }
 }
 
