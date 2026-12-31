@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyAgentConfig } from "../commands/agents.config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { Model } from "../llm/types.js";
 import type { InstalledPluginIndexRecord } from "../plugins/installed-plugin-index-types.js";
 import { createIndexFixture } from "../plugins/test-helpers/installed-plugin-index-fixture.js";
 import { resolveSystemAgentConfiguredRouteFromConfig } from "../system-agent/inference-route.js";
@@ -17,6 +18,21 @@ import {
 } from "./prepared-model-runtime.js";
 
 const fixture = usePreparedModelRuntimeHarness();
+
+function createExecutableModel(id: string): Model {
+  return {
+    id,
+    name: id,
+    provider: "openai",
+    api: "openai-chatgpt-responses",
+    baseUrl: "https://chatgpt.com/backend-api/codex",
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000,
+    maxTokens: 16384,
+  };
+}
 
 function createProviderPluginRecord(
   packageVersion: string,
@@ -775,6 +791,300 @@ describe("prospective agent creation inherits published subscription catalog", (
       expect(readOnlyCatalog?.entries ?? []).not.toContainEqual(
         expect.objectContaining({ id: "gpt-6.1-terra" }),
       );
+    },
+  );
+
+  it.each([
+    { olderReadyAgent: "helper", newerRetainedAgent: "main" },
+    { olderReadyAgent: "main", newerRetainedAgent: "helper" },
+  ] as const)(
+    "does not treat an older complete listing as a withdrawal of a newer model retained across a failed refresh ($olderReadyAgent older-ready, $newerRetainedAgent newer-retained)",
+    async ({ olderReadyAgent, newerRetainedAgent }) => {
+      const { mocks } = fixture;
+      mocks.configuredAgentIds = [olderReadyAgent, newerRetainedAgent];
+      mocks.preparedAuthStore = {
+        version: 1,
+        profiles: {
+          "openai:oauth": {
+            type: "oauth",
+            provider: "openai",
+            access: "shared-oauth-access",
+            refresh: "shared-oauth-refresh",
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      };
+      mocks.modelRegistry.fork.mockImplementation(
+        (authStorage: unknown, publishedModels?: ReadonlyMap<string, readonly Model[]>) => ({
+          authStorage,
+          find: (provider: string, id: string) =>
+            publishedModels?.get(provider)?.find((model) => model.id === id) ?? null,
+        }),
+      );
+      const miniEntry: ModelCatalogEntry = {
+        provider: "openai",
+        id: "gpt-6.1-mini",
+        name: "GPT-6.1 Mini",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        contextWindow: 128000,
+        reasoning: true,
+      };
+      const terraEntry: ModelCatalogEntry = {
+        provider: "openai",
+        id: "gpt-6.1-terra",
+        name: "GPT-6.1 Terra",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        contextWindow: 128000,
+        reasoning: true,
+      };
+      const miniModel = createExecutableModel("gpt-6.1-mini");
+      const terraModel = createExecutableModel("gpt-6.1-terra");
+      const config: OpenClawConfigWithLegacyRoster = {
+        agents: {
+          defaults: { model: "openai/gpt-6.1-terra" },
+          entries: { [olderReadyAgent]: { default: true }, [newerRetainedAgent]: {} },
+        },
+      };
+      await refreshPreparedModelRuntimeSnapshots(config, {
+        gatewayLifecycle: true,
+        catalogMode: "static",
+      });
+
+      const olderPublished = await prepareModelRuntimeSnapshot(
+        fixture.agentInput(olderReadyAgent, config),
+      );
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [miniEntry],
+        routeVariants: [miniEntry],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "ready",
+            listedModelIds: ["gpt-6.1-mini"],
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(
+        new Map([["openai", [miniModel]]]),
+      );
+      await olderPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+
+      const newerPublished = await prepareModelRuntimeSnapshot(
+        fixture.agentInput(newerRetainedAgent, config),
+      );
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [miniEntry, terraEntry],
+        routeVariants: [miniEntry, terraEntry],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "ready",
+            listedModelIds: ["gpt-6.1-mini", "gpt-6.1-terra"],
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(
+        new Map([["openai", [miniModel, terraModel]]]),
+      );
+      await newerPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "unavailable",
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(new Map());
+      await newerPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+      expect(newerPublished.readFullModelCatalog?.()?.authoritative).toBe(false);
+
+      const candidate = applyAgentConfig(config, { agentId: "research" });
+      await using readOnlyLease = await acquireReadOnlyPreparedModelRuntime(
+        { ...fixture.agentInput("research", candidate), inheritedAuthDir: "" },
+        { catalogMode: "static" },
+      );
+      const readOnlyCatalog = readAdmittedPublishedModelCatalog(readOnlyLease.snapshot);
+      expect(readOnlyCatalog?.entries).toContainEqual(
+        expect.objectContaining({
+          provider: "openai",
+          id: "gpt-6.1-terra",
+          api: "openai-chatgpt-responses",
+        }),
+      );
+      expect(readOnlyLease.snapshot.readPublishedModels?.()?.get("openai")).toContainEqual(
+        expect.objectContaining({ id: "gpt-6.1-terra", api: "openai-chatgpt-responses" }),
+      );
+      expect(
+        readOnlyLease.snapshot.createStores().modelRegistry.find("openai", "gpt-6.1-terra"),
+      ).toEqual(terraModel);
+    },
+  );
+
+  it.each([
+    { freshReadyAgent: "helper", retainedAgent: "main" },
+    { freshReadyAgent: "main", retainedAgent: "helper" },
+  ] as const)(
+    "publishes the reconciled slice without withdrawn models when a retained donor wins on the requested route ($freshReadyAgent fresh-ready, $retainedAgent retained-winner)",
+    async ({ freshReadyAgent, retainedAgent }) => {
+      const { mocks } = fixture;
+      mocks.configuredAgentIds = [freshReadyAgent, retainedAgent];
+      mocks.preparedAuthStore = {
+        version: 1,
+        profiles: {
+          "openai:oauth": {
+            type: "oauth",
+            provider: "openai",
+            access: "shared-oauth-access",
+            refresh: "shared-oauth-refresh",
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      };
+      mocks.modelRegistry.fork.mockImplementation(
+        (authStorage: unknown, publishedModels?: ReadonlyMap<string, readonly Model[]>) => ({
+          authStorage,
+          find: (provider: string, id: string) =>
+            publishedModels?.get(provider)?.find((model) => model.id === id) ?? null,
+        }),
+      );
+      const terraEntry: ModelCatalogEntry = {
+        provider: "openai",
+        id: "gpt-6.1-terra",
+        name: "GPT-6.1 Terra",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        contextWindow: 128000,
+        reasoning: true,
+      };
+      const legacyEntry: ModelCatalogEntry = {
+        provider: "openai",
+        id: "gpt-6.1-legacy",
+        name: "GPT-6.1 Legacy",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        contextWindow: 128000,
+        reasoning: true,
+      };
+      const miniEntry: ModelCatalogEntry = {
+        provider: "openai",
+        id: "gpt-6.1-mini",
+        name: "GPT-6.1 Mini",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        contextWindow: 128000,
+        reasoning: true,
+      };
+      const terraModel = createExecutableModel("gpt-6.1-terra");
+      const legacyModel = createExecutableModel("gpt-6.1-legacy");
+      const miniModel = createExecutableModel("gpt-6.1-mini");
+      const config: OpenClawConfigWithLegacyRoster = {
+        agents: {
+          defaults: { model: "openai/gpt-6.1-terra" },
+          entries: { [retainedAgent]: { default: true }, [freshReadyAgent]: {} },
+        },
+      };
+      await refreshPreparedModelRuntimeSnapshots(config, {
+        gatewayLifecycle: true,
+        catalogMode: "static",
+      });
+
+      const retainedPublished = await prepareModelRuntimeSnapshot(
+        fixture.agentInput(retainedAgent, config),
+      );
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [terraEntry, legacyEntry],
+        routeVariants: [terraEntry, legacyEntry],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "ready",
+            listedModelIds: ["gpt-6.1-terra", "gpt-6.1-legacy"],
+            modelAudioInput: {
+              api: "openai-chatgpt-responses",
+              baseUrl: "https://chatgpt.com/backend-api/codex",
+              byModel: {},
+            },
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(
+        new Map([["openai", [terraModel, legacyModel]]]),
+      );
+      await retainedPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "unavailable",
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(new Map());
+      await retainedPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+      expect(retainedPublished.readFullModelCatalog?.()?.authoritative).toBe(false);
+
+      const freshPublished = await prepareModelRuntimeSnapshot(
+        fixture.agentInput(freshReadyAgent, config),
+      );
+      mocks.runPreparedModelCatalogWorker.mockResolvedValueOnce({
+        entries: [miniEntry],
+        routeVariants: [miniEntry],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: "openai:oauth",
+            status: "ready",
+            listedModelIds: ["gpt-6.1-terra", "gpt-6.1-mini"],
+            modelAudioInput: {
+              api: "openai-chatgpt-responses",
+              baseUrl: "https://chatgpt.com/backend-api/codex",
+              byModel: {},
+            },
+          },
+        ],
+      });
+      mocks.runPreparedModelCatalogWorkerRuntimeModels.mockReturnValueOnce(
+        new Map([["openai", [miniModel]]]),
+      );
+      await freshPublished.loadFullModelCatalog!({ refresh: true, wait: true });
+
+      const candidate = applyAgentConfig(config, { agentId: "research" });
+      await using readOnlyLease = await acquireReadOnlyPreparedModelRuntime(
+        { ...fixture.agentInput("research", candidate), inheritedAuthDir: "" },
+        { catalogMode: "static" },
+      );
+      const readOnlyCatalog = readAdmittedPublishedModelCatalog(readOnlyLease.snapshot);
+      expect(readOnlyCatalog?.entries).toContainEqual(
+        expect.objectContaining({
+          provider: "openai",
+          id: "gpt-6.1-terra",
+          api: "openai-chatgpt-responses",
+        }),
+      );
+      expect(readOnlyCatalog?.entries ?? []).not.toContainEqual(
+        expect.objectContaining({ id: "gpt-6.1-legacy" }),
+      );
+      expect(readOnlyLease.snapshot.readPublishedModels?.()?.get("openai")).toContainEqual(
+        expect.objectContaining({ id: "gpt-6.1-terra", api: "openai-chatgpt-responses" }),
+      );
+      expect(
+        readOnlyLease.snapshot.readPublishedModels?.()?.get("openai") ?? [],
+      ).not.toContainEqual(expect.objectContaining({ id: "gpt-6.1-legacy" }));
+      const stores = readOnlyLease.snapshot.createStores();
+      expect(stores.modelRegistry.find("openai", "gpt-6.1-terra")).toEqual(terraModel);
+      expect(stores.modelRegistry.find("openai", "gpt-6.1-legacy")).toBeNull();
     },
   );
 

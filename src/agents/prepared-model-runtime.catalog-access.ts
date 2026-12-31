@@ -42,6 +42,7 @@ import {
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
 import {
+  allocatePreparedModelCatalogDiscoverySequence,
   createCatalogInventoryPublisher,
   listChangedPreparedCatalogProviders,
   preparedProviderCatalogCredentials,
@@ -349,10 +350,20 @@ export function createPersistentModelCatalogAccess(
             );
           providerSources.set(provider, source);
           const expiresAt = providerExpiries.get(provider);
+          const legacyAcquired = legacyProviders.has(provider);
           const failed = workerCatalog.providerOutcomes?.some(
             (outcome) =>
               normalizeProvider(outcome.provider) === provider && outcome.status !== "ready",
           );
+          const hasAcceptedOrigin =
+            publication.discoveryOrigins.some(
+              (origin) => normalizeProvider(origin.provider) === provider,
+            ) || legacyAcquired;
+          const acceptedDiscoverySequence = !failed
+            ? allocatePreparedModelCatalogDiscoverySequence()
+            : hasAcceptedOrigin
+              ? retained?.providers.get(provider)?.acceptedDiscoverySequence
+              : undefined;
           return [
             provider,
             {
@@ -367,7 +378,8 @@ export function createPersistentModelCatalogAccess(
                 expiresAt,
                 retained?.providers.get(provider),
               ),
-              ...(legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
+              ...(legacyAcquired ? { legacyAcquired: true } : {}),
+              ...(acceptedDiscoverySequence !== undefined ? { acceptedDiscoverySequence } : {}),
             },
           ] as const;
         }),

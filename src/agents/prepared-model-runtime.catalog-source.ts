@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import type { Model } from "../llm/types.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
 import { resolveDefaultAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
@@ -34,6 +35,13 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
+
+let nextPreparedModelCatalogDiscoverySequence = 0;
+
+export function allocatePreparedModelCatalogDiscoverySequence(): number {
+  nextPreparedModelCatalogDiscoverySequence += 1;
+  return nextPreparedModelCatalogDiscoverySequence;
+}
 
 export function createCatalogInventoryPublisher(
   owner: Pick<PreparedModelRuntimeOwner, "catalogInventory">,
@@ -114,6 +122,8 @@ type CandidateRequestedTarget = Readonly<{
 }>;
 
 type ConfirmedProviderListing = Readonly<{
+  candidate: PreparedModelCatalogSeedCandidate;
+  acceptedDiscoverySequence: number;
   profileId?: string;
   baseUrl?: string;
   apis: ReadonlySet<string>;
@@ -202,12 +212,17 @@ function collectConfirmedProviderListings(
 ): ConfirmedProviderListing[] {
   const listings: ConfirmedProviderListing[] = [];
   for (const candidate of candidates) {
+    const acceptedDiscoverySequence =
+      candidate.inventory.providers.get(provider)?.acceptedDiscoverySequence;
+    if (acceptedDiscoverySequence === undefined) {
+      continue;
+    }
     const catalog = candidate.inventory.catalog;
     const usableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
     if (!isSeedProviderReady(catalog, provider, normalizeProvider, usableRows.length > 0)) {
       continue;
     }
-    const apis = new Set(usableRows.flatMap((entry) => (entry.api ? [entry.api] : [])));
+    const rowApis = usableRows.flatMap((entry) => (entry.api ? [entry.api] : []));
     for (const outcome of catalog.providerOutcomes ?? []) {
       if (
         normalizeProvider(outcome.provider) !== provider ||
@@ -226,9 +241,15 @@ function collectConfirmedProviderListings(
       for (const alias of outcome.modelIdCatalog?.aliases ?? []) {
         listedIds.add(alias.trim().toLowerCase());
       }
+      const apis = new Set<string>(rowApis);
+      if (outcome.modelAudioInput?.api) {
+        apis.add(outcome.modelAudioInput.api);
+      }
       const rawBaseUrl = outcome.modelIdCatalog?.baseUrl ?? outcome.modelAudioInput?.baseUrl;
       const baseUrl = rawBaseUrl ? normalizeCatalogRouteBaseUrl(rawBaseUrl) : undefined;
       listings.push({
+        candidate,
+        acceptedDiscoverySequence,
         profileId: outcome.profileId,
         baseUrl,
         apis,
@@ -240,15 +261,15 @@ function collectConfirmedProviderListings(
 }
 
 function candidateHasDiscoveryProfile(
-  candidate: PreparedModelCatalogSeedCandidate,
+  inventory: PreparedModelCatalogInventory,
   provider: string,
   normalizeProvider: (provider: string) => string,
   profileId: string | undefined,
 ): boolean {
-  const outcomes = (candidate.inventory.catalog.providerOutcomes ?? []).filter(
+  const outcomes = (inventory.catalog.providerOutcomes ?? []).filter(
     (outcome) => normalizeProvider(outcome.provider) === provider,
   );
-  const origins = candidate.inventory.discoveryOrigins.filter(
+  const origins = inventory.discoveryOrigins.filter(
     (origin) => normalizeProvider(origin.provider) === provider,
   );
   const profileIds = new Set<string | undefined>([
@@ -262,23 +283,23 @@ function candidateHasDiscoveryProfile(
 }
 
 function isRowConfirmedWithdrawn(params: {
-  entry: ModelCatalogEntry;
-  candidate: PreparedModelCatalogSeedCandidate;
+  entry: Pick<ModelCatalogEntry, "id" | "api" | "baseUrl">;
+  inventory: PreparedModelCatalogInventory;
   provider: string;
   normalizeProvider: (provider: string) => string;
-  confirmedListings: readonly ConfirmedProviderListing[];
+  supersedingListings: readonly ConfirmedProviderListing[];
 }): boolean {
-  const { entry, candidate, provider, normalizeProvider, confirmedListings } = params;
+  const { entry, inventory, provider, normalizeProvider, supersedingListings } = params;
   const entryId = entry.id.trim().toLowerCase();
   const entryBaseUrl = entry.baseUrl ? normalizeCatalogRouteBaseUrl(entry.baseUrl) : undefined;
-  return confirmedListings.some((listing) => {
-    if (!candidateHasDiscoveryProfile(candidate, provider, normalizeProvider, listing.profileId)) {
+  const transport = entry.api;
+  return supersedingListings.some((listing) => {
+    if (!candidateHasDiscoveryProfile(inventory, provider, normalizeProvider, listing.profileId)) {
       return false;
     }
     if (listing.baseUrl && entryBaseUrl && listing.baseUrl !== entryBaseUrl) {
       return false;
     }
-    const transport = entry.api;
     if (transport && listing.apis.size > 0 && !listing.apis.has(transport)) {
       return false;
     }
@@ -381,11 +402,163 @@ function observedRowMatchesRoute(
   return entry.api === route.api;
 }
 
-function scoreProspectiveProviderSeed(params: {
+function prepareProspectiveProviderSlice(
+  inventory: PreparedModelCatalogInventory,
+  provider: string,
+  normalizeProvider: (provider: string) => string,
+): PreparedModelCatalogInventory {
+  const sliced = selectPreparedModelCatalogInventory(
+    inventory,
+    (candidateProvider) => normalizeProvider(candidateProvider) === provider,
+  );
+  const refreshFailures = sliced.catalog.refreshFailures?.filter(
+    (failure) => failure.provider !== undefined && normalizeProvider(failure.provider) === provider,
+  );
+  const pendingProviders = sliced.catalog.pendingProviders?.filter(
+    (pending) => normalizeProvider(pending) === provider,
+  );
+  return {
+    ...sliced,
+    catalog: {
+      ...sliced.catalog,
+      entries: sliced.catalog.entries.filter((entry) => !entry.nativeRuntime),
+      routeVariants: sliced.catalog.routeVariants.filter((entry) => !entry.nativeRuntime),
+      refreshFailures: refreshFailures?.length ? refreshFailures : undefined,
+      pendingProviders: pendingProviders?.length ? pendingProviders : undefined,
+      nativeProviderOutcomes: undefined,
+      nativeHostRows: undefined,
+    },
+  };
+}
+
+function reconcileProspectiveProviderSlice(params: {
   candidate: PreparedModelCatalogSeedCandidate;
   provider: string;
-  requestedTargets: readonly CandidateRequestedTarget[];
+  normalizeProvider: (provider: string) => string;
   confirmedListings: readonly ConfirmedProviderListing[];
+}): PreparedModelCatalogInventory {
+  const { candidate, provider, normalizeProvider, confirmedListings } = params;
+  const slice = prepareProspectiveProviderSlice(candidate.inventory, provider, normalizeProvider);
+  const candidateSequence = slice.providers.get(provider)?.acceptedDiscoverySequence;
+  const supersedingListings =
+    candidateSequence === undefined
+      ? []
+      : confirmedListings.filter(
+          (listing) =>
+            listing.candidate !== candidate &&
+            listing.acceptedDiscoverySequence > candidateSequence,
+        );
+  if (supersedingListings.length === 0) {
+    return slice;
+  }
+  const isWithdrawn = (entry: Pick<ModelCatalogEntry, "id" | "api" | "baseUrl">) =>
+    isRowConfirmedWithdrawn({
+      entry,
+      inventory: slice,
+      provider,
+      normalizeProvider,
+      supersedingListings,
+    });
+  const isWithdrawnListedId = (
+    modelId: string,
+    profileId: string | undefined,
+    baseUrl: string | undefined,
+    transport: string | undefined,
+  ) => {
+    const normalizedId = modelId.trim().toLowerCase();
+    const normalizedBaseUrl = baseUrl ? normalizeCatalogRouteBaseUrl(baseUrl) : undefined;
+    return supersedingListings.some((listing) => {
+      if (
+        profileId !== undefined
+          ? listing.profileId !== profileId
+          : !candidateHasDiscoveryProfile(slice, provider, normalizeProvider, listing.profileId)
+      ) {
+        return false;
+      }
+      if (listing.baseUrl && normalizedBaseUrl && listing.baseUrl !== normalizedBaseUrl) {
+        return false;
+      }
+      if (transport && listing.apis.size > 0 && !listing.apis.has(transport)) {
+        return false;
+      }
+      return !listing.listedIds.has(normalizedId);
+    });
+  };
+  const entries = slice.catalog.entries.filter((entry) => !isWithdrawn(entry));
+  const routeVariants = slice.catalog.routeVariants.filter((entry) => !isWithdrawn(entry));
+  const runtimeModels = new Map<string, readonly Model[]>();
+  for (const [modelProvider, models] of slice.runtimeModels) {
+    const kept = models.filter(
+      (model) =>
+        !isWithdrawn({
+          id: model.id,
+          api: typeof model.api === "string" ? (model.api as ModelCatalogEntry["api"]) : undefined,
+          baseUrl: typeof model.baseUrl === "string" ? model.baseUrl : undefined,
+        }),
+    );
+    if (kept.length > 0) {
+      runtimeModels.set(modelProvider, kept);
+    }
+  }
+  const providerOutcomes = slice.catalog.providerOutcomes?.map((outcome) => {
+    if (normalizeProvider(outcome.provider) !== provider) {
+      return outcome;
+    }
+    const outcomeBaseUrl = outcome.modelIdCatalog?.baseUrl ?? outcome.modelAudioInput?.baseUrl;
+    const nextListed = outcome.listedModelIds?.filter(
+      (id) =>
+        !isWithdrawnListedId(id, outcome.profileId, outcomeBaseUrl, outcome.modelAudioInput?.api),
+    );
+    const nextModelIdCatalog = outcome.modelIdCatalog
+      ? {
+          ...outcome.modelIdCatalog,
+          modelIds: outcome.modelIdCatalog.modelIds.filter(
+            (id) =>
+              !isWithdrawnListedId(
+                id,
+                outcome.profileId,
+                outcome.modelIdCatalog!.baseUrl,
+                undefined,
+              ),
+          ),
+          ...(outcome.modelIdCatalog.aliases
+            ? {
+                aliases: outcome.modelIdCatalog.aliases.filter(
+                  (alias) =>
+                    !isWithdrawnListedId(
+                      alias,
+                      outcome.profileId,
+                      outcome.modelIdCatalog!.baseUrl,
+                      undefined,
+                    ),
+                ),
+              }
+            : {}),
+        }
+      : undefined;
+    return {
+      ...outcome,
+      ...(nextListed !== undefined ? { listedModelIds: nextListed } : {}),
+      ...(nextModelIdCatalog !== undefined ? { modelIdCatalog: nextModelIdCatalog } : {}),
+    };
+  });
+  return {
+    ...slice,
+    runtimeModels,
+    catalog: {
+      ...slice.catalog,
+      entries,
+      routeVariants,
+      ...(providerOutcomes !== undefined ? { providerOutcomes } : {}),
+    },
+  };
+}
+
+function scoreProspectiveProviderSeed(params: {
+  candidate: PreparedModelCatalogSeedCandidate;
+  slice: PreparedModelCatalogInventory;
+  provider: string;
+  requestedTargets: readonly CandidateRequestedTarget[];
   facts: PreparedModelRuntimeAgentFacts;
   metadataSnapshot: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
   preparedRuntimeAuthModes: Readonly<Record<string, "api_key" | "oauth" | "token">>;
@@ -394,40 +567,22 @@ function scoreProspectiveProviderSeed(params: {
 }): ProspectiveProviderSeedScore {
   const {
     candidate,
+    slice,
     provider,
     requestedTargets,
-    confirmedListings,
     facts,
     metadataSnapshot,
     preparedRuntimeAuthModes,
     normalizeProvider,
     defaultAgentId,
   } = params;
-  const catalog = candidate.inventory.catalog;
+  const catalog = slice.catalog;
   const hasAcceptedOrigin = (catalog.acceptedDiscoveryOrigins ?? []).some(
     (origin) => normalizeProvider(origin.provider) === provider,
   );
-  const rawUsableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
-  const providerReady = isSeedProviderReady(
-    catalog,
-    provider,
-    normalizeProvider,
-    rawUsableRows.length > 0,
-  );
-  const usableRows =
-    !providerReady && confirmedListings.length > 0
-      ? rawUsableRows.filter(
-          (entry) =>
-            !isRowConfirmedWithdrawn({
-              entry,
-              candidate,
-              provider,
-              normalizeProvider,
-              confirmedListings,
-            }),
-        )
-      : rawUsableRows;
+  const usableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
   const hasUsableRows = usableRows.length > 0;
+  const providerReady = isSeedProviderReady(catalog, provider, normalizeProvider, hasUsableRows);
 
   let matchesRequestedModel = false;
   let canServeRequestedModel = false;
@@ -506,35 +661,6 @@ function compareProspectiveProviderSeeds(
     Number(right.score.isDefaultAgent) - Number(left.score.isDefaultAgent) ||
     (left.candidate.agentId ?? "").localeCompare(right.candidate.agentId ?? "")
   );
-}
-
-function prepareProspectiveProviderSlice(
-  inventory: PreparedModelCatalogInventory,
-  provider: string,
-  normalizeProvider: (provider: string) => string,
-): PreparedModelCatalogInventory {
-  const sliced = selectPreparedModelCatalogInventory(
-    inventory,
-    (candidateProvider) => normalizeProvider(candidateProvider) === provider,
-  );
-  const refreshFailures = sliced.catalog.refreshFailures?.filter(
-    (failure) => failure.provider !== undefined && normalizeProvider(failure.provider) === provider,
-  );
-  const pendingProviders = sliced.catalog.pendingProviders?.filter(
-    (pending) => normalizeProvider(pending) === provider,
-  );
-  return {
-    ...sliced,
-    catalog: {
-      ...sliced.catalog,
-      entries: sliced.catalog.entries.filter((entry) => !entry.nativeRuntime),
-      routeVariants: sliced.catalog.routeVariants.filter((entry) => !entry.nativeRuntime),
-      refreshFailures: refreshFailures?.length ? refreshFailures : undefined,
-      pendingProviders: pendingProviders?.length ? pendingProviders : undefined,
-      nativeProviderOutcomes: undefined,
-      nativeHostRows: undefined,
-    },
-  };
 }
 
 function prepareProspectiveSeededProviderCatalog(params: {
@@ -624,40 +750,49 @@ function prepareProspectiveSeededProviderCatalog(params: {
     );
     const requestedTargets = requestedTargetsByProvider.get(provider) ?? [];
     const ranked = matching
-      .map((candidate) => ({
-        candidate,
-        score: scoreProspectiveProviderSeed({
+      .map((candidate) => {
+        const slice = reconcileProspectiveProviderSlice({
           candidate,
           provider,
-          requestedTargets,
-          confirmedListings,
-          facts,
-          metadataSnapshot,
-          preparedRuntimeAuthModes,
           normalizeProvider,
-          defaultAgentId,
-        }),
-      }))
+          confirmedListings,
+        });
+        return {
+          candidate,
+          slice,
+          score: scoreProspectiveProviderSeed({
+            candidate,
+            slice,
+            provider,
+            requestedTargets,
+            facts,
+            metadataSnapshot,
+            preparedRuntimeAuthModes,
+            normalizeProvider,
+            defaultAgentId,
+          }),
+        };
+      })
       .filter(({ score }) => score.usable)
       .toSorted(compareProspectiveProviderSeeds);
-    const winner = ranked[0]?.candidate;
+    const winner = ranked[0];
     if (!winner) {
       continue;
     }
-    const slice = prepareProspectiveProviderSlice(winner.inventory, provider, normalizeProvider);
     const merged = mergePreparedModelCatalogInventory(
       retainedInventory,
-      slice,
+      winner.slice,
       new Set([provider]),
       normalizeProvider,
     );
     const mergedOutcomes = merged.catalog.providerOutcomes ?? [];
     if (mergedOutcomes.length === 0) {
       merged.catalog.authoritative =
-        retainedInventory?.catalog.authoritative !== false && slice.catalog.authoritative !== false;
+        retainedInventory?.catalog.authoritative !== false &&
+        winner.slice.catalog.authoritative !== false;
     }
     retainedInventory = merged;
-    const winnerAuth = getPreparedModelFullCatalogAuth(winner.inventory.catalog);
+    const winnerAuth = getPreparedModelFullCatalogAuth(winner.candidate.inventory.catalog);
     for (const refreshProvider of winnerAuth?.oauthRefreshProviders ?? []) {
       if (normalizeProvider(refreshProvider) === provider) {
         retainedOAuthRefreshProviders.add(refreshProvider);
