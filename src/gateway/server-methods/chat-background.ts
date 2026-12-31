@@ -35,8 +35,6 @@ import { respondError } from "./response.js";
 import type { GatewayClient, GatewayRequestHandler } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-const METHOD = "chat.background";
-
 function commandBackgroundFor(source: RpcSourceRef | undefined) {
   const operation = source?.input.claim?.operation;
   if (

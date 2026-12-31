@@ -638,7 +638,14 @@ export function createChatPaneSessionActionCallbacks(params: {
   return {
     backgroundRequests:
       runId && state.chatBackgroundReadyRunId === runId
-        ? { moveRunId: runId, state, sessionId, agentId, ownsActionTarget, onDenied: params.onDenied }
+        ? {
+            moveRunId: runId,
+            state,
+            sessionId,
+            agentId,
+            ownsActionTarget,
+            onDenied: params.onDenied,
+          }
         : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
