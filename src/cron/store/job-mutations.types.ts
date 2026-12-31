@@ -61,7 +61,7 @@ export type CronJobMutation =
       options: CronJobMutationOptions;
     }
   | { kind: "update"; id: string; patch: CronJobPatch; options: CronJobMutationOptions }
-  | { kind: "remove"; ids: string[]; systemOwned?: boolean };
+  | { kind: "remove"; ids: string[]; systemOwned?: boolean; retiredThroughMs?: number };
 
 export type CronJobMutationSnapshot = {
   nowMs: number;
