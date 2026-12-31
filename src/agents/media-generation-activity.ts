@@ -17,6 +17,7 @@ export type MediaGenerationOperation = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterSessionId?: string;
+  requesterRunId?: string;
   requesterStorePath?: string;
   requesterLifecycleRevision?: string | null;
   boundReplyOrigin?: DeliveryContext;
@@ -281,6 +282,14 @@ export function hasPendingGeneratedMediaTaskForSessionKey(
       activity.sessionKey === sessionKey &&
       activity.agentId === agentId &&
       activity.generation === getAgentRunLifecycleGeneration(),
+  );
+}
+export function hasPendingMediaGenerationFromRun(runId: string): boolean {
+  return [...state.operations.values()].some(
+    (operation) =>
+      operation.requesterRunId === runId &&
+      operation.endedAt === undefined &&
+      Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
   );
 }
 export function buildPendingGeneratedMediaSessionKeySet(): Set<string> {

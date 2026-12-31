@@ -634,7 +634,8 @@ export function createEmbeddedAttemptRunAbort(input: {
     }
     void input.abortActiveSession(input.runAbortController.signal.reason);
     const queueHandle = input.getQueueHandle();
-    if (isTimeout && queueHandle) {
+    const { idleTimedOut } = projectAgentRunAttemptTerminal(input.state.terminal);
+    if (isTimeout && !idleTimedOut && queueHandle) {
       markActiveEmbeddedRunAbandoned({
         sessionId: input.attempt.sessionId,
         handle: queueHandle,

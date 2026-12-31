@@ -235,6 +235,21 @@ describe("embedded attempt abort", () => {
     });
   });
 
+  it("keeps the session reachable for owed results after the model goes silent", () => {
+    const fixture = createAbortFixture();
+    fixture.state.terminal = { kind: "timeout", phase: "prompt", source: "idle" };
+    const abortRun = createEmbeddedAttemptRunAbort({
+      ...fixture,
+      getQueueHandle: () => ({}) as EmbeddedAgentQueueHandle,
+    });
+
+    abortRun(true, new Error("model idle"));
+
+    expect(projectAgentRunAttemptTerminal(fixture.state.terminal).idleTimedOut).toBe(true);
+    expect(fixture.abort).toHaveBeenCalledOnce();
+    expect(mocks.markActiveEmbeddedRunAbandoned).not.toHaveBeenCalled();
+  });
+
   it("preserves a manual abort reason", () => {
     const abortReason = new Error("manual abort");
     const fixture = createAbortFixture();

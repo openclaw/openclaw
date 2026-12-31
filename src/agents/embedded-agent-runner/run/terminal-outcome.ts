@@ -1,11 +1,16 @@
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import { hasCompletionMessageSessionSpawn } from "../../accepted-session-spawn.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
   type AgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
+import { hasPendingExecResultFromRun } from "../../bash-process-registry.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
+import { hasPendingMediaGenerationFromRun } from "../../media-generation-activity.js";
+import { log } from "../logger.js";
+import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export type EmbeddedRunTerminalState = {
@@ -65,5 +70,41 @@ export function resolveEmbeddedRunAttemptTerminalState(
     outcome,
     signalOwnedInterruption:
       isEmbeddedRunTerminalInterrupted(outcome) && params.abortSignal?.aborted === true,
+  };
+}
+
+export function yieldSilentTurnToOwedResult(
+  attempt: EmbeddedRunAttemptResult,
+  terminalState: EmbeddedRunTerminalState,
+  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun">,
+): { attempt: EmbeddedRunAttemptResult; terminalState: EmbeddedRunTerminalState } {
+  const { terminal } = attempt;
+  if (
+    terminal.kind !== "timeout" ||
+    terminal.phase !== "prompt" ||
+    terminal.source !== "idle" ||
+    terminalState.signalOwnedInterruption ||
+    run.oneShotCliRun === true ||
+    !(
+      hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
+      hasPendingMediaGenerationFromRun(run.runId) ||
+      hasPendingExecResultFromRun(run.runId)
+    )
+  ) {
+    return { attempt, terminalState };
+  }
+  log.warn(`model went silent; background work will finish the reply: runId=${run.runId}`);
+  const yielded: EmbeddedRunAttemptResult = {
+    ...attempt,
+    terminal: { kind: "ok" },
+    promptTimeoutOutcome: undefined,
+    yieldDetected: true,
+  };
+  return {
+    attempt: yielded,
+    terminalState: resolveEmbeddedRunAttemptTerminalState({
+      attempt: yielded,
+      assistant: undefined,
+    }),
   };
 }
