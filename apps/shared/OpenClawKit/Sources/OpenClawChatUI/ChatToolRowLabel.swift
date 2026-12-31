@@ -19,15 +19,23 @@ extension View {
     }
 }
 
+enum ChatToolRowIcon {
+    case asset(String)
+    case sfSymbol(String)
+    case avatar(String)
+}
+
 /// Align every transcript tool to the first line, even when the title needs two lines.
 struct ChatToolRowLabel<Label: View>: View {
-    let asset: String?
-    let symbol: String?
+    let icon: ChatToolRowIcon?
     let iconTint: Color?
-    var disclosure: Angle?
+    let disclosure: Angle?
+    let detail: String?
+    let marksFailure: Bool
     @ViewBuilder let label: Label
+    @Environment(\.layoutDirection) private var layoutDirection
     private var iconColumn = ChatTranscriptIconColumn()
-    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptWorkSize
+    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptBodySize
 
     init(
         asset: String? = nil,
@@ -36,25 +44,46 @@ struct ChatToolRowLabel<Label: View>: View {
         disclosure: Angle? = nil,
         @ViewBuilder label: () -> Label)
     {
-        self.asset = asset
-        self.symbol = symbol
+        self.init(
+            icon: symbol.map(ChatToolRowIcon.sfSymbol) ?? asset.map(ChatToolRowIcon.asset),
+            iconTint: iconTint,
+            disclosure: disclosure,
+            label: label)
+    }
+
+    init(
+        icon: ChatToolRowIcon?,
+        iconTint: Color? = nil,
+        disclosure: Angle? = nil,
+        detail: String? = nil,
+        marksFailure: Bool = false,
+        @ViewBuilder label: () -> Label)
+    {
+        self.icon = icon
         self.iconTint = iconTint
         self.disclosure = disclosure
+        self.detail = detail
+        self.marksFailure = marksFailure
         self.label = label()
     }
 
-    private var icon: Image? {
-        if let symbol { return Image(systemName: symbol) }
-        return self.asset.map { Image(decorative: $0, bundle: .module) }
+    @ViewBuilder
+    private func glyph(_ icon: ChatToolRowIcon) -> some View {
+        switch icon {
+        case let .avatar(key):
+            OpenClawSubagentAvatar(key: key, size: self.iconColumn.width)
+        case let .asset(name):
+            Image(decorative: name, bundle: .module).renderingMode(.template).resizable().scaledToFit()
+        case let .sfSymbol(name):
+            Image(systemName: name).renderingMode(.template).resizable().scaledToFit()
+        }
     }
 
     var body: some View {
         let halfCap = OpenClawChatTypography.bodyUIFont.withSize(self.bodySize).capHeight / 2
         HStack(alignment: .firstTextBaseline, spacing: self.iconColumn.spacing) {
             if let icon {
-                icon.renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
+                self.glyph(icon)
                     .foregroundStyle(self.iconTint ?? Color(uiColor: .secondaryLabel))
                     .frame(width: self.iconColumn.width, height: self.iconColumn.width)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
@@ -62,16 +91,29 @@ struct ChatToolRowLabel<Label: View>: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 self.label
-                    .font(OpenClawChatTypography.transcriptWork)
                     .fixedSize(horizontal: false, vertical: true)
                 if let disclosure {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: self.bodySize * 0.6, weight: .semibold))
-                        .rotationEffect(disclosure)
+                        .rotationEffect(self
+                            .layoutDirection == .rightToLeft ? .degrees(-disclosure.degrees) : disclosure)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
                         .accessibilityHidden(true)
                 }
+                if let detail {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        if self.marksFailure {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.system(size: self.bodySize * 0.8))
+                                .accessibilityHidden(true)
+                        }
+                        Text(verbatim: detail)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                }
             }
+            .font(OpenClawChatTypography.transcriptWork)
         }
         .foregroundStyle(Color(uiColor: .secondaryLabel))
     }

@@ -10,6 +10,7 @@ import type { AgentCapability } from "../../lib/agents/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { filterVisibleSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
+import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
@@ -50,6 +51,7 @@ type SessionPrefetchSnapshot = {
   client: GatewayBrowserClient | null;
   isCurrent: () => boolean;
   openSessionKeys: readonly string[];
+  presentedSessionKeys: readonly string[];
   presentedTranscriptsReady: boolean;
   rows: readonly GatewaySessionRow[] | null;
   snapshotHost: ChatSnapshotKeyHost;
@@ -73,13 +75,14 @@ function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
     defaultAgentId: "",
     showCron: loadStoredSidebarSessionsShowCron(),
     showSystem: loadStoredSidebarSessionsShowSystem(),
-  }).filter((row) => !row.incognito);
+  }).filter((row) => !row.incognito && !isSessionSnoozed(row, Date.now()));
 }
 
 class SessionPrefetcher {
   private connected = false;
   private snapshot: SessionPrefetchSnapshot | null = null;
   private readonly settledActivity = new Map<string, number>();
+  private presentedKeys = new Set<string>();
   private delayTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private running: SessionPrefetchCycle | null = null;
   private stopVisibility: (() => void) | undefined;
@@ -120,11 +123,23 @@ class SessionPrefetcher {
     this.stopInvalidation = undefined;
     this.cancelScheduledWork();
     this.settledActivity.clear();
+    this.presentedKeys.clear();
   }
 
   update(snapshot: SessionPrefetchSnapshot): void {
     const previous = this.snapshot;
     this.snapshot = snapshot;
+    const presentedKeys = new Set(
+      snapshot.presentedSessionKeys.map((sessionKey) =>
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      ),
+    );
+    for (const snapshotKey of presentedKeys) {
+      if (!this.presentedKeys.has(snapshotKey)) {
+        this.snapshotStore.markOpened(snapshotKey);
+      }
+    }
+    this.presentedKeys = presentedKeys;
     const running = this.running;
     if (
       running &&
@@ -385,6 +400,7 @@ export function createSessionPrefetch(
     const panes = chatPanesWithin(paneRoot).filter(
       (pane) => pane.closest("openclaw-app-shell") === paneRoot.closest("openclaw-app-shell"),
     );
+    const presentedPanes = panes.filter((pane) => pane.presented !== false);
     const sessions = source.sessions;
     const connection = sessions.captureConnectionScope();
     prefetcher.update({
@@ -395,9 +411,11 @@ export function createSessionPrefetch(
         connection !== null &&
         sessions.isConnectionScopeCurrent(connection),
       openSessionKeys: panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : [])),
+      presentedSessionKeys: presentedPanes.flatMap((pane) =>
+        pane.sessionKey ? [pane.sessionKey] : [],
+      ),
       presentedTranscriptsReady:
-        isPagePresented() &&
-        !panes.some((pane) => pane.presented !== false && pane.transcriptLoading === true),
+        isPagePresented() && !presentedPanes.some((pane) => pane.transcriptLoading === true),
       rows: source.sessions.state.result?.sessions ?? null,
       snapshotHost: snapshotHostFor(source),
     });

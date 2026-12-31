@@ -2,6 +2,7 @@ import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -601,5 +602,47 @@ it("readmits pending native child and scheduled work under current invitation bo
         toolSearch: false,
       },
     },
+  );
+});
+
+it("an invited sender can stage a photo until the invitation is removed", async ({ signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, carol, invited }) => {
+      const { key: sessionKey } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Photo", visibility: "shared" },
+        { signal },
+      );
+      const member = { sessionKey, agentId: "main", identityId: carol.id };
+      const data = Buffer.from("photo");
+      const manifest = {
+        sessionKey,
+        agentId: "main",
+        idempotencyKey: "guest-photo",
+        mimeType: "image/png",
+        sizeBytes: data.length,
+        sha256: sha256Hex(data),
+      };
+      const request = (params = {}) =>
+        invited.request<{ uploadId: string; offset: number }>(
+          "chat.imageUpload",
+          { ...manifest, ...params },
+          { signal },
+        );
+      await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+      const { uploadId } = await request();
+      const part = data.subarray(0, 2);
+      const params = {
+        uploadId,
+        offset: 0,
+        content: part.toString("base64"),
+        partSha256: sha256Hex(part),
+      };
+      expect(await request(params)).toEqual({ uploadId, offset: 2 });
+      await sender.request("session.members.remove", member, { signal });
+      await expect(request({ uploadId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    },
+    { maxInvitedAccess: "send", invitedScopes: ["operator.sessions.read"] },
   );
 });

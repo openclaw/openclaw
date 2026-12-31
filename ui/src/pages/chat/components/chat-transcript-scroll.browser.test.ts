@@ -667,6 +667,26 @@ it("keeps an app running above the screen when a message arrives", async () => {
   release();
 });
 
+it("lets go of the messages left behind during a fast scroll", async () => {
+  const { host, thread, wheel } = await mount(undefined, 600);
+  const turns = 24;
+  const passedPerTurn = 12;
+  let mostMounted = 0;
+  for (let turn = 0; turn < turns; turn++) {
+    await wheel(-100 * passedPerTurn);
+    const rows = [...host.rows.values()].filter((row) => row.isConnected);
+    mostMounted = Math.max(mostMounted, rows.length);
+    expect(
+      rows.some((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        const view = thread.getBoundingClientRect().top;
+        return top <= view && bottom > view;
+      }),
+    ).toBe(true);
+  }
+  expect(mostMounted).toBeLessThan((turns * passedPerTurn) / 2);
+});
+
 it("keeps a focused row mounted while the reader scrolls away", async () => {
   const { host, thread, wheel } = await mount();
   thread.addEventListener("focusin", (event) =>

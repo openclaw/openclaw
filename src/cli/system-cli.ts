@@ -13,6 +13,7 @@ import type { GatewayRpcOpts } from "./gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { isSystemMachineOutput } from "./system-output-mode.js";
 
 type SystemEventOpts = GatewayRpcOpts & {
@@ -63,6 +64,7 @@ export function registerSystemCli(program: Command) {
     .command("system")
     .description("System tools (events, heartbeat, presence)")
     .addHelpText("after", () => formatDocsHelp("/cli/system"));
+  applyParentDefaultHelpAction(system.helpCommand(true));
   setCommandJsonMode(system, "output", ({ argv }) => isSystemMachineOutput(argv));
 
   addGatewayClientOptions(
