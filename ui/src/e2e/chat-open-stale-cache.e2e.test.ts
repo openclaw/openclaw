@@ -3,7 +3,10 @@ import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import {
+  expectChatAwaitingSignIn,
+  getInitialHistoryRequests,
+} from "./chat-initial-history.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -375,22 +378,28 @@ suite.define(() => {
         visibility,
       );
     const blockers = page.locator(
-      ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
+      ".gateway-connection-view:visible, .connect-splash__status:visible",
     );
     const composer = pane.locator(".agent-chat__composer-combobox textarea");
-    const expectDraft = async (value: string) => {
+    const expectDraft = async (value: string, connecting = false) => {
       expect(
         await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
       ).toBe(true);
       expect(await composer.isEditable()).toBe(true);
       expect(await composer.inputValue()).toBe(value);
       expect(await blockers.count()).toBe(0);
+      expect(
+        await pane.locator(".agent-chat__composer-status-text:visible").allTextContents(),
+      ).toEqual(
+        connecting ? ["Finishing connection recovery. Try sending again when it is ready."] : [],
+      );
     };
-    await expect.poll(rows).toEqual([saved.content]);
-    await expectDraft(draft);
-    const edited = "Draft edited with the cached chat open";
+    await expectChatAwaitingSignIn(page, gateway);
+    expect(await rows()).toEqual([]);
+    await expectDraft(draft, true);
+    const edited = "Draft edited while sign-in is pending";
     await composer.fill(edited);
-    await expectDraft(edited);
+    await expectDraft(edited, true);
     expect(await gateway.getRequests("chat.send")).toEqual([]);
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
     if (switched) {
@@ -413,7 +422,7 @@ suite.define(() => {
       });
       await gateway.resolveDeferred("connect");
       await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
-      expect(await rows()).toEqual([saved.content]);
+      await expect.poll(rows).toEqual([saved.content]);
       await expectDraft(edited);
       expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
       expect(await gateway.getRequests("chat.send")).toEqual([]);

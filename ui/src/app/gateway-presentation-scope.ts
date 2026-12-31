@@ -22,6 +22,10 @@ type GatewayPresentationSource = {
 const scopes = new WeakMap<GatewayPresentationSource, OwnedPresentationScope>();
 let nextScopeKey = 0;
 
+export function retireGatewayPresentationScope(gateway: GatewayPresentationSource) {
+  scopes.delete(gateway);
+}
+
 export function gatewayPresentationScope(
   gateway: GatewayPresentationSource,
 ): Readonly<GatewayPresentationScope> {

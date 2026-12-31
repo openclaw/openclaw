@@ -305,9 +305,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     const previousMediaAuthToken = resolveControlUiAuthToken(state);
     const presentationOwner = gatewayPresentationScope(this.context.gateway);
-    const pairingOwnerChanged =
-      this.pairingPresentationOwner !== undefined &&
-      this.pairingPresentationOwner !== presentationOwner;
+    const mounted = this.pairingPresentationOwner !== undefined;
+    const pairingOwnerChanged = mounted && this.pairingPresentationOwner !== presentationOwner;
     if (pairingOwnerChanged && this.sessionSnapshotStore) {
       return;
     }
@@ -468,6 +467,15 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
+      if (
+        mounted &&
+        !wasConnected &&
+        state.connected &&
+        !state.currentSessionId &&
+        !reactionOwnerChanged
+      ) {
+        this.hydrateStoredChatSnapshot(state, state.sessionKey);
+      }
       void syncSelectedSessionMessageSubscription(state, {
         force: true,
         initialHistory: true,

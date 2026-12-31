@@ -590,7 +590,7 @@ export class GatewayBrowserClient {
   #credentialMatches = false;
 
   get canPipelineHistory() {
-    return !this.offlineRecoveryScope || this.#credentialMatches;
+    return this.offlineRecoveryScope ? this.#credentialMatches : !this.#opts.offlineRecoveryAuth;
   }
 
   get offlineRecoveryScope(): string | undefined {

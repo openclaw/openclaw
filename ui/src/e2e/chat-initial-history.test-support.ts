@@ -1,5 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Page } from "playwright";
+import { expect } from "vitest";
 import type { MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
+
+export async function expectChatAwaitingSignIn(page: Page, gateway: MockGatewayControls) {
+  await page.locator(".chat-pane__connection-state").waitFor();
+  await twoFrames(page);
+  expect(await page.locator(".chat-thread .chat-virtual-row").count()).toBe(0);
+  expect(await page.locator(".chat-queue__item").count()).toBe(0);
+  expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+  expect(await gateway.getRequests("chat.history")).toHaveLength(0);
+  expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+}
 
 export async function getInitialHistoryRequests(gateway: MockGatewayControls, key?: string) {
   return (await gateway.getRequests()).flatMap((request) => {

@@ -12,7 +12,10 @@ import {
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import {
+  expectChatAwaitingSignIn,
+  getInitialHistoryRequests,
+} from "./chat-initial-history.test-support.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -70,7 +73,7 @@ async function seedBoundaryQueue(
 
 suite.define(() => {
   it.each(["archived", "read-only", "active", "deleted-parent"] as const)(
-    "restores %s session presentation before reconnect and accepts changed live state",
+    "restores %s session presentation after sign-in and accepts changed live state",
     async (mode) => {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         const archived = mode === "archived" || mode === "deleted-parent";
@@ -156,7 +159,10 @@ suite.define(() => {
             }
             const cachedPane = document.querySelector(".chat-pane-cache__pane--active");
             const composer = cachedPane?.querySelector(".agent-chat__composer-shell");
-            if (composer?.checkVisibility()) {
+            if (
+              composer?.checkVisibility() &&
+              (frames.length || cachedPane?.querySelector(".chat-virtual-row"))
+            ) {
               frames.push({
                 archived: Boolean(
                   cachedPane?.querySelector(".agent-chat__disabled-banner--replacement"),
@@ -180,6 +186,14 @@ suite.define(() => {
         });
         await page.reload();
         await gateway.waitForRequest("connect");
+        await expectChatAwaitingSignIn(page, gateway);
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await breadcrumb.count()).toBe(0);
+        expect(await unarchive.count()).toBe(0);
+        await gateway.setMethodDelay("sessions.list", "forever");
+        await gateway.setMethodDelay("sessions.describe", "forever");
+        await gateway.deferNext("chat.startup");
+        await gateway.resolveDeferred("connect");
         await page.getByText(text, { exact: true }).waitFor();
         const paints = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
@@ -207,10 +221,9 @@ suite.define(() => {
         }
         if (mode === "deleted-parent") {
           expect(await breadcrumb.count()).toBe(0);
-          await gateway.resolveDeferred("connect");
-          return;
+        } else {
+          expect(await breadcrumb.textContent()).toBe(parent.displayName);
         }
-        expect(await breadcrumb.textContent()).toBe(parent.displayName);
         if (archived) {
           expect(await appearance()).toEqual(liveAppearance);
           expect(await unarchive.getAttribute("aria-disabled")).toBe("true");
@@ -228,8 +241,12 @@ suite.define(() => {
           parentSessionKey: undefined,
         };
         await gateway.setSessionsListResponse({ sessions: [live] });
-        await gateway.setMethodResponse("sessions.describe", { session: live });
-        await gateway.resolveDeferred("connect");
+        const freshText = "Refreshed session history.";
+        await gateway.setHistoryMessages([{ role: "assistant", content: freshText }]);
+        await gateway.setMethodDelay("sessions.list", null);
+        await gateway.setMethodDelay("sessions.describe", null);
+        await gateway.resolveDeferred("chat.startup");
+        await page.getByText(freshText, { exact: true }).waitFor();
         await expect.poll(() => unarchive.count()).toBe(mode === "active" ? 1 : 0);
         await expect.poll(() => breadcrumb.count()).toBe(0);
         if (mode !== "active") {
@@ -324,21 +341,21 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
       await gateway.waitForRequest("connect");
+      await expectChatAwaitingSignIn(page, gateway);
+      expect(await gateway.getRequests("connect")).toHaveLength(1);
+      await gateway.deferNext("chat.startup");
+      await gateway.resolveDeferred("connect");
       try {
-        expect(await gateway.getRequests("connect")).toHaveLength(1);
         await expectReply("Original first-thread reply");
         expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
-        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+        await expect.poll(() => getInitialHistoryRequests(gateway, first.key)).toHaveLength(1);
         await page.screenshot({
           path: join(suite.artifactDir, "matrix-cached-first-thread.png"),
           fullPage: true,
         });
       } finally {
-        await gateway.resolveDeferred("connect");
+        await gateway.resolveDeferred("chat.startup");
       }
-      await expect
-        .poll(async () => (await getInitialHistoryRequests(gateway, first.key)).length)
-        .toBeGreaterThan(0);
       await navigateToControlUiSession(page, second.key);
       await expectReply("New second-thread reply");
       const operation = {
@@ -494,7 +511,7 @@ suite.define(() => {
             requests,
             first: first.key,
             second: second.key,
-            restoredBeforeReconnect: true,
+            restoredAfterSignInBeforeRefresh: true,
             foregroundEventBarrier: "other-final",
             foreignFinalAbsent: true,
             foreignCompactionAbsent: true,

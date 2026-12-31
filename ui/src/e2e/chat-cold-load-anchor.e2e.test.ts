@@ -8,6 +8,7 @@ import {
   installMockGateway,
   openAiAuthor,
 } from "./chat-flow.test-support.ts";
+import { expectChatAwaitingSignIn } from "./chat-initial-history.test-support.ts";
 import { installColdLoadTitleTrace } from "./cold-load-title.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
@@ -158,7 +159,7 @@ suite.define(() => {
     },
   );
 
-  it("paints the cached tail, title, reply metadata, and progress before hello and reconciles in place", async () => {
+  it("paints the cached tail, title, reply metadata, and progress after sign-in and reconciles in place", async () => {
     await suite.withPage(
       {
         viewport: { width: 1200, height: 900 },
@@ -365,6 +366,17 @@ suite.define(() => {
         });
         expect(pendingTitles).toEqual(["", "", ""]);
         await page.evaluate(() => window.coldLoadTitleTrace?.releaseCacheRead());
+        await gateway.waitForRequest("connect");
+        await expectChatAwaitingSignIn(page, gateway);
+        expect(await page.evaluate(() => window.coldLoadSamples)).toEqual([]);
+        expect(await page.title()).not.toContain(session.label);
+        expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
+        await gateway.deferNext("chat.startup");
+        await gateway.deferNext("progressCard.get");
+        await page.evaluate(() => window.coldLoadTitleTrace?.mark("admitted"));
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("chat.startup");
         await page.waitForFunction(() => (window.coldLoadSamples?.length ?? 0) >= 20);
         const firstFrames = await page.evaluate(() => window.coldLoadSamples!.slice(0, 20));
         expectFrames(firstFrames, session.label, false);
@@ -396,27 +408,30 @@ suite.define(() => {
           window.coldLoadCard = document.querySelector('[data-progress-card-placement="details"]');
           return window.coldLoadSamples.slice(-20);
         });
-        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(1);
         expect(samples).toHaveLength(20);
         const titleWrites = await page.evaluate(() =>
           window.coldLoadTitleTrace
             ?.read()
             .events.filter((event) => event.kind === "title-write" && event.title !== "absent"),
         );
-        expect(titleWrites?.[0]?.title).toBe("expected-title");
-        expect(titleWrites?.some((event) => event.title === "New session")).toBe(false);
+        expect(
+          titleWrites
+            ?.filter((event) => event.phase === "boot")
+            .every((event) => event.title === "New session"),
+        ).toBe(true);
+        const admittedTitles = titleWrites?.filter((event) => event.phase === "admitted");
+        expect(admittedTitles?.[0]?.title).toBe("expected-title");
+        expect(admittedTitles?.some((event) => event.title === "New session")).toBe(false);
         expectFrames(samples, session.label);
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
-        await gateway.waitForRequest("connect");
         await page.evaluate(() => {
           window.coldLoadReconcileStart = window.coldLoadSamples?.length ?? 0;
           window.coldLoadTitleTrace?.mark("reconcile");
         });
-        expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
-        expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
-        await gateway.resolveDeferred("connect");
-        await gateway.waitForRequest("chat.startup");
+        await gateway.resolveDeferred("chat.startup");
         await gateway.waitForRequest("progressCard.get");
+        await gateway.resolveDeferred("progressCard.get");
         await page.waitForFunction(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active") as
             | (HTMLElement & { transcriptReady: boolean })

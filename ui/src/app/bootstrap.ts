@@ -68,6 +68,7 @@ import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
+import { retireGatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startControlUiInteractionTiming } from "./interaction-timing.ts";
@@ -170,6 +171,9 @@ export function bootstrapApplication(
   const stopWarmBootConnection = ownsWarmBoot
     ? subscribeWarmBootConnection(gateway, bootRecord, () => {
         warmBoot = false;
+        if (gateway.snapshot.phase === "connected") {
+          retireGatewayPresentationScope(gateway);
+        }
         finishBootFrame();
       })
     : undefined;
