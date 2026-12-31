@@ -6,14 +6,14 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
-  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
   delivery: string,
   observations: CliPreToolText[],
+  terminal?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
 ): (CliNativeReply | CliPreToolText)[] {
-  if (!terminal.text || delivery === terminal.text) {
+  if (terminal && (!terminal.text || delivery === terminal.text)) {
     return replies;
   }
-  const terminalKey = cliNativeReplyKey(terminal);
+  const terminalKey = terminal && cliNativeReplyKey(terminal);
   const late = replies.filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
   );
@@ -45,6 +45,32 @@ function includeStreamedNarration(
   return missing.length
     ? [...replies, ...missing].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
     : replies;
+}
+
+export function resolveCliRestartAssistantRows(params: {
+  output: CliOutput;
+  nativeReplies: Iterable<CliNativeReply>;
+  suppressFinal: boolean;
+  privateCompletion?: boolean;
+}) {
+  const { output } = params;
+  const replies = [...params.nativeReplies];
+  const tail = replies.length ? (output.pendingNativeText ?? "") : output.text;
+  const mirrored = new Set(
+    output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
+  );
+  const rows =
+    replies.length && !params.privateCompletion && output.preToolText?.length
+      ? includeStreamedNarration(
+          replies,
+          (output.streamedTextParts ?? output.textParts)?.join("\n\n") ?? output.text,
+          output.preToolText,
+        )
+      : replies;
+  return {
+    text: params.suppressFinal || mirrored.has(tail.trim()) ? "" : tail,
+    nativeReplies: rows.filter((reply) => !mirrored.has(reply.text.trim())),
+  };
 }
 
 function isStandaloneVisibleText(text: string): boolean {
@@ -152,7 +178,7 @@ export function resolveCliAssistantRows(params: {
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
+        ? includeStreamedNarration(replies, params.deliveryText, output.preToolText, terminal)
         : replies,
   };
 }

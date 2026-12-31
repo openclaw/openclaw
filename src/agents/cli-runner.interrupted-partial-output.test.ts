@@ -1,7 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliSessionBinding } from "../config/sessions.js";
 import * as transcript from "../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  finishCliFrames,
+} from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
@@ -44,6 +53,78 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const recorded = "Streamed before restart.";
   const tail = " More text";
   const restart = createAgentRunRestartAbortError();
+  const target = {
+    agentId: "main",
+    sessionKey: "agent:main:restart",
+    sessionId: "restart",
+    storePath: "store",
+  };
+  function interruptedRun() {
+    const context = buildPreparedCliRunContext({ sessionTarget: target });
+    const stop = new AbortController();
+    context.params.persistAssistantTranscript = true;
+    context.params.abortSignal = stop.signal;
+    context.params.assertCurrent = () => stop.signal.throwIfAborted();
+    return { context, stop };
+  }
+  function spyOnAppend() {
+    return vi
+      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+      .mockResolvedValue({ ok: true, target, messageId: "reply" });
+  }
+
+  it.each(["", tail])(
+    "keeps narration between native records before restart (tail: %j)",
+    async (delta) => {
+      const { context, stop } = interruptedRun();
+      using append = spyOnAppend();
+      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+        const parser = createClaudeParser({
+          omitPreToolText: true,
+          onNativeReply: options?.onNativeReply,
+        });
+        const block = (uuid: string, text: string) => ({
+          type: "assistant",
+          uuid,
+          message: { role: "assistant", content: [{ type: "text", text }] },
+        });
+        finishCliFrames(
+          parser,
+          { type: "init", session_id: sessionId },
+          claudeMessageStart(),
+          claudeTextDelta("First.\n\n"),
+          block("first", "First.\n\n"),
+          claudeTextDelta("Reading the file."),
+          claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+          claudeMessageStart(),
+          claudeTextDelta("Done."),
+          block("answer", "Done."),
+          { type: "result", result: "Done.", openclaw_interim_result: true },
+        );
+        if (delta) {
+          finishCliFrames(parser, claudeTextDelta(delta));
+        }
+        const output = parser.getOutput();
+        assert(output);
+        stop.abort(restart);
+        return { ...output, terminalInterruption: { reason: "aborted" } };
+      });
+
+      await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
+      const messages = append.mock.calls.map(([{ message }]) => message);
+      expect(messages).toMatchObject(
+        ["First.", "Reading the file.", "Done.", ...(delta ? [delta] : [])].map((text) => ({
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text }],
+        })),
+      );
+      expect(messages[1]).toMatchObject({ endTurn: false, excludeFromContext: true });
+    },
+  );
+
   it.each([
     { name: "a complete block", expected: [recorded] },
     { name: "a block with a tail", streamed: tail, expected: [recorded, tail] },
@@ -94,26 +175,14 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       progress,
       expected,
     }) => {
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:restart",
-        sessionId: "restart",
-        storePath: "store",
-      };
-      const context = buildPreparedCliRunContext({ sessionTarget: target });
-      const stop = new AbortController();
-      context.params.persistAssistantTranscript = true;
+      const { context, stop } = interruptedRun();
+      using append = spyOnAppend();
       if (messageOnly) {
         context.params.sourceReplyDeliveryMode = "message_tool_only";
       }
       if (progress) {
         context.params.terminalReplyExpectation = "result-required";
       }
-      context.params.abortSignal = stop.signal;
-      context.params.assertCurrent = () => stop.signal.throwIfAborted();
-      using append = vi
-        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-        .mockResolvedValue({ ok: true, target, messageId: "reply" });
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
         if (!noRecord) {
           options?.onNativeReply?.({

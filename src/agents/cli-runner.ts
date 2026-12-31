@@ -24,7 +24,10 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
+import {
+  resolveCliAssistantRows,
+  resolveCliRestartAssistantRows,
+} from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import {
@@ -543,18 +546,17 @@ async function runPreparedCliAgentOwned(
         readAgentRunAbortCause(error) === "restart"
       ) {
         const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
-        const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
-        const mirrored = output.messagingToolSourceReplyPayloads?.some(
-          (reply) => reply.text?.trim() === tail.trim(),
-        );
         await persistCliAssistantTranscript({
           runParams: params,
-          ...resolveCliAssistantRows({
-            output: { ...output, text: tail },
+          ...resolveCliRestartAssistantRows({
+            output,
             nativeReplies: nativeReplies.replies.values(),
-            sourceReplyWasDelivered:
-              mirrored ||
-              shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered),
+            privateCompletion: params.privateCompletion,
+            suppressFinal: shouldSuppressCliAutomaticFinal(
+              output,
+              params,
+              sourceReplyMirror.delivered,
+            ),
           }),
           modelId: context.modelId,
           stopReason: "aborted",
