@@ -10,6 +10,11 @@ import {
   readChannelContextAdmissionEvidence,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
@@ -23,6 +28,7 @@ import {
   type SessionBindingAdapter,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { slackPlugin } from "../../channel-plugin-api.js";
 import { getSlackRuntime } from "../runtime.js";
 import {
   createArgMenusHarness,
@@ -323,7 +329,7 @@ describe("slack slash command session metadata", () => {
     },
   );
 
-  it("runs a DM slash command in the session the DM is bound to", async () => {
+  it("runs a DM slash command in the session of the stored DM binding only", async () => {
     const scope = { channel: "slack", accountId: "acct" };
     const adapter: SessionBindingAdapter = {
       ...scope,
@@ -341,12 +347,19 @@ describe("slack slash command session metadata", () => {
           : null,
     };
     registerSessionBindingAdapter(adapter);
-    onTestFinished(() => unregisterSessionBindingAdapter({ ...scope, adapter }));
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
+    );
+    onTestFinished(() => {
+      unregisterSessionBindingAdapter({ ...scope, adapter });
+      resetPluginRuntimeStateForTest();
+    });
     resolveAgentRouteMock.mockImplementation(resolveAgentRoute);
 
-    for (const [channelId, type, target] of [
-      ["D123", "im", "agent:main:private:sealed"],
-      ["C0HELP0001", "channel", "agent:main:slack:channel:c0help0001"],
+    for (const [userId, channelId, type, target] of [
+      ["U1", "D123", "im", "agent:main:private:sealed"],
+      ["U2", "D456", "im", "agent:main:main"],
+      ["U1", "C0HELP0001", "channel", "agent:main:slack:channel:c0help0001"],
     ] as const) {
       dispatchMock.mockClear();
       const harness = createPolicyHarness({
@@ -354,7 +367,19 @@ describe("slack slash command session metadata", () => {
         channelName: type === "im" ? "directmessage" : "helpdesk",
         resolveChannelName: async () => ({ name: "helpdesk", type }),
       });
-      await registerAndRunPolicySlash(harness);
+      harness.ctx.cfg = {
+        ...harness.ctx.cfg,
+        agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+        bindings: [
+          { agentId: "main", match: scope },
+          {
+            type: "acp",
+            agentId: "work",
+            match: { ...scope, peer: { kind: "direct", id: "user:U2" } },
+          },
+        ],
+      };
+      await registerAndRunPolicySlash(harness, { command: { user_id: userId } });
       expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe(target);
     }
   });

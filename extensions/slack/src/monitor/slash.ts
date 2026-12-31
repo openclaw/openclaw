@@ -504,7 +504,7 @@ export function createSlackCommandHandler(params: {
           return routing.route;
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
-        const { route: boundRoute } = await resolveSlackConversationBindingRouteAsync({
+        const { runtimeRoute } = await resolveSlackConversationBindingRouteAsync({
           cfg,
           resolveRoute: ({ boundAgentId, bindingOwnerAvailable }) =>
             resolveAgentRoute({
@@ -525,7 +525,7 @@ export function createSlackCommandHandler(params: {
           baseConversationId: `user:${command.user_id}`,
           bindingsEnabled: isDirectMessage && !eventScope,
         });
-        return boundRoute;
+        return runtimeRoute.route;
       };
 
       const route = await resolveSlashRoute();
