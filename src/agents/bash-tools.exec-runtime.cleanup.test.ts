@@ -29,6 +29,7 @@ import {
   getFinishedSession,
   listRunningSessions,
   markBackgrounded,
+  markCancellationRequested,
   waitForExecScope,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -576,6 +577,7 @@ it.each([
     });
     if (mode === "early retry") {
       markBackgrounded(run.session);
+      markCancellationRequested(run.session);
     }
     if (requestRetry) {
       await probeGate.waitForEntry(run.promise, "launcher did not probe");
@@ -655,12 +657,14 @@ it.each([
       expect(await status()).toBe("failed");
     }
     if (survives) {
-      expect(warnings.join(" ")).toContain(groups[0]!.id);
+      // Backgrounded launchers report through their output instead of warnings.
+      const notice = mode === "early retry" ? result.aggregated : warnings.join(" ");
+      expect(notice).toContain(groups[0]!.id);
       if (mode === "no process") {
-        expect(warnings.join(" ")).toContain("Use Stop on the current request");
-        expect(warnings.join(" ")).not.toContain("process kill");
+        expect(notice).toContain("Use Stop on the current request");
+        expect(notice).not.toContain("process kill");
       } else {
-        expect(warnings.join(" ")).toContain("process kill");
+        expect(notice).toContain("process kill");
       }
       const captured = groups[0]!.adopted!.stop;
       if (mode === "kill" || retry) {
