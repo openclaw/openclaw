@@ -51,13 +51,20 @@ export function sessionWindowIndex(rows: Rows): WindowIndex {
     return held;
   }
   const index: WindowIndex = {
-    byKey: Map.groupBy(rows, (row) => normalizeDefaultMainSessionAliasForUi(row.key)),
+    byKey: new Map(),
     parents: new Map(),
     globals: new Set(),
     ordered: true,
   };
   let previous: GatewaySessionRow | undefined;
   for (const row of rows) {
+    const normalized = normalizeDefaultMainSessionAliasForUi(row.key);
+    const bucket = index.byKey.get(normalized);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      index.byKey.set(normalized, [row]);
+    }
     if (previous && index.ordered && compareSessionRowsByUpdatedAt(previous, row) > 0) {
       index.ordered = false;
     }
