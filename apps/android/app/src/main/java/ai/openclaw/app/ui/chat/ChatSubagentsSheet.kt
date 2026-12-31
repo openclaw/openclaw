@@ -10,19 +10,24 @@ import ai.openclaw.app.chat.ChatSwarmPhase
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawSegmentedControl
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,13 +41,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -172,13 +186,18 @@ private fun SubagentList(
 ) {
   var finished by rememberSaveable { mutableStateOf(false) }
   val (done, live) = children.partition { it.state.finished }
-  ClawSegmentedControl(
-    options = listOf(false, true),
-    selected = finished,
-    onSelect = { finished = it },
-    modifier = Modifier.padding(top = 2.dp, bottom = 14.dp),
-    optionLabel = { if (it) nativeString("Finished \$count", done.size) else nativeString("Running \$count", live.size) },
-  )
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .padding(top = 2.dp, bottom = 14.dp)
+      .background(ClawTheme.colors.text.copy(alpha = 0.06f), CircleShape)
+      .padding(3.dp)
+      .selectableGroup(),
+    horizontalArrangement = Arrangement.spacedBy(2.dp),
+  ) {
+    SubagentTab(nativeString("Running"), live.size, selected = !finished) { finished = false }
+    SubagentTab(nativeString("Finished"), done.size, selected = finished) { finished = true }
+  }
   val shown = if (finished) done else live
   if (shown.isEmpty()) {
     SheetNote(if (finished) nativeString("No finished subagents") else nativeString("No subagents running"))
@@ -189,6 +208,31 @@ private fun SubagentList(
         SubagentRow(child, { onOpen(child) }, PaddingValues(horizontal = 14.dp, vertical = 10.dp), spacing = 12.dp)
       }
     }
+  }
+}
+
+@Composable
+private fun RowScope.SubagentTab(
+  label: String,
+  count: Int,
+  selected: Boolean,
+  onSelect: () -> Unit,
+) {
+  val style = ClawTheme.type.label.copy(lineHeight = 21.sp)
+  val shape = if (selected) Modifier.shadow(1.dp, CircleShape).background(ClawTheme.colors.surface, CircleShape).border(1.dp, ClawTheme.colors.hairline, CircleShape) else Modifier
+  Row(
+    Modifier
+      .weight(1f)
+      .then(shape)
+      .clip(CircleShape)
+      .selectable(selected = selected, role = Role.Tab, onClick = onSelect)
+      .heightIn(min = 48.dp)
+      .padding(horizontal = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(label, style = style.copy(fontWeight = FontWeight.SemiBold), color = if (selected) ClawTheme.colors.text else ClawTheme.colors.textMuted)
+    Text(count.toString(), style = style.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted)
   }
 }
 
@@ -264,13 +308,41 @@ private fun SwarmPhases(
         val expanded = openPhase == phase.key
         SwarmPhaseRow(phase, expanded) { openPhase = if (expanded) null else phase.key }
         if (expanded) {
-          phase.workers.forEach { worker ->
-            val child = ChatSubagent(worker.key, worker.label, worker.status.subagentState())
-            SubagentRow(child, { onOpen(child) }, PaddingValues(start = 46.dp, top = 6.dp, end = 14.dp, bottom = 6.dp), spacing = 12.dp)
+          val line = ClawTheme.colors.border
+          Column(
+            Modifier.padding(start = 24.dp, end = 12.dp, bottom = 8.dp).drawBehind {
+              val width = 2.dp.toPx()
+              drawRect(line, Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f, 0f), Size(width, size.height))
+            },
+          ) {
+            phase.workers.forEach { worker ->
+              val child = ChatSubagent(worker.key, worker.label, worker.status.subagentState())
+              SwarmWorkerRow(child) { onOpen(child) }
+            }
           }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun SwarmWorkerRow(
+  child: ChatSubagent,
+  onClick: () -> Unit,
+) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .clickable(role = Role.Button, onClick = onClick)
+      .heightIn(min = ClawTheme.spacing.touchTarget)
+      .padding(start = 18.dp, top = 6.dp, bottom = 6.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    val name = buildAnnotatedString { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(child.name) }; append(" · "); append(child.state.label()) }
+    Text(name, Modifier.weight(1f), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp), color = ClawTheme.colors.text)
+    Icon(ImageVector.vectorResource(R.drawable.ic_symbol_chevron_right), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted)
   }
 }
 
@@ -292,7 +364,7 @@ private fun SwarmPhaseRow(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     when {
-      phase.count(ChatSwarmDotStatus.Running) > 0 -> ClawSpinner(contentDescription = null)
+      phase.count(ChatSwarmDotStatus.Running) > 0 -> ClawSpinner(contentDescription = null, strokeWidth = 1.5.dp, color = ClawTheme.colors.text)
       phase.count(ChatSwarmDotStatus.Queued) > 0 -> PhaseIcon(R.drawable.ic_symbol_schedule)
       phase.count(ChatSwarmDotStatus.Failed) > 0 -> PhaseIcon(R.drawable.ic_symbol_error_outline, failed = true)
       else -> PhaseIcon(R.drawable.ic_symbol_check)
