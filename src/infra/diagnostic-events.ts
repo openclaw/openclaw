@@ -76,6 +76,7 @@ import {
 import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
   shouldPrepareDiagnosticTracePropagation,
@@ -1281,6 +1282,9 @@ function emitDiagnosticEventWithTrust(
     ) {
       enriched.workerSlot = undefined;
     }
+  }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
   }
   const { hostPluginId, internal = false, privateData } = options;
   let cronJob: DiagnosticCronJob | undefined;

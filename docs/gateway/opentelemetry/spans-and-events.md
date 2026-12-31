@@ -18,6 +18,7 @@ When a span references a local parent and the exporter cannot find that parent o
 
 - HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
+  - `node.event`, `health`, `connect` and `system-event` emit these spans only when the request has a caller trace. [RPC metrics](/gateway/opentelemetry/model-calls-and-metrics#gateway-rpc) still count these requests.
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
@@ -60,6 +61,12 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 
 - `openclaw.session_observer.run`
   - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
+- `openclaw.conversation_label.run`
+  - Conversation label attempts appear under the requesting turn when its span is available. If naming starts before the turn, this span groups the attempts under the `chat.send` dispatch. Without an exported turn or dispatch it starts a separate trace.
+- `openclaw.skill_diet.run`
+  - One trace for planning, auditing and repairing a skill. Filter by `openclaw.trigger=skill-diet` to see each run and its `openclaw.model.usage` spans.
+- `openclaw.skill_workshop_review.run`
+  - A background experience review and its `openclaw.harness.run` child carry `openclaw.trigger=skill-workshop-review`.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`

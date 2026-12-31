@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import type { MsgContext } from "../templating.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 
 it.each(["foreign-only", "selected", "selected-unavailable"] as const)(
@@ -42,6 +43,16 @@ it.each(["foreign-only", "selected", "selected-unavailable"] as const)(
           },
         }),
       ).toBe(owner === "selected" ? sessionKey : undefined);
+      const message = {
+        SessionKey: sessionKey,
+        Body: "/tell include the result",
+        CommandAuthorized: true,
+      };
+      const resolve = (ctx: MsgContext) =>
+        resolveActiveExplicitSteerSessionKey({ cfg: { session: { store: storePath } }, ctx });
+      expect(resolve(message)).toBe(owner === "selected" ? sessionKey : undefined);
+      expect(resolve({ ...message, CommandAuthorized: false })).toBeUndefined();
+      expect(resolve({ ...message, CommandInterpretationSuppressed: true })).toBeUndefined();
       expect(foreign.abortSignal.aborted).toBe(false);
     } finally {
       selected?.complete();

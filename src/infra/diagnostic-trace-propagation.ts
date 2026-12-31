@@ -9,6 +9,7 @@ import {
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
+  runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -27,9 +28,19 @@ type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly traceState?: string;
 };
 type ObserverPurpose = "session-observer" | "session-activity-summary";
+type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
+type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
+type ResolvedTurnTrace = { trace: DiagnosticTraceContext; traceFlags: string };
 
-export function isSessionObserverPurpose(purpose: string | undefined): purpose is ObserverPurpose {
-  return purpose === "session-observer" || purpose === "session-activity-summary";
+export function isBackgroundCompletionPurpose(
+  purpose: string | undefined,
+): purpose is BackgroundCompletionPurpose {
+  return (
+    purpose === "session-observer" ||
+    purpose === "session-activity-summary" ||
+    purpose === "conversation-label" ||
+    purpose === "skill-diet"
+  );
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
@@ -42,9 +53,15 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     request: McpRequest,
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
+  resolveTurnContext?: (trace: DiagnosticTraceContext) => ResolvedTurnTrace | undefined;
   startSessionObserver?: (
     trace: DiagnosticTraceContext,
     purpose: ObserverPurpose,
+  ) => ((failed: boolean) => void) | undefined;
+  startBackgroundCompletion?: (
+    trace: DiagnosticTraceContext,
+    purpose: BackgroundOperation,
+    dispatch?: DiagnosticTraceContext,
   ) => ((failed: boolean) => void) | undefined;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -56,7 +73,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
   resolveTraceContext: (
     traceContext: DiagnosticTraceContext,
-    purpose?: "postgres" | "mcp",
+    purpose?: "postgres" | "mcp" | "node",
   ) => PropagatedTraceContext | undefined;
 }>;
 
@@ -123,16 +140,94 @@ export function runWithChannelTurnTrace<T>(
     : run();
 }
 
-export function runWithSessionObserverTrace<T>(
-  purpose: ObserverPurpose,
+type DashboardTurn = {
+  ownsHarness: (runId: string) => boolean;
+  dispatch?: DiagnosticTraceContext;
+  harness?: DiagnosticTraceContext;
+};
+const dashboardTurn = new AsyncContext<DashboardTurn>(Symbol.for("openclaw.dashboardTurnTrace"));
+
+export function runWithDashboardTurnTrace<T>(
+  ownsHarness: DashboardTurn["ownsHarness"],
+  run: () => T,
+): T {
+  return dashboardTurn.run({ ownsHarness, dispatch: getActiveDiagnosticTraceContext() }, run);
+}
+
+export function noteDashboardHarnessTrace(
+  runId: string,
+  trace: DiagnosticTraceContext | undefined,
+) {
+  const turn = dashboardTurn.getStore();
+  if (turn && trace?.spanId && turn.ownsHarness(runId)) {
+    turn.harness = trace;
+  }
+}
+
+export function runWithBackgroundCompletionTrace<T>(
+  purpose: BackgroundOperation,
   run: () => Promise<T>,
+  isFailure?: (result: T) => boolean,
 ): Promise<T> {
+  const bridge = tracePropagationState.activeBridge;
+  const observer = purpose === "session-observer" || purpose === "session-activity-summary";
+  if (!observer && !bridge?.startBackgroundCompletion) {
+    return run();
+  }
+  let dispatch: DiagnosticTraceContext | undefined;
+  if (purpose === "conversation-label") {
+    const active = getActiveDiagnosticTraceContext();
+    const dashboard = dashboardTurn.getStore();
+    const fromDispatch =
+      !active ||
+      (active.traceId === dashboard?.dispatch?.traceId &&
+        active.spanId === dashboard.dispatch.spanId);
+    if (fromDispatch) {
+      dispatch = dashboard?.dispatch;
+    }
+    const harness = fromDispatch && dashboard?.harness;
+    let turn: ResolvedTurnTrace | undefined;
+    try {
+      turn =
+        (harness ? bridge?.resolveTurnContext?.(harness) : undefined) ??
+        (active && bridge?.resolveTurnContext?.(active));
+    } catch {}
+    if (turn) {
+      return runWithDiagnosticSpanParent(turn.trace, turn.traceFlags, run);
+    }
+  }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
-  return runWithDiagnosticTraceContext(trace, () =>
-    withDiagnosticSpan(
-      () => tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose),
-      run,
-    ),
+  let end: ((failed: boolean) => void) | undefined;
+  try {
+    if (observer) {
+      end = bridge?.startSessionObserver?.(trace, purpose);
+    } else {
+      end = dispatch
+        ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
+        : bridge?.startBackgroundCompletion?.(trace, purpose);
+    }
+  } catch {}
+  if (!observer && !end) {
+    return run();
+  }
+  const execute = async () => {
+    let failed = true;
+    try {
+      const result = await run();
+      failed = isFailure?.(result) ?? false;
+      return result;
+    } finally {
+      try {
+        end?.(failed);
+      } catch {}
+    }
+  };
+  const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
+  return runWithDiagnosticSpanParent(
+    trace,
+    isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
+    execute,
+    observer ? "operation" : "caller",
   );
 }
 
@@ -218,7 +313,7 @@ export function prepareDiagnosticTracePropagation(
 function resolveExportedTraceContext(
   bridge: RegisteredDiagnosticTracePropagationBridge,
   traceContext: DiagnosticTraceContext,
-  purpose?: "postgres" | "mcp",
+  purpose?: "postgres" | "mcp" | "node",
 ): PropagatedTraceContext | undefined {
   try {
     return bridge.resolveTraceContext(traceContext, purpose);
@@ -236,6 +331,14 @@ export function runWithExportedDiagnosticTraceContext<T>(
   return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
     ? runWithDiagnosticTraceContext(trace, run)
     : run();
+}
+
+export function captureNodeInvokeTraceparent(): string | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  const active = getActiveDiagnosticTraceContext();
+  return bridge && active
+    ? formatDiagnosticTraceparent(resolveExportedTraceContext(bridge, active, "node"))
+    : undefined;
 }
 
 export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
