@@ -3,6 +3,7 @@
 // be refused with a report naming both, rather than filing a metadata change
 // that evicts the first node and is then filed back the other way.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import type { GatewayClientId } from "../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   loadOrCreateDeviceIdentity,
@@ -40,7 +41,7 @@ describe("one device identity, two live nodes", () => {
   async function sharedIdentity(
     label: string,
     pin: Platform = linuxNode,
-    clientId: string = GATEWAY_CLIENT_NAMES.NODE_HOST,
+    clientId: GatewayClientId = GATEWAY_CLIENT_NAMES.NODE_HOST,
   ) {
     const state = await createOpenClawTestState({ label, applyEnv: false });
     cleanups.push(state.cleanup);
@@ -70,7 +71,7 @@ describe("one device identity, two live nodes", () => {
     identity: DeviceIdentity,
     displayName: string,
     platform: Platform,
-    clientName: string = GATEWAY_CLIENT_NAMES.NODE_HOST,
+    clientName: GatewayClientId = GATEWAY_CLIENT_NAMES.NODE_HOST,
   ) {
     const client = await connectGatewayClient({
       url: `ws://127.0.0.1:${port}`,
