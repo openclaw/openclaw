@@ -2141,6 +2141,33 @@ describe("cron method validation", () => {
     expectCronSuccess(respond);
   });
 
+  it("allows a mode-only failure destination through the creating agent's saved owner conversation", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const sessionKey = "agent:main:conversation";
+    loadGatewaySessionEntry.mockReturnValue({
+      canonicalKey: sessionKey,
+      entry: { sessionId: "creating-session" },
+    });
+    const { context, respond } = await invokeCron(
+      "cron.add",
+      agentTurnCronParams({
+        delivery: { mode: "none", failureDestination: nestedAnnouncement },
+      }),
+      { client: callerClient("main", undefined, sessionKey) },
+    );
+    expectCronSuccess(respond);
+    expect(context.cron.add).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: expect.objectContaining({ sessionKey }) }),
+      expect.objectContaining({
+        sourceConversation: {
+          sessionKey,
+          sessionId: "creating-session",
+          lifecycleRevision: undefined,
+        },
+      }),
+    );
+  });
+
   it("still rejects an ambiguous nested recipient with multiple configured channels", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const { context, respond } = await invokeCronUpdate(
@@ -2207,33 +2234,37 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    [{ bestEffort: true }, true],
-    [{ failureDestination: { channel: "unconfigured-channel" } }, false],
-  ] as const)("validates only edited disabled failure routes: %j", async (delivery, accepted) => {
-    setRuntimeConfig(telegramSlackConfig());
-    const { context, respond } = await invokeCronUpdate(
-      { id: "cron-1", patch: { delivery } },
-      createCronJob({
-        failureAlert: false,
-        delivery: {
-          mode: "none",
-          channel: "telegram",
-          to: "123",
-          failureDestination: { mode: "announce", threadId: 41 },
-        },
-      }),
-    );
-    if (accepted) {
-      expect(context.cron.update).toHaveBeenCalled();
-      expectCronSuccess(respond);
-    } else {
-      expect(context.cron.update).not.toHaveBeenCalled();
-      expectResponseError(respond, {
-        code: "INVALID_REQUEST",
-        messageIncludes: "delivery.failureDestination.channel",
-      });
-    }
-  });
+    [{ bestEffort: true }, false, true],
+    [{ failureDestination: { channel: "unconfigured-channel" } }, false, false],
+    [{ bestEffort: true }, undefined, true],
+  ] as const)(
+    "validates only edited failure routes: %j, policy %s",
+    async (delivery, failureAlert, accepted) => {
+      setRuntimeConfig(telegramSlackConfig());
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { delivery } },
+        createCronJob({
+          failureAlert,
+          delivery: {
+            mode: "none",
+            channel: "telegram",
+            to: "123",
+            failureDestination: { mode: "announce", threadId: 41 },
+          },
+        }),
+      );
+      if (accepted) {
+        expect(context.cron.update).toHaveBeenCalled();
+        expectCronSuccess(respond);
+      } else {
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, {
+          code: "INVALID_REQUEST",
+          messageIncludes: "delivery.failureDestination.channel",
+        });
+      }
+    },
+  );
 
   it.each([
     [{ to: "123" }, false],

@@ -337,6 +337,27 @@ const cases: TopicCase[] = [
     destination: {},
   },
   {
+    name: "inherit the failure chat when an agent move changes the job alert transport",
+    initial: { agentId: "old", delivery: primary, failureAlert: { to: notify, threadId: 41 } },
+    config: failureRoutes,
+    patch: { agentId: "next" },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "inherit the failure chat when a session-agent move changes the job alert transport",
+    initial: { sessionKey: "agent:old:report", delivery: primary, failureAlert: { to: notify } },
+    config: failureRoutes,
+    patch: { sessionKey: "agent:next:report" },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "keep an explicit job-alert replacement on an agent transport change",
+    initial: { agentId: "old", delivery: primary, failureAlert: { to: notify } },
+    config: failureRoutes,
+    patch: { agentId: "next", failureAlert: { to: c, threadId: 88 } },
+    expected: { to: c, threadId: 88 },
+  },
+  {
     name: "inherit the failure chat when only the session agent changes transport",
     initial: { delivery: inheritedWebhook.delivery, sessionKey: "agent:old:report" },
     config: failureRoutes,

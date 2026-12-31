@@ -169,10 +169,7 @@ export async function assertValidCronAnnounceDelivery(
     });
   }
 
-  if (
-    params.failureDestinationUnchanged &&
-    !isFailureAlertEnabled(params.cfg.cron, params.failureAlert)
-  ) {
+  if (params.failureDestinationUnchanged) {
     return;
   }
   const failureDestination = params.delivery?.failureDestination;

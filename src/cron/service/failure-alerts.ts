@@ -524,9 +524,10 @@ export function retargetFailureDelivery(
   }
   const alert = patch.failureAlert;
   if (
-    alert &&
-    ("mode" in alert || "channel" in alert) &&
-    !("to" in alert) &&
+    ((alert && ("mode" in alert || "channel" in alert)) ||
+      "agentId" in requested ||
+      "sessionKey" in requested) &&
+    (!alert || !("to" in alert)) &&
     previous.failureAlert &&
     next.failureAlert &&
     next.failureAlert.to
