@@ -55,7 +55,7 @@ internal fun PluginDetailsScreen(
     if (catalogId != null && connection.isConnected) onLoadListing(catalogId)
   }
   LaunchedEffect(plugin?.enabled, change?.stage) {
-    if (confirmingDisable && (plugin?.enabled == false || change?.stage == GatewayPluginChange.Stage.Pending)) confirmingDisable = false
+    if (confirmingDisable && (plugin?.enabled == false || change?.stage is GatewayPluginChange.Stage.Pending)) confirmingDisable = false
   }
   val leave = {
     plugin?.let { onDismissChange(it.id) }
@@ -90,7 +90,7 @@ internal fun PluginDetailsScreen(
 
   val features = (listing as? GatewayPluginListingState.Loaded)?.listing?.features.orEmpty()
   when {
-    change?.stage == GatewayPluginChange.Stage.Pending -> {
+    change?.stage is GatewayPluginChange.Stage.Pending -> {
       PluginPendingPage(plugin, gatewayName, refreshing, onRefresh, leave)
     }
 
