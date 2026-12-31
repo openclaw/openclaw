@@ -24,6 +24,7 @@ import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
   canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
+  isChunkingVersionOnlyMismatch,
   isScopeOnlyMismatch,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
@@ -250,7 +251,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const syncProviderIdentities =
         this.syncProviderGeneration?.identities ?? this.resolveProviderIndexIdentities();
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
-      const indexIdentity = resolveMemoryIndexIdentityState({
+      const indexIdentityParams = {
         meta,
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
@@ -269,7 +270,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         hasIndexedChunks,
         hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
-      });
+      };
+      const indexIdentity = resolveMemoryIndexIdentityState(indexIdentityParams);
       if (
         meta &&
         syncProviderKey &&
@@ -380,7 +382,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         }
         const preserveSessions =
           sessionsPaused &&
-          (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
+          (indexIdentity.status === "valid" ||
+            isScopeOnlyMismatch(indexIdentity) ||
+            isChunkingVersionOnlyMismatch(indexIdentityParams));
         await this.runInPlaceReindex(progress, preserveSessions);
         return;
       }

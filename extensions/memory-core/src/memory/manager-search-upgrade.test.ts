@@ -20,7 +20,10 @@ import { runMemoryIndex } from "../cli-index-search.runtime.js";
 import { runMemoryStatus } from "../cli-status.runtime.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
-import { createManagerIndexFixture } from "./manager-index.test-support.js";
+import {
+  countMemoryIndexFtsMatches,
+  createManagerIndexFixture,
+} from "./manager-index.test-support.js";
 import {
   MEMORY_INDEX_PROVENANCE_VERSION,
   resolveConfiguredScopeHash,
@@ -313,6 +316,25 @@ it("keeps status inspection read-only during a version 6 upgrade", async () => {
     owner: "openclaw",
   });
   expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(6);
+});
+
+it("keeps indexed chats when a chunking upgrade runs while chat recall is paused", async () => {
+  const cfg = fixture.createConfig({ rememberAcrossConversations: true, vectorEnabled: false });
+  await fixture.seedSessionTranscript({
+    sessionId: "remember-only",
+    messages: [{ role: "assistant", timestamp: Date.now(), content: "Recall canary NEBULA-47." }],
+  });
+  const plugins = {
+    entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+  };
+  const dbPath = await publishIndex({ ...cfg, plugins }, "chunkingVersion");
+  expect(countMemoryIndexFtsMatches(dbPath, "NEBULA")).toBe(1);
+  const paused = await fixture.getFreshManager(cfg);
+  await paused.sync({ reason: "watch" });
+
+  expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(MEMORY_CHUNKING_VERSION);
+  const saved = await paused.search("NEBULA-47", { minScore: 0, sources: ["sessions"] });
+  expect(saved[0]?.source).toBe("sessions");
 });
 
 it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () => {
