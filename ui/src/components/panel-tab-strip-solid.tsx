@@ -126,7 +126,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         const { left, right } = tabBounds(selected);
         const viewport = group.getBoundingClientRect();
         const { direction, scrollPaddingInlineStart } = getComputedStyle(group);
-        const inset = parseFloat(scrollPaddingInlineStart) || 0;
+        const inset = Number.parseFloat(scrollPaddingInlineStart) || 0;
         const before = left - inset - viewport.left;
         const after = right + inset - viewport.right;
         if (before < 0 || after > 0) {

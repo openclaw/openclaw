@@ -715,7 +715,7 @@ openclaw-terminal-panel {
     font-weight: 700;
   }
   .tp-sheet .oc-sheet__backdrop {
-    background: color-mix(in srgb, var(--text-strong) 60%, transparent);
+    background: var(--native-scrim);
   }
   .tp-sheet .oc-sheet__panel {
     width: min(100%, 640px);

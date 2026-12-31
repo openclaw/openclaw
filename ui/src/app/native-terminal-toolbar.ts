@@ -36,16 +36,23 @@ function readHost(data: unknown): NativeTerminalHost {
 
 export function nativeTerminalToolbar(): NativeTerminalToolbar | undefined {
   const bridge = toolbarBridge();
-  return (
-    bridge && {
-      back: () => bridge.postMessage("back"),
-      setVisible: (visible) => bridge.postMessage(visible ? "shown" : "hidden"),
-      onHost: (listener) => {
-        bridge.onmessage = ({ data }) => listener(readHost(data));
-        return () => {
-          bridge.onmessage = null;
-        };
-      },
-    }
-  );
+  if (!bridge) {
+    return undefined;
+  }
+  const send = (message: string) => {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin
+    bridge.postMessage(message);
+  };
+  const receive = (handler: ToolbarBridge["onmessage"]) => {
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener
+    bridge.onmessage = handler;
+  };
+  return {
+    back: () => send("back"),
+    setVisible: (visible) => send(visible ? "shown" : "hidden"),
+    onHost: (listener) => {
+      receive(({ data }) => listener(readHost(data)));
+      return () => receive(null);
+    },
+  };
 }
