@@ -5,6 +5,13 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Meta",
 
 let keyboardInput = false;
 let unmarked: WeakRef<HTMLElement> | undefined;
+let pointerTargets: WeakRef<Element>[] = [];
+
+export const PRESSED_CONTROL = "a[href], button, [tabindex]:not([tabindex='-1'])";
+
+export function lastPointerTarget(): Element | undefined {
+  return pointerTargets.map((ref) => ref.deref()).find((target) => target?.isConnected);
+}
 
 export function focusProgrammatically(element: HTMLElement, options?: FocusOptions): void {
   if (element.ownerDocument !== document || element.matches(TEXT_ENTRY)) {
@@ -38,5 +45,16 @@ if (typeof window !== "undefined") {
     },
     { capture: true, passive: true },
   );
-  listen(window, "pointerdown", () => (keyboardInput = false), { capture: true, passive: true });
+  listen(
+    window,
+    "pointerdown",
+    (event: PointerEvent) => {
+      keyboardInput = false;
+      const target = event.target instanceof Element ? event.target : null;
+      pointerTargets = [target, target?.closest(PRESSED_CONTROL)].flatMap((element) =>
+        element ? [new WeakRef(element)] : [],
+      );
+    },
+    { capture: true, passive: true },
+  );
 }

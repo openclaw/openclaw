@@ -15,7 +15,11 @@ import {
 import { createSnapshotRecord, parseSnapshotRecord } from "../session-snapshot-record.ts";
 import { renderChatThread, TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
 import type { SidebarFullMessageLoader } from "./chat-sidebar-content-types.ts";
-import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  toggleTranscriptSearch,
+  type ChatThreadProps,
+} from "./chat-thread-interactions.ts";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { projectTranscriptRecovery } from "./chat-transcript-recovery.ts";
 import {
@@ -92,6 +96,9 @@ async function searchTranscript(pane: RecoveryTranscriptElement, query: string) 
   );
   input.value = query;
   input.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitForSolid(() =>
+    expect(getTranscriptState(pane.props.paneId).search.snapshot.query).toBe(query),
+  );
   await pane.settleUpdates();
 }
 

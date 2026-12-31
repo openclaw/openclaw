@@ -6,6 +6,7 @@ import type {
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
@@ -17,7 +18,12 @@ import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annot
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import {
+  KEYBOARD_SHORTCUT_COMBOS,
+  matchesShortcutCombo,
+} from "../../lib/keyboard-shortcut-contract.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
+import { lastPointerTarget, PRESSED_CONTROL } from "../../lib/programmatic-focus.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -79,6 +85,7 @@ import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts
 import {
   getTranscriptState,
   resetThreadPresentation,
+  toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
@@ -333,6 +340,63 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   };
 
+  private ownsUnclaimedTranscriptSearch(event: KeyboardEvent): boolean {
+    if (!this.state || !this.conversationPresented || this.element.hasAttribute("data-outgoing")) {
+      return false;
+    }
+    const fromDock = this.focusedTarget(event)
+      ? event
+          .composedPath()
+          .some((node) => node instanceof Element && node.classList.contains("assistant-panel"))
+      : chatInputOwnerForContext(this.context).current === "dock" &&
+        Boolean(lastPointerTarget()?.closest(".assistant-panel"));
+    if (this.inputRegion === "dock") {
+      return fromDock && this.active;
+    }
+    return !fromDock && this.selected;
+  }
+
+  private focusedTarget(event: KeyboardEvent): HTMLElement | undefined {
+    const target = event.target;
+    return target instanceof HTMLElement &&
+      target !== document.body &&
+      target !== document.documentElement
+      ? target
+      : undefined;
+  }
+
+  private transcriptSearchOrigin(event: KeyboardEvent): EventTarget | null {
+    const focused = this.focusedTarget(event);
+    if (focused) {
+      return focused;
+    }
+    const clicked = lastPointerTarget()?.closest<HTMLElement>(PRESSED_CONTROL);
+    return clicked && !clicked.closest("[inert]") ? clicked : event.target;
+  }
+
+  private readonly handleUnclaimedTranscriptSearch = (event: KeyboardEvent) => {
+    if (
+      !isNativeMacWebChromeHost() ||
+      event.defaultPrevented ||
+      hasModalSurface(this.element.ownerDocument) ||
+      !matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.transcriptSearch, event) ||
+      !this.ownsUnclaimedTranscriptSearch(event)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const origin = this.transcriptSearchOrigin(event);
+    toggleTranscriptSearch(this.presentationId, () => {
+      if (!(origin instanceof HTMLElement) || !origin.isConnected) {
+        this.focusComposerInput();
+      } else if (origin instanceof HTMLTextAreaElement) {
+        focusComposerInput(origin, { preventScroll: true });
+      } else {
+        origin.focus({ preventScroll: true });
+      }
+    });
+  };
+
   override start(
     inlineCommandPresentation?: InlineCommandPresentation,
     inlineCommandPreparationError?: string,
@@ -356,6 +420,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(this.element, "focusin", this.handlePaneFocus));
     chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
+    chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedTranscriptSearch));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),
