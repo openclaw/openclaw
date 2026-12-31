@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as configPaths from "../config/paths.js";
 import { runClientCredentialOperationAsync } from "../infra/client-credential-async.js";
 import {
   clearDeviceAuthToken,
@@ -391,81 +392,112 @@ describe("collectDevicePairingHealthFindings", () => {
   it.each(["home", "state-only"] as const)(
     "checks native scoped auth for the selected local Gateway (%s)",
     async (layout) => {
-      await withOpenClawTestState({ layout, env: { OPENCLAW_TEST_FAST: "1" } }, async (state) => {
-        const { deviceId, publicKeyPem } = loadOrCreateDeviceIdentity();
-        const pairing = await requestDevicePairing({
-          deviceId,
-          publicKey: publicKeyRawBase64UrlFromPem(publicKeyPem),
-          role: "operator",
-          scopes: ["operator.read"],
-        });
-        await approveDevicePairing(pairing.request.requestId, { callerScopes: ["operator.read"] });
-        const gateway =
-          layout === "home"
-            ? "local"
-            : `local:${createHash("sha256")
-                .update(await fs.realpath(state.stateDir))
-                .digest("hex")}`;
-        const store = async (scopes: string[]) => {
-          await runClientCredentialOperationAsync(state.env, {
-            kind: "native.tokens.clear",
-            device_id: deviceId,
-            selector: { kind: "gateway", gateway },
-          });
-          await seedDeviceAuthToken({ deviceId, role: "operator", token: "cached-token", scopes });
-          await runClientCredentialOperationAsync(state.env, {
-            kind: "native.token.claim",
-            device_id: deviceId,
+      await withOpenClawTestState(
+        { layout, env: { OPENCLAW_TEST_FAST: "1", CFFIXED_USER_HOME: undefined } },
+        async (state) => {
+          using accountHome = vi
+            .spyOn(configPaths, "resolveSystemAccountHomeDir")
+            .mockReturnValue(state.home);
+          const { deviceId, publicKeyPem } = loadOrCreateDeviceIdentity();
+          const pairing = await requestDevicePairing({
+            deviceId,
+            publicKey: publicKeyRawBase64UrlFromPem(publicKeyPem),
             role: "operator",
-            gateway,
+            scopes: ["operator.read"],
           });
-        };
+          await approveDevicePairing(pairing.request.requestId, {
+            callerScopes: ["operator.read"],
+          });
+          const gateway =
+            layout === "home"
+              ? "local"
+              : `local:${createHash("sha256")
+                  .update(await fs.realpath(state.stateDir))
+                  .digest("hex")}`;
+          const store = async (scopes: string[]) => {
+            await runClientCredentialOperationAsync(state.env, {
+              kind: "native.tokens.clear",
+              device_id: deviceId,
+              selector: { kind: "gateway", gateway },
+            });
+            await seedDeviceAuthToken({
+              deviceId,
+              role: "operator",
+              token: "cached-token",
+              scopes,
+            });
+            await runClientCredentialOperationAsync(state.env, {
+              kind: "native.token.claim",
+              device_id: deviceId,
+              role: "operator",
+              gateway,
+            });
+          };
 
-        await store(["operator.read"]);
-        expect(await collect("local")).toEqual([]);
-        await store(["operator.admin"]);
-        expect(await collect("local")).toEqual([
-          expect.objectContaining({
-            requirement: "local-scopes-mismatch",
-            target: `${deviceId}:operator`,
-          }),
-        ]);
-        await withEnvAsync({ OPENCLAW_GATEWAY_URL: "wss://other.example.test" }, async () => {
-          callGatewayMock.mockResolvedValueOnce({
-            pending: [],
-            paired: [
-              pairedDevice({
-                deviceId,
-                tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
-              }),
-            ],
-          });
-          expect(await collect("local", true)).toEqual([]);
-          callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
-          expect(await collect("local", true)).toEqual([
-            expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+          await store(["operator.read"]);
+          expect(await collect("local")).toEqual([]);
+          await store(["operator.admin"]);
+          expect(await collect("local")).toEqual([
+            expect.objectContaining({
+              requirement: "local-scopes-mismatch",
+              target: `${deviceId}:operator`,
+            }),
           ]);
-        });
-        expect(
-          await collectDevicePairingHealthFindings({
-            cfg: { gateway: { mode: "local" } },
-            env: { ...state.env, OPENCLAW_STATE_DIR: state.path("another-gateway") },
-          }),
-        ).toEqual([expect.objectContaining({ requirement: "local-scopes-mismatch" })]);
+          await withEnvAsync({ HOME: state.path("another-shell-home") }, async () => {
+            expect(await collect("local")).toEqual([
+              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+            ]);
+          });
+          accountHome.mockReturnValue(state.path("another-account-home"));
+          await withEnvAsync({ CFFIXED_USER_HOME: state.home }, async () => {
+            expect(await collect("local")).toEqual([
+              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+            ]);
+          });
+          accountHome.mockReturnValue(state.home);
+          await withEnvAsync({ OPENCLAW_GATEWAY_URL: "wss://other.example.test" }, async () => {
+            callGatewayMock.mockResolvedValueOnce({
+              pending: [],
+              paired: [
+                pairedDevice({
+                  deviceId,
+                  tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
+                }),
+              ],
+            });
+            expect(await collect("local", true)).toEqual([]);
+            callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
+            const fallbackFindings = await collect("local", true);
+            expect(fallbackFindings).toEqual([
+              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+            ]);
+            expect(fallbackFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
+            expect(fallbackFindings[0]?.fixHint).not.toContain("devices rotate");
+          });
+          expect(
+            await collectDevicePairingHealthFindings({
+              cfg: { gateway: { mode: "local" } },
+              env: { ...state.env, OPENCLAW_STATE_DIR: state.path("another-gateway") },
+            }),
+          ).toEqual([expect.objectContaining({ requirement: "local-scopes-mismatch" })]);
 
-        await store(["operator.read"]);
-        expect(await collect("local")).toEqual([]);
-        {
-          using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
-          expect((await rotateDeviceToken({ deviceId, role: "operator" })).ok).toBe(true);
-        }
-        expect(await collect("local")).toEqual([
-          expect.objectContaining({
-            requirement: "local-token-stale",
-            target: `${deviceId}:operator`,
-          }),
-        ]);
-      });
+          await store(["operator.read"]);
+          expect(await collect("local")).toEqual([]);
+          {
+            using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+            expect((await rotateDeviceToken({ deviceId, role: "operator" })).ok).toBe(true);
+          }
+          const staleFindings = await collect("local");
+          expect(staleFindings).toEqual([
+            expect.objectContaining({
+              requirement: "local-token-stale",
+              target: `${deviceId}:operator`,
+            }),
+          ]);
+          expect(staleFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
+          expect(staleFindings[0]?.fixHint).not.toContain("devices rotate");
+        },
+      );
     },
   );
 

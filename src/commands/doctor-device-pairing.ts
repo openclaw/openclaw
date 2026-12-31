@@ -8,7 +8,11 @@ import {
   formatRecoveryCommand,
 } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
-import { normalizePathForComparison, resolveStateDir } from "../config/paths.js";
+import {
+  normalizePathForComparison,
+  resolveStateDir,
+  resolveSystemAccountHomeDir,
+} from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveGatewayUrlOverride } from "../gateway/client-bootstrap.js";
@@ -50,7 +54,7 @@ type DoctorPairedDevice = Omit<PairedDevice, "tokens"> & {
 type DoctorPairingSnapshot = {
   pending: DevicePairingPendingRequest[];
   paired: DoctorPairedDevice[];
-  isLocalGateway: boolean;
+  source: "local-state" | "local-route" | "remote-route";
 };
 
 function normalizeGatewayPairedDevice(device: GatewayListedPairedDevice): DoctorPairedDevice {
@@ -75,8 +79,10 @@ async function loadDoctorPairingSnapshot(params: {
     try {
       const { bindAgentToolGatewayRequest } = await import("../agents/tools/in-process-gateway.js");
       const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
-      const isLocalGateway =
-        params.cfg.gateway?.mode !== "remote" && !resolveGatewayUrlOverride({}).url;
+      const source =
+        params.cfg.gateway?.mode !== "remote" && !resolveGatewayUrlOverride({}).url
+          ? "local-route"
+          : "remote-route";
       const payload = await requestGateway<GatewayDevicePairingPayload>({
         method: "device.pair.list",
         timeoutMs: 5_000,
@@ -86,7 +92,7 @@ async function loadDoctorPairingSnapshot(params: {
       return {
         pending: payload.pending,
         paired: payload.paired.map(normalizeGatewayPairedDevice),
-        isLocalGateway,
+        source,
       };
     } catch {}
   }
@@ -97,7 +103,7 @@ async function loadDoctorPairingSnapshot(params: {
   return {
     pending: local.pending,
     paired: local.paired.map(normalizeLocalPairedDevice),
-    isLocalGateway: true,
+    source: "local-state",
   };
 }
 
@@ -314,14 +320,21 @@ async function collectLocalDeviceAuthFindings(
   const findings: HealthFinding[] = [];
   const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
   const stateDir = normalizePathForComparison(resolveStateDir());
-  const defaultStateDir = normalizePathForComparison(
-    path.join(resolveRequiredOsHomeDir(), ".openclaw"),
-  );
-  const gateway = !snapshot.isLocalGateway
-    ? null
-    : stateDir === defaultStateDir
-      ? "local"
-      : `local:${createHash("sha256").update(stateDir.trim()).digest("hex")}`;
+  let nativeHome = process.env.CFFIXED_USER_HOME;
+  if (!nativeHome) {
+    try {
+      nativeHome = resolveSystemAccountHomeDir();
+    } catch {
+      nativeHome = resolveRequiredOsHomeDir();
+    }
+  }
+  const defaultStateDir = normalizePathForComparison(path.join(nativeHome, ".openclaw"));
+  const gateway =
+    snapshot.source === "remote-route"
+      ? null
+      : stateDir === defaultStateDir
+        ? "local"
+        : `local:${createHash("sha256").update(stateDir.trim()).digest("hex")}`;
   for (const entry of localTokens) {
     const decoded = decodeClientNativeTokenRole(entry.role);
     const role = decoded.role.trim();
@@ -336,27 +349,39 @@ async function collectLocalDeviceAuthFindings(
       path: "identity.device-auth",
       target: `${paired.deviceId}:${role}`,
     };
+    const nativeReconnectHint =
+      decoded.gateway === null
+        ? undefined
+        : snapshot.source === "local-state"
+          ? `Reconnect the affected client to the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`
+          : "Reconnect the affected client to the selected local Gateway. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.";
     const pairedToken = findTokenSummary(paired, role);
     if (!pairedToken) {
       if (approvedRoles.has(role)) {
         continue;
       }
+      const fixHint =
+        nativeReconnectHint ??
+        `Reconnect with shared gateway auth to refresh local auth, or remove the stale cached ${role} auth entry.`;
       findings.push({
         ...finding,
         requirement: "local-role-no-longer-approved",
-        message: `Local cached ${role} device auth for ${deviceLabel} no longer has a matching active gateway token, and that role is no longer approved for this device. Reconnect with shared gateway auth to refresh local auth, or remove the stale cached ${role} auth entry.`,
-        fixHint: `Reconnect with shared gateway auth to refresh local auth, or remove the stale cached ${role} auth entry.`,
+        message: `Local cached ${role} device auth for ${deviceLabel} no longer has a matching active gateway token, and that role is no longer approved for this device. ${fixHint}`,
+        fixHint,
       });
       continue;
     }
     const rotateCommand = formatRotateCommand(paired.deviceId, role);
     const gatewayIssuedAtMs = pairedToken.rotatedAtMs ?? pairedToken.createdAtMs;
     if (entry.updatedAtMs < gatewayIssuedAtMs) {
+      const fixHint =
+        nativeReconnectHint ??
+        `Reconnect with shared gateway auth to refresh it, or rotate again with ${rotateCommand}.`;
       findings.push({
         ...finding,
         requirement: "local-token-stale",
-        message: `Local cached ${role} device token for ${deviceLabel} predates the gateway rotation. This is a stale device-token pattern and can fail with device token mismatch. Reconnect with shared gateway auth to refresh it, or rotate again with ${rotateCommand}.`,
-        fixHint: `Reconnect with shared gateway auth to refresh it, or rotate again with ${rotateCommand}.`,
+        message: `Local cached ${role} device token for ${deviceLabel} predates the gateway rotation. This is a stale device-token pattern and can fail with device token mismatch. ${fixHint}`,
+        fixHint,
       });
       continue;
     }
@@ -367,11 +392,14 @@ async function collectLocalDeviceAuthFindings(
       (roleScopesAllow({ role, requestedScopes: cachedScopes, allowedScopes: pairedScopes }) &&
         roleScopesAllow({ role, requestedScopes: pairedScopes, allowedScopes: cachedScopes }));
     if (!scopesGrantSameAccess) {
+      const fixHint =
+        nativeReconnectHint ??
+        `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`;
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",
-        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`,
-        fixHint: `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`,
+        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. ${fixHint}`,
+        fixHint,
       });
     }
   }
