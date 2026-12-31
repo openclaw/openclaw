@@ -2075,7 +2075,8 @@ describe("doctor health contributions", () => {
       seed: (finding: HealthFinding) =>
         mocks.collectStalePluginRuntimeSymlinkHealthFindings.mockResolvedValueOnce([finding]),
       finding: { path: "/tmp/node_modules/left-pad" },
-      args: undefined,
+      env: { OPENCLAW_PROFILE: "work" },
+      args: (ctx) => [{ env: ctx.env }],
     },
     {
       id: "workspace-suggestions",
@@ -2125,11 +2126,15 @@ describe("doctor health contributions", () => {
     seed: (finding: HealthFinding) => void;
     finding?: Partial<HealthFinding>;
     cfg?: OpenClawConfig;
+    env?: NodeJS.ProcessEnv;
     args?: (ctx: ReturnType<typeof createDoctorLintFixture>) => unknown[];
   }>)(
     "keeps $id opt-in and delegates selected lint to its owner",
     async ({ id, collect, seed, finding, args, ...options }) => {
-      const ctx = createDoctorLintFixture("cfg" in options ? options.cfg : {});
+      const ctx = createDoctorLintFixture(
+        "cfg" in options ? options.cfg : {},
+        "env" in options ? { env: options.env } : {},
+      );
       const checkId = `core/doctor/${id}`;
       seed({ checkId, severity: "warning", message: "Synthetic owner finding", ...finding });
       await expectOptInLintFindings(

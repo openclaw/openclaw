@@ -44,7 +44,7 @@ import {
   type ChatSessionSnapshot,
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { createSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 

@@ -274,6 +274,10 @@ export async function buildDynamicTools(
       webFetchHostnameAllowlistRef,
       hookChannelId: resolveCodexAppServerHookChannelId(params, input.sandboxSessionKey),
       modelHasVision,
+      ...(isCodexMemoryFlushRun(params) ||
+      isCodexDynamicToolExcluded(input.pluginConfig, ["computer"])
+        ? { computerTransport: null }
+        : {}),
       computerContextEpoch: input.computerContextEpoch,
       oneShotCliRun: params.oneShotCliRun,
       registerRunCleanup: input.registerRunCleanup,
