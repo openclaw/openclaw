@@ -167,7 +167,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
 }
 
 export async function scanMemoryUsageCostRollup(params: {
-  file: UsageCostTranscriptFile;
+  file: UsageCostTranscriptFile & { size: number };
   events: Array<{ seq: number; eventJson: string }>;
   pricingFingerprint: string;
   resolveCosts: UsageCostRollupScanInput["resolveCosts"];

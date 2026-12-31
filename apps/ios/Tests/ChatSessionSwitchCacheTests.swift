@@ -6,6 +6,31 @@ import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
+private struct UnansweredChatTransport: OpenClawChatTransport {
+    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+
+    func sendMessage(
+        sessionKey _: String,
+        message _: String,
+        thinking _: String,
+        idempotencyKey: String,
+        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
+        .init(runId: idempotencyKey, status: "started")
+    }
+
+    func requestHealth(timeoutMs _: Int) async throws -> Bool {
+        true
+    }
+
+    func events() -> AsyncStream<OpenClawChatTransportEvent> {
+        AsyncStream { $0.finish() }
+    }
+}
+
 private actor SwitchTranscriptCache: OpenClawChatTranscriptCache {
     let read = DispatchSemaphore(value: 0)
     let finished = DispatchSemaphore(value: 0)
@@ -178,7 +203,7 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(oldBranch.isEmpty)
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:from",
-            transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
+            transport: UnansweredChatTransport(),
             transcriptCache: store)
         defer { model.detachTransport() }
         model.recentPageForSelection = { key in key == refresh.key ? refresh : nil }
@@ -209,7 +234,7 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(denied.isEmpty)
         let restored = OpenClawChatViewModel(
             sessionKey: row.key,
-            transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
+            transport: UnansweredChatTransport(),
             transcriptCache: store)
         defer { restored.detachTransport() }
         restored.confirmedRecentPage = { [weak restored] key in

@@ -234,11 +234,7 @@ it.each(hostKinds)("refuses a former chat owner's %s and says so", async (kind) 
   expect(seen, JSON.stringify(seen)).toMatchObject({
     enabled: true,
     ran: false,
-    error: expect.stringContaining(
-      kind === "stream"
-        ? "its owner can no longer run it"
-        : "The access of the person who started it has ended.",
-    ),
+    error: expect.stringContaining("The access of the person who started it has ended."),
     alerted: true,
   });
 });

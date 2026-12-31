@@ -48,7 +48,10 @@ import {
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
-import { restoreHeldIdleSummary } from "../../prompt-cache-idle-summary-store.js";
+import {
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -65,6 +68,7 @@ import {
   estimateVariableRequestTokens,
 } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import { resolveUtilityCheckpointRoute } from "../../utility-checkpoint.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -696,7 +700,26 @@ export async function prepareEmbeddedAttemptHistory(
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
       });
-      if (view) {
+      const summarizesReturn =
+        view?.opensIdle === true &&
+        !cacheReadFork &&
+        compactionEnabled &&
+        !isIdleSummaryDisabled(attempt.config) &&
+        readOwedNotesSource(sessionEntry) === undefined &&
+        attempt.operation !== "settled-tool-finalization" &&
+        attempt.trigger !== "memory" &&
+        !activeContextEngine?.info.ownsCompaction &&
+        resolveUtilityCheckpointRoute({
+          config: attempt.config,
+          agentId: sessionAgentId,
+          route: {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            authProfileId: attempt.authProfileId,
+          },
+        }) !== undefined &&
+        waitForHeldSummary(attempt.runId, true);
+      if (view && !summarizesReturn) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
         handoffRecord = cacheReadFork ? undefined : view.record;
