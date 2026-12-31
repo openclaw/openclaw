@@ -28,6 +28,7 @@ export type SessionPrefetchUpdate = {
   openSessionKeys: readonly string[];
   loadingSessionKeys?: readonly string[];
   hiddenConversationSessionKeys?: readonly string[];
+  pagePresented?: boolean;
   rows: readonly GatewaySessionRow[] | null;
 };
 
@@ -130,7 +131,13 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
+      syncPrefetch = createSessionPrefetch(
+        host,
+        cache,
+        store,
+        () => context,
+        () => current.pagePresented !== false,
+      ).sync;
       return dispose;
     });
   }

@@ -2,8 +2,13 @@ import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import {
+  loadStoredSidebarSessionsShowCron,
+  loadStoredSidebarSessionsShowSystem,
+} from "../../components/app-sidebar-session-types.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { filterVisibleSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
 import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
@@ -60,6 +65,15 @@ type SessionPrefetchCycle = {
   snapshot: SessionPrefetchSnapshot;
   candidate?: SessionPrefetchCandidate;
 };
+
+function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
+  return filterVisibleSessionRows(rows, {
+    agentId: "",
+    defaultAgentId: "",
+    showCron: loadStoredSidebarSessionsShowCron(),
+    showSystem: loadStoredSidebarSessionsShowSystem(),
+  }).filter((row) => !row.incognito);
+}
 
 class SessionPrefetcher {
   private connected = false;
@@ -235,8 +249,7 @@ class SessionPrefetcher {
         resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
       ),
     );
-    return (snapshot.rows ?? [])
-      .filter((row) => !row.archived && !row.incognito)
+    const recent = sidebarRows(snapshot.rows ?? [])
       .map((row) => ({
         row,
         snapshotKey: resolveChatSnapshotKey(snapshot.snapshotHost, {
@@ -250,11 +263,17 @@ class SessionPrefetcher {
           !openKeys.has(snapshotKey) && isPersistableChatSnapshotKey(snapshotKey),
       )
       .toSorted((left, right) => right.activityAt - left.activityAt)
-      .slice(0, Math.max(0, MAX_CACHED_CHAT_SESSIONS - openKeys.size))
-      .filter(
-        ({ row, snapshotKey, activityAt }) =>
-          !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
-      );
+      .slice(0, Math.max(0, MAX_CACHED_CHAT_SESSIONS - openKeys.size));
+    const recentKeys = new Set(recent.map(({ snapshotKey }) => snapshotKey));
+    for (const snapshotKey of this.settledActivity.keys()) {
+      if (!recentKeys.has(snapshotKey)) {
+        this.settledActivity.delete(snapshotKey);
+      }
+    }
+    return recent.filter(
+      ({ row, snapshotKey, activityAt }) =>
+        !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
+    );
   }
 
   private isCurrent(
@@ -274,11 +293,12 @@ class SessionPrefetcher {
     if (!candidate) {
       return true;
     }
+    const row = current.rows?.find(({ key }) => key === candidate.row.key);
     return (
       !this.isOpen(candidate.snapshotKey) &&
-      current.rows?.some(
-        (row) => row.key === candidate.row.key && row.sessionId === candidate.row.sessionId,
-      ) === true
+      row?.sessionId === candidate.row.sessionId &&
+      !row?.hasActiveRun &&
+      sidebarRows(row ? [row] : []).length === 1
     );
   }
 
@@ -315,6 +335,7 @@ export function createSessionPrefetch(
   cache: ChatMessageCache,
   snapshotStore: SessionSnapshotStore,
   readContext: () => SessionPrefetchContext | undefined,
+  isPagePresented: () => boolean,
 ): {
   sync: () => void;
   warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
@@ -379,9 +400,9 @@ export function createSessionPrefetch(
         connection !== null &&
         sessions.isConnectionScopeCurrent(connection),
       openSessionKeys: panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : [])),
-      presentedTranscriptsReady: !panes.some(
-        (pane) => pane.presented !== false && pane.transcriptLoading === true,
-      ),
+      presentedTranscriptsReady:
+        isPagePresented() &&
+        !panes.some((pane) => pane.presented !== false && pane.transcriptLoading === true),
       rows: source.sessions.state.result?.sessions ?? null,
       snapshotHost: snapshotHostFor(source),
     });

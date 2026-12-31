@@ -110,6 +110,8 @@ describe("saved chat refresh", () => {
   it.each([
     "session removal before a list revision",
     "session replacement on a new revision",
+    "archiving",
+    "a new turn",
     "client replacement",
     "same-client reconnect",
     "session invalidation",
@@ -136,6 +138,10 @@ describe("saved chat refresh", () => {
         ...snapshot,
         rows: [{ ...original, sessionId: "replacement" }],
       });
+    } else if (change === "archiving") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, archived: true }] });
+    } else if (change === "a new turn") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, hasActiveRun: true }] });
     } else if (change === "client replacement") {
       updatePrefetch({ ...snapshot, client: createTestGatewayClient(request) });
     } else if (change === "same-client reconnect") {
@@ -205,6 +211,8 @@ describe("saved chat refresh", () => {
       row(keys[0], NOW),
       { ...row("agent:main:running", NOW), hasActiveRun: true },
       { ...row("agent:main:archived", NOW), archived: true },
+      row("agent:main:cron:nightly", NOW),
+      row("agent:main:subagent:helper", NOW),
       row("agent:main:dashboard:incognito-private", NOW),
       { ...row("agent:main:marked-private", NOW), incognito: true as const },
     ];
@@ -240,6 +248,32 @@ describe("saved chat refresh", () => {
     }
     await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
+  });
+
+  it("checks a chat again when it returns to the recent list", async () => {
+    const request = historyRequest();
+    const state = prefetchState(request, []);
+    for (const key of ["agent:main:first", "agent:main:second", "agent:main:first"]) {
+      updatePrefetch({ ...state, rows: [row(key, NOW)] });
+      await advancePrefetch();
+    }
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([
+      "agent:main:first",
+      "agent:main:second",
+      "agent:main:first",
+    ]);
+  });
+
+  it("pauses while another page covers the chat page", async () => {
+    const request = historyRequest();
+    const state = prefetchState(request, [row("agent:main:recent", NOW)]);
+    updatePrefetch({ ...state, pagePresented: false });
+    await advancePrefetch(10_000);
+    expect(request).not.toHaveBeenCalled();
+
+    updatePrefetch(state);
+    await advancePrefetch();
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it.each(["presented alias", "fresh snapshot", "full presented cache"])(

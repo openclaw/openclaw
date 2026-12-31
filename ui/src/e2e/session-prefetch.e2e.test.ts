@@ -132,6 +132,7 @@ suite.define(() => {
   it("shows a reply that finished in another chat as soon as that chat opens", async () => {
     const reportKey = "agent:main:weekly-report";
     const workKey = "agent:main:workspace";
+    const notesKey = "agent:main:notes";
     const workspace = createControlUiSessionRow(workKey, "Workspace", 2);
     const report = {
       ...createControlUiSessionRow(reportKey, "Weekly report", 1),
@@ -162,9 +163,9 @@ suite.define(() => {
       const target = { sessionKey: reportKey };
       const link = page.locator(`openclaw-app-sidebar [data-session-key="${reportKey}"] a`).first();
       const reads = async () => (await gateway.getRequests("chat.history", target)).length;
-      const listReport = async (row: object) => {
+      const listReport = async (...rows: object[]) => {
         const lists = (await gateway.getRequests("sessions.list")).length;
-        await gateway.setSessionsListResponse(sessionsListResponse([workspace, row]));
+        await gateway.setSessionsListResponse(sessionsListResponse([workspace, ...rows]));
         await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
         await expect
           .poll(async () => (await gateway.getRequests("sessions.list")).length)
@@ -185,13 +186,16 @@ suite.define(() => {
           messageSeq: message["__openclaw"].seq,
         })),
       });
-      await listReport({
-        ...finished,
-        hasActiveRun: true,
-        status: "running",
-        label: "Report busy",
-      });
+      await listReport(
+        { ...finished, hasActiveRun: true, status: "running", label: "Report busy" },
+        createControlUiSessionRow(notesKey, "Notes", 1),
+      );
       await link.getByText("Report busy").waitFor();
+      await expect
+        .poll(
+          async () => (await gateway.getRequests("chat.history", { sessionKey: notesKey })).length,
+        )
+        .toBe(1);
       expect(await reads()).toBe(1);
 
       await listReport({ ...finished, label: "Report done" });
