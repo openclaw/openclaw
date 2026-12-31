@@ -672,17 +672,14 @@ export class SandboxFsPathGuard {
     return resolveSandboxFsMount(this.mountsByContainer, normalized, this.containerOnlyMounts);
   }
 
-  async statLinkFreePath(
-    containerPath: string,
-    signal?: AbortSignal,
-  ): Promise<{ stat: fs.Stats | null } | undefined> {
+  async isLinkFree(containerPath: string, signal?: AbortSignal): Promise<boolean> {
     signal?.throwIfAborted();
     const target = normalizeContainerPathCore(containerPath);
     const outermost = this.mountsByContainer
       .filter((mount) => isPathInsideContainerRoot(mount.containerRoot, target))
       .toSorted((a, b) => a.containerRoot.length - b.containerRoot.length)[0];
     if (process.platform === "win32" || !outermost || /[\r\n]/u.test(target)) {
-      return undefined;
+      return false;
     }
     let current = normalizeContainerPathCore(outermost.containerRoot);
     const remaining = path.posix.relative(current, target).split("/").filter(Boolean);
@@ -694,7 +691,7 @@ export class SandboxFsPathGuard {
         { containerOnlyAsUnmapped: true },
       );
       if (!mount) {
-        return undefined;
+        return false;
       }
       let stat: fs.Stats;
       try {
@@ -702,15 +699,15 @@ export class SandboxFsPathGuard {
           path.join(mount.canonicalHostRoot, path.posix.relative(mount.containerRoot, current)),
         );
       } catch (error) {
-        return isMissingPathError(error) ? { stat: null } : undefined;
+        return isMissingPathError(error);
       }
       signal?.throwIfAborted();
       if (stat.isSymbolicLink()) {
-        return undefined;
+        return false;
       }
       const next = remaining.shift();
       if (next === undefined) {
-        return { stat };
+        return true;
       }
       current = path.posix.join(current, next);
     }
@@ -722,7 +719,7 @@ export class SandboxFsPathGuard {
     resolveIdentity?: boolean;
     signal?: AbortSignal;
   }): Promise<string> {
-    if (await this.statLinkFreePath(params.containerPath, params.signal)) {
+    if (await this.isLinkFree(params.containerPath, params.signal)) {
       return normalizeContainerPathCore(params.containerPath);
     }
     const script = [
