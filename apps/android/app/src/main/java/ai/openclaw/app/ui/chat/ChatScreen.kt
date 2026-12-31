@@ -1420,6 +1420,7 @@ internal fun ChatScreen(
 internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
 
 private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_OFFLINE_DETAILS_MS = 15_000L
 
 internal fun resolveChatOfflineNotice(
   display: GatewayConnectionDisplay,
@@ -1429,6 +1430,7 @@ internal fun resolveChatOfflineNotice(
     display.isConnected -> ChatOfflineNoticeKind.None
     offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
     display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_OFFLINE_DETAILS_MS -> ChatOfflineNoticeKind.Panel
     offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
     else -> ChatOfflineNoticeKind.None
   }
@@ -1445,8 +1447,10 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
   val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
   var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
   LaunchedEffect(droppedAt) {
-    delay(CHAT_RECONNECT_HINT_MS - (SystemClock.elapsedRealtime() - droppedAt))
-    elapsed = SystemClock.elapsedRealtime() - droppedAt
+    for (threshold in longArrayOf(CHAT_RECONNECT_HINT_MS, CHAT_OFFLINE_DETAILS_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
   }
   return resolveChatOfflineNotice(display, elapsed)
 }
