@@ -1783,6 +1783,14 @@ fn saved_registration(
         });
     }
     if desktop_router {
+        // Both resolvers chose the desktop's own router. Another desktop
+        // can still need the recorded native slot. A conflicting shared
+        // preference can depend on the old command remaining unavailable.
+        if selected.is_none() && installed && existing_slot && !may_offer {
+            return resolve(Registration::RepairCommand {
+                named_backup: false,
+            });
+        }
         return resolve(Registration::Keep);
     }
     // A saved selection already outranks the cache. Restoring its command
@@ -2827,12 +2835,9 @@ fn register_handler(
             // Neither resolver has to select a backup during its upgrade.
             // Record a verified in-place launch without rewriting its Exec.
             let named_backup = matches!(action, Registration::RepairCommand { named_backup: true });
-            // A desktop-specific default can hide a recorded native slot
-            // used by other desktops. Repair its command without reindexing.
-            let recorded_slot = cached && registered.is_some();
             let repair = track
                 && stock
-                && (!preserve_discovery || appimage.is_some() || command_only || recorded_slot)
+                && (!preserve_discovery || appimage.is_some() || command_only)
                 && !custom_launch(&entry)?
                 && command.as_deref().is_some_and(|command| {
                     let Some(previous) =

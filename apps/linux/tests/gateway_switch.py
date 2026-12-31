@@ -1851,6 +1851,8 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         try:
             links.restart_for_registration()
             links.expect_handler(remaining.name)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A shared command repair displaced the active desktop's router")
         finally:
             del os.environ["XDG_CURRENT_DESKTOP"]
         links.expect_current_handler()
