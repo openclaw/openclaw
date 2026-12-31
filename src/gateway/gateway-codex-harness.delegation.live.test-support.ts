@@ -514,7 +514,6 @@ export async function runNativeChildTakeoverProbe({
         .map((event) => asOptionalRecord(event.payload))
         .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
         .map((event) => asOptionalRecord(event?.data));
-      // Check the configured parent before native resume can preserve thread settings.
       if (initial) {
         const selection = await active.request<{ sessions: unknown[] }>("sessions.list", {
           includeGlobal: true,
