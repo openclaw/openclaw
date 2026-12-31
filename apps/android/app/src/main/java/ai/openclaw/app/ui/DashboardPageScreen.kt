@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +37,12 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /** A Gateway page below the Control UI base path, with the localized name the title bar shows. */
 internal data class DashboardPage(
@@ -103,6 +110,15 @@ internal fun DashboardPageScreen(
   var desktopSource by rememberSaveable(page) { mutableStateOf<String?>(null) }
   var route by remember(page, controlPage) { mutableStateOf(page.path) }
   var documentTitle by remember(page, controlPage) { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun openChat(
+    sessionKey: String?,
+    agentId: String,
+  ) {
+    if (sessionKey == null) viewModel.selectChatAgent(agentId) else viewModel.switchChatSession(sessionKey, agentId)
+    onOpenChat()
+  }
 
   Box(Modifier.fillMaxSize()) {
     ControlUiScreenFrame(
@@ -135,9 +151,25 @@ internal fun DashboardPageScreen(
               val chat = controlUiSessionTarget(next)
               val source = desktopSourceFromRoute(next)
               when {
+                chat?.sessionRef != null -> {
+                  // The web page shows the chat unless the Gateway finds the one this link names.
+                  route = next
+                  scope.launch {
+                    val sessionKey =
+                      try {
+                        viewModel.resolveSession(controlUiSessionLookup(chat.agentId, chat.sessionRef))
+                      } catch (err: CancellationException) {
+                        throw err
+                      } catch (_: Exception) {
+                        null
+                      }
+                    if (sessionKey != null && route == next) openChat(sessionKey, chat.agentId)
+                  }
+                  false
+                }
+
                 chat != null -> {
-                  if (chat.sessionKey == null) viewModel.selectChatAgent(chat.agentId) else viewModel.switchChatSession(chat.sessionKey, chat.agentId)
-                  onOpenChat()
+                  openChat(chat.sessionKey, chat.agentId)
                   true
                 }
 
@@ -183,16 +215,40 @@ internal fun dashboardPageTitle(documentTitle: String?): String? =
     ?.replace(unreadCount, "")
     ?.ifBlank { null }
 
-/** A null [sessionKey] is the main chat of [agentId]. */
+/** A null [sessionKey] is the main chat of [agentId], unless [sessionRef] holds a short link only the Gateway can match. */
 internal data class ControlUiSessionTarget(
   val sessionKey: String?,
   val agentId: String,
+  val sessionRef: String? = null,
 )
 
-/**
- * Reads the exact chat a Control UI link names. A short link without its key stays in the web page,
- * because two chats can share a title or a short ID.
- */
+private val shortSessionId = Regex("(?:^|-)([0-9a-fA-F]{8,32})$")
+
+/** The `sessions.resolve` request for a short link: a title that may end in part of the chat's ID. */
+internal fun controlUiSessionLookup(
+  agentId: String,
+  sessionRef: String,
+): JsonObject =
+  buildJsonObject {
+    put("agentId", agentId)
+    put("allowMissing", true)
+    val shortId = shortSessionId.find(sessionRef)?.groupValues?.get(1)
+    if (shortId != null) {
+      put("shortId", shortId.lowercase())
+      sessionRef
+        .dropLast(shortId.length)
+        .trimEnd('-')
+        .ifEmpty { null }
+        ?.let { put("slugHint", it) }
+    } else {
+      putJsonObject("reference") {
+        put("key", "agent:$agentId:$sessionRef")
+        put("slug", sessionRef)
+      }
+    }
+  }
+
+/** Reads the chat a Control UI link names. */
 internal fun controlUiSessionTarget(route: String): ControlUiSessionTarget? {
   val uri = "https://gateway$route".toUri()
   val segments = uri.pathSegments
@@ -203,6 +259,7 @@ internal fun controlUiSessionTarget(route: String): ControlUiSessionTarget? {
     exactKey != null -> ControlUiSessionTarget(exactKey, agentId)
     segments.size == 2 -> ControlUiSessionTarget(null, agentId)
     segments[2] == "~key" && segments.size > 3 -> ControlUiSessionTarget("agent:$agentId:" + segments.drop(3).joinToString(":", transform = ::decodeDashboardPathSegment), agentId)
+    segments[2] != "~key" && segments.size == 3 -> ControlUiSessionTarget(null, agentId, sessionRef = segments[2])
     else -> null
   }
 }
