@@ -252,7 +252,7 @@ export async function executePreparedCliRun(
       (params.mediaImageLayout
         ? params.mediaImageLayout.slots.length > 0
         : hasHydratableMediaImages(params.media)) ||
-      (detectImageReferences(params.imageScanPrompt ?? params.imagePrompt ?? "").length > 0))
+      detectImageReferences(params.imageScanPrompt ?? params.imagePrompt ?? "").length > 0)
   ) {
     throw new Error("paired-node Claude CLI sessions do not support attachments or images");
   }

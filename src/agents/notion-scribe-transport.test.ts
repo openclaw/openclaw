@@ -164,9 +164,7 @@ it("accepts a complete page that quotes the omission notice", async () => {
     "Fixture paragraph one.",
     "Fixture paragraph one quotes [... 12 chars omitted. Incomplete result] verbatim.",
   );
-  expect((await readPage(dir, "quoted", multiBlock(pageResult({ text }), []))).json.ok).toBe(
-    true,
-  );
+  expect((await readPage(dir, "quoted", multiBlock(pageResult({ text }), []))).json.ok).toBe(true);
 });
 
 it("preserves text-only multi-block error semantics for both readers", async () => {
