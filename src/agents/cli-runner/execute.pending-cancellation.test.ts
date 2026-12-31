@@ -191,6 +191,9 @@ describe("CLI execution cancellation", () => {
         yield claudeTextDelta("Interim.");
         yield { type: "result", result: "Interim.", openclaw_interim_result: true };
         yield claudeMessageStart();
+        yield claudeTextDelta("Second interim.");
+        yield { type: "result", result: "Second interim.", openclaw_interim_result: true };
+        yield claudeMessageStart();
         yield claudeTextDelta("Still working.");
         controller.abort(createAgentRunRestartAbortError());
         throw new Error("Interrupted fixture");
@@ -198,7 +201,8 @@ describe("CLI execution cancellation", () => {
       process.execPath,
     );
     await expect(executePreparedCliRun(context)).resolves.toMatchObject({
-      text: "Interim.\n\nStill working.",
+      text: "Interim.\nSecond interim.\n\nStill working.",
+      rawFinalText: "Still working.",
       terminalInterruption: { reason: "aborted" },
     });
   });

@@ -52,6 +52,7 @@ export type CliPreToolText = Pick<
 };
 
 export type CliUnrecordedInterim = {
+  text: string;
   partIndex: number;
   line: number;
   timestamp: number;

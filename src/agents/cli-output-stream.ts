@@ -14,6 +14,7 @@ import type {
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
   createLeadingTaggedReasoningRouter,
+  claudeVisibleText,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
   dispatchClaudeCliThinking,
@@ -447,6 +448,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
+      const unrecordedTail = claudeVisibleText(pendingNativeText ?? "");
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
@@ -559,12 +561,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
+        const unrecordedText = !segmentRecorded
+          ? completedInterim
+          : unrecordedTail && completedInterim.endsWith(unrecordedTail)
+            ? unrecordedTail
+            : "";
         if (
-          !segmentRecorded &&
+          unrecordedText &&
           params.onNativeReply &&
           settled.answerTextParts?.includes(partIndex)
         ) {
           (unrecordedInterims ??= []).push({
+            text: unrecordedText,
             partIndex,
             line: rawLines,
             timestamp: Date.now(),

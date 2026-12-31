@@ -139,10 +139,16 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   it.each([
     { hasRecord: false, mirrored: false, expected: ["Interim.\n\nStill working."] },
     { hasRecord: true, mirrored: false, expected: ["Interim.", "Still working."] },
+    {
+      hasRecord: true,
+      mirrored: false,
+      prefixRecord: true,
+      expected: ["Prefix.", "Interim.", "Still working."],
+    },
     { hasRecord: false, mirrored: true, expected: ["Still working."] },
   ])(
     "keeps an unrecorded interim and its continuation once (hasRecord: $hasRecord, mirrored: $mirrored)",
-    async ({ hasRecord, mirrored, expected }) => {
+    async ({ hasRecord, mirrored, prefixRecord, expected }) => {
       const { context, stop } = interruptedRun();
       using append = spyOnAppend();
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
@@ -151,9 +157,23 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           parser,
           { type: "init", session_id: sessionId },
           claudeMessageStart(),
+          ...(prefixRecord
+            ? [
+                claudeTextDelta("Prefix."),
+                {
+                  type: "assistant",
+                  uuid: "prefix",
+                  message: { role: "assistant", content: [{ type: "text", text: "Prefix." }] },
+                },
+              ]
+            : []),
           claudeTextDelta("Interim."),
           claudeMessageStop(),
-          { type: "result", result: "Interim.", openclaw_interim_result: true },
+          {
+            type: "result",
+            result: prefixRecord ? "Prefix.Interim." : "Interim.",
+            openclaw_interim_result: true,
+          },
           claudeMessageStart(),
           claudeTextDelta("Still working."),
         );
@@ -164,7 +184,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
             message: { role: "assistant", content: [{ type: "text", text: "Still working." }] },
           });
         }
-        expect(parser.getOutput()?.text).toBe("Interim.");
+        expect(parser.getOutput()?.text).toBe(prefixRecord ? "Prefix.Interim." : "Interim.");
         const output = parser.getOutput({ interrupted: true });
         assert(output);
         stop.abort(restart);
@@ -186,7 +206,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           content: [{ type: "text", text }],
         })),
       );
-      if (hasRecord) {
+      if (hasRecord && !prefixRecord) {
         expect(append.mock.calls[0]?.[0].message).not.toHaveProperty("__openclaw.externalId");
         expect(append.mock.calls[1]?.[0].message).toMatchObject({
           __openclaw: { externalId: "continuation" },

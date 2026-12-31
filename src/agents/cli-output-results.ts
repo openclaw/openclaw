@@ -57,6 +57,11 @@ export function transformCliResultText(
   return {
     ...output,
     ...(mapping && { preToolText: mapping.mapped }),
+    ...(output.unrecordedInterims?.length && {
+      unrecordedInterims: output.unrecordedInterims.map((part) =>
+        Object.assign({}, part, { text: transformPart(part.text) }),
+      ),
+    }),
     rawText: output.text,
     ...(output.pendingNativeText
       ? { pendingNativeText: applyPluginTextReplacements(output.pendingNativeText, replacements) }

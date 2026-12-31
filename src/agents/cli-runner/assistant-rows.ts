@@ -70,13 +70,7 @@ export function resolveCliRestartAssistantRows(params: {
           output.preToolText,
         )
       : replies;
-  const interims =
-    replies.length &&
-    !params.suppressFinal &&
-    output.unrecordedInterims?.flatMap((part) => {
-      const text = output.textParts?.[part.partIndex];
-      return text ? [{ ...part, text }] : [];
-    });
+  const interims = replies.length && !params.suppressFinal && output.unrecordedInterims;
   const ordered =
     interims && interims.length
       ? [...rows, ...interims].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))

@@ -286,9 +286,7 @@ export async function persistCliAssistantTranscript(params: {
   interim?: true;
   phase?: "commentary";
   timestamp?: number;
-  nativeReplies?: Iterable<
-    CliNativeReply | CliPreToolText | (CliUnrecordedInterim & { text: string })
-  >;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText | CliUnrecordedInterim>;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
