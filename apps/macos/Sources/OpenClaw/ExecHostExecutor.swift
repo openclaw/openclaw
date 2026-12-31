@@ -21,7 +21,7 @@ enum ExecHostExecutor {
 
         let effectiveCwd = approvedCwdSnapshot.path
         let context = await ExecApprovalEvaluator.evaluate(
-            command: validatedRequest.command,
+            command: validatedRequest.approvalCommand,
             rawCommand: validatedRequest.evaluationRawCommand,
             displayCommand: validatedRequest.displayCommand,
             cwd: effectiveCwd,
@@ -44,10 +44,12 @@ enum ExecHostExecutor {
             request.approvalDecision == .allowAlways
         var persistAllowlist = request.approvalDecision == .allowAlways
 
+        let wrapperRequest = request.requestedExecutables == nil ? nil : validatedRequest
         let policy = ExecHostRequestEvaluator.evaluate(
             context: context,
             approvalDecision: request.approvalDecision,
-            approvalSource: approvalSource)
+            approvalSource: approvalSource,
+            wrapperRequest: wrapperRequest)
         let checkContent: Bool
         switch policy {
         case let .deny(error):
@@ -116,7 +118,8 @@ enum ExecHostExecutor {
             !explicitlyApproved &&
             authorizationBasis != nil
 
-        guard let executionCommand = reusableAuthorization ? context.boundCommand : validatedRequest.command else {
+        let useLocalBinding = reusableAuthorization && wrapperRequest == nil
+        guard let executionCommand = useLocalBinding ? context.boundCommand : validatedRequest.command else {
             return self.errorResponse(
                 code: "UNAVAILABLE",
                 message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",

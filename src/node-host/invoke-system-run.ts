@@ -760,20 +760,20 @@ async function executeSystemRunPhase(
       return;
     }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
-    const reviewedLauncher = dispatch?.find((launcher) =>
-      phase.allowlistMatches.some(
-        (rule) => rule.argPattern && rule.resolvedPath === launcher.resolvedRealPath,
-      ),
-    );
-    const command = reviewedLauncher
-      ? [
-          ...execArgv.slice(0, execArgv.length - reviewedLauncher.argv.length + 1),
-          ...reviewedLauncher.argv.slice(1),
-        ]
-      : execArgv;
+    const requestedExecutables: Record<number, string> = {};
+    dispatch?.[0]?.argv.forEach((arg, index) => {
+      if (arg !== execArgv[index]) {
+        requestedExecutables[index] = arg;
+      }
+    });
     const execRequest: ExecHostRequest = {
-      command,
-      rawCommand: command === phase.argv ? phase.commandText || null : formatExecCommand(command),
+      command: execArgv,
+      ...(Object.keys(requestedExecutables).length
+        ? { requestedExecutables }
+        : {
+            rawCommand:
+              execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+          }),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,
@@ -803,6 +803,7 @@ async function executeSystemRunPhase(
     }
     if (!response.ok) {
       const wrapperMiss =
+        response.error.code === "UNAVAILABLE" &&
         response.error.reason === "allowlist-miss" &&
         dispatch?.some((launcher) =>
           phase.allowlistMatches.some((rule) => rule.resolvedPath === launcher.resolvedRealPath),

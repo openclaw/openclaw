@@ -4,6 +4,31 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `wrapper selectors must bind to the pinned invocation`() throws {
+        let pinned = ["/usr/bin/nice", "-n", "1", "/usr/bin/printf", "ok"]
+        let request = ExecHostRequest(command: pinned, requestedExecutables: [0: "nice"])
+        let validated = try ExecHostRequestEvaluator.validateRequest(request).get()
+        let entries = [ExecAllowlistEntry(pattern: "nice"), ExecAllowlistEntry(pattern: pinned[3])]
+        func resolve(_ command: [String], path: String) -> [ExecCommandResolution] {
+            ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: nil, env: ["PATH": path])
+        }
+        let positions = resolve(validated.approvalCommand, path: "/usr/bin")
+        #expect(validated.matchesExecution(positions))
+        #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: positions).count == 2)
+        #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolve(pinned, path: "/usr/bin")).isEmpty)
+
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(atPath: root.appendingPathComponent("nice").path, withDestinationPath: pinned[0])
+        #expect(!validated.matchesExecution(resolve(validated.approvalCommand, path: root.path)))
+        let changed = ExecHostRequest(command: pinned, requestedExecutables: [0: "nice", 4: "other"])
+        let altered = try ExecHostRequestEvaluator.validateRequest(changed).get()
+        #expect(!altered.matchesExecution(resolve(altered.approvalCommand, path: "/usr/bin")))
+    }
+
     @Test func `sandbox profile changes stop an approved launch`() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

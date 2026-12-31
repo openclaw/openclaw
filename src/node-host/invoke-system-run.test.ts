@@ -1544,14 +1544,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const allowlist = [{ pattern: nice }, { pattern: child }];
       approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
       const message = "SYSTEM_RUN_DENIED: allowlist miss";
-      const miss = async (command: string[]) => {
+      const miss = async (command: string[], code = "UNAVAILABLE") => {
         const result = await runMac({
           command,
           security: "allowlist",
           ask: "off",
           runViaResponse: {
             ok: false,
-            error: { code: "UNAVAILABLE", reason: "allowlist-miss", message },
+            error: { code, reason: "allowlist-miss", message },
           },
         });
         expect(result.requestExecHost).toHaveBeenCalledOnce();
@@ -1561,9 +1561,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       };
       expect(await miss([child, "ok"])).toBe(message);
       expect(await miss(["/usr/bin/env", child, "ok"])).toBe(message);
+      expect(await miss([nice, "-n", "1", child, "ok"], "ALLOWLIST_MISS")).toBe(message);
       expect(await miss([nice, "-n", "1", child, "ok"])).toMatch(
         /allowlist miss.*update the macOS companion app.*verify/i,
       );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps bare Mac launcher permissions separate from the pinned execution paths",
+    async () => {
+      const child = "/usr/bin/printf";
+      const allowlist = [{ pattern: "nice" }, { pattern: child }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const run = (command: string[]) =>
+        runMac({ command, security: "allowlist", ask: "off", runViaResponse: macSuccess() });
+      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+        const args = ["-n", "1", child, "ok"];
+        const bare = await run(["nice", ...args]);
+        expectOk(bare.sendInvokeResult, "app-ok");
+        const { request } = readMacCall(bare.requestExecHost);
+        expect(request.command).toEqual(["/usr/bin/nice", ...args]);
+        expect(request.requestedExecutables).toEqual({ 0: "nice" });
+        const explicit = await run(["/usr/bin/nice", ...args]);
+        expect(explicit.requestExecHost).not.toHaveBeenCalled();
+        expectError(explicit.sendInvokeResult, "allowlist miss");
+      });
     },
   );
 
@@ -1596,8 +1619,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const mac = await runMac({ ...repeat, runViaResponse: macSuccess() });
         expectOk(mac.sendInvokeResult, "app-ok");
         expect(readMacCall(mac.requestExecHost).request).toMatchObject({
-          command,
-          rawCommand: formatExecCommand(command),
+          command: [...prefix, "/usr/bin/printf", "ok"],
+          requestedExecutables: { [prefix.length]: "printf" },
           approvalDecision: null,
         });
         const changed = await runMac({ ...repeat, command: [...prefix, "printf", "other"] });
