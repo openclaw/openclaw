@@ -258,7 +258,6 @@ internal fun ChatMessageList(
     val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chatTimelineItemKey(item) }
     return ChatReturnPoint(sessionKey, fullMessageOwner.agentId, item.sourceEntryId, row?.offset ?: 0)
   }
-  val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val jumpFadeStart = 80.dp
   val jumpFadeEnd = 47.dp
@@ -274,10 +273,6 @@ internal fun ChatMessageList(
       }
     }
   val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
-  val minimumHeaderHeight =
-    with(density) {
-      maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
-    }
   val minimumReaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
@@ -288,7 +283,7 @@ internal fun ChatMessageList(
     tabletopPanes = tabletopPanes,
     features = features,
     minimumInputHeight = minimumChatInputHeight(),
-    minimumHeaderHeight = minimumHeaderHeight,
+    minimumHeaderHeight = chatHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
