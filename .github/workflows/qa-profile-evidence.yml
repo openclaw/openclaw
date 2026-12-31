@@ -120,7 +120,7 @@ jobs:
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
-      ${{ inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      ${{ inputs.qa_profile != 'responses-phases-235877' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     outputs:
       authorized: ${{ steps.permission.outputs.authorized }}
@@ -138,9 +138,9 @@ jobs:
         with:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
-            const prepReadEnd = ["queue-105-ui-prep","queue-105-ui"].includes(process.env.CHECK_PROFILE) ? performance.now() + 80000 : 0;
+            const prepReadEnd = ["queue-105-ui-prep","queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE) ? performance.now() + 80000 : 0;
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep","queue-105-ui"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep","queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -454,7 +454,9 @@ jobs:
                 core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
               } catch { return core.setFailed("Queue-105 UI prep HOLD: " + check); }
             }
-            if (process.env.CHECK_PROFILE === "queue-105-ui") {
+            if (["queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE)) {
+              const phaseCase = process.env.CHECK_PROFILE === "responses-phases-235877";
+              const phaseParent = "5f697d58e84cd51f9404982b767559fb34997d87";
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
               const parent = "a83ad020fc26565a748abf361d64c0cf2551016a";
@@ -467,6 +469,7 @@ jobs:
               const providerFailedHead = "0345a79751a935883d4d43bdf9cda2c8a221589f";
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
+              const signedParent = phaseCase ? phaseParent : parent;
               const inputs = context.payload.inputs ?? {};
               if (context.payload.repository?.private !== false || inputs.runner_group ||
                   process.env.Q105_RUNNER_KIND !== "github-hosted" || process.env.RUNNER_OS !== "Linux" ||
@@ -475,9 +478,9 @@ jobs:
                   owner !== "openclaw" || repo !== "openclaw" || context.ref !== "refs/heads/" + branch ||
                   callerWorkflowRef !== "openclaw/openclaw/" + file + "@" + context.ref ||
                   process.env.CHECK_WORKFLOW_SHA !== context.sha || process.env.GITHUB_RUN_ATTEMPT !== "1" ||
-                  inputs.ref !== context.sha || inputs.expected_sha !== context.sha || inputs.trusted_ref !== parent ||
+                  inputs.ref !== context.sha || inputs.expected_sha !== context.sha || inputs.trusted_ref !== signedParent ||
                   String(inputs.allow_failures) !== "false" || inputs.journal_xz) {
-                return core.setFailed("Queue-105 UI requires a direct, exact-SHA, first-attempt maintainer dispatch.");
+                return core.setFailed("Offline Chromium evidence requires a direct, exact-SHA, first-attempt maintainer dispatch.");
               }
               // Public evidence only. No Octokit, token, redirects, dynamic links or report fallback.
               const api = "https://api.github.com/repos/openclaw/openclaw";
@@ -536,7 +539,7 @@ jobs:
               };
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                for (const [name, sha, expected] of [["signed-child", context.sha, signedParent], ...(phaseCase ? [["signed-phase-prerequisite", phaseParent, parent]] : []), ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -635,6 +638,8 @@ jobs:
                   zip.workflow_run.head_sha === continuousHead && zip.name === "queue-105-ui-" + continuousHead + "-52876054317-1" &&
                   zip.digest === "sha256:2fe5344bd17b46f98717d030a24fd1277b9c9df95787a6707ff364b19cdd666a");
                 for (const [tag, head, id, authJob, trialJob, zipId, digest] of [
+                  ...(phaseCase ? [["last-queued-outcome", phaseParent, 52890551071, 163741234669, 163741373915, 18298803468,
+                    "6b6ea9f11370fb3fe0b2e5430d749e319346986fc36baeb5145ec901b2378329"]] : []),
                   ["recovery-attempt", recoveryFirstHead, 52879634238, 163704917261, 163705014705, 18293744282,
                    "5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"],
                   ["manager-second-attempt", parent, 52888705763, 163735187214, 163735301127, 18299000942,
@@ -663,7 +668,7 @@ jobs:
                     zip.digest === "sha256:" + digest);
                 }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
-                verifyRun(current, context.runId, context.sha, "queue-105-ui", null);
+                verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
                 const created = Date.parse(current.created_at), now = Date.now();
                 insist(Number.isFinite(created) && created <= now && now < created + 30 * 60000 && left() > 0);
@@ -3770,10 +3775,75 @@ jobs:
       - name: Confirm the dispatch evidence window did not expire
         run: test "$(date -u +%s)" -lt "$DEADLINE"
 
+  responses_phases_235877:
+    name: Verify real Responses phases through a Chromium reload
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'responses-phases-235877' &&
+      needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=5f697d58e84cd51f9404982b767559fb34997d87
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/responses-phases-235877-{run.sh,verify.py} scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt)
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          sha256sum -c --strict --status <<'SHA256'
+          a71bc2badcbbc6441cd34c8ad498021ba01016bb4904824ccf64d9629e02f217  scripts/qa/chaos-claw/responses-phases-235877-run.sh
+          8a2ac674fba7a9417ab2ae14aaf07b8467f50aae2ba788613ede35b95e69558e  scripts/qa/chaos-claw/responses-phases-235877-verify.py
+          d11f4b20b9af88e4d64ce279258a4795dc49b0fd87c0514c6eb17dec59458290  scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 46223072d714c6727235020d94c2f1976601cfa3
+          path: source
+          persist-credentials: false
+      - name: Build and observe one offline browser case
+        id: trial
+        env:
+          Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+        run: bash harness/scripts/qa/chaos-claw/responses-phases-235877-run.sh
+      - name: Retain only the bounded verified receipt
+        if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: responses-phases-235877-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/responses-phases-235877/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105-ui'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'responses-phases-235877'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}

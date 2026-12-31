@@ -1,0 +1,328 @@
+import { createHash, randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { text as bodyText } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium, type Page } from "playwright";
+import { inject, it } from "vitest";
+import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
+import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
+import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
+import { createOpenAiResponsesTextEvents, writeOpenAiResponsesSse } from "../../../test/helpers/openai-responses-sse.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
+import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
+import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+
+const finalText=Array.from({length:256},(_,i)=>"folio "+String(i).padStart(3,"0")+" amber.").join("");
+const variants=["control","phased"] as const;
+type Variant=typeof variants[number];
+const notes=["Counting the violet spindles.","A silver ledger is open."];
+const prompt=(v:Variant)=>"Read the "+v+" folio.";
+const blocks=(v:Variant)=>(v==="control"?[finalText]:[...notes,finalText]).map((text,i,a)=>({
+  id:"msg_"+v+"_"+i,phase:i===a.length-1?"final_answer":"commentary",text,
+}));
+const fp=(s:string)=>({length:s.length,sha:createHash("sha256").update(s,"utf8").digest("hex")});
+function need(x:unknown,why:string):asserts x {if(!x)throw new Error(why);}
+function token(x:unknown):string {need(typeof x==="string" && /^[A-Za-z0-9_-]{1,100}$/.test(x),"identifier unavailable");return x;}
+function content(m:any):string|undefined {
+  if(typeof m?.content==="string")return m.content;
+  if(Array.isArray(m?.content) && m.content.every((b:any)=>b?.type==="text" && typeof b.text==="string"))
+    return m.content.map((b:any)=>b.text).join("");
+}
+async function until<T>(fn:()=>Promise<T|undefined>,ms=25000){
+  const end=performance.now()+ms;
+  do{const x=await fn();if(x!==undefined)return x;await delay(75);}while(performance.now()<end);
+  throw new Error("missing observation");
+}
+function response(v:Variant){
+  const rid="resp_"+v,items:any[]=[],events:Record<string,unknown>[]=[];
+  for(const [index,b] of blocks(v).entries()){
+    for(const e of createOpenAiResponsesTextEvents({text:b.text,messageId:b.id,responseId:rid})){
+      if(e.type==="response.completed")continue;
+      const item=e.item?{...e.item as object,phase:b.phase}:undefined;
+      if(e.type==="response.output_item.done")items.push(item);
+      events.push({...e,output_index:index,...(item?{item}:{})});
+    }
+  }
+  events.push({type:"response.completed",response:{id:rid,status:"completed",output:items,usage:{input_tokens:16,output_tokens:1024,total_tokens:1040}}});
+  return events;
+}
+
+// Only identify an ordinary current user message. Unknown or auxiliary traffic gets no fixture answer.
+async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly unknown[]>){
+  if(body?.model!=="folios" || body.stream!==true || !Array.isArray(body.input) || body.previous_response_id)return false;
+  const label=(x:unknown)=>typeof x==="string" && x.includes("conversationLabelSource");
+  if(label(body.instructions))return false;
+  // relocateResponsesRuntimeFacts appends to the FIRST wire user, not necessarily the authored one.
+  const relocated=(suffix:string)=>{
+    if(!suffix.startsWith("Runtime: "))return false;
+    const fields=suffix.slice(9).split(" | "),seen=new Set<string>();
+    for(const field of fields){
+      const m=/^(name|agent|session|sessionUrl|host|repo|os|arch|node|active_node|active_node_identity|model|default_model|shell|channel|channel_capabilities)=([A-Za-z0-9_@.:/(),+=~-]+(?: [A-Za-z0-9_@.:/(),+=~-]+)*)$/u.exec(field);
+      if(!m || seen.has(m[1]!) || (m[1]!=="os" && /\s/u.test(m[2]!)) ||
+         (m[1]==="os" && !/^Linux(?: [0-9A-Za-z.+_-]+)?(?: \([0-9A-Za-z_-]+\))?$/iu.test(m[2]!)) || (m[1]==="agent" && m[2]!=="main") ||
+         (m[1]==="session" && m[2]!=="agent:main:phase-ledger-"+v))return false;
+      seen.add(m[1]!);
+    }
+    return seen.has("agent") || seen.has("session");
+  };
+  let authored:string|undefined,carrier:string|undefined,users=0;
+  const head="OpenClaw runtime context:",foot="End OpenClaw runtime context.";
+  for(const m of body.input){
+    if(["system","developer"].includes(m?.role)){
+      if(users!==0 || label(m.content) || (Array.isArray(m.content) && m.content.some((b:any)=>label(b?.text))))return false;
+      continue;
+    }
+    if(m?.role!=="user" || (m.type!==undefined && m.type!=="message") || ++users>2)return false;
+    const parts:string[]=typeof m.content==="string"?[m.content]:Array.isArray(m.content) &&
+      m.content.every((b:any)=>b?.type==="input_text" && typeof b.text==="string")?m.content.map((b:any)=>b.text):[];
+    if(users===1 && m.type==="message" && Array.isArray(m.content) && parts.length>1 && relocated(parts.at(-1)!))parts.pop();
+    if(!parts.length || parts.some(label))return false;
+    const text=parts.join("\n");
+    if(text.includes(head) || text.includes(foot)){
+      if(carrier!==undefined || m.type!=="message" || !Array.isArray(m.content) ||
+         !text.startsWith(head+"\n") || !text.endsWith("\n"+foot) ||
+         text.indexOf(head)!==text.lastIndexOf(head) || text.indexOf(foot)!==text.lastIndexOf(foot) ||
+         variants.some(turn=>text.includes(prompt(turn))))return false;
+      carrier=text;
+    }else{
+      if(authored!==undefined || parts.length!==1)return false;
+      authored=parts[0]!;
+    }
+  }
+  if(!authored)return false;
+  let s=authored.replaceAll("\r\n","\n");
+  const stamp=/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? [A-Za-z0-9+:/_-]+\][ \t]+/u;
+  const info=/^Conversation info: ⟦openclaw:ctx⟧\n\x60{3}json\n(\{[^\n]+\})\n\x60{3}\n\n/u;
+  let stamped=false,context=false;
+  for(let i=0;i<2;i++){
+    const m=info.exec(s);
+    if(!context && m){
+      let meta;try{meta=JSON.parse(m[1]!);}catch{return false;}
+      const fields=["chat_id","message_id","sender","timestamp","sender_time_zone","source_modality","requester_profile","requester_profile_hint","inbound_event_kind"];
+      if(!meta || !Object.keys(meta).length || !Object.keys(meta).every(k=>fields.includes(k)))return false;
+      s=s.slice(m[0].length);context=true;
+    }else if(!stamped && stamp.test(s)){s=s.replace(stamp,"");stamped=true;}else break;
+  }
+  // Only the complete stock two-line clock trailer. Any other surrounding text is ambiguous.
+  s=s.replace(/\nCurrent time: (?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th), \d{4} - \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \([A-Za-z0-9_+:/-]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"");
+  if(s!==prompt(v))return false;
+  if(carrier===undefined)return true;
+  // A JSON role or a matching header alone is not provenance. Reconstruct the complete
+  // stock envelope from a typed, hidden entry in this clean session. The v4 projection
+  // escapes/labels individual fragments; older projection uses the entry's original text.
+  const events=await readSession();
+  const matches=events.filter((e:any)=>{
+    if(e?.type!=="custom_message" || e.display!==false || typeof e.content!=="string")return false;
+    const details=e.details;
+    const context=e.customType==="openclaw.runtime-context" && details?.source==="openclaw-runtime-context" && details.runtimeContextCarrier===true;
+    const update=e.customType==="openclaw.system-update" && details?.kind==="runtime-context";
+    if(!context && !update)return false;
+    if(e.content===carrier || labelRuntimeContextText(e.content)===carrier)return true;
+    if(!context || !Array.isArray(details.fragments) || !details.fragments.length ||
+       !details.fragments.every((f:any)=>["runtime-instruction","conversation-data","heartbeat-outcome"].includes(f?.kind) && typeof f.text==="string"))return false;
+    return labelRuntimeContextText(projectRuntimeContextFragments(details.fragments))===carrier;
+  });
+  return matches.length===1;
+}
+
+type Finger=ReturnType<typeof fp>;
+type Mount={indices:number[];uniqueKeys:number;header64:number;total64:number;viewport:number;scrollExtent:number;sizes64:number[];work:number;open:number};
+type Render={user:boolean;expanded:boolean;mount:Mount|null;occurrences:number[];ordered:boolean;rows:{saved:boolean;text:Finger}[]};
+async function render(page:Page,key:string,user:string,aid:string){
+  const pane=page.locator(".chat-pane-cache__pane--active");
+  const deadline=performance.now()+10000;let since=0,frames=0,last="",sig:Render|undefined,opens=0;
+  // Inspect through the ordinary disclosure. A missing pane, virtualized user row or unstable
+  // view cannot attest a stable mismatch. Hash only rendered text; never store DOM or HTML.
+  do{
+    const toggle=pane.locator('.chat-work-group > .chat-activity-group__summary[aria-expanded="false"]');
+    if(await toggle.count()){need(++opens<=4,"unstable disclosure");await toggle.first().click();since=0;last="";frames=0;continue;}
+    const sample=await page.evaluate(async({key,user,aid,needles})=>{
+      await new Promise<void>(done=>requestAnimationFrame(()=>done()));
+      const s=window.openclawControlUi?.snapshot(),p=document.querySelector(".chat-pane-cache__pane--active .chat-thread");
+      if(document.visibilityState!=="visible" || !s?.routeReady || s.sessionKey!==key || !p ||
+        p.querySelector('[aria-busy="true"],.chat-history-boundary--loading'))return null;
+      const shown=(e:HTMLElement)=>e.checkVisibility({opacityProperty:true,visibilityProperty:true});
+      const bubbles=[...p.querySelectorAll<HTMLElement>(".chat-bubble")].filter(shown);
+      const value=(e:HTMLElement)=>[...e.querySelectorAll<HTMLElement>(".chat-text")].filter(shown).map(n=>n.innerText).join("");
+      const hasUser=bubbles.filter(b=>b.closest(".chat-group.user") && value(b)===user).length===1;
+      if(!hasUser || bubbles.length>12)return null;
+      const rows=bubbles.filter(b=>!b.closest(".chat-group.user") && (b.closest(".chat-group.assistant") || b.closest(".chat-work-group"))).
+        map(b=>({saved:b.dataset.entryId===aid,text:value(b)})).filter(x=>x.text.length);
+      if(rows.length>6 || rows.some(x=>x.text.length>16384))return null;
+      const rendered=(p as HTMLElement).innerText,offsets=needles.map(x=>rendered.indexOf(x));
+      const occurrences=needles.map(x=>Math.min(7,rendered.split(x).length-1));
+      // The virtual root commits the height of the full list plus its header. Consecutive
+      // mounted indexes alone cannot exclude a virtualized tail. Account for that height,
+      // verify the actual row boxes, and require the whole short range to fit the scrollport.
+      const host=p.closest("openclaw-chat-pane"),roots=p.querySelectorAll<HTMLElement>(".chat-thread-inner--virtual");
+      const root=roots.length===1?roots[0]:null,header=root?.querySelector<HTMLElement>(":scope > .chat-virtual-header");
+      const block=root?.querySelector<HTMLElement>(".chat-virtual-block"),port=p.getBoundingClientRect();
+      const nodes=[...(root?.querySelectorAll<HTMLElement>(".chat-virtual-row")??[])];
+      const summaries=[...p.querySelectorAll<HTMLElement>(".chat-work-group > .chat-activity-group__summary")];
+      const open=summaries.filter(e=>shown(e) && e.getAttribute("aria-expanded")==="true" && e.parentElement?.classList.contains("is-open")).length;
+      const units=(v:number)=>Math.round(v*64);
+      let mount:Mount|null=null;
+      if(host?.transcriptSettled && host.transcriptReady && !host.transcriptLoading && !host.historyRecovering &&
+         !p.hasAttribute("data-restoring") && root && header && block && shown(root) &&
+         block.style.top==="0px" && p.scrollTop===0 && p.clientHeight>0 && p.scrollHeight<=p.clientHeight+1 &&
+         nodes.length>0 && nodes.length<=12 && summaries.length>0 && summaries.length<=4 &&
+         summaries.length===p.querySelectorAll(".chat-work-group").length &&
+         open===summaries.length){
+        const indices=nodes.map(e=>Number(e.dataset.index)),sizes64=nodes.map(e=>units(Number(e.dataset.rowSize)));
+        const total64=units(Number.parseFloat(root.style.height)),header64=units(Number.parseFloat(header.style.height));
+        const uniqueKeys=new Set(nodes.map(e=>e.dataset.virtualRowKey)).size;
+        if(uniqueKeys===nodes.length && total64>0 && total64<=units(p.clientHeight+1) && header64>=0 &&
+           nodes.every((e,i)=>{const box=e.getBoundingClientRect();return e.parentElement===block && shown(e) &&
+             !!e.dataset.virtualRowKey && e.dataset.index===String(i) && !e.hasAttribute("data-streaming-row") &&
+             getComputedStyle(e).position!=="absolute" && sizes64[i]!>0 && Math.abs(units(box.height)-sizes64[i]!)<=64 &&
+             box.top>=port.top-1 && box.bottom<=port.bottom+1;}) &&
+           Math.abs(total64-header64-sizes64.reduce((x,y)=>x+y,0))<=64){
+          mount={indices,uniqueKeys,header64,total64,viewport:p.clientHeight,scrollExtent:p.scrollHeight,sizes64,work:summaries.length,open};
+        }
+      }
+      return {user:hasUser,mount,occurrences,ordered:offsets.every((n,i)=>n>=0 && (!i || n>offsets[i-1]!)),expanded:!p.querySelector('.chat-work-group > [aria-expanded="false"]'),rows};
+    },{key,user,aid,needles:[...notes,finalText]});
+    if(sample){
+      sig={...sample,rows:sample.rows.map(r=>({saved:r.saved,text:fp(r.text)}))};
+      const next=JSON.stringify(sig);if(next!==last){last=next;since=performance.now();frames=0;}frames++;
+    }else{sig=undefined;last="";frames=0;since=0;}
+    // Observe the whole window: a briefly quiet placeholder is not a terminal render.
+    await delay(100);
+  }while(performance.now()<deadline);
+  need(sig && sig.expanded && since && performance.now()-since>=1500 && frames>=8,"incomplete render");
+  return {at:0,...sig,frames:Math.min(frames,120),stableMs:Math.min(10000,Math.floor(performance.now()-since))};
+}
+
+it("preserves phased commentary and the complete final across a real chat reload.",{timeout:240000,retry:0},async()=>{
+  writeFileSync("/trial/entry","1\n",{flag:"wx",mode:0o600});
+  need(finalText.length===4096,"final length");
+  let readActiveSession:(()=>Promise<readonly unknown[]>)|undefined;
+  const cases:any[]=[];let active:Variant|undefined,requests=0,unexpected=false,tick=0,stage="setup",finished=false;
+  let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,close:(()=>Promise<unknown>)|undefined;
+  try{
+    const provider=await listenChatProvider((req,res)=>{
+      const v=active,n=++requests,current=cases.at(-1);
+      void (async()=>{
+        if(!v || current?.variant!==v || current.provider || n!==variants.indexOf(v)+1 ||
+          req.method!=="POST" || req.url!=="/v1/responses" || !readActiveSession || !(await matchesInput(JSON.parse(await bodyText(req)),v,readActiveSession))){
+          unexpected=true;res.writeHead(422);res.end();return;
+        }
+        const events=response(v),done=events.at(-1)!.response as {output:{id:string;phase:string;content:{text:string}[]}[]};
+        current.provider={request:n,completed:events.filter(e=>e.type==="response.completed").length,
+          blocks:done.output.map(i=>({id:i.id,phase:i.phase,...fp(i.content[0]!.text)})),finished:false};
+        res.once("finish",()=>{current.provider.finished=true;});
+        writeOpenAiResponsesSse(res,events);
+      })().catch(()=>{unexpected=true;res.end();});
+    });
+    const server=await startChatGatewayServer(()=>createChatGatewayInstance({
+      name:"phase-ledger",provider:"fixture",model:"folios",identity:"Folio",
+      apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",entrypoint:["dist/index.js"],
+      models:[{id:"folios",name:"Folios"}],defaults:{utilityModel:"",models:{"fixture/folios":{agentRuntime:{id:"openclaw"},params:{transport:"sse",openaiWsWarmup:false}}}},
+      config:{tools:{profile:"minimal"},update:{checkOnStart:false},models:{mode:"replace",catalogRefresh:{enabled:false},providers:{
+        fixture:{api:"openai-responses",apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",request:{allowPrivateNetwork:true},models:[{id:"folios",name:"Folios"}]},
+      }}},
+    }),provider.cleanup);
+    close=server.close;const cfg=inject("controlUiE2eChromium");
+    need(cfg?.available && cfg.wsEndpoint && cfg.executablePath===chromium.executablePath(),"qualified browser");
+    browser=await chromium.connect(cfg.wsEndpoint);const ctx=await browser.newContext({viewport:{width:1600,height:1600}});
+    const owner=await ctx.newPage();await pairFixture(owner,server.instance);
+    const rpc=<T,>(method:string,params:Record<string,unknown>)=>evaluateControlUiContext(owner,(a,x)=>a.gateway.snapshot.client!.request<T>(x.method,x.params),{method,params});
+    for(const v of variants){
+      stage="clean-chat";const key="agent:main:phase-ledger-"+v,user=prompt(v);
+      const created=await rpc<{key:string;sessionId:string}>("sessions.create",{key,agentId:"main",label:"Folio "+v});
+      need(created.key===key,"key");const sid=token(created.sessionId);
+      const diskRead=async()=>await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env});
+      const result:any={variant:v,sid,clean:false,sends:0,reloads:0};cases.push(result);
+      const page=await ctx.newPage();let epoch=0,broken=false,terminal=false,closed=false,ack="",aid="",uid="";
+      let history:any,historyCount=0,sockets=0,navigations=0;
+      page.on("framenavigated",frame=>{if(frame===page.mainFrame())navigations++;});
+      page.on("websocket",ws=>{
+        const gen=epoch,frames=new ControlUiWebSocketFrames(),pending=new Map<string,{method:string;source?:string}>();
+        if(++sockets!==gen+1)broken=true;
+        ws.on("close",()=>{frames.dispose();if(!closed && gen===epoch)broken=true;});
+        ws.on("socketerror",()=>{if(!closed && gen===epoch)broken=true;});
+        ws.on("framesent",({payload})=>{try{
+          frames.sent(payload);const f=JSON.parse(String(payload)),q=f.params;if(f.type!=="req")return;
+          if(f.method==="chat.send"){
+            result.sends++;if(gen!==0 || q.sessionKey!==key || q.message!==user || result.sends!==1)broken=true;
+            pending.set(token(f.id),{method:f.method,source:token(q.idempotencyKey)});
+          }else if(gen===1 && (["chat.startup","chat.history"].includes(f.method) ||
+            (f.method==="sessions.messages.subscribe" && q?.initialHistory))){
+            if((q?.key && q.key!==key)||(q?.sessionKey && q.sessionKey!==key))return;
+            pending.set(token(f.id),{method:f.method});
+          }
+        }catch{broken=true;}});
+        ws.on("framereceived",({payload})=>{try{
+          const packet=frames.received(payload);if(!packet?.complete)return;
+          const f=JSON.parse(packet.text),q=f.payload;
+          if(f.type==="event" && f.event==="chat" && q?.sessionKey===key && ["error","aborted","final"].includes(q.state)){
+            if(gen!==0 || q.runId!==ack || terminal || q.state!=="final")broken=true;terminal=true;
+          }
+          const req=f.type==="res"?pending.get(f.id):undefined;if(!req)return;pending.delete(f.id);
+          if(req.method==="chat.send"){
+            need(f.ok && q?.status==="started" && q.runId===req.source,"ack");ack=token(q.runId);
+            result.send={request:token(f.id),source:ack};return;
+          }
+          const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok?q.initialHistory.payload:null):q;
+          if(!f.ok || !h || h.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages) ||
+             h.kind==="delta" || h.inFlightRun || h.turnBoundaryPending || h.windowReset || h.hasMore || h.olderCursor || h.offset>0 ||
+             h.sessionInfo?.hasActiveRun===true || !h.messages.every((m:any)=>["user","assistant"].includes(m?.role)))return;
+          const users=h.messages.filter((m:any)=>m.role==="user");
+          if(users.length!==1 || users[0].__openclaw?.id!==uid || content(users[0])!==user || h.messages[0]!==users[0])return;
+          const rows=h.messages.slice(1);if(rows.length>6 || rows.some((m:any)=>!m.__openclaw?.id || m.__openclaw.truncated===true || content(m)===undefined))return;
+          const summary=rows.map((m:any)=>({entry:token(m.__openclaw.id),saved:m.__openclaw.id===aid,segment:m.openclawStreamFallback?.source==="segment",
+            item:m.openclawStreamFallback?.itemId===undefined?null:blocks(v).some(x=>x.id===m.openclawStreamFallback.itemId)?m.openclawStreamFallback.itemId:"other",
+            replacement:typeof m.openclawStreamFallback?.replacementText==="string"?fp(m.openclawStreamFallback.replacementText):null,...fp(content(m)!)}));
+          const item={method:req.method,request:token(f.id),sid:h.sessionId,user:uid,at:++tick,rows:summary};
+          if(history && JSON.stringify(history.rows)!==JSON.stringify(summary))broken=true;
+          history??=item;historyCount++;
+        }catch{broken=true;}});
+      });
+      const url=controlUiSessionUrl(server.baseUrl,key);
+      await page.goto(url);await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
+      const controls=chatControls(page);await controls.composer.waitFor();
+      need((await diskRead()).every((e:any)=>e.type!=="message"),"not clean");result.clean=true;
+      readActiveSession=diskRead;active=v;stage="send";await controls.composer.fill(user);await controls.send.click();
+      await until(async()=>ack && terminal && !broken && result.provider?.finished?true:undefined);
+      const settled=await rpc<{status:string}>("agent.wait",{runId:ack,timeoutMs:40000});need(settled.status==="ok","settlement");
+      active=undefined;readActiveSession=undefined;stage="storage";
+      const rows=(await diskRead()).filter((e:any)=>e.type==="message") as any[];
+      need(rows.length===2 && rows[0].message.role==="user" && content(rows[0].message)===user &&
+        rows[1].message.role==="assistant" && rows[1].message.__openclaw?.runId===ack,"one saved assistant");
+      uid=token(rows[0].id);aid=token(rows[1].id);need(uid!==aid,"distinct rows");
+      const saved=rows[1].message.content;need(Array.isArray(saved) && saved.length===blocks(v).length,"storage block count");
+      result.disk={at:++tick,user:uid,assistant:aid,blocks:saved.map((b:any,i:number)=>{
+        const expected=blocks(v)[i]!,s=JSON.parse(b.textSignature);
+        need(b.type==="text" && s.v===1 && s.id===expected.id && s.phase===expected.phase && b.text===expected.text,"storage block identity");
+        return {id:s.id,phase:s.phase,...fp(b.text)};
+      })};
+      stage="before";result.before=await render(page,key,user,aid);result.before.at=++tick;
+      const conn=()=>evaluateControlUiContext(page,app=>app.gateway.snapshot.hello?.server.connId);
+      const firstConn=token(await conn()),doc=randomUUID();await page.evaluate(tag=>{Object.defineProperty(window,"__folioDoc",{value:tag});},doc);
+      stage="reload";epoch=1;result.reloadedAt=++tick;result.reloads++;await page.reload();
+      await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
+      result.fresh=firstConn!==token(await conn()) && await page.evaluate(()=>!("__folioDoc" in window));
+      await until(async()=>history);result.history=history;stage="after";
+      try{result.after=await render(page,key,user,aid);result.after.at=++tick;}catch{result.after=null;}
+      result.history=history;result.valid=historyCount>0 && sockets===2 && navigations===2 && !broken && !unexpected && result.fresh && terminal && result.sends===1;
+      need(result.valid,"continuity");closed=true;await page.close();
+    }
+    stage="observed";finished=true;
+    for(const r of cases){
+      const expected=blocks(r.variant).map(x=>fp(x.text));
+      need([r.before,r.after].every(view=>view && JSON.stringify(view.rows.map((x:any)=>x.text))===JSON.stringify(expected) &&
+        JSON.stringify(view.occurrences)===JSON.stringify(r.variant==="control"?[0,0,1]:[1,1,1]) &&
+        (r.variant==="control" || view.ordered)) &&
+        JSON.stringify(r.history.rows.map((x:any)=>[x.saved,x.segment,x.item,x.length,x.sha,x.replacement]))===JSON.stringify(blocks(r.variant).map(x=>
+          [true,x.phase==="commentary",x.phase==="commentary"?x.id:null,x.text.length,fp(x.text).sha,x.phase==="commentary"?fp(x.text):null])),"phase observation mismatch");
+    }
+  }finally{
+    try{const body=JSON.stringify({stage,finished,requests,unexpected,cases});need(Buffer.byteLength(body)<=8192,"case bound");
+      writeFileSync("/trial/case.json",body,{flag:"wx",mode:0o600});}
+    finally{try{await browser?.close();}finally{await close?.();}}
+  }
+});
