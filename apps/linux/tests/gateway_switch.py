@@ -3204,6 +3204,25 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         portable.unlink()
         self.record("restart preserves opt-outs across a legacy reindex and launcher deletion")
         preferences.unlink()
+        # Once both OpenClaw entries are gone, XDG can still stop at a
+        # deleted ID instead of the working router GIO already selected.
+        unrelated = applications / "unrelated"
+        unrelated.mkdir(mode=0o100)
+        surviving = f"{router.name};\ntext/plain=editor.desktop;\n"
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{surviving}")
+        try:
+            links.expect_handler(router.name)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
+                raise RuntimeError("Expected XDG to stop at the deleted ID")
+            links.restart_for_registration()
+            expected = f"[MIME Cache]\n{mime}={surviving}"
+            if preferences.exists() or generated.exists() or cache.read_text() != expected:
+                raise RuntimeError("Removing a stale prefix changed a surviving association")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("A search-only directory left the shared router unreachable")
+        finally:
+            unrelated.rmdir()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{router.name};\n")
         links.expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:

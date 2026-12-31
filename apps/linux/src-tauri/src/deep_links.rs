@@ -821,8 +821,10 @@ fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
     use std::io::ErrorKind;
 
     for path in generic_paths(dir, id) {
-        match path.metadata() {
-            Ok(file) if file.is_file() => return Ok(Some(path)),
+        // A named link can point to a disconnected drive. Its slot
+        // still belongs to the launcher even while the target is away.
+        match path.symlink_metadata() {
+            Ok(file) if file.is_file() || file.is_symlink() => return Ok(Some(path)),
             Ok(_) => {}
             Err(e) => match e.kind() {
                 ErrorKind::NotFound | ErrorKind::NotADirectory => {}
@@ -2469,6 +2471,37 @@ fn register_handler(
             .iter()
             .position(|id| !excluded(id, removed) && accepts_uri(id) == Some(true))
     };
+    // A deleted ID can mask the user's router even after both OpenClaw
+    // entries have gone. Only trim a proven missing prefix ahead of the
+    // existing GIO winner. Never add OpenClaw or move a surviving ID.
+    if matches!(action, Registration::Keep)
+        && !installed
+        && !prior_order.contains(&generated)
+        && !prior_order.contains(&launcher)
+        && prior_order
+            .first()
+            .is_some_and(|id| id != gio && default.as_ref().ok() == Some(id))
+        && *visible
+        && current.as_ref().is_some_and(gio_accepts_uri)
+        && !local_opt_out(gio)
+    {
+        let skip = prior_order
+            .iter()
+            .take_while(|id| missing_launcher(id))
+            .count();
+        if skip > 0
+            && prior_order.get(skip).is_some_and(|id| id == gio)
+            && generic_route(gio).is_ok_and(|s| s >= UriDelivery::BothOpeners)
+        {
+            let trim = CacheAdjustment::Route {
+                order: &prior_order,
+                skip,
+                leader: None,
+                key: CacheKey::Preserve,
+            };
+            return update(gio, Some(0), Some(trim));
+        }
+    }
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool, keep_first: bool| {
