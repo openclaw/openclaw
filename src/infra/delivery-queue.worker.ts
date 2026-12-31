@@ -162,7 +162,6 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
     const now = Date.now();
     switch (input.kind) {
       case "defer-reconciliation":
-        // A lookup did not dispatch anything. Keep the original send evidence and budget.
         return {
           ...entry,
           reconciliationRetryCount: (entry.reconciliationRetryCount ?? 0) + 1,

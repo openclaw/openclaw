@@ -117,7 +117,6 @@ export async function sendMessageMatrix(
     ) {
       throw error;
     }
-    // A previous attempt may already have reached the homeserver.
     if (durableIdentity && (await hasMatrixDeliveryPlan(durableIdentity))) {
       throw error;
     }

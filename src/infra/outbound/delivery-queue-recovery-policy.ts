@@ -73,7 +73,6 @@ export function resolveUnknownSendRecovery(
         error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
       }
       if (reconciliation.retryable === true) {
-        // Bound repeated lookups without charging them to a subsequent replay.
         const exhausted =
           resolveDeliveryQueueAttemptCount(entry) + (entry.reconciliationRetryCount ?? 0) >=
           resolveMaxRetries(entry);

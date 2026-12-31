@@ -1008,8 +1008,7 @@ describe("delivery-queue recovery", () => {
     expect(result.failed).toBe(1);
     await expectPending({
       id,
-      retryCount: 0,
-      reconciliationRetryCount: 1,
+      retryCount: 1,
       recoveryState: "unknown_after_send",
       lastError: expect.stringContaining("provider lookup timed out"),
     });
@@ -1025,7 +1024,7 @@ describe("delivery-queue recovery", () => {
     ["transient", new Error("provider lookup timed out"), 1],
   ] as const)(
     "classifies a thrown %s unknown-send reconciliation with the delivery error policy",
-    async (_kind, error, reconciliationRetryCount) => {
+    async (_kind, error, retryCount) => {
       const id = await enqueueUnknown({ text: "unknown" });
       const reconcileUnknownSend = vi.fn().mockRejectedValue(error);
       installReconciler(reconcileUnknownSend);
@@ -1033,20 +1032,15 @@ describe("delivery-queue recovery", () => {
       expect(reconcileUnknownSend).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
       expect(result.failed).toBe(1);
-      if (reconciliationRetryCount === undefined) {
+      if (retryCount === undefined) {
         await expectRemoved(id);
       } else {
-        await expectPending({
-          id,
-          retryCount: 0,
-          reconciliationRetryCount,
-          recoveryState: "unknown_after_send",
-        });
+        await expectPending({ id, retryCount, recoveryState: "unknown_after_send" });
       }
     },
   );
 
-  it.each(["recovered", "deferred", "exhausted", "untyped"] as const)(
+  it.each(["recovered", "deferred", "lookup exhausted", "exhausted", "untyped"] as const)(
     "preserves bounded final-text recovery across storage restart: %s",
     async (outcome) => {
       const id = await enqueue({
@@ -1072,7 +1066,7 @@ describe("delivery-queue recovery", () => {
         lastAttemptAt: Date.now() - 60_000,
       });
       await closeStateDatabaseForTest();
-      if (outcome === "deferred") {
+      if (outcome === "deferred" || outcome === "lookup exhausted") {
         const reconcile = reconcileAs({ status: "unresolved" });
         reconcile.mockRejectedValueOnce(
           new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
@@ -1083,6 +1077,8 @@ describe("delivery-queue recovery", () => {
         await expectPending({
           id,
           retryCount: 1,
+          reconciliationRetryCount: 1,
+          lastError: expect.stringContaining("chat not found"),
           attemptCount: 1,
           ambiguousTransportError: true,
           recoveryState: "unknown_after_send",
@@ -1090,6 +1086,18 @@ describe("delivery-queue recovery", () => {
         expect((await recover({ deliver })).result.deferredBackoff).toBe(1);
         expect(reconcile).toHaveBeenCalledOnce();
         setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastAttemptAt: Date.now() - 60_000 });
+        if (outcome === "lookup exhausted") {
+          reconcile.mockResolvedValueOnce({
+            status: "unresolved",
+            retryable: true,
+            error: "lookup failed",
+          });
+          await recover({ deliver });
+          expect(reconcile).toHaveBeenCalledTimes(2);
+          expect(deliver).not.toHaveBeenCalled();
+          await expectRemoved(id);
+          return;
+        }
       }
       const transportError = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
       deliver = vi.fn<DeliverFn>(async (params) => {
