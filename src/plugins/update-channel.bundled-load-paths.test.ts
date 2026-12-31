@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,13 +7,17 @@ import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plu
 import { maybeRepairBundledPluginLoadPaths } from "../commands/doctor/shared/bundled-plugin-load-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolvePluginNpmProjectDir } from "./install-paths.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import { listStaleLocalBundledPluginInstallRecords } from "./stale-local-bundled-plugin-install-records.js";
 import { syncPluginsForUpdateChannel } from "./update-channel.js";
 import { writeCohortPackage } from "./update-cohort.test-support.js";
 
-const bundledSources = vi.hoisted(() => new Map<string, { pluginId: string; localPath: string }>());
+const bundledSources = vi.hoisted(
+  () => new Map<string, { pluginId: string; localPath: string; npmSpec?: string }>(),
+);
 vi.mock("./bundled-sources.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bundled-sources.js")>()),
   resolveBundledPluginSources: () => bundledSources,
@@ -100,4 +105,81 @@ describe("plugin sync bundled load paths", () => {
       });
     },
   );
+
+  it("follows managed Git releases without persisting source paths or losing operator links", async () => {
+    await withOpenClawTestState({ label: "git-release-bundles" }, async (state) => {
+      const prefix = path.join(state.stateDir, "git-install");
+      const slot = path.join(prefix, "openclaw");
+      const spec = "@openclaw/brave";
+      const activate = (id: string) => {
+        const root = path.join(prefix, "releases", id, "openclaw");
+        const localPath = path.join(root, "extensions", "brave");
+        writeJsonFile(path.join(root, "package.json"), { name: "openclaw" });
+        writeCohortPackage(localPath, "brave", { packageName: spec });
+        if (fs.existsSync(slot)) fs.unlinkSync(slot);
+        fs.symlinkSync(root, slot, "junction");
+        bundledSources.set("brave", { pluginId: "brave", localPath, npmSpec: spec });
+        return localPath;
+      };
+      const first = activate("a");
+      const external = state.path("operator", "extensions", "brave");
+      writeCohortPackage(external, "brave");
+      const sync = (config: OpenClawConfig) =>
+        syncPluginsForUpdateChannel({ channel: "dev", config, env: state.env });
+      const npm = {
+        source: "npm" as const,
+        spec,
+        installPath: path.join(
+          resolvePluginNpmProjectDir({
+            npmDir: path.join(state.stateDir, "npm"),
+            packageName: spec,
+          }),
+          "node_modules",
+          spec,
+        ),
+      };
+      writeCohortPackage(npm.installPath, "brave", { packageName: spec });
+      const result = await sync({
+        plugins: { load: { paths: [external] }, installs: { brave: npm } },
+      });
+      expect(result.config.plugins?.load?.paths).toEqual([external]);
+      expect(result.config.plugins?.installs?.brave).toBeUndefined();
+      activate("b");
+      expect((await sync(result.config)).changed).toBe(false);
+      const linked = (dir: string): OpenClawConfig => ({
+        plugins: {
+          load: { paths: dir === external ? [external] : [external, dir] },
+          installs: { brave: { source: "path", spec, sourcePath: dir, installPath: dir } },
+        },
+      });
+      const stale = linked(first);
+      expect(
+        maybeRepairBundledPluginLoadPaths(stale, state.env).config.plugins?.load?.paths,
+      ).toEqual([external]);
+      expect(
+        listStaleLocalBundledPluginInstallRecords({
+          installRecords: stale.plugins?.installs ?? {},
+          env: state.env,
+        }).map(({ pluginId }) => pluginId),
+      ).toEqual(["brave"]);
+      const repaired = await sync(stale);
+      expect(repaired.config.plugins?.load?.paths).toEqual([external]);
+      expect(repaired.config.plugins?.installs?.brave).toBeUndefined();
+      expect((await sync(linked(external))).changed).toBe(false);
+      const outside = state.path(
+        "other",
+        "git-install",
+        "releases",
+        "a",
+        "openclaw",
+        "extensions",
+        "brave",
+      );
+      expect((await sync(linked(outside))).changed).toBe(false);
+      expect(
+        (await sync({ plugins: { installs: { brave: { ...npm, spec: spec + "@1.0.0" } } } }))
+          .changed,
+      ).toBe(false);
+    });
+  });
 });

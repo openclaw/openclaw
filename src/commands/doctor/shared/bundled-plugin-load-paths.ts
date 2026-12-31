@@ -12,6 +12,7 @@ import {
 import { resolveBundledPluginSources } from "../../../plugins/bundled-sources.js";
 import { findUninspectedPluginDiagnostic } from "../../../plugins/discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths } from "../../../plugins/discovery.js";
+import { managedGitBundle } from "../../../plugins/managed-git-bundle.js";
 import { resolveUserPath } from "../../../utils.js";
 
 type BundledPluginLoadPathHit = {
@@ -54,6 +55,14 @@ export function scanBundledPluginLoadPathMigrations(
     const target = { pluginId: source.pluginId, toPath: source.localPath };
     for (const alias of buildBundledPluginLoadPathAliases(source.localPath)) {
       bundledPathMap.set(normalizeBundledLookupPath(alias.path), target);
+    }
+    const managed = managedGitBundle(source, env);
+    if (managed) {
+      for (const raw of rawPaths) {
+        if (typeof raw !== "string") continue;
+        const resolved = normalizeBundledLookupPath(resolveUserPath(raw, env));
+        if (managed.matches(resolved)) bundledPathMap.set(resolved, target);
+      }
     }
     const packaged = parsePackagedBundledPluginPath(source.localPath);
     if (packaged) {

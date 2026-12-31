@@ -35,6 +35,7 @@ import {
 } from "./install-transaction.js";
 import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
+import { managedGitBundle } from "./managed-git-bundle.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
 import { listStaleLocalBundledPluginInstallRecords } from "./stale-local-bundled-plugin-install-records.js";
@@ -123,6 +124,9 @@ async function syncPluginsForUpdateChannelWithLease(
     if (params.skipIds?.has(pluginId) || record.source !== "path" || !bundledInfo) {
       continue;
     }
+    if (params.channel === "dev" && managedGitBundle(bundledInfo, env)?.owns(record)) {
+      continue;
+    }
     const linkedPath = loadHelpers.paths.find(
       (loadPath) =>
         !userPathsEqual(loadPath, bundledInfo.localPath, env) &&
@@ -150,6 +154,17 @@ async function syncPluginsForUpdateChannelWithLease(
     }
     const bundledInfo = bundled.get(pluginId);
     if (params.channel !== "dev" || !bundledInfo) {
+      continue;
+    }
+    const managed = managedGitBundle(bundledInfo, env);
+    if (managed) {
+      if (managed.owns(record)) {
+        retired.add(pluginId);
+        if (record.source === "path" && record.sourcePath) {
+          loadHelpers.removePath(record.sourcePath);
+        }
+        summary.switchedToBundled.push(pluginId);
+      }
       continue;
     }
     if (buildBundledPluginLoadPathAliases(bundledInfo.localPath).length > 0) {
