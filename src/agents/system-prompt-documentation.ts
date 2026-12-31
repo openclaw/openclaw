@@ -3,6 +3,7 @@ export function buildDocumentationSection(params: {
   sourcePath?: string;
   readToolName?: string;
   availableTools: ReadonlySet<string>;
+  bundledDocsReadable?: boolean;
   localDocsUnavailable: boolean;
 }): string[] {
   const docsPath = params.docsPath?.trim();
@@ -31,7 +32,7 @@ export function buildDocumentationSection(params: {
     docsPath
       ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : offline
-        ? params.readToolName
+        ? params.bundledDocsReadable
           ? `OpenClaw behavior: use \`${params.readToolName}\` on openclaw-docs://index, then call it again with the exact path from the matching entry. Keep the openclaw-docs:// prefix. Mark recall unverified if you can't check it. AGENTS.md, workspace files, and memory are not product truth.`
           : "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."
         : "OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",

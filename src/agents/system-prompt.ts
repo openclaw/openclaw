@@ -441,6 +441,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
+        bundledDocsReadable: visibleTools.has("read"),
         localDocsUnavailable: sandboxedRuntime || (Boolean(params.docsPath?.trim()) && !docsPath),
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);

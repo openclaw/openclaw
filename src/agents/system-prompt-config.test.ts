@@ -147,7 +147,10 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const local = "/opt/openclaw";
     const offline = await docsPrompt(local);
     expect(offline).not.toContain(local);
-    expect(offline).toContain("say the docs could not be checked and mark recall as unverified");
+    expect(offline).toContain("`read` on openclaw-docs://index");
+    const nativeRead = await docsPrompt(local, { promptSurface: "cli_backend", toolNames: [] });
+    expect(nativeRead).toContain("say the docs could not be checked and mark recall as unverified");
+    expect(nativeRead).not.toContain("openclaw-docs://");
     const web = await docsPrompt(local, { toolNames: ["read", "web_fetch"] });
     expect(web).toContain("read the docs mirror first when a web tool exists");
     expect(web).not.toContain(local);

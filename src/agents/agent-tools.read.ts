@@ -698,7 +698,7 @@ export function createOpenClawReadTool(
       const implicitlyOptional =
         normalizedRecord?.optional === undefined && isDailyMemoryReadPath(filePath);
       let reader = base;
-      if (options?.bridge && filePath.startsWith("openclaw-docs://")) {
+      if (filePath.startsWith("openclaw-docs://")) {
         const { loadSandboxDocs } = await import("./sandbox-docs.js");
         reader = createVirtualReadTool(await loadSandboxDocs(), options);
       }
