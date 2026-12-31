@@ -489,8 +489,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return (
       spawn !== undefined &&
       hasRequesterTurn(entry, requesterTurnRunId) &&
-      entry.childSessionKey === spawn.childSessionKey &&
-      (!requesterYielded || !owesRequesterCompletion(entry) || hasRequesterTurnYielded(entry))
+      entry.childSessionKey === spawn.childSessionKey
     );
   };
   const receipts = [...boundEntries, ...retiredReceipts];
