@@ -11,33 +11,44 @@ const readers = [
   (text: string) => plainReader.render(text),
   (text: string) => htmlReader.render(asGitHubReads(text)),
 ];
-const blockMarker = /```|~~~|</u;
+const autolink =
+  /<(?:[a-z][a-z\d+.-]{1,31}:[^\s<>]*|[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)>/giu;
 const lineBreak = /\r\n?|\n/u;
 const tagsGitHubShowsAsText =
   /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)\b)/giu;
 const tagLine = /^\s*<\/?[a-z][a-z\d-]*(?:\s(?:"[^"\n]*"|'[^'\n]*'|[^"'<>\n])*)?\/?>\s*$/imu;
+const hasBlockMarker = (text: string) => /```|~~~|</u.test(text.replace(autolink, ""));
 
 export function closeMarkdownTurn(parts: string[]): string {
-  if (!parts.some((part) => blockMarker.test(part))) {
-    return parts.join("\n\n");
-  }
-  let turn = "";
-  for (const [index, part] of parts.entries()) {
-    turn += index ? `\n\n${part}` : part;
+  const finished: string[] = [];
+  let pending: string[] = [];
+  for (const [index, part] of parts.slice(0, -1).entries()) {
+    pending.push(part);
+    const nextStartsBlock = /^[\r\n]*\S/u.test(parts[index + 1] ?? "");
+    if (!hasBlockMarker(part)) {
+      if (nextStartsBlock && pending.length === 1) {
+        finished.push(part);
+        pending = [];
+      }
+      continue;
+    }
+    const text = pending.join("\n\n");
+    const pages = openElements(text);
     const later = parts.slice(index + 1);
-    if (!later.length) {
-      return closeMarkdown(turn);
-    }
-    if (blockMarker.test(part) && laterPartsLeaveOpen(turn, later)) {
-      const fenced = closeOpenFence(turn, plainReader);
-      turn = laterPartsLeaveOpen(fenced, later) ? closeMarkdown(turn) : fenced;
+    if (nextStartsBlock && !pages.some((page) => page.tags.length)) {
+      finished.push(text);
+      pending = [];
+    } else if (laterPartsLeaveOpen(text, later, pages)) {
+      const fenced = closeOpenFence(text, plainReader);
+      const closed = laterPartsLeaveOpen(fenced, later) ? closeMarkdown(text) : fenced;
+      pending = [closed];
     }
   }
-  return turn;
+  const text = [...pending, ...parts.slice(-1)].join("\n\n");
+  return [...finished, hasBlockMarker(text) ? closeMarkdown(text) : text].join("\n\n");
 }
 
-function laterPartsLeaveOpen(text: string, later: string[]): boolean {
-  const pages = openElements(text);
+function laterPartsLeaveOpen(text: string, later: string[], pages = openElements(text)): boolean {
   const pagesAtEnd = openElements([text, ...later].join("\n\n"));
   const stillOpen = pages.some(({ tags, position }, index) => {
     const atEnd = pagesAtEnd[index];
@@ -59,11 +70,19 @@ function closeMarkdown(text: string): string {
   return result;
 }
 
+const columnAt = (line: string, end: number) =>
+  line
+    .slice(0, end)
+    .split("\t")
+    .reduce((column, part, index) => (index ? column + 4 - (column % 4) : 0) + part.length, 0);
+
 function asGitHubReads(text: string): string {
   const lines = text.split(lineBreak);
   const tokens = htmlReader.parse(text, {});
   let htmlEnd = 0;
-  for (const [index, { type, level, map }] of tokens.entries()) {
+  let quotes = 0;
+  for (const [index, { type, level, map, content }] of tokens.entries()) {
+    quotes += Number(type === "blockquote_open") - Number(type === "blockquote_close");
     const [start, end] = map ?? [0, 0];
     if (type === "table_open" && start > 0) {
       lines[start - 1] = lines[start - 1]?.replace(/\]:(?=\s*<)/gu, "]") ?? "";
@@ -72,7 +91,21 @@ function asGitHubReads(text: string): string {
       /(?:list|blockquote)_close$/u.test(tokens[index - 2]?.type ?? "") && lines[start - 1]?.trim();
     if (type === "tr_open" || (type === "inline" && (level > 1 || afterContainer))) {
       const first = Math.max(start, htmlEnd);
-      const tag = lines.slice(first, end).findIndex((line) => tagLine.test(line));
+      const firstLine = lines[start] ?? "";
+      const [firstContent] = content.split(lineBreak, 1);
+      const quoteStart = quotes ? firstLine.indexOf(">") : -1;
+      const contentStart = firstContent ? firstLine.lastIndexOf(firstContent) : -1;
+      let limit = Infinity;
+      if (type === "inline" && level > 1 && !afterContainer) {
+        if (quoteStart >= 0) {
+          limit = columnAt(firstLine, quoteStart) + 4;
+        } else if (contentStart >= 0) {
+          limit = columnAt(firstLine, contentStart);
+        }
+      }
+      const tag = lines
+        .slice(first, end)
+        .findIndex((line) => tagLine.test(line) && columnAt(line, line.search(/\S/u)) < limit);
       if (tag >= 0) {
         htmlEnd = first + tag;
         lines[htmlEnd] = `\n${lines[htmlEnd]?.trim()}`;
@@ -85,14 +118,13 @@ function asGitHubReads(text: string): string {
   return lines.join("\n");
 }
 
-function childElements(node?: DefaultTreeAdapterTypes.ParentNode) {
-  return node?.childNodes.filter(defaultTreeAdapter.isElementNode) ?? [];
-}
+const childElements = (node?: DefaultTreeAdapterTypes.ParentNode) =>
+  node?.childNodes.filter(defaultTreeAdapter.isElementNode) ?? [];
 
 function openElements(text: string) {
   const nextSpeaker = generateUUID();
   return readers
-    .map((render) => render(`${text}\n\n## ${nextSpeaker}`))
+    .map((render) => render(`#\n\n${text}\n\n## ${nextSpeaker}`))
     .flatMap((page) => [page, page.replace(tagsGitHubShowsAsText, "&lt;")])
     .map((page) => {
       const [html] = childElements(parse(page, { scriptingEnabled: false }));

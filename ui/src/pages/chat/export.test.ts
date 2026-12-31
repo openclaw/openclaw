@@ -230,6 +230,11 @@ it.each([
   '<img src="https://example.com/x.png">\n\n```js\nconst ok = true;\n```',
   "<details>\n\n- Item\n</details>",
   "- Item\n<br>",
+  "- Item\n  <br>\n  Use `Array<string>`.",
+  "1. Item\n   <br>\n   Use `Array<string>`.",
+  "- Outer\n  - Inner\n    <br>\n    Use `Array<string>`.",
+  "- Item\n<br>\n\nUse `Array<string>`.",
+  "> Note\n    <br>\n    Use `Array<string>`.",
   "# Title\nText\n<br>\nUse `Array<string>`.",
   "<details>\n<summary>Log</summary>\n\n```js\nx\n```\n\n</details>\n\n<img src='x'>\n\nif a < b",
 ])("keeps a finished turn as it was saved: %j", (text) => {
@@ -358,6 +363,10 @@ it.each<{ name: string; turns: string[][] }>([
     turns: [["- x\n</pre>\n</pre>\n```", "```"], ["```"], ["Visible reply"]],
   },
   {
+    name: "a summary whose fence follows a blank line",
+    turns: [["- x", "\n  ```\nfoo\n```"], ["Visible reply"]],
+  },
+  {
     name: "a tag line before a summary's fence",
     turns: [["- m\n<m r=''>\n**", "  ~~~"], ["~~~"], ["Visible reply"]],
   },
@@ -475,4 +484,21 @@ it.each([
   ).body;
   expect(page.lastElementChild?.outerHTML).toBe("<p>Next turn</p>");
   expect(page.lastElementChild?.previousElementSibling?.outerHTML).toBe("<h2>Speaker 2</h2>");
+});
+
+it.each([
+  ["linked", "See <https://example.com/incidents/1>"],
+  ["formatted", "Line one<br>line two"],
+])("renders many %s summaries without quadratic work", (_name, summary) => {
+  const render = vi.spyOn(MarkdownIt.prototype, "render");
+  const measureRenderedChars = (count: number) => {
+    render.mockClear();
+    const summaries = Array.from({ length: count }, () => summary);
+    const markdown = exportTurns([["Intro", ...summaries], ["Next turn"]]);
+    expect(markdown).toBe(turnsAsSaved([["Intro\n\n" + summaries.join("\n\n")], ["Next turn"]]));
+    return render.mock.calls.reduce((sum, [input]) => sum + input.length, 0);
+  };
+  const twenty = measureRenderedChars(20);
+  const forty = measureRenderedChars(40);
+  expect(forty).toBeLessThanOrEqual(twenty * 2.5);
 });
