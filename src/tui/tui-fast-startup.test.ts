@@ -2801,6 +2801,8 @@ describe("runTui progressive non-blocking startup", () => {
     "metadata",
     "metadata failure",
     "loaded metadata",
+    "refresh after metadata",
+    "refresh failure after metadata",
     "notification",
     "new with active run",
   ] as const;
@@ -2825,11 +2827,7 @@ describe("runTui progressive non-blocking startup", () => {
         await vi.waitFor(() => expect(term.renderedText()).toContain("previous transcript"));
         const before = term.writes.length;
         const change = { sessionKey: key, sessionId, updatedAt: next.updatedAt, session: next };
-        if (
-          source === "metadata" ||
-          source === "metadata failure" ||
-          source === "loaded metadata"
-        ) {
+        if (source.includes("metadata")) {
           ctrl.backend.onEvent?.({
             event: "session.message",
             payload: {
@@ -2844,7 +2842,8 @@ describe("runTui progressive non-blocking startup", () => {
             expect(output).not.toContain("previous transcript");
           });
           await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
-          if (source === "loaded metadata") {
+          const refresh = source.startsWith("refresh") ? createDeferredCore<unknown>() : undefined;
+          if (source === "loaded metadata" || refresh) {
             ctrl.historyGate.resolve({
               sessionInfo: next,
               messages: [{ role: "assistant", content: "replacement already rendered" }],
@@ -2852,12 +2851,43 @@ describe("runTui progressive non-blocking startup", () => {
             await vi.waitFor(() =>
               expect(term.renderedText()).toContain("replacement already rendered"),
             );
-            loadHistory.mockRejectedValueOnce(new Error("unexpected second refresh"));
+            if (refresh) {
+              loadHistory.mockReturnValueOnce(refresh.promise);
+              term.emitInput("\x14");
+              await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(3));
+            } else {
+              loadHistory.mockRejectedValueOnce(new Error("unexpected second refresh"));
+            }
           }
           ctrl.backend.onEvent?.({
             event: "sessions.changed",
             payload: { ...change, reason: "reset" },
           });
+          if (refresh) {
+            expect(loadHistory.mock.calls[2]![0].signal?.aborted).toBe(false);
+            const failed = source === "refresh failure after metadata";
+            if (failed) {
+              refresh.reject(new Error("refresh unavailable"));
+            } else {
+              refresh.resolve({
+                sessionInfo: next,
+                messages: [{ role: "assistant", content: "replacement refreshed" }],
+              });
+            }
+            const settled = failed
+              ? "history failed: refresh unavailable"
+              : "replacement refreshed";
+            await vi.waitFor(() => expect(term.renderedText()).toContain(settled));
+            const offset = term.writes.length;
+            term.emitResize(term.columns - 1);
+            await vi.waitFor(() => {
+              const redraw = stripVTControlCharacters(term.writes.slice(offset).join(""));
+              expect(redraw).toContain(settled);
+              expect(redraw.split(`session ${key} reset`)).toHaveLength(2);
+            });
+            expect(loadHistory).toHaveBeenCalledTimes(3);
+            return;
+          }
           if (source === "loaded metadata") {
             await vi.waitFor(() => expect(term.renderedText()).toContain(`session ${key} reset`));
             expect(loadHistory).toHaveBeenCalledTimes(2);

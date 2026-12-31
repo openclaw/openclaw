@@ -1756,6 +1756,9 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog(result.runOutcome);
       }
       tui.requestRender();
+    } else if (!result.superseded && state.historyLoaded && !sessionActions.hasPendingHistory()) {
+      // A failed refresh keeps the rendered transcript and skips the ready callback.
+      reportSnapshotReset();
     }
     return result;
   };
@@ -1825,9 +1828,9 @@ async function runConfiguredTui(
         return false;
       }
       current.replacement = "reset";
-      // A live snapshot may already have reopened this occurrence. Confirm it
-      // without starting a second read that can erase the receipt or fail.
-      if (!state.historyLoaded) {
+      // A pending refresh clears the transcript. Confirm after it settles,
+      // or immediately if the replacement is already visible and idle.
+      if (!state.historyLoaded || sessionActions.hasPendingHistory()) {
         return false;
       }
       reportSnapshotReset();
