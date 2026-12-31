@@ -63,10 +63,12 @@ export function SideChatSwitcher(props: {
                     class="oc-menu-item"
                     style={{ flex: "1", "min-width": "0" }}
                   >
-                    <span class="oc-menu-item__icon session-menu__icon" aria-hidden="true">
-                      <Show when={item.key === currentKey()}>
-                        <Icon name="check" />
-                      </Show>
+                    <span class="oc-menu-item__icon">
+                      <span class="session-menu__icon" aria-hidden="true">
+                        <Show when={item.key === currentKey()}>
+                          <Icon name="check" />
+                        </Show>
+                      </span>
                     </span>
                     <span class="oc-menu-item__label oc-menu-item__label--text">{item.title}</span>
                     <span class="oc-menu-item__details session-menu__sub">{item.detail}</span>
