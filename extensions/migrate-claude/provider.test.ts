@@ -549,6 +549,11 @@ it.each([
     desktopServer: { ...stdio, timeout: 2000 },
   },
   {
+    settings: "explicit tool deferral",
+    codeServer: stdio,
+    desktopServer: { ...stdio, alwaysLoad: false },
+  },
+  {
     settings: "different load policy",
     codeServer: stdio,
     desktopServer: { ...stdio, alwaysLoad: true },
@@ -578,22 +583,43 @@ it.each([
   },
 );
 
-it("reports omitted settings without exposing the shared server configuration", async () => {
-  const server = { command: "npx", args: ["example-argument"], env: { REGION: "example-region" } };
-  const settings = { ...server, timeout: 5000, alwaysLoad: false };
-  const { context } = await sharedMcp(settings, settings);
-  const plan = await provider.plan(context);
-  expect(plan.warnings).toContainEqual(expect.stringMatching(/filesystem.*timeout, alwaysLoad/));
-  expect(plan.summary.sensitive).toBe(0);
-  const preview = JSON.stringify(redactMigrationPlan(plan));
-  const result = await provider.apply(context, plan);
-  expect(context.config.mcp?.servers?.filesystem).toEqual(server);
-  expect(result.summary.errors).toBe(0);
-  for (const json of [preview, await readText(reportDir, "report.json")]) {
-    expect(json).toContain("mcp.servers.filesystem");
-    expect(json).not.toMatch(/example-argument|example-region/);
-  }
-});
+const redactedStdio = {
+  command: "npx",
+  args: ["example-argument"],
+  env: { REGION: "example-region" },
+};
+it.each([
+  {
+    settings: { ...redactedStdio, timeout: 5000, alwaysLoad: false },
+    expected: redactedStdio,
+    skipped: "timeout, alwaysLoad",
+  },
+  {
+    settings: {
+      ...remote,
+      oauth: { clientId: "example-client", callbackPort: 8080 },
+      headersHelper: "example-helper",
+    },
+    expected: { url: remote.url, transport: "streamable-http" },
+    skipped: "oauth, headersHelper",
+  },
+])(
+  "reports skipped $skipped without exposing the shared server configuration",
+  async ({ settings, expected, skipped }) => {
+    const { context } = await sharedMcp(settings, settings);
+    const plan = await provider.plan(context);
+    expect(plan.warnings).toContainEqual(expect.stringContaining(`OpenClaw skips ${skipped}`));
+    expect(plan.summary.sensitive).toBe(0);
+    const preview = JSON.stringify(redactMigrationPlan(plan));
+    const result = await provider.apply(context, plan);
+    expect(context.config.mcp?.servers?.filesystem).toEqual(expected);
+    expect(result.summary.errors).toBe(0);
+    for (const json of [preview, await readText(reportDir, "report.json")]) {
+      expect(json).toContain("mcp.servers.filesystem");
+      expect(json).not.toMatch(/example-argument|example-region|example-client|example-helper/);
+    }
+  },
+);
 
 it.each([
   { existing: { url: remote.url }, overwrite: false, match: true },

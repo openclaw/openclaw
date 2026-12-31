@@ -192,13 +192,19 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
         );
         continue;
       }
-      const omitted = ["timeout", "alwaysLoad"].filter((key) => Object.hasOwn(first.settings, key));
+      const value = mapMcpServer(first.settings);
+      const omitted = Object.keys(first.settings).filter((key) => !Object.hasOwn(value, key));
       if (omitted.length) {
+        const labels = ["timeout", "alwaysLoad", "oauth", "headersHelper"].filter((key) =>
+          omitted.includes(key),
+        );
+        if (labels.length < omitted.length) {
+          labels.push("other unsupported fields");
+        }
         sourceWarnings.push(
-          `Review "${name}" after import. OpenClaw does not import the Claude MCP settings ${omitted.join(", ")}.`,
+          `Review "${name}" in Claude. OpenClaw skips ${labels.join(", ")} for this MCP server.`,
         );
       }
-      const value = mapMcpServer(first.settings);
       if (Object.keys(value).length === 0) {
         continue;
       }

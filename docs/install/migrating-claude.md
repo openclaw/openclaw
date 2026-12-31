@@ -57,7 +57,7 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
 
     `--overwrite` replaces an existing OpenClaw server in full. It never chooses between conflicting Claude definitions.
 
-    Check the preview for `timeout` and `alwaysLoad` warnings. Those Claude settings do not transfer. The preview and report hide MCP configuration values.
+    The preview flags settings that do not transfer, including `timeout`, `alwaysLoad`, `oauth`, and `headersHelper`. Check authentication before using a remote server. The preview and report hide MCP configuration values.
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.
