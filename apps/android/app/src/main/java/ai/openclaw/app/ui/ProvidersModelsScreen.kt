@@ -9,7 +9,6 @@ import ai.openclaw.app.GatewayProviderSignInKind
 import ai.openclaw.app.GatewayProviderSignInMethod
 import ai.openclaw.app.GatewayProviderUsage
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.ProviderAuthState
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.NativeText
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +43,7 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private enum class ProvidersPage { Overview, Models, Methods, Access, Accounts, Limits, Managed, Remove, Check }
+private enum class ProvidersPage { Overview, Models, Methods, Access, Accounts, Limits, Managed, Remove, Check, SignIn }
 
 private data class ProvidersLocation(
   val page: ProvidersPage,
@@ -83,6 +83,17 @@ internal fun ProvidersModelsScreen(
   when (location.page) {
     ProvidersPage.Models -> {
       ConfiguredModelsScreen(viewModel, onBack = back, onOpenRoute = onOpenRoute)
+    }
+
+    ProvidersPage.SignIn -> {
+      ProviderSettingsSignIn(
+        viewModel = viewModel,
+        location = location,
+        onBack = back,
+        onOtherProviders = { path = listOf(ProvidersLocation(ProvidersPage.Methods)) },
+        onOpenModels = { path = listOf(ProvidersLocation(ProvidersPage.Models)) },
+        onDone = { path = emptyList() },
+      )
     }
 
     ProvidersPage.Remove, ProvidersPage.Check -> {
@@ -129,13 +140,14 @@ private fun ProvidersPages(
     }
   val checkConnection = { open(ProvidersLocation(ProvidersPage.Check, location.provider)) }.takeIf { isAdmin }
   val root = location.page == ProvidersPage.Overview
-  var signIn by remember { mutableStateOf<Pair<ProviderAuthController, String>?>(null) }
-  val startSignIn = { name: String -> viewModel.createProviderAuthController()?.let { signIn = it to name } }
+  val startSignIn = { method: GatewayProviderSignInMethod ->
+    if (viewModel.openProviderSettingsAuth() != null) open(ProvidersLocation(ProvidersPage.SignIn, method.provider, method.key))
+  }
 
   CatalogPage(
     title =
       when (location.page) {
-        ProvidersPage.Overview, ProvidersPage.Models, ProvidersPage.Remove, ProvidersPage.Check -> nativeString("Providers & Models")
+        ProvidersPage.Overview, ProvidersPage.Models, ProvidersPage.Remove, ProvidersPage.Check, ProvidersPage.SignIn -> nativeString("Providers & Models")
         ProvidersPage.Methods -> nativeString("Provider accounts")
         ProvidersPage.Access -> nativeString("Provider access")
         ProvidersPage.Accounts -> nativeString("Accounts")
@@ -176,7 +188,7 @@ private fun ProvidersPages(
         if (methodRows.isEmpty()) {
           CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No sign-in methods available"), nativeString("Refresh"), onAction = refresh)
         } else {
-          ProviderMethodsContent(methodRows, openAccounts, onSignIn = { method -> startSignIn(methodRows.first { it.method == method }.name) })
+          ProviderMethodsContent(methodRows, onOpenAccounts = openAccounts, onSignIn = { startSignIn(it) })
         }
       }
 
@@ -194,8 +206,10 @@ private fun ProvidersPages(
           errorText = errorText,
           onRetry = refresh,
           onOpenProvider = { row, action ->
+            val offered = methods.filter { it.provider.equals(row.id, ignoreCase = true) }
             when {
-              action -> startSignIn(row.name)
+              action && offered.size == 1 -> startSignIn(offered.single())
+              action -> openMethods()
               row.accounts.isNotEmpty() -> openAccounts(row.id)
               else -> openMethods()
             }
@@ -236,7 +250,39 @@ private fun ProvidersPages(
       }
     }
   }
-  signIn?.let { (controller, name) -> ProviderSignInDialog(controller, initialSearch = name, onDismiss = { signIn = null }) }
+}
+
+@Composable
+private fun ProviderSettingsSignIn(
+  viewModel: MainViewModel,
+  location: ProvidersLocation,
+  onBack: () -> Unit,
+  onOtherProviders: () -> Unit,
+  onOpenModels: () -> Unit,
+  onDone: () -> Unit,
+) {
+  val controller by viewModel.providerSettingsAuth.collectAsState()
+  val providers by viewModel.modelAuthProviders.collectAsState()
+  val offered by viewModel.providerSignInMethods.collectAsState()
+  val saved = rememberSaveable(location.account) { offered.firstOrNull { it.key == location.account }?.kind ?: GatewayProviderSignInKind.Guided }
+  val method = offered.firstOrNull { it.key == location.account } ?: GatewayProviderSignInMethod(location.provider, null, saved, location.account)
+
+  fun leave(then: () -> Unit) {
+    viewModel.closeProviderSettingsAuth()
+    then()
+  }
+  LaunchedEffect(controller) { controller?.takeIf { it.state.value.authStatus == null }?.refresh() }
+  ProviderSignInPage(
+    controller = controller?.takeIf { it.usable },
+    method = method,
+    providerName = providers.firstOrNull { it.id.equals(location.provider, ignoreCase = true) }?.displayName ?: method.providerName ?: providerDisplayName(location.provider),
+    gatewayName = rememberGatewayName(viewModel),
+    onLeave = { leave(onBack) },
+    onRestart = { method.choiceId?.let { viewModel.openProviderSettingsAuth()?.start(it) } },
+    onOtherProviders = { leave(onOtherProviders) },
+    onOpenModels = { leave(onOpenModels) },
+    onDone = { leave(onDone) },
+  )
 }
 
 @Composable
