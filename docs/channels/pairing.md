@@ -172,8 +172,8 @@ there are several. To restore those pairings:
 
 1. Run `openclaw doctor --fix`. This imports any
    `<channel>-default-allowFrom.json` that's still waiting.
-2. If a file with that name is still there afterwards, Doctor couldn't read it.
-   Don't overwrite it. Fix it first and run Doctor again.
+2. If a file with that name is still there afterwards, don't overwrite it.
+   Doctor shows why it's still there. Fix that first and run Doctor again.
 3. Open the set-aside file, and check that everyone in it should still have
    access.
 4. Rename it to `<channel>-default-allowFrom.json`, and run

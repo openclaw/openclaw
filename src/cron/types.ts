@@ -484,6 +484,7 @@ type CronJobStateInput = Partial<
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
+    | "retiredAtMs"
     | "oneShotEnded"
     | "unreadNoticeThroughMs"
     | "exposedNoticeThroughMs"

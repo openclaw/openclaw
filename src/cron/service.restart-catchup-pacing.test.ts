@@ -208,7 +208,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await restarted.run(id, "due");
       if (minutes === 10) {
         expect(sendCronFailureAlert).toHaveBeenCalledOnce();
-        expect(sendCronFailureAlert.mock.calls[0]?.[0].text).not.toContain("it was not retried");
+        expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).not.toContain(
+          "it was not retried",
+        );
       }
     }
     expect(run).toHaveBeenCalledTimes(5);
@@ -251,7 +253,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     if (kind === "possible write" || kind === "uncertain after checkpoint") {
       expect(saved?.state.lastError).toContain("Verify earlier writes");
       expect(sendCronFailureAlert).toHaveBeenCalledOnce();
-      expect(sendCronFailureAlert.mock.calls[0]?.[0].text).toContain("it was not retried");
+      expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain("it was not retried");
     }
   });
 

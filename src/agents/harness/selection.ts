@@ -4,10 +4,8 @@ import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { prepareActiveNodeContext } from "../../infra/active-node-context.js";
 import {
-  createChildDiagnosticTraceContext,
-  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -94,6 +92,7 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
+import { runWithAgentHarnessThinkLevelClamp } from "./think-level-clamp-scope.js";
 import {
   hasAgentHarnessThinkingLevel,
   isAgentHarnessV3,
@@ -728,9 +727,13 @@ export async function runAgentHarnessAttempt(
                     },
                 (prepared) =>
                   pluginAttempt.runWithHostScope(() =>
-                    runWithScheduledOwnerToolPolicyRestricted(
-                      preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
-                      () => execute(prepared),
+                    runWithAgentHarnessThinkLevelClamp(
+                      internalParams.allowThinkLevelClamp === true,
+                      () =>
+                        runWithScheduledOwnerToolPolicyRestricted(
+                          preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
+                          () => execute(prepared),
+                        ),
                     ),
                   ),
               );
@@ -826,10 +829,7 @@ async function runAgentHarnessOperation<T>(
     await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
   }
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
-  const activeTrace = getActiveDiagnosticTraceContext();
-  const harnessTrace = freezeDiagnosticTraceContext(
-    activeTrace ? createChildDiagnosticTraceContext(activeTrace) : createDiagnosticTraceContext(),
-  );
+  const harnessTrace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
   try {
     return await runWithDiagnosticTraceContext(harnessTrace, execute);
   } catch (error) {
@@ -871,6 +871,7 @@ function withoutPluginHarnessPrivateState(
     inputAttachmentMedia: _inputAttachmentMedia,
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    allowThinkLevelClamp: _allowThinkLevelClamp,
     typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams
