@@ -373,12 +373,17 @@ export function createRequestBoundaryCompaction(params: {
       const reply = params.session.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
         (entry) => entry.type === "message" && entry.message.role === "assistant",
       );
-      return target?.storePath && reply
-        ? await readActiveTranscriptEntryAnchorAsync(
-            { ...target, entryId: reply.id },
-            requestOptions.signal,
-          )
-        : undefined;
+      if (!target?.storePath || !reply) {
+        return undefined;
+      }
+      const anchor = await readActiveTranscriptEntryAnchorAsync(
+        { ...target, entryId: reply.id },
+        requestOptions.signal,
+      );
+      if (!anchor) {
+        throw new Error("The last reply is no longer in the active transcript.");
+      }
+      return anchor;
     };
     let startAnnounced = false;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
@@ -387,6 +392,7 @@ export function createRequestBoundaryCompaction(params: {
       source: {
         precomputed?: PromptCacheIdleCompaction;
         writer?: UtilityCheckpointWriter;
+        replaced?: Awaited<ReturnType<typeof readLastReplyAnchor>>;
         tokensBefore?: number;
         announced?: AnnouncedCompaction;
         transport?: CompactionTransportBudget;
@@ -412,7 +418,7 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
-      const replaced = source.writer ? await readLastReplyAnchor() : undefined;
+      const { replaced, ...checkpointSource } = source;
       assertActive();
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
@@ -427,7 +433,7 @@ export function createRequestBoundaryCompaction(params: {
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
-        ...source,
+        ...checkpointSource,
       });
       assertActive();
       if (!compacted) {
@@ -763,15 +769,19 @@ export function createRequestBoundaryCompaction(params: {
         params.isToolBoundarySafe?.() === true
       ) {
         let failure: unknown;
-        const writer = await params.createLateSummaryWriter?.().catch((error: unknown) => {
+        const prepareLateSummary = async () => {
+          const writer = await params.createLateSummaryWriter?.();
+          return writer && { writer, replaced: await readLastReplyAnchor() };
+        };
+        const late = await prepareLateSummary().catch((error: unknown) => {
           failure = error;
           return undefined;
         });
         assertActive();
-        if (writer) {
-          failure = await compact(undefined, { writer, transport: transportBudget });
+        if (late) {
+          failure = await compact(undefined, { ...late, transport: transportBudget });
         }
-        if (writer || failure) {
+        if (late || failure) {
           log.warn(
             `The utility model did not summarize a cold return for ${redactIdentifier(sessionKey)}: ${failure ? formatErrorMessage(failure) : "nothing was committed"}`,
           );

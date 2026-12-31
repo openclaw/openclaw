@@ -3773,6 +3773,46 @@ describe("idle summary held by keep-warm", () => {
     });
   });
 
+  it.each([
+    ["cannot be read", undefined],
+    ["is no longer in the transcript", "gone"],
+  ])("rebuilds a cold return when its last reply %s", async (_name, missingReply) => {
+    let breakHistory = () => {};
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        breakHistory();
+        return {
+          route: { provider: "utility", model: "small" },
+          createRequest: () => async () => ({
+            content: [
+              { type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) },
+            ],
+            stopReason: "stop",
+          }),
+        };
+      },
+    });
+    const branch = f.manager[sessionManagerReadTranscriptBranch]();
+    const reply = expectDefined(
+      branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant"),
+      "last reply",
+    );
+    breakHistory = () => {
+      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(() => {
+        if (!missingReply) {
+          throw new Error("history unavailable");
+        }
+        return [{ ...reply, id: missingReply }];
+      });
+    };
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toEqual([]);
+  });
+
   it("keeps the notes of a late summary that was saved although its append failed", async () => {
     const f = await idleSession({
       createLateSummaryWriter: async () => ({
