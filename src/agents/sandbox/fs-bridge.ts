@@ -57,8 +57,9 @@ type MountedSandboxFsBridgeContext = SandboxFsBridgeContext & {
 export function createSandboxFsBridge(params: {
   sandbox: MountedSandboxFsBridgeContext;
   containerOnlyMounts?: readonly string[];
+  assertCurrent?: () => void;
 }): SandboxFsBridge {
-  return new SandboxFsBridgeImpl(params.sandbox, params.containerOnlyMounts);
+  return new SandboxFsBridgeImpl(params.sandbox, params.containerOnlyMounts, params.assertCurrent);
 }
 
 export async function resolveSandboxReferencePath(
@@ -82,7 +83,11 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
   };
 
-  constructor(sandbox: MountedSandboxFsBridgeContext, containerOnlyMounts?: readonly string[]) {
+  constructor(
+    sandbox: MountedSandboxFsBridgeContext,
+    containerOnlyMounts?: readonly string[],
+    assertCurrent?: () => void,
+  ) {
     this.sandbox = sandbox;
     this.mounts = sandbox.fsPreparation?.mounts ?? buildSandboxFsMounts(sandbox);
     this.containerOnlyMounts =
@@ -94,6 +99,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     this.pathGuard = new SandboxFsPathGuard({
       mountsByContainer,
       containerOnlyMounts: this.containerOnlyMounts,
+      assertCurrent,
       runCommand: (script, options) => sandbox.backend.runShellCommand({ script, ...options }),
     });
   }

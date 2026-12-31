@@ -78,10 +78,12 @@ export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
   private readonly containerOnlyMounts: readonly string[];
+  private readonly assertCurrent: (() => void) | undefined;
 
   constructor(params: {
     mountsByContainer: SandboxFsMount[];
     containerOnlyMounts?: readonly string[];
+    assertCurrent?: () => void;
     runCommand: RunCommand;
   }) {
     this.mountsByContainer = params.mountsByContainer.map((mount) => ({
@@ -93,6 +95,7 @@ export class SandboxFsPathGuard {
         mount.canonicalHostRoot ?? resolveSandboxHostPathViaExistingAncestor(mount.hostRoot),
     }));
     this.runCommand = params.runCommand;
+    this.assertCurrent = params.assertCurrent;
     this.containerOnlyMounts = params.containerOnlyMounts ?? [];
   }
 
@@ -673,12 +676,16 @@ export class SandboxFsPathGuard {
   }
 
   async isLinkFree(containerPath: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.assertCurrent || process.platform === "win32") {
+      return false;
+    }
     signal?.throwIfAborted();
+    this.assertCurrent();
     const target = normalizeContainerPathCore(containerPath);
     const outermost = this.mountsByContainer
       .filter((mount) => isPathInsideContainerRoot(mount.containerRoot, target))
       .toSorted((a, b) => a.containerRoot.length - b.containerRoot.length)[0];
-    if (process.platform === "win32" || !outermost || /[\r\n]/u.test(target)) {
+    if (!outermost || /[\r\n]/u.test(target)) {
       return false;
     }
     let current = normalizeContainerPathCore(outermost.containerRoot);
@@ -702,6 +709,7 @@ export class SandboxFsPathGuard {
         return isMissingPathError(error);
       }
       signal?.throwIfAborted();
+      this.assertCurrent();
       if (stat.isSymbolicLink()) {
         return false;
       }

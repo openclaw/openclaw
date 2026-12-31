@@ -101,18 +101,23 @@ describe("sandbox fs bridge anchored ops", () => {
     expect(() => fsSync.fstatSync(openedFd!)).toThrow(expect.objectContaining({ code: "EBADF" }));
   });
 
-  it("reads and checks files without links on the host", async () => {
-    await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "child");
-    const filePath = "nested/child.txt";
-    await expect(bridge.stat({ filePath })).resolves.toMatchObject({ type: "file", size: 5 });
-    await expect(bridge.readFile({ filePath })).resolves.toEqual(Buffer.from("child"));
-    await expect(bridge.resolveReadPolicyPath!({ filePath })).resolves.toBe(
-      "/workspace/nested/child.txt",
-    );
-    await expect(bridge.stat({ filePath: "nested" })).resolves.toMatchObject({ type: "directory" });
-    await expect(bridge.stat({ filePath: "nested/absent.txt" })).resolves.toBeNull();
-    expect(mockedExecDockerRaw).not.toHaveBeenCalled();
-  });
+  it.runIf(process.platform !== "win32")(
+    "reads and checks files without links on the host",
+    async () => {
+      await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "child");
+      const filePath = "nested/child.txt";
+      await expect(bridge.stat({ filePath })).resolves.toMatchObject({ type: "file", size: 5 });
+      await expect(bridge.readFile({ filePath })).resolves.toEqual(Buffer.from("child"));
+      await expect(bridge.resolveReadPolicyPath!({ filePath })).resolves.toBe(
+        "/workspace/nested/child.txt",
+      );
+      await expect(bridge.stat({ filePath: "nested" })).resolves.toMatchObject({
+        type: "directory",
+      });
+      await expect(bridge.stat({ filePath: "nested/absent.txt" })).resolves.toBeNull();
+      expect(mockedExecDockerRaw).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks the container when a parent directory is a link", async () => {
     await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "child");
@@ -124,18 +129,50 @@ describe("sandbox fs bridge anchored ops", () => {
     expect(mockedExecDockerRaw).toHaveBeenCalled();
   });
 
-  it("asks the container for a path below a container-only mount", async () => {
-    await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "hidden host bytes");
+  it("refuses a host read after the sandbox owner has ended", async () => {
+    let ended = false;
     bridge = createSandboxFsBridge({
       sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
-      containerOnlyMounts: ["/", "/workspace/nested"],
+      assertCurrent: () => {
+        if (ended) {
+          throw new Error("owner ended");
+        }
+      },
     });
     await expect(bridge.readFile({ filePath: "from.txt" })).resolves.toEqual(Buffer.from("hello"));
-    expect(mockedExecDockerRaw).not.toHaveBeenCalled();
-    await expect(bridge.readFile({ filePath: "nested/child.txt" })).rejects.toThrow(
-      "container-only",
-    );
+    ended = true;
+    if (process.platform !== "win32") {
+      await expect(bridge.readFile({ filePath: "from.txt" })).rejects.toThrow("owner ended");
+      await expect(bridge.stat({ filePath: "from.txt" })).rejects.toThrow("owner ended");
+    }
   });
+
+  it("asks the container when the backend has no ownership check", async () => {
+    bridge = createSandboxFsBridge({
+      sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
+      assertCurrent: undefined,
+    });
+    await bridge.readFile({ filePath: "from.txt" });
+    expect(mockedExecDockerRaw).toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "asks the container for a path below a container-only mount",
+    async () => {
+      await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "hidden host bytes");
+      bridge = createSandboxFsBridge({
+        sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
+        containerOnlyMounts: ["/", "/workspace/nested"],
+      });
+      await expect(bridge.readFile({ filePath: "from.txt" })).resolves.toEqual(
+        Buffer.from("hello"),
+      );
+      expect(mockedExecDockerRaw).not.toHaveBeenCalled();
+      await expect(bridge.readFile({ filePath: "nested/child.txt" })).rejects.toThrow(
+        "container-only",
+      );
+    },
+  );
 
   it("rejects negative limits without an unbounded read", async () => {
     await expect(bridge.readFile({ filePath: "from.txt", maxBytes: -1 })).rejects.toThrow(

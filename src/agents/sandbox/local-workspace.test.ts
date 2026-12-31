@@ -48,7 +48,7 @@ function createLocalSandbox(
     }),
     backend,
   };
-  const bridge = createSandboxFsBridge({ sandbox });
+  const bridge = createSandboxFsBridge({ sandbox, assertCurrent });
   sandbox.fsBridge = bridge;
   const bind = (projection: Partial<Parameters<typeof bindLocalSandboxWorkspace>[1]> = {}) =>
     bindLocalSandboxWorkspace(sandbox, {
