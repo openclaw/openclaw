@@ -82,6 +82,29 @@ describe("update-cli", () => {
   );
 
   it.each([
+    { tag: "", systemService: true },
+    { tag: "  ", systemService: false },
+  ])(
+    "rejects a blank tag before package dispatch (system service: $systemService)",
+    async ({ tag, systemService }) => {
+      await f.mockPackageInstallAtCaseDir();
+      vi.mocked(update.resolveUpdateInstallKind).mockResolvedValue("package");
+      using service = vi
+        .spyOn(await import("../update/cli.js"), "tryRunSystemServicePackageUpdate")
+        .mockResolvedValue(systemService);
+      const runsBefore = update.listUpdateRuns();
+      await update.invokeUpdateCli({ tag, yes: true });
+      expect(packageInstallCommandCall()).toBeUndefined();
+      expect(update.listUpdateRuns()).toEqual(runsBefore);
+      expect(service).not.toHaveBeenCalled();
+      expect(update.defaultRuntime.error).toHaveBeenCalledWith(
+        expect.stringContaining("--tag must not be blank"),
+      );
+      expect(update.defaultRuntime.exit).toHaveBeenCalledWith(1);
+    },
+  );
+
+  it.each([
     { name: "update channel", run: () => update.invokeUpdateCli({ channel: "" }) },
     { name: "finalization channel", run: () => update.updateFinalizeCommand({ channel: "" }) },
   ])("rejects an explicitly empty $name before mutation", async ({ name, run }) => {
