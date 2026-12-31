@@ -290,13 +290,15 @@ export function assertFreshSetupMigrationTarget(
     ? request.providerId
     : quote(request.providerId);
   const source = request.importSource?.trim();
-  const migrateArgs = `${provider}${source ? ` --from ${quote(source)}` : ""}`;
+  const migrateArgs = `${provider}${source ? ` ${quote(`--from=${source}`)}` : ""}`;
   const planCommand = `${formatRecoveryCommand("openclaw migrate plan")} ${migrateArgs}`;
   const applyCommand = `${formatRecoveryCommand("openclaw migrate apply")} ${migrateArgs}`;
   throw new SetupMigrationFreshnessError(
     [
       "Migration import during onboarding requires a fresh OpenClaw setup.",
-      `To import into this setup${windows ? " in PowerShell" : ""}, preview with \`${planCommand}\`, then import with \`${applyCommand}\`.`,
+      `To import into this setup${windows ? " in PowerShell" : ""}, preview with \`${planCommand}\`.`,
+      "Check the preview's Target before applying. These commands use the agent's configured workspace, which may differ from the one you chose during onboarding.",
+      `Then import with \`${applyCommand}\`.`,
       "If you have several agents, add --agent <id> to both commands.",
       "Existing setup:",
       ...freshness.reasons.map((reason) => `- ${reason}`),

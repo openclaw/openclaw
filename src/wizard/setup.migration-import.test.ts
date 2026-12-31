@@ -131,28 +131,42 @@ describe("setup migration import into an existing setup", () => {
       "linux",
       "To import into this setup",
       "/old agents/O'Brien --profile archive",
-      "list --from '/old agents/O'\\''Brien --profile archive'",
+      "list '--from=/old agents/O'\\''Brien --profile archive'",
     ],
     [
       "win32",
       "To import into this setup in PowerShell",
       "C:\\old agents\\O'Brien --profile archive",
-      "list --from 'C:\\old agents\\O''Brien --profile archive'",
+      "list '--from=C:\\old agents\\O''Brien --profile archive'",
     ],
-  ] as const)("prints pasteable commands on %s", (platform, intro, importSource, args) => {
-    withEnv({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
-      withMockedPlatform(platform, () => {
-        expect(() =>
-          assertFreshSetupMigrationTarget(
-            { fresh: false, reasons: [] },
-            { providerId: "list", importSource },
-          ),
-        ).toThrow(
-          `${intro}, preview with \`openclaw --profile work migrate plan ${args}\`, then import with \`openclaw --profile work migrate apply ${args}\`.`,
-        );
-      }),
-    );
-  });
+    ["linux", "To import into this setup", "--profile=archive", "list --from=--profile=archive"],
+    [
+      "win32",
+      "To import into this setup in PowerShell",
+      "--profile=archive",
+      "list '--from=--profile=archive'",
+    ],
+  ] as const)(
+    "prints pasteable commands on %s (case %#)",
+    (platform, intro, importSource, args) => {
+      withEnv({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        withMockedPlatform(platform, () => {
+          expect(() =>
+            assertFreshSetupMigrationTarget(
+              { fresh: false, reasons: [] },
+              { providerId: "list", importSource },
+            ),
+          ).toThrow(
+            [
+              `${intro}, preview with \`openclaw --profile work migrate plan ${args}\`.`,
+              "Check the preview's Target before applying. These commands use the agent's configured workspace, which may differ from the one you chose during onboarding.",
+              `Then import with \`openclaw --profile work migrate apply ${args}\`.`,
+            ].join("\n"),
+          );
+        }),
+      );
+    },
+  );
 });
 
 describe("setup migration import options", () => {
