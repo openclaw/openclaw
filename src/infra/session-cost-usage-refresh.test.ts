@@ -1097,6 +1097,7 @@ test.for(["published", "missing"] as const)(
   async (
     outcome,
     {
+      signal,
       usage: {
         agentId,
         files: [first, other],
@@ -1129,10 +1130,10 @@ test.for(["published", "missing"] as const)(
       })
       .mockImplementationOnce(async (batch) => {
         await replacement.promise;
-        if (outcome === "missing") {
-          batch.onMissingTranscripts?.([other]);
+        if (outcome === "published") {
+          await fs.writeFile(other, usageLine("restored"));
         }
-        return "refreshed";
+        return warm(batch);
       })
       .mockResolvedValue("refreshed");
 
@@ -1160,15 +1161,18 @@ test.for(["published", "missing"] as const)(
     void report.then(settled, settled);
     await tick(0, 1);
     request({ sessionFiles: [other] });
+    await fs.rm(other);
     selected.resolve();
     await tick(1, 3);
     expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([first, other]);
     await vi.waitFor(() => expect(exactSettled).toHaveBeenCalled());
     expect(await exact).toMatchObject({ totalTokens: 10, totalCost: 1 });
     expect(settled).not.toHaveBeenCalled();
+    vi.useRealTimers();
     replacement.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    const result = await report;
+    const result = await withinTest(report, signal);
+    expect(result.totals.totalTokens).toBe(outcome === "missing" ? 10 : 20);
+    expect(result.cacheStatus?.staleFiles).toBe(0);
     expect(result.cacheStatus?.status === "partial").toBe(outcome === "missing");
     expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([other]);
   },
@@ -1446,7 +1450,7 @@ it.for(["missed", "notified", "recovery"] as const)(
   },
 );
 
-it.each([
+it.for([
   "coalesced",
   "explicit",
   "late explicit",
@@ -1458,7 +1462,7 @@ it.each([
   "both missing",
   "last missing",
   "mixed batch",
-] as const)("reports the latest SQLite publication across aliases (%s)", async (phase) => {
+] as const)("tracks the latest SQLite publication by alias (%s)", async (phase, { signal }) => {
   await withRefreshFixture(
     async ({ agentId, refresh, read, request, event, newScope }) => {
       const { logical, physical, storePath } = await writeUsageSession(agentId);
@@ -1560,14 +1564,20 @@ it.each([
       ]);
       if (bounded) {
         await vi.advanceTimersByTimeAsync(late ? 19 : 100);
-        expect((await bounded).cacheStatus.status).toBe(unreadable ? "partial" : "refreshing");
+        expect((await withinTest(bounded, signal)).cacheStatus.status).toBe(
+          unreadable ? "partial" : "refreshing",
+        );
         await vi.advanceTimersByTimeAsync(0);
         expect(refresh.mock.calls.filter(([p]) => p.sessionFiles)).toHaveLength(2);
       }
       expect(settled).not.toHaveBeenCalled();
+      vi.useRealTimers();
       replacement.resolve();
-      await vi.advanceTimersByTimeAsync(1);
-      const result = await reading;
+      const result = await withinTest(reading, signal);
+      if (phase === "coalesced" || phase === "late append" || phase === "cross scope") {
+        const targeted = refresh.mock.calls.filter(([p]) => p.sessionFiles);
+        expect(targeted[2]?.[0].sessionFiles).toEqual([next]);
+      }
       if (other) {
         expect((await other).cacheStatus.status).toBe("partial");
       }
@@ -1698,6 +1708,9 @@ test.for(["published", "lost again", "unreadable", "recovered"] as const)(
     await tick(prior ? 98 : 99, attempts + 1);
     expect((await bounded).cacheStatus.status === "partial").toBe(unreadable);
     expect(settled).not.toHaveBeenCalled();
+    if (outcome === "lost again") {
+      await fs.appendFile(selected, usageLine("after"));
+    }
     replacement.resolve();
     await vi.advanceTimersByTimeAsync(1);
     expect(await logical).toMatchObject({
@@ -1889,6 +1902,7 @@ test("keeps a late physical reader attached to the deferred archive selector", a
   void reading.then(settled, settled);
   await tick(1, 2);
   expect(settled).not.toHaveBeenCalled();
+  await fs.appendFile(physical, usageLine("after"));
   retry.resolve();
   await tick(1, 3);
   expect(await reading).toMatchObject({
@@ -1939,6 +1953,7 @@ test.for(["targeted", "full", "selection", "cancelled replacement"] as const)(
   async (
     scan,
     {
+      signal,
       usage: {
         files: [file],
         request,
@@ -1991,13 +2006,18 @@ test.for(["targeted", "full", "selection", "cancelled replacement"] as const)(
       await tick(0, 2);
     }
     expect(settled).not.toHaveBeenCalled();
+    vi.useRealTimers();
     next.resolve("refreshed");
-    await vi.advanceTimersByTimeAsync(1);
+    const result = await withinTest(reading, signal);
     if (cancelled) {
-      expect((await reading).cacheStatus.status).toBe("partial");
+      expect(result.cacheStatus.status).toBe("partial");
       return;
     }
-    expect(await reading).toMatchObject({
+    if (selection) {
+      const targeted = refresh.mock.calls.filter(([p]) => p.sessionFiles);
+      expect(targeted[2]?.[0].sessionFiles).toEqual([file]);
+    }
+    expect(result).toMatchObject({
       summaries: [{ totalCost: 1, totalTokens: 10 }],
       cacheStatus: { status: "fresh" },
     });
