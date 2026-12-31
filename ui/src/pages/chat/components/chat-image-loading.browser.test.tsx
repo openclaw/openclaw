@@ -218,6 +218,7 @@ describe("chat image loading geometry", () => {
           });
         draw();
         const originalFrame = frame(container);
+        const initialHeight = geometry(container).height;
         const image = await admittedImage(container);
         await image.decode();
         if (receipt) {
@@ -229,6 +230,7 @@ describe("chat image loading geometry", () => {
         });
         expect(frame(container)).toBe(originalFrame);
         const decoded = geometry(container);
+        expect(initialHeight).toBeLessThanOrEqual(decoded.height);
         unmountImages(container);
         draw(receipt);
         await (await admittedImage(container)).decode();

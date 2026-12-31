@@ -570,8 +570,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
             ...view.actions,
           },
         };
+    const size = knownImageSize(image);
+    const inline = isInlineImageSource(image.url);
     const previewSize = resolveChatImagePreviewSize(
-      knownImageSize(image),
+      size,
       view.previewUrl && loadedElement
         ? { width: loadedElement.naturalWidth, height: loadedElement.naturalHeight }
         : undefined,
@@ -580,7 +582,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       image,
       managed,
       key: active ? imageKey : undefined,
-      previewSize: isInlineImageSource(image.url) ? previewSize : (frameSize ??= previewSize),
+      previewSize: inline ? previewSize : (frameSize ??= previewSize),
+      useIntrinsicSize:
+        inline && Boolean(view.previewUrl) && !loadedElement && !(size.width && size.height),
       ...view,
       ...placeholder,
     };
