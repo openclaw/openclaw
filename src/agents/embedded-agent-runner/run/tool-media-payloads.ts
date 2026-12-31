@@ -52,10 +52,9 @@ function findAnswerWithSelectedMedia(payloads: ReplyPayload[], toolMediaUrls: st
     index = candidate;
     const referenced = new Set(
       normalizeUniqueTrimmedStringList([
-        ...collectReplyMediaEntries(payload).flatMap(({ url, sourceUrls }) => [
-          url,
-          ...(sourceUrls ?? []),
-        ]),
+        ...collectReplyMediaEntries(payload).flatMap(({ url, sourceUrls }) =>
+          [url].concat(sourceUrls ?? []),
+        ),
         ...(splitMediaFromOutput(payload.text ?? "", { markdownImageAllowlist: toolMediaUrls })
           .mediaUrls ?? []),
       ]),
@@ -170,8 +169,6 @@ function mergeToolMediaBatches(
     batch: ToolMediaBatch;
     kind: "normal" | "host" | "auto";
   };
-  // A URL gets one producer and source payload before any output is built.
-  // Host ownership wins over authenticated auto delivery, then generic output.
   const files = new Map<string, File>();
   const assignedUrls = new Set<string>();
   for (const kind of ["host", "auto", "normal"] as const) {
@@ -202,7 +199,7 @@ function mergeToolMediaBatches(
             : undefined;
         const index = authored ?? markdownSource.get(raw) ?? anchor;
         const entry = entries[index]?.find(
-          (entry) => entry.url.trim() === raw || entry.sourceUrls?.includes(raw),
+          (candidate) => candidate.url.trim() === raw || candidate.sourceUrls?.includes(raw),
         );
         const url = entry?.url ?? raw;
         if (assignedUrls.has(url)) {
@@ -252,7 +249,6 @@ function mergeToolMediaBatches(
       return payload;
     }
     const urls = normalizeUniqueTrimmedStringList(remaining.map(({ url }) => url));
-    // Metadata is projected once below, after each output's files are known.
     return {
       ...payload,
       mediaUrl: urls.includes(payload.mediaUrl ?? "") ? payload.mediaUrl : undefined,
@@ -272,7 +268,10 @@ function mergeToolMediaBatches(
         continue;
       }
       let group = groups.find(
-        (group) => group.index === file.index && group.batch === batch && group.kind === file.kind,
+        (candidate) =>
+          candidate.index === file.index &&
+          candidate.batch === batch &&
+          candidate.kind === file.kind,
       );
       if (!group) {
         group = { index: file.index, batch, kind: file.kind, files: [] };
@@ -301,8 +300,6 @@ function mergeToolMediaBatches(
   );
   const claimed = new Set<number>();
   const appended: Array<{ index: number; payload: ReplyPayload }> = [];
-  // Project from immutable source/batch facts onto this output's actual files.
-  // Receipt identity includes send and route evidence, not just its file list.
   const project = (
     source: ReplyPayload | undefined,
     target: ReplyPayload,
@@ -354,20 +351,17 @@ function mergeToolMediaBatches(
       }
     }
     const receipts: NonNullable<ReplyPayloadMetadata["carriedMediaSends"]>[number][] = [];
-    for (const receipt of [
-      ...(original?.carriedMediaSends ?? []).map((receipt) => ({
-        ...receipt,
-        sources: independent
-          ? receipt.sources.filter((value) =>
-              sourceEntries.some(
-                (entry) => entry.url === value || entry.sourceUrls?.includes(value),
-              ),
-            )
-          : receipt.sources,
-      })),
-      ...assigned.flatMap((file) => file.batch.carriedMediaSends ?? []),
+    const sourceOwned = (value: string) =>
+      sourceEntries.some((entry) => entry.url === value || entry.sourceUrls?.includes(value));
+    for (const [receipt, offered] of [
+      ...(original?.carriedMediaSends ?? []).map(
+        (sent) => [sent, independent ? sent.sources.filter(sourceOwned) : sent.sources] as const,
+      ),
+      ...assigned.flatMap((file) =>
+        (file.batch.carriedMediaSends ?? []).map((sent) => [sent, sent.sources] as const),
+      ),
     ]) {
-      const sources = scoped(receipt.sources);
+      const sources = scoped(offered);
       if (!sources.length) {
         continue;
       }
@@ -375,8 +369,8 @@ function mergeToolMediaBatches(
       if (
         !receipts.some((prior) =>
           isDeepStrictEqual(
-            { ...prior, sources: [...prior.sources].sort() },
-            { ...next, sources: [...next.sources].sort() },
+            { ...prior, sources: prior.sources.toSorted() },
+            { ...next, sources: next.sources.toSorted() },
           ),
         )
       ) {
@@ -397,8 +391,6 @@ function mergeToolMediaBatches(
           inspected: new Set(projectedUrls([...previousComparison.inspected])),
         }
       : undefined;
-    // Independent artifacts own their delivery. Copy file/routing evidence,
-    // never the anchor's transcript identity or nonterminal completion flags.
     const { replyMediaSourceUrls, ...inherited } = original ?? {};
     const sourceUrls = replyMediaSourceUrls
       ? new Map(
@@ -415,7 +407,6 @@ function mergeToolMediaBatches(
       ...(independent && target.replyToId
         ? { replyToIdExplicit: original?.replyToIdExplicit }
         : {}),
-      // An absent alias map must not erase aliases added by later normalization.
       ...(sourceUrls?.size ? { replyMediaSourceUrls: sourceUrls } : {}),
       ...(!text ? { tts: undefined } : {}),
       toolCreatedMediaUrls: created.length ? [...new Set(created)] : undefined,
@@ -481,7 +472,7 @@ function mergeToolMediaBatches(
         ? true
         : urls.length
           ? urls.every((url) => {
-              const entry = entries[index]?.find((entry) => entry.url === url);
+              const entry = entries[index]?.find((candidate) => candidate.url === url);
               return (
                 (entry && (source?.trustedLocalMedia || entry.attachment?.trustedLocalMedia)) ||
                 group.files.some((file) => file.url === url && file.batch.toolTrustedLocalMedia)

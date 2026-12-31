@@ -62,7 +62,6 @@ const childTask = "Child: fetch the artifact, start the long check in the backgr
 const imagePrompt = "Fetch the artifact and show it here.";
 const WATCHER_EXIT = "WATCHER-EXIT-3f9a";
 const CHILD_DONE = "CHILD-DONE-8c21";
-// A 1x1 transparent PNG, so the fetched artifact is real displayable media.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
@@ -207,7 +206,6 @@ async function startModelServer(fetchesMedia: boolean, workspaceDir: string) {
           expectArtifactFetched(body);
           trace.push("child accepted artifact before exec");
         }
-        // The watcher exits only when the test releases it, like a CI wait.
         writeToolCall(response, "exec", {
           command: watcherCommand,
           yieldMs: 10,
@@ -239,7 +237,6 @@ async function startModelServer(fetchesMedia: boolean, workspaceDir: string) {
               cwd: session.cwd,
             }),
         );
-        // The live failure: a bare yield with no text and no arguments.
         writeToolCall(response, "sessions_yield", {});
         return;
       }
@@ -294,8 +291,6 @@ async function startModelServer(fetchesMedia: boolean, workspaceDir: string) {
     stopWatcher: async () => {
       const sessions = listExecSessionsForCancellation().filter(ownsWatcher);
       const failures: unknown[] = [];
-      // The unique fixture cwd and exact command own these processes even if setup
-      // fails before the child spawn receipt reaches the test.
       try {
         await stopTaskExecProcesses(ownsWatcher, () => undefined);
       } catch (error) {
@@ -351,7 +346,6 @@ async function writeArtifactPlugin(dir: string, observeSignal = false) {
       },
     }),
   );
-  // Returns tool media the way a file fetch does, so the run holds pending tool media.
   await fs.writeFile(
     path.join(dir, "index.js"),
     [
@@ -410,8 +404,6 @@ async function writeArtifactPlugin(dir: string, observeSignal = false) {
   );
 }
 
-// Serves the PNG on its own loopback origin; the store fixture admits only that exact URL.
-// The scope is entered per save because the Gateway handles requests outside the test's async scope.
 async function startArtifactServer() {
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "image/png", "content-length": PNG.length });
@@ -446,7 +438,6 @@ async function startArtifactServer() {
   }
 }
 
-// An ordinary completed reply must keep the plugin's image as a managed, readable PNG.
 async function expectManagedArtifact(client: GatewayClient, stateDir: string) {
   const sessionKey = "agent:main:artifact-check";
   const { runId } = await client.request<{ runId: string }>("chat.send", {
@@ -512,8 +503,6 @@ async function createYieldFixture(
       failures.push(error);
     }
     let gatewayClosed = !gateway;
-    // FixtureLifetime drains independent resources concurrently. The command
-    // must be joined before its Gateway and workspace owners can be released.
     if (stopped && gateway) {
       try {
         await disconnectGatewayClient(gateway.client);
@@ -591,7 +580,6 @@ async function createYieldFixture(
   }
 }
 
-// A rejected cleanup blocks the next case from reusing live run or process state.
 let previousCleanup = Promise.resolve();
 
 it.each([
@@ -611,7 +599,6 @@ it.each([
       if (fetchesMedia) {
         await expectManagedArtifact(gateway.client, state.stateDir);
       }
-      // The parent is a WebChat-style chat.send turn, like the Control UI.
       const accepted = await gateway.client.request<{ runId: string }>("chat.send", {
         sessionKey: "main",
         message: rootPrompt,
@@ -624,7 +611,6 @@ it.each([
       });
       const child = await within(model.spawned, 30_000, () => "parent never spawned the child");
 
-      // (1) The bare yield parks the child: paused, not terminal-failed.
       const isPaused = () => {
         const row = getSubagentRunByRunId(child.runId);
         return row?.pauseReason === "sessions_yield" && row.execution.outcome === undefined;
@@ -651,8 +637,6 @@ it.each([
           throw new Error("child never parked on its yield: " + describeChild(), { cause: error });
         });
 
-      // (2) Idle with the watcher still running: nobody polls the child, the
-      // parent is told nothing, and the child is still paused, not failed.
       const requestsAtPause = model.childRequests.length;
       await delay(3_000);
       expect(model.childRequests.length).toBe(requestsAtPause);
@@ -660,8 +644,6 @@ it.each([
       expect(isPaused()).toBe(true);
       model.expectRunningWatcher(child);
 
-      // The watcher exits; its wake alone resumes the child, and (4) the child's
-      // real completion wakes the parent with no further user input.
       await fs.writeFile(path.join(state.workspaceDir, "release-watcher"), "");
       const settlement = await within(
         model.rootDone,
@@ -681,7 +663,6 @@ it.each([
         .toBe("delivered");
       expect(model.rootSettlements).toHaveLength(1);
       expect(settlement).not.toMatch(/final media has no owning|status: failed/);
-      // The parent hears the child's real completion: ok, carrying its answer.
       expect(settlement).toMatch(/status: ok\b/);
     } finally {
       previousCleanup = lifetime.cleanup().then(async () => {
@@ -703,8 +684,6 @@ const SIGNAL_PNG_B = Buffer.from(
 
 type SignalSend = { message: string; attachments: Buffer[]; runId?: string; sessionKey?: string };
 
-// Each request completes one assistant message before its tool call. A second
-// provider request, after the exec result, creates the later selection payload.
 function writeSignalStep(response: ServerResponse, text: string, name: string, args: object) {
   const id = randomUUID();
   const events = createOpenAiResponsesTextEvents({
@@ -768,12 +747,12 @@ async function startSignalArtifacts() {
   };
   try {
     const base = await listenLoopback(server);
-    const urls = [...pngs.keys()].map((path) => base + path);
+    const urls = [...pngs.keys()].map((route) => base + route);
     const save = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
     const spy = vi.spyOn(mediaFetch, "saveRemoteMedia");
     restore = () => spy.mockRestore();
     spy.mockImplementation((options) => {
-      const url = urls.find((url) => url === options.url);
+      const url = urls.find((candidate) => candidate === options.url);
       return url ? withStoreRemoteFixture({ url }, () => save(options)) : save(options);
     });
     return { urls, close };
@@ -1021,8 +1000,6 @@ async function startSignalModel(workspaceDir: string, chosenUrl: string) {
     async stopWatcher() {
       const sessions = listExecSessionsForCancellation().filter(owns);
       const failures: unknown[] = [];
-      // Even a failed media assertion releases this exact command normally,
-      // so its known continuation can settle before account teardown.
       if (sessions.some((session) => !session.exited)) {
         try {
           released = true;
@@ -1070,8 +1047,8 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
   let retainState = false;
   const observations = async () => {
     const file = state!.statePath("signal-observations.jsonl");
-    const content = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") {
+    const content = await fs.readFile(file, "utf8").catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
         return "";
       }
       throw error;
@@ -1121,11 +1098,12 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
     let stopped = false;
     try {
       await model?.stopWatcher();
-      if (model?.yieldIssued) {
+      const yielded = model?.yieldIssued ? model : undefined;
+      if (yielded) {
         await expect
           .poll(
             () => {
-              expect([...model.errors, ...(transport?.errors ?? [])]).toEqual([]);
+              expect([...yielded.errors, ...(transport?.errors ?? [])]).toEqual([]);
               return transport?.sends.filter((send) => send.message === SIGNAL_DONE).length;
             },
             { timeout: 30_000 },

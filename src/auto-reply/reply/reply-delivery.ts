@@ -215,7 +215,6 @@ export function createBlockReplyDeliveryHandler(params: {
       mediaNormalizedPayload.text = undefined;
     }
     const blockPayload = params.applyReplyToMode(mediaNormalizedPayload);
-    // Preserve inferred routing, then let later transformations own their metadata.
     setReplyPayloadMetadata(blockPayload, {
       ...getReplyPayloadMetadata(normalizedPayload),
       ...getReplyPayloadMetadata(mediaNormalizedPayload),

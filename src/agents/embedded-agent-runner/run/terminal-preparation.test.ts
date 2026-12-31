@@ -601,9 +601,6 @@ describe("prepareEmbeddedRunTerminal", () => {
       },
     );
     it("keeps tool media off a clean yield, which has no final reply to own it", async () => {
-      // Live sequence: a subagent fetched a file (tool media), armed a background
-      // exec and yielded. The media became a standalone final payload, and WebChat
-      // final delivery failed the paused run for lack of an owning assistant message.
       const assistant = {
         ...assistantMessage("aborted"),
         content: [
@@ -660,7 +657,6 @@ describe("prepareEmbeddedRunTerminal", () => {
           expect.objectContaining({ text: "Waiting.", isCommentary: true }),
           expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
         ]);
-        // Presentation retains narration; channel delivery owns whether it is shown.
         expect(prepared.payloadsForVisibleCompletion).toEqual(prepared.payloadsWithToolMedia);
       },
     );

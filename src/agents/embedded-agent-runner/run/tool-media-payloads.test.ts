@@ -537,7 +537,7 @@ describe.each(["current", "carried"] as const)("explicit %s tool media", (source
   );
 
   it("does not place a current selection onto an earlier input payload", () => {
-    const metadata = { precedingInputAnswer: true, assistantMessageIndex: 3 };
+    const metadata = { precedingInputAnswer: true as const, assistantMessageIndex: 3 };
     const previous = setReplyPayloadMetadata({ text: "Earlier answer." }, metadata);
     const output = mergeExplicit({
       toolMediaUrls: [imageUrl],
@@ -871,9 +871,8 @@ it.each(["current", "carried"] as const)(
             expect(other.audioAsVoice).not.toBe(true);
             expect(getReplyPayloadMetadata(other)?.toolCreatedMediaUrls).not.toContain(unrelated);
             expect(
-              getReplyPayloadMetadata(other)?.carriedMediaSends?.flatMap(
-                (receipt) => receipt.sources,
-              ) ?? [],
+              getReplyPayloadMetadata(other)?.carriedMediaSends?.flatMap((sent) => sent.sources) ??
+                [],
             ).not.toContain(unrelated);
           }
         }
@@ -1363,6 +1362,7 @@ it.each(["current", "carried"] as const)(
           setReplyPayloadMetadata(original, identity);
           const before = { ...getReplyPayloadMetadata(original) };
           const send = {
+            tool: "message",
             provider: "signal",
             to: "+15555550123",
             mediaUrls: [url],

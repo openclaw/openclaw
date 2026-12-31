@@ -337,8 +337,6 @@ export function prepareEmbeddedRunTerminal(input: {
     }
   }
   const mergeToolMedia = input.mergeToolMedia ?? mergeAttemptToolMediaPayloads;
-  // A clean yield cannot promote unselected tool output into a final reply.
-  // Keep the shared selector for explicit attachments and independently owned media.
   const payloadsWithToolMedia =
     sourceReplyDeliveryState === "pending"
       ? payloads

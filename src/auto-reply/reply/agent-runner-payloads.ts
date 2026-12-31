@@ -172,7 +172,6 @@ export async function buildReplyPayloads(params: {
         params.normalizeMediaPaths && resolveSendableOutboundReplyParts(parsed.payload).hasMedia
           ? await params.normalizeMediaPaths(parsed.payload)
           : parsed.payload;
-      // Normalization owns media facts; this builder owns the delivery fields.
       return setReplyPayloadMetadata(mediaNormalizedPayload, {
         ...getReplyPayloadMetadata(parsed.payload),
         ...getReplyPayloadMetadata(mediaNormalizedPayload),
