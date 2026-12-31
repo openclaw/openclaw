@@ -148,6 +148,30 @@ describe("openrouter image generation provider", () => {
     expect(postRequest()).toMatchObject({ body: { model: expected } });
   });
 
+  it.each(["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"])(
+    "keeps the saved %s preview pin unchanged across route upgrades",
+    async (stableId) => {
+      const preview = `${stableId}-preview`;
+      const saved = savedImage(`openrouter/${preview}`).cfg;
+      const stored = JSON.stringify(saved);
+      const run = imageRuntime();
+      for (const custom of [true, false]) {
+        postJsonRequestMock.mockClear();
+        if (custom) {
+          respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+        } else {
+          respond({ data: [{ b64_json: "cG5n" }] });
+        }
+        const cfg = { ...structuredClone(saved), ...(custom ? customConfig() : {}) };
+        const result = await run({ cfg, autoProviderFallback: false });
+        const expected = custom ? preview : stableId;
+        expect(result).toMatchObject({ provider: "openrouter", model: expected });
+        expect(postRequest()).toMatchObject({ body: { model: expected } });
+        expect(JSON.stringify({ agents: cfg.agents })).toBe(stored);
+      }
+    },
+  );
+
   it("attempts a hosted alias and its stable fallback only once", async () => {
     const model = "openrouter/google/gemini-3.1-flash-image";
     postJsonRequestMock.mockRejectedValue(new Error("temporary failure"));

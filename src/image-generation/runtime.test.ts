@@ -8,6 +8,7 @@ import {
   restoreOperatorModelPolicySnapshot,
 } from "../agents/operator-model-policy.js";
 import { createProviderHttpError, ProviderHttpError } from "../agents/provider-http-errors.js";
+import { createCapabilityProviderRuntimeDeps } from "../agents/tools/media-tool-shared.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
@@ -161,6 +162,100 @@ describe("image-generation runtime", () => {
       }
     },
   );
+
+  it.each([
+    { source: "fresh", deny: "sample/preview", selection: "Sample/preview" },
+    { source: "saved", deny: "sample/preview", selection: "Sample/stable" },
+    { source: "current", deny: "sample/preview", selection: "legacy/preview" },
+    { source: "saved", deny: "legacy/preview", selection: "legacy/stable" },
+    { source: "fresh", deny: "sample/stable", selection: "legacy/preview" },
+    { source: "neither", deny: "", selection: "Sample/preview" },
+    { source: "neither", deny: "", selection: "legacy/preview" },
+  ])(
+    "uses Gateway dispatch identity for $selection (denial: $source $deny)",
+    async ({ source, deny, selection }) => {
+      const requests: string[] = [];
+      const provider: ImageGenerationProvider = {
+        id: "sample",
+        aliases: ["legacy"],
+        models: ["preview", "stable", "other"],
+        resolveModelAlias: (model) => (model === "preview" ? "stable" : model),
+        capabilities: { generate: {}, edit: { enabled: false } },
+        async generateImage(request) {
+          requests.push(`${request.provider}/${request.model}`);
+          return { ...imageResult, model: request.model };
+        },
+      };
+      const role = (saved: boolean) =>
+        prepareOperatorModelPolicy({
+          cfg: {},
+          manifestPlugins: [],
+          policy: {
+            allow: saved ? ["sample/*", "legacy/*"] : ["sample/*", "legacy/*", "other/model"],
+            deny: source === (saved ? "saved" : "current") || source === "fresh" ? [deny] : [],
+          },
+        });
+      const snapshot = captureOperatorModelPolicySnapshot(role(true));
+      if (!snapshot) {
+        throw new Error("expected saved model policy");
+      }
+      const current = role(false);
+      const authority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.write"],
+        modelPolicy:
+          source === "fresh"
+            ? current
+            : intersectOperatorModelPolicy(restoreOperatorModelPolicySnapshot(snapshot), current),
+      });
+      const deps = createCapabilityProviderRuntimeDeps([provider], authority);
+      const cfg = imageConfig(selection, ["sample/other"]);
+      const stored = JSON.stringify(cfg);
+      const result = await generateImage(
+        { cfg, prompt: "fixture", autoProviderFallback: false },
+        deps,
+      );
+      const expected = deny ? "other" : "stable";
+      expect(requests).toEqual([`sample/${expected}`]);
+      expect(result).toMatchObject({ provider: "sample", model: expected });
+      expect(JSON.stringify(cfg)).toBe(stored);
+      requests.length = 0;
+      const explicit = generateImage({ cfg, prompt: "fixture", modelOverride: selection }, deps);
+      if (deny) {
+        await expect(explicit).rejects.toThrow("Your operator role cannot use this model.");
+        expect(requests).toHaveLength(0);
+      } else {
+        await expect(explicit).resolves.toMatchObject({ provider: "sample", model: "stable" });
+        expect(requests).toEqual(["sample/stable"]);
+      }
+    },
+  );
+
+  it("deduplicates registered provider and model aliases before dispatch", async () => {
+    const requests: string[] = [];
+    const provider: ImageGenerationProvider = {
+      id: "sample",
+      aliases: ["legacy"],
+      models: ["preview", "stable"],
+      resolveModelAlias: (model) => (model === "preview" ? "stable" : model),
+      capabilities: { generate: {}, edit: { enabled: false } },
+      async generateImage(request) {
+        requests.push(`${request.provider}/${request.model}`);
+        throw new Error("fixture unavailable");
+      },
+    };
+    await expect(
+      generateImage(
+        {
+          cfg: imageConfig("legacy/preview", ["Sample/stable", "sample/stable"]),
+          prompt: "fixture",
+          autoProviderFallback: false,
+        },
+        createCapabilityProviderRuntimeDeps([provider], undefined),
+      ),
+    ).rejects.toThrow("fixture unavailable");
+    expect(requests).toEqual(["sample/stable"]);
+  });
 
   it.each([true, false])(
     "only substitutes an allowed legacy default for an implicit selection (implicit=%s)",

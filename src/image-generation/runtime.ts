@@ -88,8 +88,8 @@ async function runImageGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
-    resolveModelAlias: ({ provider, model }) =>
-      getProvider(provider, params.cfg)?.resolveModelAlias?.(model, params.cfg) ?? model,
+    resolveModelAlias: (provider, model) =>
+      provider.resolveModelAlias?.(model, params.cfg) ?? model,
     resolveLegacyDefault: (provider, model) =>
       provider.defaultModel === model ? provider.resolveLegacyDefault?.(params.cfg) : undefined,
     operatorAuthority: deps.operatorAuthority,

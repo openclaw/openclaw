@@ -171,7 +171,10 @@ type PreparedMediaGenerationCandidate<TResult> =
   | string
   | ((attempts: FallbackAttempt[]) => Promise<TResult>);
 
-export async function runMediaGenerationCandidates<TProvider extends object, TResult>(params: {
+export async function runMediaGenerationCandidates<
+  TProvider extends CapabilityModelProviderCandidate,
+  TResult,
+>(params: {
   request: {
     cfg: OpenClawConfig;
     agentDir?: string;
@@ -184,7 +187,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   getProvider: (providerId: string) => TProvider | undefined;
-  resolveModelAlias?: CapabilityModelCandidatesParams["resolveModelAlias"];
+  resolveModelAlias?: (provider: TProvider, model: string) => string;
   resolveLegacyDefault?: (provider: TProvider, model: string) => string | undefined;
   prepareCandidate: (
     candidate: ParsedProviderModelRef,
@@ -196,11 +199,32 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
   const modelConfig = params.request.cfg.agents?.defaults?.mediaModels?.[params.capability];
+  const resolveAlias = params.resolveModelAlias;
+  const resolved = new Map<string, TProvider>();
+  const getProvider = (id: string) => {
+    const provider = resolved.get(id) ?? params.getProvider(id);
+    if (provider && resolveAlias) {
+      resolved.set(provider.id, provider);
+    }
+    return provider;
+  };
   let candidates = await resolveCapabilityModelCandidatesAsync({
     ...params.request,
     modelConfig,
-    resolveModelAlias: params.resolveModelAlias,
-    parseModelRef: parseGenerationModelRef,
+    resolveModelAlias: resolveAlias
+      ? (candidate) => {
+          const provider = getProvider(candidate.provider);
+          return provider ? resolveAlias(provider, candidate.model) : candidate.model;
+        }
+      : undefined,
+    parseModelRef: (raw) => {
+      const ref = parseGenerationModelRef(raw);
+      if (!ref || !resolveAlias) {
+        return ref;
+      }
+      const provider = getProvider(ref.provider);
+      return provider ? { provider: provider.id, model: ref.model } : ref;
+    },
     capability: params.capability,
     listProviders: params.listProviders,
   });
@@ -222,6 +246,27 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       (!resolveAgentModelPrimaryValue(modelConfig) &&
         !resolveAgentModelFallbackValues(modelConfig).length));
   const policy = params.operatorAuthority?.modelPolicy;
+  const deniedAlias = (candidate: ParsedProviderModelRef) => {
+    const provider = resolved.get(candidate.provider);
+    if (!policy || !resolveAlias || !provider) {
+      return false;
+    }
+    const denied = (model: string) =>
+      (model !== candidate.model &&
+        isOperatorModelAliasDenied(policy, { provider: provider.id, model })) ||
+      provider.aliases?.some((alias) =>
+        isOperatorModelAliasDenied(policy, { provider: alias, model }),
+      );
+    return (
+      denied(candidate.model) ||
+      provider.models?.some(
+        (model) =>
+          model !== candidate.model &&
+          resolveAlias(provider, model) === candidate.model &&
+          denied(model),
+      )
+    );
+  };
   const allowedLegacyDefault = (
     candidate: ParsedProviderModelRef,
     provider: TProvider | undefined,
@@ -237,25 +282,15 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       return undefined;
     }
     const legacy = { provider: candidate.provider, model };
-    return !policy || policy.allows({ ...legacy, configuredDefault: true }) ? legacy : undefined;
+    return !policy ||
+      (!deniedAlias(legacy) && policy.allows({ ...legacy, configuredDefault: true }))
+      ? legacy
+      : undefined;
   };
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
-    const resolveAlias = params.resolveModelAlias;
-    const providers = resolveAlias ? params.listProviders(params.request.cfg) : [];
     candidates = candidates.flatMap((candidate) => {
-      const aliases = providers.find(({ id }) => id === candidate.provider)?.models;
-      if (
-        resolveAlias &&
-        aliases?.some((model) => {
-          const ref = { provider: candidate.provider, model };
-          return (
-            model !== candidate.model &&
-            resolveAlias(ref) === candidate.model &&
-            isOperatorModelAliasDenied(policy, ref)
-          );
-        })
-      ) {
+      if (deniedAlias(candidate)) {
         return [];
       }
       if (policy.allows({ ...candidate, configuredDefault })) {
@@ -263,7 +298,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       }
       const legacy =
         implicitModel && params.resolveLegacyDefault
-          ? allowedLegacyDefault(candidate, params.getProvider(candidate.provider))
+          ? allowedLegacyDefault(candidate, getProvider(candidate.provider))
           : undefined;
       return legacy ? [legacy] : [];
     });
@@ -275,7 +310,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
   for (const [index, candidate] of candidates.entries()) {
-    const provider = params.getProvider(candidate.provider);
+    const provider = getProvider(candidate.provider);
     const preparation = provider
       ? params.prepareCandidate(candidate, provider)
       : `No ${params.capability}-generation provider registered for ${candidate.provider}`;
