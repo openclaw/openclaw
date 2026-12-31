@@ -712,6 +712,43 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   expect(status.querySelector('[data-pose="error"]')?.getAttribute("aria-hidden")).toBe("true");
 });
 
+it.each(["denied", "pending"] as const)(
+  "reads the record back at once when a decision answer is lost: %s",
+  async (status) => {
+    const recorded: ApprovalGetResult["approval"] =
+      status === "pending"
+        ? pendingApproval()
+        : {
+            ...pendingApproval(),
+            status,
+            decision: "deny",
+            reason: "user",
+            resolvedAtMs: 2_000,
+          };
+    let sent = false;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.resolve") {
+        sent = true;
+        throw new Error("request timed out");
+      }
+      return get(sent ? recorded : pendingApproval());
+    });
+    const { page } = await createPage(request);
+    decision(page).click();
+    await waitForSolid(() => {
+      expect(request.mock.calls.filter(([method]) => method === "approval.get")).toHaveLength(2);
+      expect(busy(page)).toBe("false");
+    });
+    expect(page.querySelector('[role="alert"]')).toBeNull();
+    if (status === "pending") {
+      expect(decision(page).disabled).toBe(false);
+    } else {
+      expect(text(page, "h1")).toBe("Denied");
+    }
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+  },
+);
+
 it.each(["success", "failure"] as const)(
   "shows a held decision once and settles its %s feedback",
   async (outcome) => {
@@ -737,7 +774,8 @@ it.each(["success", "failure"] as const)(
     } else {
       held.reject(new Error("Synthetic resolution failure"));
       await waitForSolid(() => {
-        expect(page.querySelector('[role="alert"]')).not.toBeNull();
+        expect(page.querySelector('[role="alert"]')).toBeNull();
+        expect(decision(page).disabled).toBe(false);
         expect(decision(page).textContent).not.toContain("Recording");
       });
     }

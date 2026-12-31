@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
+import { showToast } from "../lib/toast.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import {
   createGatewayStoreTestStore,
@@ -47,7 +49,16 @@ const replyRequest = (response: Promise<unknown>) =>
   vi.fn<RequestFn>((method) => (method.endsWith(".list") ? Promise.resolve([]) : response));
 const reviewOnly =
   "You can review this request, but you don’t have permission to approve or deny it.";
-const failed = "Approval failed: gateway unavailable";
+registerApprovalsEnglish();
+const unconfirmed =
+  "Couldn’t confirm your decision. Refresh to check its status before trying again.";
+const notFound = () =>
+  Object.assign(new Error("approval not found"), { details: { reason: "APPROVAL_NOT_FOUND" } });
+const record = (id: string, status: string, decision?: string) => ({
+  approval: { id, status, ...(decision ? { decision } : {}) },
+});
+const decisionsSent = (request: ReturnType<typeof vi.fn<RequestFn>>) =>
+  request.mock.calls.filter(([method]) => isDecision(method)).length;
 function pendingRequests(matches: string | ((method: string) => boolean)) {
   const first = deferred<unknown>();
   const second = deferred<unknown>();
@@ -690,49 +701,106 @@ describe("application approval overlays", () => {
     });
   });
 
-  it("keeps a projected approval's resolve failure visible", async () => {
-    const resolve = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("gateway unavailable"))
-      .mockResolvedValue({ ok: true });
-    const request = vi.fn<RequestFn>((method) =>
-      method === "approval.resolve" ? resolve() : Promise.resolve([]),
+  it.each([
+    ["approved", record("lost", "allowed", "allow-once"), "Allowed: echo lost", []],
+    ["denied by someone else", record("lost", "denied", "deny"), "Denied: echo lost", []],
+    ["expired", record("lost", "expired"), "Expired: echo lost", []],
+    ["gone", null, "Expired or no longer available: echo lost", []],
+    ["still open", record("lost", "pending"), "Waiting for your decision: echo lost", ["lost"]],
+  ] as const)(
+    "reads back a decision whose answer was lost: %s",
+    async (_name, reply, text, ids) => {
+      vi.mocked(showToast).mockClear();
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method === "approval.resolve") {
+          throw new Error("request timed out");
+        }
+        if (method === "approval.get") {
+          if (!reply) {
+            throw notFound();
+          }
+          return reply;
+        }
+        return [];
+      });
+      const { harness, overlays } = fixture(request);
+      harness.emitApproval("lost", 1_000);
+
+      await overlays.decideApproval("allow-once", "lost");
+
+      expectQueue(overlays, ...ids);
+      expect(overlays.snapshot.approvalErrors.size).toBe(0);
+      expect(overlays.snapshot.approvalBusy).toBe(false);
+      expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([text]);
+      expect(decisionsSent(request)).toBe(1);
+    },
+  );
+
+  it("reads a lost decision back after the connection returns", async () => {
+    vi.mocked(showToast).mockClear();
+    const answer = deferred<unknown>();
+    const request = vi.fn<RequestFn>(async (method) =>
+      method === "approval.resolve"
+        ? answer.promise
+        : method === "approval.get"
+          ? record("lost", "denied", "deny")
+          : [],
     );
-    const { overlays } = fixture(request);
-    const projectedApproval = {
-      ...approval("approval-projected", 1_000),
-      kind: "exec" as const,
-    };
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("lost", 1_000);
+    const decision = overlays.decideApproval("allow-once", "lost");
+    harness.update({ phase: "reconnecting" });
+    answer.reject(new Error("gateway closed (1006)"));
+    await decision;
+    expectQueue(overlays, "lost");
+    expect(request).not.toHaveBeenCalledWith("approval.get", expect.anything());
 
-    await overlays.decideApproval("allow-once", projectedApproval.id, projectedApproval);
+    harness.update({ phase: "connected" });
 
-    expectError(overlays, projectedApproval.id, failed);
-    expect(overlays.snapshot.approvalBusy).toBe(false);
-
-    await overlays.decideApproval("allow-once", projectedApproval.id, projectedApproval);
-
-    expect(overlays.snapshot.approvalErrors.has(projectedApproval.id)).toBe(false);
+    await vi.waitFor(() => expectQueue(overlays));
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Denied: echo lost",
+    ]);
+    expect(decisionsSent(request)).toBe(1);
   });
 
-  it("keeps A's failure visible after deciding B successfully", async () => {
-    const { request, first, second } = pendingRequests("approval.resolve");
-    const { harness, overlays } = fixture(request);
+  it("shows the recorded result when someone else decided first", async () => {
+    vi.mocked(showToast).mockClear();
+    const { harness, overlays } = fixture(
+      replyRequest(Promise.resolve({ applied: false, ...record("late", "denied", "deny") })),
+    );
+    harness.emitApproval("late", 1_000);
+    await overlays.decideApproval("allow-once", "late");
+    expectQueue(overlays);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Denied: echo late",
+    ]);
+  });
 
-    harness.emitApproval("approval-a", 1_000);
-    const firstDecision = overlays.decideApproval("allow-once", "approval-a");
-    harness.emitApproval("approval-b", 2_000);
-    first.reject(new Error("gateway unavailable"));
-    await firstDecision;
-    expectQueue(overlays, "approval-a", "approval-b");
-    expectError(overlays, "approval-a", failed);
+  it("keeps a projected approval open when its record cannot be read", async () => {
+    vi.useFakeTimers();
+    let available = false;
+    const request = vi.fn<RequestFn>(async (method) => {
+      if (method.startsWith("approval.") && !available) {
+        throw new Error("gateway unavailable");
+      }
+      return [];
+    });
+    const { overlays } = fixture(request);
+    const projected = { ...approval("projected", 1_000), kind: "exec" as const };
+
+    const decision = overlays.decideApproval("allow-once", projected.id, projected);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await decision;
+
+    expect(request.mock.calls.filter(([method]) => method === "approval.get")).toHaveLength(3);
+    expectError(overlays, projected.id, unconfirmed);
     expect(overlays.snapshot.approvalBusy).toBe(false);
+    expect(decisionsSent(request)).toBe(1);
 
-    const secondDecision = overlays.decideApproval("deny", "approval-b");
-    second.resolve({ ok: true });
-    await secondDecision;
-
-    expectQueue(overlays, "approval-a");
-    expectError(overlays, "approval-a", failed);
+    available = true;
+    await overlays.decideApproval("allow-once", projected.id, projected);
+    expect(overlays.snapshot.approvalErrors.has(projected.id)).toBe(false);
   });
 });
 
