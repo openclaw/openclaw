@@ -260,28 +260,31 @@ it.each<{
     },
     allowed: false,
   },
-])("preserves saved policy for $name", async ({ channels, entries, lookup, expected, allowed }) => {
-  const result = await configureChannels(
-    { channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test", channels } } },
-    { entries, channels: lookup },
-  );
-  const saved = result.cfg.channels?.slack?.channels;
-  expect(saved).toEqual(expected);
-  expect(Object.keys(saved ?? {})).toEqual(Object.keys(expected));
-  const bindings = new Map(
-    Object.keys(saved ?? {})
-      .filter((key) => key === "#staff" || key === "staff")
-      .map((key) => [key, "CMAIN0001"]),
-  );
-  const policy = resolveSlackChannelConfig({
-    channelId: "CMAIN0001",
-    channelName: "staff",
-    channels: mergeSlackBoundChannelEntries(saved, bindings),
-  });
-  expect(policy?.allowed).toBe(allowed);
-  expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOWNER001" })).toBe(true);
-  expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(false);
-});
+])(
+  "preserves saved policy for $name",
+  async ({ channels, entries, lookup: lookupChannels, expected, allowed }) => {
+    const result = await configureChannels(
+      { channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test", channels } } },
+      { entries, channels: lookupChannels },
+    );
+    const saved = result.cfg.channels?.slack?.channels;
+    expect(saved).toEqual(expected);
+    expect(Object.keys(saved ?? {})).toEqual(Object.keys(expected));
+    const bindings = new Map(
+      Object.keys(saved ?? {})
+        .filter((key) => key === "#staff" || key === "staff")
+        .map((key) => [key, "CMAIN0001"]),
+    );
+    const policy = resolveSlackChannelConfig({
+      channelId: "CMAIN0001",
+      channelName: "staff",
+      channels: mergeSlackBoundChannelEntries(saved, bindings),
+    });
+    expect(policy?.allowed).toBe(allowed);
+    expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOWNER001" })).toBe(true);
+    expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(false);
+  },
+);
 
 it("returns stable channel ids without listing a workspace", async () => {
   const res = await lookup(["C01CU3R54A1", "channel:G0AFBKXS3CP", "<#C0AG61APJ3B|general>"]);
