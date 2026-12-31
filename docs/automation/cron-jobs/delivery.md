@@ -213,7 +213,7 @@ A required delivery failure is not an execution failure: the run records `status
 | `--failure-alert-account-id`                                         | Channel account                    |
 | `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped` | Count skipped runs, or ignore them |
 
-Changing a failure destination's channel clears its account. Set the account in the same edit; in `cron.update`, use `delivery.failureDestination.accountId`. Alerts that follow the report move with it when you change the report's chat.
+Changing the failure channel clears its account; set `delivery.failureDestination.accountId` in the same edit. An ambiguous webhook-to-chat switch saves the report chat and topic as a separate failure destination, which no longer follows report changes. Edit it separately. Other alerts following the report still move with it.
 
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. A cooldown of `0` means no cooldown.
 

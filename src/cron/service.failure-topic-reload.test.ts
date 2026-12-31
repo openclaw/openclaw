@@ -2,12 +2,16 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { CronConfig } from "../config/types.cron.js";
 import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
-import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
+import {
+  cronTestDeps,
+  cronTestInput,
+  cronTestJob,
+} from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
 import { resolveCronRequesterExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
-import { loadCronStore } from "./store.js";
+import { loadCronStore, saveCronStore } from "./store.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite();
@@ -292,7 +296,7 @@ const cases: TopicCase[] = [
     },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
-    destination: { mode: "announce" },
+    destination: { ...primary, accountId: undefined },
   },
   {
     name: "inherit the webhook URL when a job alert keeps its former chat channel",
@@ -607,6 +611,22 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "discard an unroutable webhook channel after switching the only URL to chat",
+    initial: { delivery: nestedWebhook },
+    config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "keep an explicit chat replacement after discarding an unroutable webhook channel",
+    initial: { delivery: nestedWebhook },
+    config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
+    patch: {
+      delivery: { failureDestination: { mode: "announce", channel: "slack", to: "channel:C456" } },
+    },
+    expected: { to: "channel:C456" },
+  },
+  {
     name: "drop the nested topic when leaving an inherited webhook URL",
     initial: { delivery: nested },
     config: { failureAlert: { mode: "webhook", to: notify } },
@@ -806,6 +826,94 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
     resumed.stop();
   }
 });
+
+it.each([{ channel: "last" }, { mode: "announce" }] as const)(
+  "keeps the stored webhook for %j until explicitly selecting and saving the report chat",
+  async (failureDestination) => {
+    const { storePath } = await makeStorePath();
+    const report = { channel: "telegram", to: a, threadId: 1, accountId: "report-account" };
+    const cronConfig: CronConfig = {
+      delivery: report,
+      failureAlert: { mode: "webhook", to: notify, after: 1, cooldownMs: 0 },
+    };
+    const legacy = cronTestJob({
+      id: "legacy-failure-route",
+      agentId: "main",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      delivery: { mode: "announce", failureDestination },
+    });
+    await saveCronStore(storePath, { version: 1, jobs: [legacy] });
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+    let failure = 0;
+    const service = () =>
+      new CronService(
+        cronTestDeps({
+          storePath,
+          cronConfig,
+          defaultAgentId: "main",
+          listConfiguredChannels: () => ["telegram", "slack"],
+          runIsolatedAgentJob: async () => ({ status: "error", error: "failure " + ++failure }),
+          sendCronFailureAlert: send,
+        }),
+      );
+    let cron = service();
+    const run = async (expected: {
+      mode: "webhook" | "announce";
+      to: string;
+      threadId?: number;
+      accountId?: string;
+    }) => {
+      send.mockClear();
+      await cron.run(legacy.id, "force");
+      expect(send).toHaveBeenCalledTimes(1);
+      const alert = expectDefined(send.mock.calls[0]?.[0], "captured failure");
+      expect(alert).toMatchObject({ threadId: undefined, accountId: undefined, ...expected });
+    };
+    const restart = async () => {
+      cron.stop();
+      cron = service();
+      await cron.start();
+    };
+    try {
+      await cron.start();
+      await run({ mode: "webhook", to: notify });
+      await cron.update(legacy.id, { description: "Unrelated edit" });
+      await restart();
+      expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual(
+        failureDestination,
+      );
+      await run({ mode: "webhook", to: notify });
+      const patch = { delivery: { failureDestination: { mode: "announce" as const } } };
+      const preview = await assertValidCronUpdatePatch({
+        cfg: { cron: cronConfig },
+        defaultAgentId: "main",
+        currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
+        patch,
+      });
+      const saved = await cron.update(legacy.id, patch);
+      expect(preview.delivery?.failureDestination).toStrictEqual({ mode: "announce", ...report });
+      expect(saved.delivery?.failureDestination).toStrictEqual(
+        preview.delivery?.failureDestination,
+      );
+      await restart();
+      await run({ mode: "announce", ...report });
+      cronConfig.delivery = {
+        channel: "slack",
+        to: "channel:C999",
+        threadId: 88,
+        accountId: "new-report-account",
+      };
+      await restart();
+      expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual({
+        mode: "announce",
+        ...report,
+      });
+      await run({ mode: "announce", ...report });
+    } finally {
+      cron.stop();
+    }
+  },
+);
 
 it("does not create report delivery when clearing an owned alert account", async () => {
   const { storePath } = await makeStorePath();

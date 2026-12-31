@@ -2142,28 +2142,97 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    ["add", undefined],
-    ["add", nestedAnnouncement],
-    ["update", undefined],
-    ["update", nestedAnnouncement],
+    [undefined, undefined],
+    [undefined, nestedAnnouncement],
+    ["agent:main:telegram:direct:123", undefined],
+    ["agent:main:telegram:direct:123", nestedAnnouncement],
   ] as const)(
-    "keeps the primary last-channel fallback on %s with nested route %j",
-    async (method, failureDestination) => {
+    "persists last-channel reports only with session %s and nested route %j",
+    async (sessionKey, failureDestination) => {
       setRuntimeConfig(telegramSlackConfig());
+      const { storePath } = await makeStorePath();
+      const cron = new CronService({
+        scheduler: createTestGatewayScheduler(),
+        storePath,
+        cronEnabled: false,
+        defaultAgentId: "main",
+        log: cronLogger,
+        listConfiguredChannels: () => ["telegram", "slack"],
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(),
+      });
+      const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
+      const invoke = async (
+        method: "cron.add" | "cron.update",
+        params: Record<string, unknown>,
+      ) => {
+        const respond = vi.fn();
+        await expectDefined(
+          cronHandlers[method],
+          "cron handler",
+        )({
+          req: { type: "req", id: "last-route", method, params },
+          params,
+          respond,
+          context,
+          client: null,
+          isWebchatConnect: () => false,
+        });
+        return respond;
+      };
       const delivery = {
         mode: "announce" as const,
         to: "123",
         ...(failureDestination ? { failureDestination } : {}),
       };
-      const { context, respond } =
-        method === "add"
-          ? await invokeCronAdd(agentTurnCronParams({ delivery }))
-          : await invokeCronUpdate(
-              { id: "cron-1", patch: { delivery } },
-              createCronJob({ delivery: { mode: "announce", to: "456" } }),
+      try {
+        const added = await invoke(
+          "cron.add",
+          agentTurnCronParams({ enabled: false, sessionKey, delivery }),
+        );
+        const jobs = (await loadCronStore(storePath)).jobs;
+        if (sessionKey) {
+          expectCronReply(
+            added,
+            expect.objectContaining({ sessionKey, delivery: expect.objectContaining(delivery) }),
+          );
+          expect(jobs).toHaveLength(1);
+        } else {
+          expectResponseError(added, {
+            code: "INVALID_REQUEST",
+            messageIncludes: "cron announce delivery requires an explicit channel",
+          });
+          expect(jobs).toHaveLength(0);
+        }
+        const job = sessionKey
+          ? expectDefined(jobs[0], "saved report")
+          : await cron.add(
+              createCronJob({
+                enabled: false,
+                delivery: { mode: "announce", channel: "telegram", to: "456" },
+              }),
             );
-      expect(context.cron[method]).toHaveBeenCalled();
-      expectCronSuccess(respond);
+        const updatedDelivery = { ...delivery, channel: null, to: "789" };
+        const updated = await invoke("cron.update", {
+          id: job.id,
+          patch: { delivery: updatedDelivery },
+        });
+        const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "stored report");
+        if (sessionKey) {
+          expectCronReply(updated, expect.objectContaining({ id: job.id }));
+          expect(stored.delivery).toMatchObject({ mode: "announce", to: "789" });
+          expect(stored.delivery?.channel).toBeUndefined();
+          expect(stored.delivery?.failureDestination).toEqual(failureDestination);
+        } else {
+          expectResponseError(updated, {
+            code: "INVALID_REQUEST",
+            messageIncludes: "cron announce delivery requires an explicit channel",
+          });
+          expect(stored.delivery).toEqual(job.delivery);
+        }
+      } finally {
+        cron.stop();
+      }
     },
   );
 

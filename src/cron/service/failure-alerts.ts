@@ -230,6 +230,7 @@ function withoutUnroutableWebhook<T extends CronFailureDestinationConfig>(
   }
   const routable = { ...route };
   delete routable.mode;
+  delete routable.channel;
   delete routable.to;
   delete routable.accountId;
   delete routable.threadId;
@@ -353,8 +354,18 @@ export function resolveFailureAlertRoute(
   ) {
     return null;
   }
-  const route = alternateRoute ?? primaryAnnounceRoute;
-  const mode = route?.mode === "webhook" ? "webhook" : "announce";
+  const configuredMode =
+    jobConfig?.mode ?? (jobConfig?.channel ? "announce" : undefined) ?? globalConfig?.mode;
+  const route =
+    alternateRoute ??
+    (configuredMode === "webhook" && explicitlyConfigured
+      ? {
+          mode: "webhook",
+          to: normalizeOptionalString(jobConfig?.to ?? globalConfig?.to),
+          accountId: normalizeOptionalString(jobConfig?.accountId ?? globalConfig?.accountId),
+        }
+      : primaryAnnounceRoute);
+  const mode = (route?.mode ?? configuredMode) === "webhook" ? "webhook" : "announce";
   const primaryChannel = primaryAnnounceRoute
     ? (resolveFailureAlertChannel(primaryAnnounceRoute.channel, primaryAnnounceRoute.to) ?? "last")
     : undefined;
@@ -557,7 +568,7 @@ export function retargetFailureDelivery(
     resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
   if ((nested || "agentId" in requested || "sessionKey" in requested) && prior && destination) {
-    const before = prior.mode ?? nestedMode(previous);
+    const before = nestedMode(previous);
     const after = destination.mode ?? nestedMode(next);
     if (before !== after) {
       if (
@@ -576,6 +587,27 @@ export function retargetFailureDelivery(
             delete destination[field];
           }
         }
+      }
+    }
+    if (before === "webhook" && nested?.mode === "announce" && nestedMode(next) === "webhook") {
+      const defaults = resolveCronDeliveryDefaultsScope(
+        state.deps.cronConfig,
+        next,
+        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+      );
+      const report = resolveCronDeliveryPlan(next, defaults);
+      if (report.mode !== "announce" || !report.to) {
+        throw new Error(
+          "cron failure destination requires a report recipient or an explicit chat destination when switching from webhook to announce",
+        );
+      }
+      for (const field of ["channel", "to", "accountId"] as const) {
+        if (!Object.hasOwn(destination, field)) {
+          destination[field] = report[field];
+        }
+      }
+      if (!Object.hasOwn(destination, "threadId") && destination.accountId === report.accountId) {
+        destination.threadId = report.threadId;
       }
     }
   }

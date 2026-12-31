@@ -185,7 +185,7 @@ describe("cron default failure-alert route", () => {
     { channel: "last" },
     { mode: "webhook", to: undefined },
   ] as const)(
-    "does not resurrect the global webhook after the nested override %j",
+    "preserves the configured webhook for untouched nested selectors %j",
     (failureDestination) => {
       expect(
         resolve(
@@ -195,7 +195,7 @@ describe("cron default failure-alert route", () => {
           },
           { delivery: { mode: "announce", failureDestination } },
         ),
-      ).toMatchObject({ ...globalDelivery, mode: "announce", alternateRoute: false });
+      ).toMatchObject({ mode: "webhook", to: "https://example.test/alerts", threadId: undefined });
     },
   );
 
@@ -206,18 +206,18 @@ describe("cron default failure-alert route", () => {
     ],
     [
       { mode: "announce", to: undefined },
-      { ...globalDelivery, mode: "announce", accountId: undefined },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
     ],
     [
       { mode: "announce", accountId: undefined },
-      { mode: "webhook", to: "https://example.test/alerts", accountId: undefined },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
     ],
     [
       { channel: "slack", to: "channel:C123" },
       { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
     ],
   ] as const)(
-    "keeps webhook inheritance without overriding a recipient clear: %j",
+    "preserves the job webhook fallback for untouched nested selectors: %j",
     (failureDestination, expected) => {
       expect(
         resolve(
