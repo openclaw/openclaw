@@ -9,20 +9,24 @@ Status: experimental. The Zalo channel lets the Gateway run a Zalo bot for direc
 
 This page covers **Zalo Bot Creator / Marketplace bots**. Zalo Official Account (OA) bots are a different product and may behave differently.
 
-## Bundled plugin
+<a id="bundled-plugin" />
 
-Zalo is bundled with OpenClaw, so most installs need nothing extra.
+## Install
 
-On a custom install that excludes Zalo, install the npm package:
+Zalo is an official external plugin. If it isn't installed yet, install it on the Gateway host:
 
-- Install: `openclaw plugins install @openclaw/zalo`
+```bash
+openclaw plugins install @openclaw/zalo
+```
+
+- Installed but not enabled: `openclaw plugins enable zalo`
 - Pinned version: `openclaw plugins install @openclaw/zalo@<version>` (pin only for reproducible installs)
 - From a local checkout: `openclaw plugins install ./path/to/local/zalo-plugin`
 - Details: [Plugins](/tools/plugin)
 
 ## Quick setup
 
-1. Create a bot at [https://bot.zaloplatforms.com](https://bot.zaloplatforms.com) and copy its token (`numeric_id:secret`). For Marketplace bots, the token may appear in the bot's welcome message.
+1. [Install the plugin](#install) first. Then create a bot at [https://bot.zaloplatforms.com](https://bot.zaloplatforms.com) and copy its token (`numeric_id:secret`). For Marketplace bots, the token may appear in the bot's welcome message.
 2. Set the token, either as env `ZALO_BOT_TOKEN=...` (default account only) or in config.
 3. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload). If you changed the service environment, restart the Gateway to load it.
 4. Approve the pairing code on first DM contact (default DM policy is pairing).

@@ -239,13 +239,19 @@ struct ChatContextSheet: View {
 
     private var categories: [ChatContextCategory]? {
         guard case let .loaded(weight) = self.outcome else { return nil }
-        return weight.categories(used: self.usage.usedTokens)
+        return weight.categories(used: self.usage.usedTokens ?? 0)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section { self.meter }
+                Section {
+                    if let used = self.usage.usedTokens {
+                        self.meter(used)
+                    } else {
+                        Text("Unavailable").font(OpenClawType.body)
+                    }
+                }
                 switch self.outcome {
                 case .none:
                     Section { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
@@ -302,7 +308,7 @@ struct ChatContextSheet: View {
 
     private struct ReloadKey: Hashable {
         let read: ChatContextWeightRead
-        let used: Int
+        let used: Int?
         let attempt: Int
     }
 
@@ -312,11 +318,11 @@ struct ChatContextSheet: View {
         self.loaded = (self.read, outcome)
     }
 
-    private var meter: some View {
+    private func meter(_ usedTokens: Int) -> some View {
         let window = self.usage.contextWindowTokens.flatMap { $0 > 0 ? $0 : nil }
-        let scale = Double(window ?? max(1, self.usage.usedTokens))
-        let used = Double(self.usage.usedTokens)
-        let segments = ChatContextCategory.meter(self.categories, used: self.usage.usedTokens).map {
+        let scale = Double(window ?? max(1, usedTokens))
+        let used = Double(usedTokens)
+        let segments = ChatContextCategory.meter(self.categories, used: usedTokens).map {
             ($0.kind?.color ?? ChatContextCategory.Kind.total, Double($0.tokens))
         }
         let usedLabel = ChatCompactTokenCountFormatter.string(used)
@@ -342,7 +348,7 @@ struct ChatContextSheet: View {
                     Spacer(minLength: 8)
                     Text(verbatim: String(
                         format: String(localized: "%@ free"),
-                        ChatCompactTokenCountFormatter.string(Double(max(0, window - self.usage.usedTokens)))))
+                        ChatCompactTokenCountFormatter.string(Double(max(0, window - usedTokens)))))
                 } else {
                     Text(verbatim: String(format: String(localized: "%@ tokens used"), usedLabel))
                 }

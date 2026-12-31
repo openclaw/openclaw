@@ -30,6 +30,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
+  resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
 export function hasDurableExecApproval(params: {
@@ -170,7 +172,7 @@ export function isExecApprovalPolicySnapshotCurrent(
 }
 
 export async function resolveAllowAlwaysPatternCoverage(
-  params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0] & { transportArgv?: string[] },
+  params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
 ) {
   if (trustedCwdSegmentCount(params.segments) < params.segments.length) {
     return { complete: false, patterns: [] };
@@ -181,23 +183,25 @@ export async function resolveAllowAlwaysPatternCoverage(
   >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
-    const shellWrapper = isShellWrapperInvocation(segment.argv);
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
+      ...params,
       segments: [segment],
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
     });
     if (segmentPatterns.length === 0) {
       continue;
     }
     if (
-      !shellWrapper ||
-      (params.platform === "win32" &&
-        params.transportArgv &&
-        params.cwd &&
-        matchesWindowsDispatchScript(segment, params.transportArgv, params.cwd, segmentPatterns))
+      !isShellWrapperInvocation(segment.argv) ||
+      (segment.resolution?.dispatch && params.platform === "win32" && params.transportArgv
+        ? params.cwd &&
+          matchesWindowsDispatchScript(segment, params.transportArgv, params.cwd, segmentPatterns)
+        : canUsePowerShellScriptRule(
+            resolvePowerShellFileOperand(
+              segment.resolution?.effectiveArgv ?? segment.argv,
+              params.platform,
+            ),
+            params.cwd,
+          ))
     ) {
       representedSegmentCount += 1;
     }
@@ -308,14 +312,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = await resolveAllowAlwaysPatternCoverage({
-      segments: params.segments,
-      transportArgv: params.transportArgv,
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
-    });
+    const coverage = await resolveAllowAlwaysPatternCoverage(params);
     if (coverage.patterns.length > 0) {
       return {
         kind: "patterns",

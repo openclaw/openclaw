@@ -312,24 +312,22 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 }
 ```
 
-Replace unrestricted `python3` entries to allow only `python3 safe.py`.
+Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Pause delegated wrapper jobs. Update nodes first. An older macOS companion
-can deny `nice` from an updated node even with both executables approved.
-Update the Gateway and companion, then resume after the same command runs unattended.
+Pause delegated wrapper jobs. Update nodes first, then the Gateway and companion.
+An older macOS companion can deny `nice` from updated nodes despite both approvals.
 
-- On macOS/Linux, `openclaw approvals get` marks generated `cwd-argv:v1` rules `renew`
-  (`renew on POSIX` for unknown targets).
-- If only the symlink target is approved, verify both paths and review the wrapped link.
-- For direct Windows PowerShell `-Command`, script approval alone excludes `nice -n 3`.
-  With installed PowerShell `-File`, approve the absolute `nice` path.
-  With private `pwsh /file`, also approve `pwsh`.
+- Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
+  `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
+- If only the target is approved, verify both paths and review the wrapped symlink.
+- For direct Windows PowerShell `-Command`, script approval excludes `nice -n 3`.
+  Approve the absolute `nice` path for installed PowerShell `-File`.
+  For private `pwsh /file`, also approve `pwsh`.
 
-Keep existing grants. Review missing permissions interactively (`ask: "on-miss"`)
-with the same command, host or node, agent, and working directory.
-Check executable paths and arguments, including empty ones. **Allow once** saves nothing.
-**Always allow here** (`allowAlways: true`) binds those arguments and directory.
-Verify unattended runs after restart.
+Keep existing grants. Review interactively (`ask: "on-miss"`) with the same command,
+host, agent and directory. Check paths and arguments, including empty ones.
+**Allow once** saves nothing. **Always allow here** (`allowAlways: true`) binds
+arguments and directory. After restarting, verify unattended execution before resuming.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
 Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.
@@ -352,52 +350,57 @@ Verify jobs before resuming.
 
 In allowlist mode:
 
-- Every chained command (`&&`, `||`, `;`) must match.
-- Redirections and command substitution (`$()`, backticks) fail. Single-quote literals.
-- Allowlisting alone can't authorize assignments (`NAME=value cmd`, `NAME=value; cmd`), even single-quoted literals.
-- Arithmetic loops (`for ((…))`) fail analysis. Without an approval binding, OpenClaw denies before prompting.
-- The macOS app requires allowlisted shells for shell syntax.
-- Shell wrappers like `bash -c` keep only these overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
-  `NO_COLOR`, and `FORCE_COLOR`.
+- All chained commands (`&&`, `||`, `;`) must match.
+- Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
+- Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
+- Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
+- macOS shell syntax requires an allowlisted shell.
+- Shell wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+  `NO_COLOR` and `FORCE_COLOR` overrides.
 
 Approve wrappers (`flock`, `nice`, `sandbox-exec`) separately, even around safe bins.
 Unmodified verified system `env` needs only child approval.
-Use absolute paths and approve arguments for wrapped Windows shells.
-Unattended private wrappers and interpreters need exact paths, arguments, and directories.
-For unrecognized `env` or `nice`, specify paths or update nodes.
-For unverifiable POSIX launchers containing `..`, update the node or choose an
-authorized equivalent without `..`. Older Gateways may miss node-only paths.
+Approve absolute paths and arguments for wrapped Windows shells.
+Unattended private wrappers and interpreters need exact paths, arguments and directories.
+If `env`, `nice` or POSIX paths containing `..` cannot be verified, update nodes
+or specify authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
-The macOS app needs read access for wrapper approvals.
-In shells, `nice` or `env` may offer only **Allow once** and **Deny**.
+macOS wrapper approvals require read access.
+Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 
-Only the selected script counts after `-` or `--`.
-`sh - -x report` or blank arguments can limit approvals.
+After `-` or `--`, only the selected script counts.
+`sh - -x report` or blank arguments may require one-time approval.
 
-Linux login shells can change directories, affecting relative launchers,
-`PATH`, scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends shell
-text, so even absolute paths can fail preparation.
+PowerShell script rules require verified installations, `-NoProfile` and the approved
+directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
+Renew from job definitions, including no-argument jobs. Never test by dropping arguments.
 
-Direct integrations skip login startup. Verify both paths, then send
-`command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.
-After approval, pass the plan to `system.run`.
-Absolute script paths can change `$0`.
+Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory changes
+and `-PSConsoleFile` in full. Nodes recheck script and console files.
+Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Rules for `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` cover the package manager.
-**Always allow here** saves all arguments. Path-only `npx` allows any package.
+Linux login shells can change directories, affecting relative launchers, `PATH`,
+scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
+Even absolute paths can fail preparation.
 
-For allowlisted interpreters (`python3`, `node`), set `tools.exec.strictInlineEval=true`.
+To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
+to `system.run`. Absolute paths can change `$0`.
+
+`npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
+**Always allow here** saves all arguments. Path-only `npx` rules allow any package.
+
+For allowlisted interpreters like `python3` or `node`, set `tools.exec.strictInlineEval=true`.
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` lets stdin filters run **without** an allowlist entry in allowlist mode.
+`tools.exec.safeBins` permits stdin filters **without allowlist entries**.
 OpenClaw rejects file and path-like arguments.
 
 <Warning>
-Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,
-`sh`, `zsh`) to `safeBins`. Anything that can evaluate code, run subcommands,
-or read files belongs in the allowlist with prompts. Custom safe bins need an
-explicit profile in `tools.exec.safeBinProfiles.<bin>`.
+Keep interpreters and runtimes (`python3`, `node`, `ruby`, `bash`, `sh`, `zsh`)
+**out of** `safeBins`. Use allowlist prompts for tools that evaluate code, run
+subcommands or read files. Custom filters require profiles in `tools.exec.safeBinProfiles.<bin>`.
 </Warning>
 
 Default safe bins:
@@ -560,32 +563,31 @@ This assumes that you trust the Gateway and the node equally. For strict control
 
 ## Control UI editing
 
-In **Devices → Command approvals**, choose **Gateway** or **Node** to edit defaults,
-per-agent overrides, and allowlists. Without remote editing, run `openclaw approvals` locally
-on the node. Edit read-only Windows companion rules in the companion or with
+In **Devices → Command approvals**, select **Gateway** or **Node** for defaults,
+agent overrides and allowlists. Without remote editing, run `openclaw approvals`
+on-device. Edit read-only Windows rules in the companion or with
 `openclaw approvals set --node <id|name|ip>`.
 
 Gateway denials override host **Full**.
 
 ## Approval flow
 
-The Gateway sends connected operators `exec.approval.requested`. **Request details**
-shows environment variable names only. Choose **Allow once**, **Deny**, or an always
-option if offered. On macOS, check the host. **Command-Return** selects **Allow Once**.
+The Gateway sends operators `exec.approval.requested`. **Request details**
+shows only environment variable names. Choose **Allow once**, **Deny**, or an always
+option if offered. Check the host. On macOS, **Command-Return** approves once.
 **Escape** denies or closes.
 
 Approvals expire after 30 minutes by default. Late approvals cannot start commands after the turn ends.
-OpenClaw rechecks policy before execution. Changes or revocations block execution.
-The agent receives results or denials that turn. `SYSTEM_RUN_DENIED` means the node refused execution.
+OpenClaw rechecks policy before execution. Changes or revocations stop the command.
+Agents receive results or denials that turn. `SYSTEM_RUN_DENIED` means the node refused execution.
 
 For `host=node`, approval binds the prepared command. OpenClaw ignores subsequent
 `command`, `rawCommand`, `cwd`, `agentId`, or `sessionKey` changes and rejects `env` changes.
 
 ## Approval scope summaries
 
-Some approvals show a summary of what they affect: a message (`message-send`), a payment (`payment`), or a public post
-(`external-post`). For example: `Send to 3 recipients via email (external): alice@example.com, bob@example.com, +1 more`. The
-summary is information only.
+Informational summaries can describe messages (`message-send`), payments (`payment`),
+or public posts (`external-post`). For example, `Send to 3 recipients via email (external): alice@example.com, bob@example.com, +1 more`.
 
 ## System events and denials
 
@@ -675,15 +677,15 @@ Set this up under `channels.<channel>.execApprovals`:
 This is separate from `approvals.exec`, which forwards prompts to other chats. See
 [Why are there two exec approval configs?](/help/faq-first-run)
 
-| Channel     | Native approval config                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------- |
-| Discord     | `channels.discord.execApprovals.*`                                                          |
-| Slack       | `channels.slack.execApprovals.*`                                                            |
-| Telegram    | `channels.telegram.execApprovals.*`                                                         |
-| QQ bot      | `channels.qqbot.execApprovals.*`                                                            |
-| Google Chat | Stable approvers from `channels.googlechat.dm.allowFrom` or `channels.googlechat.defaultTo` |
-| WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
-| Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
+| Channel     | Native approval config                                                                                |
+| ----------- | ----------------------------------------------------------------------------------------------------- |
+| Discord     | `channels.discord.execApprovals.*`                                                                    |
+| Slack       | `channels.slack.execApprovals.*`                                                                      |
+| Telegram    | `channels.telegram.execApprovals.*`                                                                   |
+| QQ bot      | `channels.qqbot.allowFrom`                                                                            |
+| Google Chat | Approvers from `channels.googlechat.allowFrom` (also DM allowlist) or `channels.googlechat.defaultTo` |
+| WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                            |
+| Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                            |
 
 - **Telegram** sends approver DMs by default (`target: "dm"`) and keeps forum topics.
 - **Slack** plugin approvals use approvers from `allowFrom` and the account's default routing. They work even with Slack exec approvals

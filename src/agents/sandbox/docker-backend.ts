@@ -45,7 +45,8 @@ import {
   type SandboxContainerEngineTarget,
   validateSandboxContainerEngineTarget,
 } from "./docker.js";
-import { bindSandboxInputStager, createSandboxInputStager } from "./input-staging.js";
+import { createSandboxInputStager } from "./input-stager.js";
+import { bindSandboxInputStager } from "./input-staging.js";
 import { resolveSandboxContainerOnlyMounts } from "./mount-plan.js";
 import {
   bindSandboxPersistentExecCapability,
@@ -345,6 +346,7 @@ async function createContainerSandboxBackend(
         const bridge = createSandboxFsBridge({
           sandbox: { ...sandbox, backend: sandbox.backend ?? handle },
           containerOnlyMounts,
+          assertCurrent,
         });
         bindSandboxInputStager(
           bridge,

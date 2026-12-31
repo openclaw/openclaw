@@ -74,6 +74,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = {
       ...(await evaluateExecAllowlist({
         ...context,
+        directNode: true,
         env: params.env,
         analysis,
         enforcePlannedArgv: params.security === "allowlist",
@@ -111,11 +112,11 @@ export function resolvePlannedAllowlistArgv(params: {
   ) {
     return undefined;
   }
-  const plannedAllowlistArgv = resolvePlannedSegmentArgv(
-    expectDefined(params.segments[0], "segments entry at 0"),
-    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
-  );
-  return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
+  const segment = expectDefined(params.segments[0], "segments entry at 0");
+  const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
+    safeBin: params.segmentSatisfiedBy[0] === "safeBins",
+  });
+  return plannedAllowlistArgv?.length ? plannedAllowlistArgv : null;
 }
 
 export async function resolveSystemRunExecArgv(params: {

@@ -202,13 +202,15 @@ export function sentenceForFrequency(
 }
 
 export function scheduleKindPatch(
-  form: Pick<CronFormState, "scheduleKind">,
+  form: Pick<CronFormState, "scheduleKind" | "lifetime">,
   value: CronFormState["scheduleKind"],
 ): Partial<CronFormState> {
   return {
     scheduleKind: value,
     ...(value === "event" ? { triggerEnabled: false, deleteAfterRun: false } : {}),
-    ...(value === "at" && (form.scheduleKind === "every" || form.scheduleKind === "cron")
+    ...(value === "at" &&
+    !form.lifetime &&
+    (form.scheduleKind === "every" || form.scheduleKind === "cron")
       ? { deleteAfterRun: true }
       : value === "every" || value === "cron"
         ? { deleteAfterRun: false }

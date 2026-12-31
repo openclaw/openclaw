@@ -19,9 +19,10 @@ export type PreparedRunExecPolicy = {
   ask: ExecAsk;
 };
 
-export type PreparedRunCoverage = {
+export type NodeAllowAlwaysCoverage = {
   complete: boolean;
   patterns: AllowAlwaysPattern[];
+  windowsScriptBinding?: string;
   dispatch?: { invocation: string; target: string; binding: string }[];
 };
 
@@ -30,7 +31,7 @@ type PreparedRunPayload = {
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   execPolicy?: PreparedRunExecPolicy;
-  allowAlwaysCoverage?: PreparedRunCoverage;
+  allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
 };
 
 type SystemRunApprovalRuntimeContext =
@@ -63,9 +64,13 @@ function normalizePreparedRunExecPolicy(raw: unknown): PreparedRunExecPolicy | u
   return undefined;
 }
 
-function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunCoverage | null | undefined {
+function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | null | undefined {
   if (!isRecord(raw) || !Array.isArray(raw.patterns)) {
     return isRecord(raw) && "dispatch" in raw ? null : undefined;
+  }
+  const { windowsScriptBinding } = raw;
+  if (windowsScriptBinding !== undefined && typeof windowsScriptBinding !== "string") {
+    return { complete: false, patterns: [] };
   }
   const patterns = raw.patterns.flatMap((entry): AllowAlwaysPattern[] => {
     if (!isRecord(entry)) {
@@ -78,7 +83,11 @@ function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunCoverage | null 
     const argPattern = normalizeNonEmptyString(entry.argPattern);
     return [{ pattern, ...(argPattern ? { argPattern } : {}) }];
   });
-  const result: PreparedRunCoverage = { complete: raw.complete === true, patterns };
+  const result: NodeAllowAlwaysCoverage = {
+    complete: raw.complete === true,
+    patterns,
+    ...(windowsScriptBinding !== undefined ? { windowsScriptBinding } : {}),
+  };
   if ("dispatch" in raw) {
     if (
       !Array.isArray(raw.dispatch) ||

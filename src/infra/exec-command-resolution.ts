@@ -15,6 +15,7 @@ import {
   resolveExecutablePathAsync as resolveExecutableCandidatePath,
   resolveExecutablePathCandidate,
 } from "./executable-path.js";
+import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
 import {
   extractBindableShellWrapperInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -120,9 +121,10 @@ export async function resolveExecutableRealPath(
 }
 
 export async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
-  if (path.basename(invoked) !== path.basename(target)) {
-    return false;
-  }
+  return path.basename(invoked) === path.basename(target) && isRootOwnedExecutable(invoked, target);
+}
+
+async function isRootOwnedExecutable(invoked: string, target: string): Promise<boolean> {
   for (let current = target; ; current = path.dirname(current)) {
     const stat = await fsp.lstat(current).catch(() => undefined);
     if (
@@ -186,6 +188,9 @@ export async function isVerifiedShellApplet(execution: ExecutableResolution): Pr
 }
 
 export async function isTransparentEnv(launcher: ExecutableResolution) {
+  if (process.platform === "win32") {
+    return isInstalledGitExecutable(launcher, "env");
+  }
   return (
     path.basename(launcher.rawExecutable) === "env" &&
     path.basename(launcher.resolvedRealPath ?? "") === "env" &&
@@ -237,53 +242,54 @@ export async function isTrustedSystemExecutable(
   );
 }
 
-export async function isInstalledPowerShell(execution: ExecutableResolution): Promise<boolean> {
-  const target = execution.resolvedRealPath;
-  const invoked = execution.resolvedPath;
-  if (!target || !invoked) {
+export async function isInstalledPowerShell(
+  execution: ExecutableResolution | undefined,
+): Promise<boolean> {
+  const target = execution?.resolvedRealPath;
+  if (!target || !execution?.resolvedPath) {
     return false;
   }
   if (process.platform === "win32") {
+    const installed = [
+      getWindowsPowerShellExePath(),
+      ...getWindowsProgramFilesRoots().map((root) =>
+        path.join(root, "PowerShell", "7", "pwsh.exe"),
+      ),
+    ];
     return (
-      invoked.toLowerCase() === target.toLowerCase() &&
-      [
-        getWindowsPowerShellExePath(),
-        ...getWindowsProgramFilesRoots().map((root) =>
-          path.join(root, "PowerShell", "7", "pwsh.exe"),
-        ),
-      ].some((file) => file.toLowerCase() === target.toLowerCase())
+      installed.some((file) => file.toLowerCase() === target.toLowerCase()) &&
+      (await resolveExecutableRealPath(execution.resolvedPath)) === target
     );
   }
   return (
-    [
-      "/opt/microsoft/powershell/7/pwsh",
-      "/usr/local/microsoft/powershell/7/pwsh",
-      "/usr/bin/pwsh",
-    ].includes(target) &&
-    (invoked === target || (await isTrustedSafeBinPath({ resolvedPath: invoked }))) &&
-    isSystemLauncherTarget(invoked, target)
+    (target === "/usr/bin/pwsh" ||
+      target === "/usr/local/bin/pwsh" ||
+      /^\/(?:opt|usr\/local)\/microsoft\/powershell\/7(?:-lts|-preview)?\/pwsh$/u.test(target)) &&
+    ["pwsh", "powershell"].includes(path.basename(execution.resolvedPath)) &&
+    isRootOwnedExecutable(execution.resolvedPath, target)
   );
 }
 
-export async function isInstalledGitShell(
+export async function isInstalledGitExecutable(
   execution: ExecutableResolution | undefined,
+  kind: "shell" | "env",
 ): Promise<boolean> {
   if (process.platform !== "win32" || !execution?.resolvedPath || !execution.resolvedRealPath) {
     return false;
   }
   const invoked = execution.resolvedPath.toLowerCase();
-  const shell = path.basename(invoked);
+  const name = path.basename(invoked);
   if (
-    (shell !== "bash.exe" && shell !== "sh.exe") ||
+    (kind === "env" ? name !== "env.exe" : name !== "bash.exe" && name !== "sh.exe") ||
     invoked !== execution.resolvedRealPath.toLowerCase()
   ) {
     return false;
   }
   for (const root of getWindowsProgramFilesRoots()) {
     const git = path.join(root, "Git");
-    const runtime = path.join(git, "usr", "bin", shell);
+    const runtime = path.join(git, "usr", "bin", name);
     if (
-      invoked === path.join(git, "bin", shell).toLowerCase() ||
+      (kind === "shell" && invoked === path.join(git, "bin", name).toLowerCase()) ||
       invoked === runtime.toLowerCase()
     ) {
       for (const file of [
@@ -328,20 +334,28 @@ export async function resolveCommandResolutionFromArgv(
   if (!rawExecutable) {
     return null;
   }
-  const posixShell = isPosixScriptShell(rawExecutable);
-  const ambiguous = posixShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
+  const powerShellFile = resolvePowerShellFileOperand(effectiveArgv, platform);
+  const scriptShell = isPosixScriptShell(rawExecutable) || powerShellFile;
+  const ambiguous = scriptShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
   const resolutionOptions = {
     cwd,
     env,
     literalArgv: options?.literalArgv,
-    useCache: plan.shellInlineCommand === null && posixShell ? false : options?.useCache,
+    useCache:
+      powerShellFile || (scriptShell && plan.shellInlineCommand === null)
+        ? false
+        : options?.useCache,
   };
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
   const policyRawExecutable = plan.policyArgv[0]?.trim();
   const dispatch: ShellLauncher[] = [];
   for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-    if (dispatch.length || isDispatchWrapperExecutable(wrapper)) {
+    if (
+      dispatch.length ||
+      isDispatchWrapperExecutable(wrapper) ||
+      (powerShellFile && options?.literalArgv)
+    ) {
       const prepared = options?.preparedDispatch?.get(JSON.stringify(sourceArgv));
       if (prepared) {
         dispatch.push(prepared);
@@ -376,7 +390,10 @@ export async function resolveCommandResolutionFromArgv(
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
     dispatch: dispatch.length ? dispatch : undefined,
-    policyBlocked: plan.policyBlocked || Boolean(ambiguous),
+    policyBlocked:
+      plan.policyBlocked ||
+      Boolean(ambiguous) ||
+      Boolean(powerShellFile && execution.resolvedRealPath !== execution.resolvedRealPath?.trim()),
     blockedWrapper: plan.blockedWrapper,
   };
 }
@@ -709,26 +726,33 @@ function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
 }
 
 export function matchAllowlist(
+  ...args: Parameters<typeof matchingAllowlistEntries>
+): ExecAllowlistEntry | null {
+  return matchingAllowlistEntries(...args).next().value ?? null;
+}
+
+export function* matchingAllowlistEntries(
   entries: ExecAllowlistEntry[],
   resolution: ExecutableResolution | null,
   argv?: string[],
   platform?: string | null,
   cwd?: string,
   retainInvocation = false,
-): ExecAllowlistEntry | null {
+): Generator<ExecAllowlistEntry, void> {
   if (!entries.length) {
-    return null;
+    return;
   }
   for (const entry of entries) {
     if (entry.pattern?.trim() === "*" && !entry.argPattern && entry.source !== "allow-always") {
       if (resolution) {
-        return entry;
+        yield entry;
+        return;
       }
       break;
     }
   }
   if (!resolution?.resolvedPath) {
-    return null;
+    return;
   }
   const trustPath = resolution.resolvedRealPath?.trim() || resolution.resolvedPath;
   const allowBasename = !hasPathSelector(resolution.rawExecutable);
@@ -775,16 +799,18 @@ export function matchAllowlist(
         retainInvocation ? resolution : undefined,
       );
       if (matchesCwdBoundArgPattern(entry, cwdBoundHash)) {
-        return entry;
+        yield entry;
       }
     } else if (
       entry.source !== "allow-always" &&
       matchArgPattern(entry.argPattern, argRegex, argv, platform)
     ) {
-      return entry;
+      yield entry;
     }
   }
-  return pathOnlyMatch;
+  if (pathOnlyMatch) {
+    yield pathOnlyMatch;
+  }
 }
 
 export function parseExecArgvToken(raw: string) {

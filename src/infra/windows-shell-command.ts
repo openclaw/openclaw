@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { ExecCommandAnalysis, ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { buildNodeShellCommand } from "./node-shell.js";
+import { resolvePowerShellInvocation } from "./shell-inline-command.js";
 import { formatExecCommand } from "./shell-wrapper-resolution.js";
 
 const WINDOWS_UNSUPPORTED_TOKENS = new Set([
@@ -50,8 +51,9 @@ function findWindowsUnsupportedToken(command: string): string | null {
   return null;
 }
 
-function tokenizeWindowsSegment(segment: string): string[] | null {
+function tokenizeWindowsSegment(segment: string) {
   const tokens: string[] = [];
+  let cmdLiteral = true;
   let buf = "";
   let quote: '"' | "'" | undefined;
   let wasQuoted = false;
@@ -67,6 +69,9 @@ function tokenizeWindowsSegment(segment: string): string[] | null {
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment.charAt(i);
     if ((ch === '"' || ch === "'") && (!quote || quote === ch)) {
+      if (ch === "'" || segment[i - 1] === "\\" || (quote && segment[i + 1] === '"')) {
+        cmdLiteral = false;
+      }
       if (quote === "'" && segment[i + 1] === "'") {
         buf += "'";
         i += 1;
@@ -79,6 +84,9 @@ function tokenizeWindowsSegment(segment: string): string[] | null {
       continue;
     }
     if (!quote && /\s/.test(ch)) {
+      if (ch !== " " && ch !== "\t") {
+        cmdLiteral = false;
+      }
       pushToken();
       continue;
     }
@@ -89,7 +97,7 @@ function tokenizeWindowsSegment(segment: string): string[] | null {
     return null;
   }
   pushToken();
-  return tokens.length > 0 ? tokens : null;
+  return tokens.length > 0 ? { argv: tokens, cmdLiteral } : null;
 }
 
 function stripWindowsShellWrapper(command: string): string {
@@ -168,6 +176,12 @@ function stripWindowsShellWrapperOnce(command: string): string {
   for (const { quote, pattern } of POWERSHELL_INVOKE_PATTERNS) {
     const match = command.match(pattern);
     if (match?.[1]) {
+      if (
+        resolvePowerShellInvocation(tokenizeWindowsSegment(command)?.argv ?? [], "win32")?.kind !==
+        "inline"
+      ) {
+        return command;
+      }
       return quote ? match[1].replaceAll(quote + quote, quote) : match[1];
     }
   }
@@ -189,25 +203,25 @@ export async function analyzeWindowsShellCommand(params: {
       segments: [],
     };
   }
-  const argv = tokenizeWindowsSegment(effective);
-  if (!argv) {
+  const parsed = tokenizeWindowsSegment(effective);
+  if (!parsed) {
     return { ok: false, reason: "unable to parse windows command", segments: [] };
   }
-  return {
-    ok: true,
-    segments: [
-      {
-        raw: params.command,
-        argv,
-        resolution: await resolveCommandResolutionFromArgv(
-          argv,
-          params.cwd,
-          params.env,
-          (params.platform ?? undefined) as NodeJS.Platform | undefined,
-        ),
-      },
-    ],
-  };
+  const { argv, cmdLiteral } = parsed;
+  const resolution = await resolveCommandResolutionFromArgv(
+    argv,
+    params.cwd,
+    params.env,
+    (params.platform ?? undefined) as NodeJS.Platform | undefined,
+  );
+  if (
+    resolution &&
+    (!cmdLiteral || effective !== params.command.trim()) &&
+    resolvePowerShellInvocation(resolution.effectiveArgv ?? argv, "win32")?.kind === "file"
+  ) {
+    resolution.policyBlocked = true;
+  }
+  return { ok: true, segments: [{ raw: params.command, argv, resolution }] };
 }
 
 export function isWindowsPlatform(platform?: string | null): boolean {
