@@ -167,11 +167,19 @@ async function resultText(
 
 /**
  * A sender without a sign-in has no saved permission, and the turn gets none either.
- * A permission that can no longer be checked is saved as "unavailable" and refused here.
+ * A permission that can't be saved is "unavailable". It counts only while the helper still holds it.
  */
-async function checkRequester({ to, originFacts }: Owed, resolveGateway: GatewayResolver) {
+async function checkRequester(
+  { to, originFacts }: Owed,
+  resolveGateway: GatewayResolver,
+  helper: SubagentRunRecord | undefined,
+) {
   if (originFacts?.operatorSource) {
-    return captureOwedRequesterTarget(to, originFacts, resolveGateway?.(), () => {});
+    const held =
+      helper && originFacts.operatorSource.kind === "unavailable"
+        ? subagentRuns.getRequesterAuthority(helper)
+        : undefined;
+    return captureOwedRequesterTarget(to, originFacts, resolveGateway?.(), () => {}, held);
   }
   const target = await captureSessionEventTargetForHost(to.agentId, to.sessionKey, {
     restored: {
@@ -185,8 +193,8 @@ async function checkRequester({ to, originFacts }: Owed, resolveGateway: Gateway
 }
 
 async function admitRequester(owed: Owed, resolveGateway: GatewayResolver) {
-  const admitted = await checkRequester(owed, resolveGateway);
   const helper = subagentRuns.get(owed.originFacts?.subagent?.runId ?? "");
+  const admitted = await checkRequester(owed, resolveGateway, helper);
   if (helper) {
     const model = subagentRuns.getProducingRunModel(helper);
     setSessionEventTargetProducingRunModel(admitted.target, model);
