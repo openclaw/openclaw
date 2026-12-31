@@ -255,6 +255,29 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "prefer the default report topic over the global webhook after switching to chat",
+    initial: {
+      delivery: { mode: "announce", failureDestination: nestedWebhook.failureDestination },
+    },
+    config: {
+      delivery: { channel: "telegram", to: a, threadId: 33 },
+      failureAlert: { mode: "webhook", to: "https://example.test/global" },
+    },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+    destination: { mode: "announce" },
+  },
+  {
+    name: "keep a job-level failure webhook ahead of an announcement using the report default",
+    initial: {
+      delivery: { mode: "announce", failureDestination: nestedWebhook.failureDestination },
+      failureAlert: { mode: "webhook", to: "https://example.test/job" },
+    },
+    config: { delivery: { channel: "telegram", to: a, threadId: 33 } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: "https://example.test/job" },
+  },
+  {
     name: "inherit the new agent's failure route after leaving a nested webhook",
     initial: inheritedWebhook,
     config: failureRoutes,

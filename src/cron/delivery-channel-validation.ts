@@ -111,10 +111,42 @@ function assertCompatibleAnnounceTarget(params: {
   }
 }
 
-export async function assertValidCronAnnounceDelivery(params: {
+type CronDeliveryValidation = {
   cfg: OpenClawConfig;
   delivery?: CronDelivery;
-}) {
+  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
+    Partial<Pick<CronStoredJob, "createdActor">>;
+  defaultAgentId?: string;
+};
+
+function resolveValidationAlert(
+  params: CronDeliveryValidation,
+  failureAlert?: CronFailureAlert | false,
+) {
+  return resolveFailureAlert(
+    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
+    {
+      agentId: params.owner?.agentId,
+      sessionKey: params.owner?.sessionKey,
+      sessionTarget: params.owner?.sessionTarget,
+      createdActor: params.owner?.createdActor,
+      delivery: params.delivery,
+      failureAlert,
+    },
+  );
+}
+
+function inheritedFailureChannel(params: CronDeliveryValidation) {
+  const route = resolveValidationAlert(params, {});
+  if (route?.mode === "announce" && route.channel !== "last") {
+    return route.channel;
+  }
+  return params.delivery && params.delivery.mode !== "webhook"
+    ? resolveAnnounceValidationChannel(params.delivery)
+    : undefined;
+}
+
+export async function assertValidCronAnnounceDelivery(params: CronDeliveryValidation) {
   assertCanonicalCronDeliveryMode(params.delivery);
   if (params.delivery?.mode === "announce") {
     assertCompatibleAnnounceTarget({
@@ -154,37 +186,22 @@ export async function assertValidCronAnnounceDelivery(params: {
       cfg: params.cfg,
       channel:
         resolveAnnounceValidationChannel(failureDestination) ??
-        (params.delivery &&
-        params.delivery.mode !== "webhook" &&
-        !failureDestination.to &&
-        Object.hasOwn(failureDestination, "threadId")
-          ? resolveAnnounceValidationChannel(params.delivery)
+        (!failureDestination.to &&
+        (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
+          ? inheritedFailureChannel(params)
           : undefined),
       field: "delivery.failureDestination.channel",
     });
   }
 }
 
-export async function assertValidCronFailureAlert(params: {
-  cfg: OpenClawConfig;
-  failureAlert?: CronFailureAlert | false;
-  previousWebhookTo?: string;
-  delivery?: CronDelivery;
-  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
-    Partial<Pick<CronStoredJob, "createdActor">>;
-  defaultAgentId?: string;
-}) {
-  const failureAlert = resolveFailureAlert(
-    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    {
-      agentId: params.owner?.agentId,
-      sessionKey: params.owner?.sessionKey,
-      sessionTarget: params.owner?.sessionTarget,
-      createdActor: params.owner?.createdActor,
-      delivery: params.delivery,
-      failureAlert: params.failureAlert,
-    },
-  );
+export async function assertValidCronFailureAlert(
+  params: CronDeliveryValidation & {
+    failureAlert?: CronFailureAlert | false;
+    previousWebhookTo?: string;
+  },
+) {
+  const failureAlert = resolveValidationAlert(params, params.failureAlert);
   if (!failureAlert) {
     return;
   }
@@ -212,12 +229,7 @@ export async function assertValidCronCreateDelivery(
   job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor">>,
   defaultAgentId?: string,
 ) {
-  await assertValidCronAnnounceDelivery({ cfg, delivery: job.delivery });
-  await assertValidCronFailureAlert({
-    cfg,
-    failureAlert: job.failureAlert,
-    delivery: job.delivery,
-    owner: job,
-    defaultAgentId,
-  });
+  const validation = { cfg, delivery: job.delivery, owner: job, defaultAgentId };
+  await assertValidCronAnnounceDelivery(validation);
+  await assertValidCronFailureAlert({ ...validation, failureAlert: job.failureAlert });
 }

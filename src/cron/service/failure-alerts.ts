@@ -327,7 +327,11 @@ export function resolveFailureAlert(
     return null;
   }
   const configuredMode =
-    jobConfig?.mode ?? (jobConfig?.channel ? "announce" : undefined) ?? globalConfig?.mode;
+    jobConfig?.mode ??
+    (jobConfig?.channel ? "announce" : undefined) ??
+    (failureDestination && Object.hasOwn(failureDestination, "mode")
+      ? (failureDestination.mode ?? "announce")
+      : globalConfig?.mode);
   const route =
     alternateRoute ??
     (configuredMode === "webhook" && explicitlyConfigured

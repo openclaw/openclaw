@@ -2112,6 +2112,51 @@ describe("cron method validation", () => {
     }),
   );
 
+  const nestedAnnouncement = { mode: "announce" } as const;
+  failureAlertUpdateAccepted(
+    "returns from a webhook to the known report channel with multiple configured channels",
+    { delivery: { failureDestination: nestedAnnouncement } },
+    createCronJob({
+      delivery: {
+        mode: "announce",
+        channel: "telegram",
+        to: "123",
+        failureDestination: { mode: "webhook", to: "https://example.test/notify" },
+      },
+    }),
+  );
+
+  it("allows a mode-only failure destination to use the agent's default report channel on add", async () => {
+    setRuntimeConfig({
+      ...telegramSlackConfig(),
+      cron: { agents: { main: { delivery: { channel: "telegram", to: "123" } } } },
+    });
+    const { context, respond } = await invokeCronAdd(
+      agentTurnCronParams({
+        agentId: "main",
+        delivery: { mode: "announce", failureDestination: nestedAnnouncement },
+      }),
+    );
+    expect(context.cron.add).toHaveBeenCalled();
+    expectCronSuccess(respond);
+  });
+
+  it("still rejects an ambiguous nested recipient with multiple configured channels", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { context, respond } = await invokeCronUpdate(
+      {
+        id: "cron-1",
+        patch: { delivery: { failureDestination: { mode: "announce", to: "456" } } },
+      },
+      createRoutedCronJob("telegram", "123"),
+    );
+    expect(context.cron.update).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "delivery.failureDestination.channel",
+    });
+  });
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",
