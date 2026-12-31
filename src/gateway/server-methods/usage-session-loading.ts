@@ -173,6 +173,7 @@ export async function loadUsageSessionSummaries(params: {
               dayBucket,
               maxPublicationWaitMs: Math.max(0, publicationDeadline - monotonicNow()),
               reportBudgetBytes,
+              modelMode: "search",
               ...(params.verifyCreatorModel
                 ? { verifyCreatorModel: params.verifyCreatorModel, requestRefresh: false }
                 : {}),
@@ -207,7 +208,7 @@ export async function loadUsageSessionSummaries(params: {
             }
             usage ??= createSessionCostSummaryAccumulator(
               identity,
-              Boolean(params.verifyCreatorModel),
+              params.verifyCreatorModel ? "exact" : "search",
             );
             usage.add(summary);
           }
@@ -231,7 +232,10 @@ export async function verifyUsageCreatorModel(
     source: (agentId: string, key: string) => UsageSessionSummaryTarget | undefined;
     selectedDays?: string[];
   },
-): Promise<SessionsUsageOverview["creatorModelUsage"]> {
+): Promise<{
+  usage?: SessionsUsageOverview["creatorModelUsage"];
+  partial?: UsageCacheStatus["partial"];
+}> {
   const entries: UsageSessionSummaryTarget[] = [];
   for (const check of params.checks) {
     const entry =
@@ -247,7 +251,7 @@ export async function verifyUsageCreatorModel(
             }
           : undefined);
     if (!entry) {
-      return undefined;
+      return {};
     }
     entries.push(entry);
   }
@@ -260,12 +264,15 @@ export async function verifyUsageCreatorModel(
       selectedDays: params.selectedDays,
     },
   });
+  if (loaded.cacheStatus?.partial) {
+    return { partial: loaded.cacheStatus.partial };
+  }
   const days = new Set(params.selectedDays);
   const byCreator = new Map(params.usage.rows.map(({ key, tokens }) => [key, tokens]));
   for (const [i, check] of params.checks.entries()) {
     const summary = loaded.summaries[i];
     if (!summary || loaded.computing[i] || summary.staleSince !== undefined) {
-      return undefined;
+      return {};
     }
     const { possibleTokens, calls, tokens } = countCreatorModelTokens(
       (days.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
@@ -273,13 +280,15 @@ export async function verifyUsageCreatorModel(
       days,
     );
     if (possibleTokens !== check.possibleTokens || calls !== check.calls) {
-      return undefined;
+      return {};
     }
     if (tokens !== undefined) {
       byCreator.set(check.creatorKey, (byCreator.get(check.creatorKey) ?? 0) + tokens);
     }
   }
-  return { ...params.usage, rows: Array.from(byCreator, ([key, tokens]) => ({ key, tokens })) };
+  return {
+    usage: { ...params.usage, rows: Array.from(byCreator, ([key, tokens]) => ({ key, tokens })) },
+  };
 }
 
 export async function loadUsageOverviewSummaries(params: {

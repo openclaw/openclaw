@@ -48,6 +48,7 @@ import type {
   SessionCostSummary,
   UsageCacheStatus,
   UsageDailyBucket,
+  UsageModelMode,
 } from "./session-cost-usage.types.js";
 import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 
@@ -481,6 +482,7 @@ type SessionCostReadParams = {
   requestRefresh?: boolean;
   maxPublicationWaitMs?: number;
   reportBudgetBytes?: number;
+  modelMode?: UsageModelMode;
   verifyCreatorModel?: UsageCreatorModelVerification;
 };
 
@@ -531,6 +533,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
     endMs: params.endMs,
     includeUntimestamped: params.includeUntimestamped,
     reportBudgetBytes: params.reportBudgetBytes,
+    modelMode: params.modelMode,
     verifyCreatorModel: params.verifyCreatorModel,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
   });
@@ -592,7 +595,12 @@ export async function loadSessionUsageOverviewFromCache(params: {
     return foldUsageOverviewFamilies(
       params.families,
       await loadCapturedSessionCostSummariesFromCache(
-        { ...params, sessions, maxPublicationWaitMs: USAGE_REPORT_REFRESH_WAIT_MS },
+        {
+          ...params,
+          sessions,
+          modelMode: "exact",
+          maxPublicationWaitMs: USAGE_REPORT_REFRESH_WAIT_MS,
+        },
         prepared,
       ),
     );

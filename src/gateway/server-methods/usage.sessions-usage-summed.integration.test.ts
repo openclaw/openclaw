@@ -431,6 +431,14 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
+async function rebuildUsageSummaries(config: ReturnType<typeof getRuntimeConfig>) {
+  const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+  db.exec(`UPDATE session_usage_sources SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,');
+        UPDATE cache_entries SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,') WHERE scope = 'session-cost-usage-rollup-v3';`);
+  await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+  return db;
+}
+
 it.each(["separate", "same", "tie", "repeated"] as const)(
   "keeps the dominant measured session group while comparing exact recorded models (%s)",
   async (scenario) => {
@@ -475,10 +483,7 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
       await refreshUsage({ agentId: "main", config, waitForRefresh: true });
       const params = { agentId: "main", range: "7d" };
       if (rebuild) {
-        const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-        db.exec(`UPDATE session_usage_sources SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,');
-        UPDATE cache_entries SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,') WHERE scope = 'session-cost-usage-rollup-v3';`);
-        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        const db = await rebuildUsageSummaries(config);
         expect(
           db
             .prepare(
@@ -571,7 +576,62 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
-it.each([false, true, "append"] as const)(
+it("keeps both recorded search terms in detail exports before grouping complementary names", async () => {
+  await withOpenClawTestState({ label: "usage-complementary" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const target = dashboardScope(
+      "complementary",
+      path.join(state.sessionsDir("main"), "sessions.json"),
+    );
+    const now = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    const providerOnly = { ...usageMessage(80, now), provider: "unknown" };
+    const modelOnly = { ...usageMessage(20, now + 10), model: "unknown" };
+    Reflect.deleteProperty(providerOnly, "model");
+    Reflect.deleteProperty(modelOnly, "provider");
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: [
+        { message: providerOnly, now },
+        { message: modelOnly, now: now + 10 },
+      ],
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    await rebuildUsageSummaries(config);
+
+    for (const filters of [
+      { query: "model:unknown" },
+      { query: "provider:unknown" },
+      {
+        query: "model:unknown provider:unknown",
+        groupBy: "family",
+        mode: "utc",
+        selectedDays: [new Date(now).toISOString().slice(0, 10)],
+      },
+    ]) {
+      const params = { agentId: "main", range: "7d", ...filters };
+      const overview = await readUsage({ ...params, projection: "overview" }, undefined, config);
+      const detail = await readUsage(params, undefined, config);
+      expect(overview.sessions.map((row) => row.key)).toEqual([target.sessionKey]);
+      expect(
+        detail.sessions.map((row) => row.key),
+        filters.query,
+      ).toEqual([target.sessionKey]);
+      expect(detail.totals.totalTokens).toBe(100);
+      expect(detail.aggregates.byModel).toEqual(overview.aggregates.byModel);
+      expect(detail.aggregates.byProvider).toEqual(overview.aggregates.byProvider);
+      expect(detail.aggregates.modelDaily).toEqual(overview.aggregates.modelDaily);
+      expect(detail.sessions[0]?.usage?.modelUsage).toEqual(
+        overview.sessions[0]?.usage?.modelUsage,
+      );
+      expect(detail.sessions[0]?.usage?.modelUsage).toHaveLength(1);
+    }
+  });
+});
+
+it.each([false, true, "append", "limit"] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
@@ -621,6 +681,29 @@ it.each([false, true, "append"] as const)(
             { key: '["unknown"]', tokens },
           ]);
         }
+      }
+      if (archive === "limit") {
+        db.exec(
+          "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'legacy-pair'",
+        );
+        for (const query of [undefined, "provider:fixture"]) {
+          const limited = await read({ provider: "fixture", model: null }, query);
+          expect(limited.totals.totalTokens).toBe(100);
+          expect(limited.overview?.creatorModelUsage).toBeUndefined();
+          expect(limited.partial).toMatchObject({
+            reason: "replay-budget",
+            message: expect.stringMatching(/limit.*narrow/i),
+          });
+          expect(limited.cacheStatus?.status).toBe("partial");
+          const ordinary = await readUsage(
+            { agentId: "main", range: "7d", projection: "overview", query },
+            undefined,
+            config,
+          );
+          expect(ordinary.partial).toBeUndefined();
+          expect(ordinary.totals.totalTokens).toBe(100);
+        }
+        return;
       }
       if (archive === "append") {
         const appended = usageMessage(10, now + 20);

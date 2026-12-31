@@ -23,6 +23,7 @@ import type {
   UsageCacheStatus,
   UsageCostTranscriptFile,
   UsageDailyBucket,
+  UsageModelMode,
 } from "./session-cost-usage.types.js";
 import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 import type { WorkerTaskOptions } from "./worker-task-pool.types.js";
@@ -90,6 +91,7 @@ export type UsageCostWorkerOperation =
       endMs?: number;
       includeUntimestamped?: boolean;
       reportBudgetBytes?: number;
+      modelMode?: UsageModelMode;
       verifyCreatorModel?: UsageCreatorModelVerification;
       dayBucket: UsageDailyBucket;
     }

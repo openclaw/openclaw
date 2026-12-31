@@ -24,6 +24,7 @@ import type {
   SessionUtcQuarterHourTokenUsage,
   SessionToolUsage,
   UsageCivilDays,
+  UsageModelMode,
 } from "./session-cost-usage.types.js";
 
 export const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
@@ -372,33 +373,35 @@ function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDaily
   target.count += source.count;
 }
 
-function createSummaryModels(exact = false) {
+function createSummaryModels(mode: UsageModelMode = "grouped") {
   const models = new Map<string, SessionModelUsage>();
-  const key = exact ? usageModelIdentity : usageModelGroup;
-  const dailyKey = exact ? usageDailyModelIdentity : usageDailyModelGroup;
+  const key = mode === "grouped" ? usageModelGroup : usageModelIdentity;
+  const dailyKey = mode === "exact" ? usageDailyModelIdentity : usageDailyModelGroup;
   return {
     add: (rows: SessionModelUsage[]) => mergeModels(models, rows, key),
-    finish: (sortByUsage = true) => sortedModelUsage(models, sortByUsage),
+    finish(sortByUsage = true) {
+      if (!models.size) {
+        return undefined;
+      }
+      const rows = Array.from(models.values());
+      if (!sortByUsage || rows.length < 2) {
+        return rows;
+      }
+      if (mode !== "grouped" && rows.some((row) => !row.provider || !row.model)) {
+        const groups = new Set(rows.map((row) => usageModelGroup(row.provider, row.model)));
+        if (groups.size < rows.length) {
+          return rows;
+        }
+      }
+      return rows.toSorted(
+        (a, b) =>
+          b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens,
+      );
+    },
     daily: createDatedRowsAccumulator<SessionDailyModelUsage>(addDailyModelUsage, {
       key: (row) => dailyKey(row.date, row.provider, row.model),
     }),
   };
-}
-
-function sortedModelUsage(
-  models: Map<string, SessionModelUsage>,
-  sortByUsage = true,
-): SessionModelUsage[] | undefined {
-  if (models.size === 0) {
-    return undefined;
-  }
-  const values = Array.from(models.values());
-  return sortByUsage
-    ? values.toSorted((a, b) => {
-        const costDiff = b.totals.totalCost - a.totals.totalCost;
-        return costDiff || b.totals.totalTokens - a.totals.totalTokens;
-      })
-    : values;
 }
 
 function buildToolUsage(
@@ -505,7 +508,7 @@ function mergeLatencyStats(
 
 export function createSessionCostSummaryAccumulator(
   identity: Pick<SessionCostSummary, "sessionId" | "sessionFile">,
-  exactModels = false,
+  modelMode: UsageModelMode = "grouped",
 ) {
   const target: SessionCostSummary = { ...createEmptyCostUsageTotals(), ...identity };
   const activityDates = new Set<string>();
@@ -528,7 +531,7 @@ export function createSessionCostSummaryAccumulator(
   const dailyLatency = createDatedRowsAccumulator<SessionDailyLatency>((current, row) => {
     Object.assign(current, mergeLatencyStats(current, row));
   });
-  const models = createSummaryModels(exactModels);
+  const models = createSummaryModels(modelMode);
 
   return {
     add(source: SessionCostSummary): void {
@@ -603,7 +606,7 @@ function usageBucketsInRange(
 
 export function buildSessionCostSummaryFromRollup(params: {
   rollup: SessionUsageRollupData;
-  exactModels?: boolean;
+  modelMode?: UsageModelMode;
   sessionId?: string;
   sessionFile: string;
   startMs: number;
@@ -615,7 +618,7 @@ export function buildSessionCostSummaryFromRollup(params: {
   const totals = createEmptyCostUsageTotals();
   const messageCounts = emptyMessageCounts();
   const tools = new Map<string, number>();
-  const models = createSummaryModels(params.exactModels);
+  const models = createSummaryModels(params.modelMode);
   const dailyUsage = new Map<string, CostUsageTotals>();
   const dailyMessages = createDatedRowsAccumulator<SessionDailyMessageCounts>(addMessageCounts);
   const quarterMessages =

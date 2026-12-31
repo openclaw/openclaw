@@ -799,10 +799,11 @@ export const usageHandlers: GatewayRequestHandlers = {
               aggregates: accumulator.finish(),
             };
       }
+      let comparisonPartial: UsageCacheStatus["partial"];
       if ("overview" in slice && slice.overview.creatorModelUsage) {
         const checks = slice.creatorModelChecks ?? result.summed?.creatorModelChecks;
         if (checks?.length) {
-          const usage = await verifyUsageCreatorModel({
+          const verification = await verifyUsageCreatorModel({
             config,
             startMs,
             endMs,
@@ -814,10 +815,11 @@ export const usageHandlers: GatewayRequestHandlers = {
             selectedDays: p.selectedDays,
             source: (agentId, key) => sourcesByAgent.get(agentId)?.get(key),
           });
+          comparisonPartial = verification.partial;
           const { creatorModelChecks: _checks, ...verified } = slice;
           slice = {
             ...verified,
-            overview: { ...verified.overview, creatorModelUsage: usage },
+            overview: { ...verified.overview, creatorModelUsage: verification.usage },
           };
         }
       }
@@ -945,7 +947,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
-        : (result.partial ?? result.cacheStatus?.partial);
+        : (comparisonPartial ?? result.partial ?? result.cacheStatus?.partial);
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }

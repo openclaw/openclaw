@@ -110,7 +110,10 @@ export type SessionsUsageResult = {
   creatorOptions?: SessionUsageCreator[];
   cacheStatus?: CostUsageSummary["cacheStatus"];
   overview?: SessionsUsageOverview;
-  partial?: { reason: "time-budget" | "aggregate-boundary" | "summarizing"; message: string };
+  partial?: {
+    reason: "time-budget" | "aggregate-boundary" | "summarizing" | "replay-budget";
+    message: string;
+  };
 };
 
 export type ActivityUsageResult = Pick<

@@ -78,7 +78,7 @@ export function foldUsageOverviewFamilies(
     if (present.length <= 1) {
       return present[0] ?? null;
     }
-    const usage = createSessionCostSummaryAccumulator(family[0]!);
+    const usage = createSessionCostSummaryAccumulator(family[0]!, "exact");
     present.forEach((summary) => usage.add(summary));
     return usage.finish();
   });
