@@ -254,7 +254,7 @@ export async function runPreparedChannelTurnCore<
           }) as TDispatchResult;
         } else {
           ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
-            () => runWithChannelTurnTrace(params.channel, () => params.runDispatch()),
+            () => runWithChannelTurnTrace(params.channel, "prepared", () => params.runDispatch()),
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {

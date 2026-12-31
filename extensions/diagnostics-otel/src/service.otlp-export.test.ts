@@ -47,6 +47,7 @@ import {
   runOtelBackgroundCompletion,
   runWithDashboardTurnTrace,
   runWithWorkshopTrace,
+  sendOtelBufferedReply,
   sendOtelChannelReply,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
@@ -1116,6 +1117,46 @@ test.each(["group", "direct-group", "remote-group"] as const)(
     for (const child of [...children, ...deliveries]) {
       expect(child.spanContext().traceId).toBe(turn?.spanContext().traceId);
       expect(child.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+    }
+  },
+);
+
+test.each(["direct", "group", "batch"] as const)(
+  "keeps buffered delivery on the sending turn through settlement: %s",
+  async (mode) => {
+    await startOtelService({ traces: true });
+    const channels = mode === "batch" ? ["telegram", "slack"] : ["telegram"];
+    await runWithDiagnosticTraceContext(
+      mode === "batch" ? createDiagnosticTraceContext() : undefined,
+      () =>
+        Promise.all(
+          channels.map((channel) =>
+            sendOtelBufferedReply(channel, mode !== "direct", () =>
+              emit({
+                type: "message.delivery.completed",
+                channel,
+                deliveryKind: "text",
+                resultCount: 1,
+                durationMs: 1,
+              }),
+            ),
+          ),
+        ),
+    );
+    await waitForDiagnosticEventsDrained();
+    const spans = sdk.exporter.getFinishedSpans();
+    for (const channel of channels) {
+      const local = spans.filter((span) => span.attributes["openclaw.channel"] === channel);
+      const turns = local.filter(
+        (span) => span.name === "openclaw.message.processed" && !span.attributes["openclaw.agent"],
+      );
+      const deliveries = local.filter((span) => span.name === "openclaw.message.delivery");
+      expect(turns, channel).toHaveLength(1);
+      expect(deliveries, channel).toHaveLength(1);
+      expect(deliveries[0]?.parentSpanContext?.spanId, channel).toBe(
+        turns[0]?.spanContext().spanId,
+      );
+      expect(deliveries[0]?.spanContext().traceId, channel).toBe(turns[0]?.spanContext().traceId);
     }
   },
 );

@@ -6,7 +6,6 @@ import {
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { runWithParticipantProcessingTrace } from "../infra/diagnostic-trace-context.js";
-import { runWithChannelTurnTrace } from "../infra/diagnostic-trace-propagation.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -253,54 +252,52 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
-  const runGroup = () =>
-    runGroupThread<DispatchFromConfigResult>({
-      cfg,
-      group,
-      channel,
-      accountId,
-      peerId,
-      threadId: ctx.MessageThreadId,
-      messageId: ctx.MessageSid,
-      text: ctx.rawText ?? ctx.RawBody ?? ctx.Body ?? "",
-      mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
-      abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
-      formatReply: params.replyOptions?.groupThreadReplyFormatter,
-      runTurn: async (turn) => {
-        await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-        const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
-        let sessionKey = resolvedDirectKey
-          ? toAgentStoreSessionKey({
-              agentId: turn.agentId,
-              requestKey: toAgentRequestSessionKey(resolvedDirectKey),
-            })
-          : buildAgentSessionKey({
-              agentId: turn.agentId,
-              channel,
-              accountId,
-              peer: { kind, id: peerId },
-              dmScope: ctx.DmScope ?? cfg.session?.dmScope,
-              identityLinks: cfg.session?.identityLinks,
-            });
-        if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
-          sessionKey = resolveThreadSessionKeys({
-            baseSessionKey: sessionKey,
-            threadId: `${channel}-account-${accountId}`,
-          }).sessionKey;
-        }
-        if (!resolvedDirectKey) {
-          sessionKey = resolveThreadSessionKeys({
-            baseSessionKey: sessionKey,
-            threadId: ctx.MessageThreadId?.toString(),
-          }).sessionKey;
-        }
-        const child = prepareParticipant(params, sessionKey);
-        return runWithParticipantProcessingTrace(() =>
-          withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
-        );
-      },
-    });
-  const run = await runWithChannelTurnTrace(channel, runGroup);
+  const run = await runGroupThread<DispatchFromConfigResult>({
+    cfg,
+    group,
+    channel,
+    accountId,
+    peerId,
+    threadId: ctx.MessageThreadId,
+    messageId: ctx.MessageSid,
+    text: ctx.rawText ?? ctx.RawBody ?? ctx.Body ?? "",
+    mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
+    abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    formatReply: params.replyOptions?.groupThreadReplyFormatter,
+    runTurn: async (turn) => {
+      await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
+      const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
+      let sessionKey = resolvedDirectKey
+        ? toAgentStoreSessionKey({
+            agentId: turn.agentId,
+            requestKey: toAgentRequestSessionKey(resolvedDirectKey),
+          })
+        : buildAgentSessionKey({
+            agentId: turn.agentId,
+            channel,
+            accountId,
+            peer: { kind, id: peerId },
+            dmScope: ctx.DmScope ?? cfg.session?.dmScope,
+            identityLinks: cfg.session?.identityLinks,
+          });
+      if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
+        sessionKey = resolveThreadSessionKeys({
+          baseSessionKey: sessionKey,
+          threadId: `${channel}-account-${accountId}`,
+        }).sessionKey;
+      }
+      if (!resolvedDirectKey) {
+        sessionKey = resolveThreadSessionKeys({
+          baseSessionKey: sessionKey,
+          threadId: ctx.MessageThreadId?.toString(),
+        }).sessionKey;
+      }
+      const child = prepareParticipant(params, sessionKey);
+      return runWithParticipantProcessingTrace(() =>
+        withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
+      );
+    },
+  });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
     run.results.length > 0 && run.results.every(test);
   const metadata = run.results.flatMap((result) => result.sessionMetadataChanges ?? []);

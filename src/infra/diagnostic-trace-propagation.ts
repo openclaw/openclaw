@@ -12,7 +12,6 @@ import {
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -98,8 +97,13 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
+const preparedTurn = new AsyncContext<DiagnosticTraceContext>(
+  Symbol.for("openclaw.preparedChannelTurnTrace"),
+);
+
 export async function runWithChannelTurnTrace<T>(
   channel: string,
+  origin: "prepared" | "inbound",
   run: () => Promise<T>,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
@@ -107,19 +111,25 @@ export async function runWithChannelTurnTrace<T>(
     return run();
   }
   const active = getActiveDiagnosticTraceContext();
+  if (active && preparedTurn.getStore() === active) {
+    return run();
+  }
   const trace =
-    active?.spanId && isLocalDiagnosticSpan(active) && !active.httpRequest
-      ? active
-      : createDiagnosticTraceContextFromActiveScope();
+    origin === "prepared" && active ? active : createDiagnosticTraceContextFromActiveScope();
   let end: (() => void) | undefined;
   try {
     end = start(trace, channel);
   } catch {}
+  if (!end) {
+    return run();
+  }
   try {
-    return await (trace === active || !end ? run() : runWithDiagnosticTraceContext(trace, run));
+    return await (trace === active
+      ? preparedTurn.run(trace, run)
+      : runWithDiagnosticTraceContext(trace, run));
   } finally {
     try {
-      end?.();
+      end();
     } catch {}
   }
 }

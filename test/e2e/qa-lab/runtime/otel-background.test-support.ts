@@ -237,7 +237,7 @@ export async function sendOtelChannelReply(
 ) {
   try {
     if (phase === "direct-group") {
-      return await sendOtelGroupReply(channel);
+      return await sendOtelBufferedReply(channel);
     }
     if (phase === "untracked") {
       await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
@@ -256,7 +256,7 @@ export async function sendOtelChannelReply(
       runDispatch: async () => {
         const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
         if (phase === "group") {
-          await sendOtelGroupReply(channel);
+          await sendOtelBufferedReply(channel);
           return result;
         }
         if (phase === "resolver") {
@@ -286,27 +286,32 @@ export async function sendOtelChannelReply(
   }
 }
 
-async function sendOtelGroupReply(channel: string) {
+export async function sendOtelBufferedReply(channel: string, group = true, onSettled?: () => void) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
   return await dispatchInboundMessageWithBufferedDispatcher({
     cfg: {
       agents: { entries: { alice: {}, bob: {} } },
-      broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
+      broadcast: group
+        ? { strategy: "sequential", [channel + ":example"]: ["alice", "bob"] }
+        : undefined,
     },
     ctx: {
       Provider: channel,
       Surface: channel,
       OriginatingChannel: channel,
       NativeChannelId: "example",
-      ChatType: "group",
+      ChatType: group ? "group" : "direct",
       MessageSid: "group-message",
       Body: "Synthetic request",
     },
     dispatcherOptions: {
       deliver: async () => {
-        await deliverTestPayload(channel);
+        if (!onSettled) {
+          await deliverTestPayload(channel);
+        }
       },
+      onSettled,
     },
     dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
       logMessageDispatchStarted({ channel, sessionKey: ctx.SessionKey, source: "replyResolver" });
