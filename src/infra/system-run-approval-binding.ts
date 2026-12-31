@@ -1141,7 +1141,11 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       continue;
     }
     if (operand.profile && !(await bindSandboxProfile(operand.profile, params.cwd))) {
-      return { ok: false, message: "SYSTEM_RUN_DENIED: sandbox profile changed before execution" };
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: could not verify the sandbox profile. Check the file and review the command again.",
+      };
     }
     const env = operand.pathSearch
       ? {

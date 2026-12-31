@@ -1950,7 +1950,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         },
       });
       expect(changed.runCommand).not.toHaveBeenCalled();
-      expectError(changed.sendInvokeResult, "changed before execution");
+      expectError(
+        changed.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: could not verify the sandbox profile",
+      );
     },
   );
 
