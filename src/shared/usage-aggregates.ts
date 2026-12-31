@@ -257,7 +257,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     if (!row.usage) {
       return;
     }
-    addUsage(row.usage, groupSessionModelUsage(row.usage.modelUsage ?? []));
+    addUsage(row.usage);
     addAttribution(row);
   }
 
@@ -270,10 +270,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     messages.errors += counts.errors;
   }
 
-  function addUsage(
-    usage: NonNullable<SessionUsageEntry["usage"]>,
-    recordedModels = usage.modelUsage,
-  ) {
+  function addUsage(usage: NonNullable<SessionUsageEntry["usage"]>) {
     addCostUsageTotals(totals, usage);
     if (usage.messageCounts && (!messageDays?.size || !usage.dailyMessageCounts)) {
       addMessages(usage.messageCounts);
@@ -281,7 +278,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     for (const tool of usage.toolUsage?.tools ?? []) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
-    for (const entry of recordedModels ?? []) {
+    for (const entry of usage.modelUsage ?? []) {
       mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }

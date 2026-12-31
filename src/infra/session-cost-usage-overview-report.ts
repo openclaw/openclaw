@@ -83,6 +83,7 @@ export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionU
 export function buildUsageOverviewReport(input: UsageOverviewReportInput): UsageOverviewSlice {
   return buildUsageOverview({
     rows: expandUsageOverviewRows(input),
+    modelRows: "recorded",
     options: input.options,
     dayBucket: input.dayBucket,
     compact: true,

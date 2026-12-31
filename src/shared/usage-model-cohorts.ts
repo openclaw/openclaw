@@ -90,6 +90,7 @@ export function prepareUsageModelCohorts(
     order,
     report: buildUsageOverview({
       rows: indices.map((index) => rows[index]!),
+      modelRows: "recorded",
       options: { limit: 0 },
       dayBucket,
     }),

@@ -789,6 +789,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         slice = overviewOptions
           ? buildUsageOverview({
               rows: selected,
+              modelRows: "recorded",
               options: overviewOptions,
               dayBucket: reportDayBucket,
               compact: p.projection === "overview",

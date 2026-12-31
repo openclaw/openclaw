@@ -780,6 +780,56 @@ it("keeps both recorded search terms in detail exports before grouping complemen
   });
 });
 
+it("keeps the recorded provider on a selected day beside older retained history", async () => {
+  await withOpenClawTestState({ label: "usage-retained-calendar" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const store = path.join(state.sessionsDir("main"), "sessions.json");
+    const target = dashboardScope("day-pair", store);
+    const now = new Date().setUTCHours(12, 0, 0, 0) - 86_400_000;
+    const old = dashboardScope("previous-day", store);
+    await upsertSessionEntryCore(old, { sessionId: old.sessionId, updatedAt: now - 86_400_000 });
+    await writeUsage(old, state.workspaceDir, 7, now - 86_400_000);
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    const model = { ...usageMessage(80, now), model: "unknown" };
+    const provider = { ...usageMessage(20, now + 900_000), provider: "unknown" };
+    Reflect.deleteProperty(model, "provider");
+    Reflect.deleteProperty(provider, "model");
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: [
+        { message: model, now },
+        { message: provider, now: now + 900_000 },
+      ],
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    await deleteSessionEntryLifecycle({
+      agentId: "main",
+      storePath: store,
+      target: { canonicalKey: old.sessionKey, storeKeys: [old.sessionKey] },
+      archiveTranscript: false,
+      deleteTranscriptWithoutArchive: true,
+    });
+    const request = {
+      agentId: "main",
+      range: "7d",
+      mode: "utc",
+      selectedDays: [new Date(now).toISOString().slice(0, 10)],
+    };
+    const ordinary = await readUsage({ ...request, projection: "overview" }, undefined, config);
+    const detail = await readUsage({ ...request, includeContextWeight: true }, undefined, config);
+    expect(ordinary.totals.totalTokens).toBe(100);
+    expect(detail.totals.totalTokens).toBe(100);
+    expect(ordinary.aggregates.costDaily?.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(107);
+    expect(ordinary.aggregates.byProvider).toMatchObject([
+      { provider: "unknown", totals: { totalTokens: 100 } },
+    ]);
+    expect(detail.aggregates.byProvider).toEqual(ordinary.aggregates.byProvider);
+    expect(detail.aggregates.byModel).toEqual(ordinary.aggregates.byModel);
+  });
+});
+
 it.each([false, true, "append", "limit"] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {

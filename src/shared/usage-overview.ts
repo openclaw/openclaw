@@ -4,7 +4,11 @@ import {
   createEmptyCostUsageTotals,
 } from "../infra/session-cost-usage-totals.js";
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
-import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
+import {
+  createUsageAggregateAccumulator,
+  groupSessionModelUsage,
+  UNKNOWN_USAGE_CREATOR_KEY,
+} from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
 import { countCreatorModelTokens } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
@@ -484,6 +488,7 @@ export function buildUsageOverview(params: {
   options: UsageOverviewOptions;
   dayBucket: UsageDailyBucket;
   compact?: boolean;
+  modelRows?: "recorded" | "grouped";
 }): UsageOverviewSlice {
   const { options, rows: sessions } = params;
   const calendar = createUsageCalendar(params.dayBucket);
@@ -623,8 +628,15 @@ export function buildUsageOverview(params: {
     overview.tableTotals.errors += session.usage?.messageCounts?.errors ?? 0;
   }
   for (const session of scoped) {
-    accumulator.add(session);
     const usage = session.usage;
+    const models = usage?.modelUsage;
+    const grouped =
+      models && params.modelRows !== "recorded" ? groupSessionModelUsage(models) : models;
+    accumulator.add(
+      usage && grouped !== models
+        ? { ...session, usage: { ...usage, modelUsage: grouped } }
+        : session,
+    );
     if (!usage) {
       continue;
     }
@@ -827,7 +839,12 @@ export function buildSummedUsageOverview(params: {
     };
   }
   if (options.selectedDays?.length) {
-    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    const matched = buildUsageOverview({
+      rows: params.rows,
+      options,
+      dayBucket: params.dayBucket,
+      modelRows: "recorded",
+    });
     return {
       ...matched,
       aggregates: options.selectedSessions?.length
@@ -857,6 +874,7 @@ export function buildSummedUsageOverview(params: {
   }
   const scoped = buildUsageOverview({
     rows: params.rows.filter((row) => selected.has(row.key)),
+    modelRows: "recorded",
     options,
     dayBucket: params.dayBucket,
   });
