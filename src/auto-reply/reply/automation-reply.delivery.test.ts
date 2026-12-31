@@ -117,7 +117,8 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
 
-  it("omits synthetic session-event occurrence ids from implicit reply targets while keeping explicit reply tags", async () => {
+  it("keeps a cron wake unthreaded and honors explicit iMessage reply tags", async () => {
+    const event = { kind: "internal_system", sourceTool: "cron" } as const;
     const followupRun = createMockFollowupRun({
       originatingChannel: "imessage",
       originatingTo: "chat_id:123",
@@ -126,7 +127,7 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
       messageIdChannel: "imessage",
       run: {
         messageProvider: "imessage",
-        inputProvenance: { kind: "internal_system", sourceTool: "cron" },
+        inputProvenance: event,
       },
     });
     const { replyOperation } = createMockReplyOperation();
@@ -140,8 +141,8 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
       OriginatingTo: "chat_id:123",
       ReplyToMode: "all",
       InternalTurnSource: "event",
-      InputProvenance: { kind: "internal_system", sourceTool: "cron" },
-      MessageSid: "wake-occurrence-1",
+      InputProvenance: event,
+      MessageSid: followupRun.messageId,
     };
     context.execution.result.payloads = [
       { text: "The timer is done." },
@@ -149,9 +150,7 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
     ];
 
     const prepared = await prepare(lane, context);
-    expect(
-      prepared.map((payload) => ({ text: payload.text, replyToId: payload.replyToId })),
-    ).toEqual([
+    expect(prepared.map(({ text, replyToId }) => ({ text, replyToId }))).toEqual([
       { text: "The timer is done.", replyToId: undefined },
       { text: "Follow-up note.", replyToId: "msg-guid-42" },
     ]);

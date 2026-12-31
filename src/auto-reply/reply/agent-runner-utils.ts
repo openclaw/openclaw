@@ -112,39 +112,20 @@ export async function resolveQueuedReplyExecutionConfig(
   return scopedResolved.resolvedConfig ?? baseResolvedConfig;
 }
 
-export function resolveSessionReplyMessageId(
-  sessionCtx: Pick<
-    TemplateContext,
-    | "InputProvenance"
-    | "InternalTurnSource"
-    | "Provider"
-    | "Surface"
-    | "ReplyToId"
-    | "MessageSid"
-    | "MessageSidFull"
-  >,
-): string | undefined {
-  if (sessionCtx.InputProvenance?.kind === "internal_system") {
-    return sessionCtx.InputProvenance.sourceTool === "restart-sentinel"
-      ? sessionCtx.ReplyToId
-      : undefined;
-  }
-  if (sessionCtx.InternalTurnSource !== undefined) {
-    return undefined;
-  }
-  if (isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface)) {
-    return undefined;
-  }
-  return sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
-}
-
 export function buildThreadingToolContext(params: {
   sessionCtx: TemplateContext;
   config: OpenClawConfig | undefined;
   hasRepliedRef: { value: boolean } | undefined;
 }): InternalChannelThreadingToolContext {
   const { sessionCtx, config, hasRepliedRef } = params;
-  const currentMessageId = resolveSessionReplyMessageId(sessionCtx);
+  const isRestartSentinelContinuation =
+    sessionCtx.InputProvenance?.kind === "internal_system" &&
+    sessionCtx.InputProvenance.sourceTool === "restart-sentinel";
+  const currentMessageId = isRestartSentinelContinuation
+    ? sessionCtx.ReplyToId
+    : isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface)
+      ? undefined
+      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
   const currentSourceTurnId = readChannelSourceTurnId(sessionCtx);
   const originProvider = resolveOriginMessageProvider({
     originatingChannel: sessionCtx.OriginatingChannel,
@@ -193,11 +174,10 @@ export function buildThreadingToolContext(params: {
 }
 
 export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | undefined {
-  const provenance = queued.run.inputProvenance;
-  if (provenance?.kind === "internal_system") {
-    return provenance.sourceTool === "restart-sentinel" ? queued.originatingReplyToId : undefined;
-  }
-  return queued.messageId;
+  return queued.run.inputProvenance?.kind === "internal_system" &&
+    queued.run.inputProvenance.sourceTool === "restart-sentinel"
+    ? queued.originatingReplyToId
+    : queued.messageId;
 }
 
 export function buildRunEntryThinking(

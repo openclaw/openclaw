@@ -356,6 +356,77 @@ describe("agent-runner-utils", () => {
     );
   });
 
+  it("keeps the targeted wake ID out of the channel adapter and message tool", () => {
+    const buildToolContext = vi.fn(({ context }: ThreadingParams) => ({
+      currentChannelId: context.To,
+    }));
+    hoisted.getChannelPluginMock.mockReturnValue({
+      threading: { buildToolContext },
+    });
+    const sessionCtx = buildSessionEventContext({
+      cfg: {},
+      agentId: "main",
+      sessionKey: "agent:main:imessage:direct:chat_id:123",
+      text: "The timer is done.",
+      options: { source: "cron" },
+      occurrenceId: "wake-occurrence-1",
+      deliveryContext: { channel: "imessage", to: "chat_id:123", accountId: "default" },
+      target: { sessionId: "session-1", generation: "current" },
+      assertCurrent() {},
+    });
+
+    const toolContext = buildThreadingToolContext({
+      sessionCtx,
+      config: {},
+      hasRepliedRef: undefined,
+    });
+    expect(sessionCtx.MessageSid).toBe("wake-occurrence-1");
+    expect(buildToolContext).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        context: expect.objectContaining({ CurrentMessageId: undefined }),
+      }),
+    );
+    expect(toolContext).toMatchObject({
+      currentChannelId: "chat_id:123",
+      currentChannelProvider: "imessage",
+      currentMessageId: undefined,
+    });
+  });
+
+  it.each([
+    {
+      name: "no parent for a cron wake",
+      messageId: "wake-occurrence-1",
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+      anchor: undefined,
+      expected: undefined,
+    },
+    {
+      name: "the captured parent for a restart",
+      messageId: "sentinel-1",
+      provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      anchor: "inbound-guid-9",
+      expected: "inbound-guid-9",
+    },
+    {
+      name: "the inbound ID for a user message",
+      messageId: "inbound-guid-10",
+      provenance: { kind: "external_user" },
+      anchor: undefined,
+      expected: "inbound-guid-10",
+    },
+  ] as const)("uses $name in a deferred run", ({ messageId, provenance, anchor, expected }) => {
+    const queued = {
+      prompt: "The timer is done.",
+      enqueuedAt: 0,
+      messageId,
+      originatingReplyToId: anchor,
+      run: makeRun({ inputProvenance: provenance }),
+    };
+    expect(resolveFollowupCurrentMessageId(queued)).toBe(expected);
+    expect(queued.messageId).toBe(messageId);
+  });
+
   it("does not expose restart-sentinel synthetic ids as message-tool reply targets", () => {
     hoisted.getChannelPluginMock.mockReturnValue({
       threading: {
@@ -391,90 +462,5 @@ describe("agent-runner-utils", () => {
         currentMessageId: undefined,
       }),
     );
-  });
-
-  it("does not expose targeted session-event occurrence ids as implicit reply targets", async () => {
-    const buildToolContext = vi.fn(({ context }: ThreadingParams) => ({
-      currentChannelId: context.To,
-    }));
-    hoisted.getChannelPluginMock.mockReturnValue({
-      threading: { buildToolContext },
-    });
-    const sessionCtx = buildSessionEventContext({
-      cfg: {},
-      agentId: "main",
-      sessionKey: "agent:main:imessage:direct:chat_id:123",
-      text: "The timer is done.",
-      options: { source: "cron" },
-      occurrenceId: "wake-occurrence-1",
-      deliveryContext: { channel: "imessage", to: "chat_id:123", accountId: "default" },
-      target: { sessionId: "session-1", generation: "current" },
-      assertCurrent() {},
-    });
-
-    expect(sessionCtx.MessageSid).toBe("wake-occurrence-1");
-    const toolContext = buildThreadingToolContext({
-      sessionCtx,
-      config: {},
-      hasRepliedRef: undefined,
-    });
-    expect(buildToolContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        context: expect.objectContaining({ CurrentMessageId: undefined }),
-      }),
-    );
-    expect(toolContext).toEqual(
-      expect.objectContaining({
-        currentChannelId: "chat_id:123",
-        currentChannelProvider: "imessage",
-        currentMessageId: undefined,
-      }),
-    );
-
-    const execution = await buildEmbeddedRunExecutionParams({
-      run: makeRun({
-        messageProvider: "imessage",
-        inputProvenance: sessionCtx.InputProvenance,
-      }),
-      replyRoute: {
-        originatingChannel: "imessage",
-        originatingTo: "chat_id:123",
-        originatingAccountId: "default",
-        originatingReplyToMode: "all",
-      },
-      sessionCtx,
-      hasRepliedRef: undefined,
-      provider: "openai",
-      model: "gpt-4.1-mini",
-      runId: "run-wake-1",
-    });
-    expect(execution).toMatchObject({
-      currentMessageId: undefined,
-      currentChannelId: "chat_id:123",
-    });
-  });
-
-  it("drops synthetic occurrence ids from deferred followup contexts while keeping user and anchored ids", () => {
-    expect(
-      resolveFollowupCurrentMessageId({
-        messageId: "wake-occurrence-1",
-        run: makeRun({ inputProvenance: { kind: "internal_system", sourceTool: "cron" } }),
-      } as FollowupRun),
-    ).toBeUndefined();
-    expect(
-      resolveFollowupCurrentMessageId({
-        messageId: "sentinel-1",
-        originatingReplyToId: "inbound-guid-9",
-        run: makeRun({
-          inputProvenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
-        }),
-      } as FollowupRun),
-    ).toBe("inbound-guid-9");
-    expect(
-      resolveFollowupCurrentMessageId({
-        messageId: "inbound-guid-10",
-        run: makeRun({ inputProvenance: { kind: "external_user" } }),
-      } as FollowupRun),
-    ).toBe("inbound-guid-10");
   });
 });

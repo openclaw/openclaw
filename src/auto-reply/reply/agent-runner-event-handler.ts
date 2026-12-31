@@ -10,7 +10,6 @@ import type { ReplyPayload } from "../types.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { buildCommandOutputFromToolResultEvent } from "./agent-runner-command-output.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
-import { resolveSessionReplyMessageId } from "./agent-runner-utils.js";
 import {
   createCompactionHookNoticePayload,
   createCompactionNoticePayload,
@@ -45,7 +44,8 @@ export function createAgentRunEventHandler(params: {
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
   let modelWaitText: string | undefined;
-  const currentMessageId = resolveSessionReplyMessageId(params.turn.sessionCtx);
+  const currentMessageId =
+    params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
     await deliverNotice(
       noticePayload,
