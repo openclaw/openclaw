@@ -119,6 +119,11 @@ When a turn waits for subagents, background commands or media generation, the re
 
 After `retire()`, reject any edit that has not been sent yet.
 
+For a continuation without an outgoing reply payload, set the reply option
+`adoptContinuationProgressDraft(adopt)`. Pass only an already-visible, platform-confirmed draft to
+`adopt` and return `true` only if it accepts. This handoff does not prepare, send or count a reply.
+Without this callback, no reply-less handoff is offered.
+
 Queued follow-ups do not receive `info.adoptProgressDraft`. For those, pass the reply option
 `adoptQueuedFollowupProgressDraft(payload, adopt)`, make the same checks, and pass your draft to `adopt`.
 Return `true` only when `adopt` accepted it; the waiting reply is then not sent.
