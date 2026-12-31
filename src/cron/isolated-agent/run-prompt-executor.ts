@@ -44,7 +44,7 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { cronRunRelaysOutsideContent } from "../run-prompt.js";
+import { resolveCronImagePrompt } from "../run-prompt.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import {
   resolveScheduledRunMemoryReceipt,
@@ -99,6 +99,11 @@ export function createCronPromptExecutor(
   },
 ) {
   const trigger = params.trigger === "event" ? "event" : "cron";
+  const imagePrompt = resolveCronImagePrompt({
+    job: params.job,
+    hookExternalContentSource: params.cronSession.sessionEntry.hookExternalContentSource,
+    authorMessage: trigger === "event" ? params.message : undefined,
+  });
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
@@ -423,12 +428,7 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
-            ...(cronRunRelaysOutsideContent(
-              params.job,
-              params.cronSession.sessionEntry.hookExternalContentSource,
-            )
-              ? { imagePrompt: "" }
-              : {}),
+            ...(imagePrompt !== undefined ? { imagePrompt } : {}),
             runtimeContextFragments: workspaceNotice
               ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
               : undefined,

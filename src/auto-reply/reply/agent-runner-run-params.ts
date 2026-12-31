@@ -19,7 +19,7 @@ import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-ad
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
-import { cronRunRelaysOutsideContent } from "../../cron/run-prompt.js";
+import { resolveCronImagePrompt } from "../../cron/run-prompt.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
@@ -194,15 +194,18 @@ function resolveRelayedContentImagePrompt(
   if (provenance?.mcpTask) {
     return selectHostSavedImagePaths(body);
   }
-  const job = run.scheduledAutomation?.job;
-  if (!job) {
+  const automation = run.scheduledAutomation;
+  if (!automation) {
     return undefined;
   }
   const sessionKey = run.sessionKey ?? "";
-  const hookSource = resolveHookExternalContentSource(
-    parseAgentSessionKey(sessionKey)?.rest ?? sessionKey,
-  );
-  return cronRunRelaysOutsideContent(job, hookSource) ? "" : undefined;
+  return resolveCronImagePrompt({
+    job: automation.job,
+    hookExternalContentSource: resolveHookExternalContentSource(
+      parseAgentSessionKey(sessionKey)?.rest ?? sessionKey,
+    ),
+    authorMessage: automation.authorMessage,
+  });
 }
 
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {

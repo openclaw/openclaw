@@ -269,6 +269,7 @@ export type CronServiceDeps = {
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;
     text: string;
+    authorMessage?: string;
     abortSignal?: AbortSignal;
     prepare?: () => Promise<void>;
     assertCurrent: () => void;

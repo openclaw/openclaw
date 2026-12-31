@@ -195,6 +195,7 @@ export type ScheduledSessionAutomation = {
   readOwnerReadOnly?: () => Promise<boolean>;
   ownerReadOnly?: true;
   job: CronStoredJob;
+  authorMessage?: string;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {
     useSubagentFallbacks: boolean;

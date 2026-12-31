@@ -73,15 +73,18 @@ export function buildCronCommandBody(params: {
   return { sourcePromptPrefix, isExternalHook, commandBody };
 }
 
-export function cronRunRelaysOutsideContent(
-  job: Pick<CronJob, "schedule" | "payload">,
-  hookExternalContentSource: HookExternalContentSource | undefined,
-): boolean {
-  return (
-    job.schedule.kind === "event" ||
-    hookExternalContentSource !== undefined ||
-    (job.payload.kind === "agentTurn" && job.payload.externalContentSource !== undefined)
-  );
+export function resolveCronImagePrompt(params: {
+  job: Pick<CronJob, "payload">;
+  hookExternalContentSource: HookExternalContentSource | undefined;
+  authorMessage: string | undefined;
+}): string | undefined {
+  if (
+    params.hookExternalContentSource !== undefined ||
+    (params.job.payload.kind === "agentTurn" && params.job.payload.externalContentSource !== undefined)
+  ) {
+    return "";
+  }
+  return params.authorMessage;
 }
 
 export function appendCronJobScratchPrompt(

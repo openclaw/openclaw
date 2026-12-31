@@ -249,6 +249,7 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        ...(params.authorMessage !== undefined ? { authorMessage: params.authorMessage } : {}),
         readOwnerReadOnly:
           policy?.mode === "account"
             ? async () => {
