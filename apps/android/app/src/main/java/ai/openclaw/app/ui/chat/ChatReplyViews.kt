@@ -130,7 +130,7 @@ internal class ChatOriginalRequest(
 internal fun ChatMessageReply.withOriginal(messages: List<ChatMessage>): ChatMessageReply {
   if (text != null) return this
   val original = messages.firstOrNull { it.entryId == entryId } ?: return this
-  return copy(author = author ?: if (original.role == "user") original.senderLabel ?: nativeString("You") else null, text = chatMessagePlainText(original.content))
+  return copy(author = author ?: if (original.role == "user") original.sender?.name ?: nativeString("You") else null, text = chatMessagePlainText(original.content))
 }
 
 /** Lights up a message the person asked to go back to, then fades. */
