@@ -1239,6 +1239,21 @@ it.for<{
   { sent: "restart, access lost", role: "guest", event: "restart", runs: 0 },
   { sent: "stopped", event: "Stop", ended: "user-stop", runs: 0 },
 ])("settles a direct steer once: $sent", async (row, { signal }) => {
+  let inputSettled: Promise<unknown> | undefined;
+  using spies = new DisposableStack();
+  if (row.event === "Stop") {
+    const startDispatch = chatDispatch.startChatDispatch;
+    spies.use(vi.spyOn(chatDispatch, "startChatDispatch")).mockImplementation((params) => {
+      const completion = startDispatch(params);
+      if (params.session.clientRunId === "hold-queued") {
+        inputSettled = completion.then(() =>
+          params.userTurn.recorder.waitForPendingInputSettlement?.(),
+        );
+        void inputSettled.catch(() => {});
+      }
+      return completion;
+    });
+  }
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
@@ -1262,7 +1277,7 @@ it.for<{
             scope,
             { signal },
           );
-          void fixture.invited
+          inputSettled = fixture.invited
             .request(
               "sessions.steerActive",
               {
@@ -1303,14 +1318,14 @@ it.for<{
           await lowerRole();
         }
         if (row.ended) {
-          await vi.waitFor(async () => {
-            const { pendingInputs } = await fixture.sender.request<{
-              pendingInputs?: { items: unknown[] };
-            }>("chat.history", { ...scope, limit: 50 }, { signal });
-            expect(pendingInputs?.items).toMatchObject([
-              { runId: "hold-queued", state: "cancelled", endCause: row.ended },
-            ]);
-          });
+          assert.isDefined(inputSettled);
+          await withinTest(inputSettled, signal);
+          const { pendingInputs } = await fixture.sender.request<{
+            pendingInputs?: { items: unknown[] };
+          }>("chat.history", { ...scope, limit: 50 }, { signal });
+          expect(pendingInputs?.items).toMatchObject([
+            { runId: "hold-queued", state: "cancelled", endCause: row.ended },
+          ]);
         }
         if (row.event === "restart") {
           await fixture.restart();
