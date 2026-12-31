@@ -194,7 +194,13 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
         }
       },
       onExit: (tab, info) => handleExit(tab.id, info),
-      captureDeliveryError: (tab) => captureDeliveryError(tab),
+      captureDeliveryError,
+      onDelivered: (tab) => {
+        if (tab.inputUncertain) {
+          tab.inputUncertain = false;
+          host.publish();
+        }
+      },
     });
     if (!isTerminalOperationCurrent(operation, options.restore?.batch)) {
       disposeTerminalController(boot.tab.controller, boot.tab.host);
@@ -212,7 +218,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     result: TerminalOpenResult,
     agentOwned = false,
   ): void {
-    const reportDeliveryError = captureDeliveryError(tab);
+    const reportDeliveryError = {
+      input: captureDeliveryError(tab, "input"),
+      resize: captureDeliveryError(tab, "resize"),
+    };
     recovery.retireTab(tab);
     adoptTerminalPanelSession({
       tab,
@@ -220,7 +229,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       agentOwned,
       connection: ownedConnection,
       readiness: ownedReadiness,
-      onDeliveryError: reportDeliveryError,
+      onDeliveryError: (action) => reportDeliveryError[action],
     });
     tab.folderName ??= terminalFolderName(tab, state.tabs, result.title);
     updateState({ tabs: [...state.tabs] });
@@ -407,7 +416,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
           const { cols, rows } = tab.controller.terminal;
           void ownedConnection
             ?.resize(tab.gatewaySessionId, cols || 80, rows || 24)
-            .catch(captureDeliveryError(tab));
+            .catch(captureDeliveryError(tab, "resize"));
         }
       });
       if (!isTerminalOperationCurrent(operation)) {
@@ -426,8 +435,15 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     host.publish();
   }
 
-  const captureDeliveryError = (tab: TerminalPanelSessionTab) =>
-    captureTerminalDeliveryError(host, state, ownedActiveClient, tab, (text) => api.setError(text));
+  const captureDeliveryError = (tab: TerminalPanelSessionTab, action: "input" | "resize") =>
+    captureTerminalDeliveryError(
+      host,
+      state,
+      ownedActiveClient,
+      tab,
+      (text) => api.setError(text),
+      action,
+    );
 
   function retireOperations(): void {
     ownedLifecycleGeneration += 1;

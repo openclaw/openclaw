@@ -13,6 +13,7 @@ export type TerminalPanelTab = {
   cwd: string | null;
   folderName?: string;
   unread?: boolean;
+  inputUncertain?: boolean;
   status: "connecting" | "live" | "exited";
   exitReason?: string;
   exitCode?: number | null;

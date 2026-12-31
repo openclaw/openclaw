@@ -14,6 +14,7 @@ internal class TerminalToolbarBridge(
   val gatewayName: () -> String,
   val onVisibleChange: (Boolean) -> Unit,
   val onBack: () -> Unit,
+  val fileChooser: TerminalFileChooser,
 ) {
   fun install(
     view: WebView,
@@ -28,7 +29,12 @@ internal class TerminalToolbarBridge(
       when (message.data) {
         "shown" -> {
           onVisibleChange(true)
-          reply.postMessage(buildJsonObject { put("gatewayName", gatewayName()) }.toString())
+          reply.postMessage(
+            buildJsonObject {
+              put("gatewayName", gatewayName())
+              put("choosesFiles", true)
+            }.toString(),
+          )
         }
 
         "hidden" -> {

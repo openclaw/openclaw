@@ -85,10 +85,12 @@ export function TerminalToolbar(props: {
   focusOwner: TabFocus;
   idPrefix: string;
   viewportId: string;
+  gatewayNameRef: (read: () => string) => void;
 }) {
   const keyboardOpen = createKeyboardState();
   const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
   const gatewayName = () => nativeHost().gatewayName ?? "";
+  props.gatewayNameRef(gatewayName);
   const [activeOutside, setActiveOutside] = createSignal(false);
   let sheet: PopoverHandle | undefined;
   let sessionsSheet: PopoverHandle | undefined;
@@ -97,6 +99,7 @@ export function TerminalToolbar(props: {
   const sessions = createMemo(() => props.state.tabs.map((tab) => ({ ...tab })));
   const active = () => sessions().find((tab) => tab.id === props.state.activeId);
   const status = (tab: TerminalPanelTab) => toolbarStatus(tab, props.state.connected);
+  const paused = (tab: TerminalPanelTab) => !props.state.connected && tab.status !== "exited";
   const sessionRowRef = (id: string) =>
     elementRef<HTMLElement>((element) => {
       sessionRows.set(id, element);
@@ -275,7 +278,14 @@ export function TerminalToolbar(props: {
                 </small>
                 <small>{tab().cwd}</small>
               </div>
-              <Show when={tab().status === "live"}>
+              <Show when={paused(tab())}>
+                <SheetRow
+                  icon="refresh"
+                  label={t("terminal.reconnect")}
+                  onClick={() => chooseFromSheet(props.state.onReconnect)}
+                />
+              </Show>
+              <Show when={tab().status === "live" && props.state.connected}>
                 <SheetRow
                   icon={keyboardOpen() ? "keyboard_hide" : "keyboard"}
                   label={t(keyboardOpen() ? "terminal.hideKeyboard" : "terminal.showKeyboard")}
@@ -291,7 +301,26 @@ export function TerminalToolbar(props: {
                   }}
                 />
               </Show>
-              <Show when={props.state.tabs.length === 1 || tab().status === "exited"}>
+              <Show
+                when={
+                  tab().status === "live" &&
+                  props.state.connected &&
+                  nativeHost().choosesFiles &&
+                  props.state.upload.uploadsEnabled() &&
+                  !props.state.upload.hasPendingBatch()
+                }
+              >
+                <SheetRow
+                  icon="attach_file"
+                  label={t("terminal.addFilesLabel")}
+                  onClick={() => chooseFromSheet(props.state.upload.chooseFiles)}
+                />
+              </Show>
+              <Show
+                when={
+                  !paused(tab()) && (props.state.tabs.length === 1 || tab().status === "exited")
+                }
+              >
                 <SheetRow
                   icon="close"
                   label={t("terminal.closeSessionAction")}
@@ -322,6 +351,135 @@ export function TerminalToolbar(props: {
         />
       </Show>
     </header>
+  );
+}
+
+function StatusStrip(props: {
+  icon?: MaterialIconName;
+  danger?: boolean;
+  text: string;
+  action?: string;
+  disabled?: boolean;
+  onAction?: () => void;
+}) {
+  return (
+    <div class="tp-strip" role={props.danger ? "alert" : "status"}>
+      <Show
+        when={props.icon}
+        fallback={<span class="tp-strip__spinner" aria-hidden="true" />}
+        keyed
+      >
+        {(icon) => (
+          <span class={["tp-strip__icon", { "is-danger": props.danger }]}>
+            <MaterialIcon name={icon} size={20} />
+          </span>
+        )}
+      </Show>
+      <span class="tp-strip__text">{props.text}</span>
+      <Show when={props.action}>
+        <button
+          class="tp-strip__action"
+          type="button"
+          disabled={props.disabled}
+          onClick={() => props.onAction?.()}
+        >
+          {props.action}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+export function TerminalToolbarStatus(props: {
+  state: TerminalPanelViewState;
+  gatewayName: () => string;
+}) {
+  const transfer = () => {
+    const progress = props.state.upload.progress();
+    return progress && progress.tab.controller === props.state.activeTab?.controller
+      ? progress
+      : undefined;
+  };
+  const transferText = (progress: NonNullable<ReturnType<typeof transfer>>) => {
+    const file = progress.fileName;
+    if (progress.state === "uploading") {
+      return t("terminal.uploadingFile", {
+        file,
+        current: String(progress.current),
+        total: String(progress.total),
+      });
+    }
+    if (!progress.retryable && progress.error) {
+      return progress.error;
+    }
+    return progress.completed === 0
+      ? t("terminal.uploadFileFailed", { file })
+      : progress.completed === 1
+        ? t("terminal.uploadPartFailed", { done: progress.completedName, file })
+        : t("terminal.uploadPartsFailed", { count: String(progress.completed), file });
+  };
+  return (
+    <>
+      <Show when={props.state.activeTab?.inputUncertain}>
+        <p class="tp-toolbar__uncertain" role="status">
+          {t("terminal.inputUncertain", {
+            gateway: props.gatewayName() || t("terminal.inputUncertainGateway"),
+          })}
+        </p>
+      </Show>
+      <Show when={!props.state.connected && props.state.activeTab?.status !== "exited"}>
+        <StatusStrip
+          icon="cloud_off"
+          text={t("terminal.pausedShort")}
+          action={t("terminal.reconnect")}
+          onAction={props.state.onReconnect}
+        />
+      </Show>
+      <Show when={props.state.connected && props.state.error}>
+        {(error) => (
+          <StatusStrip
+            icon="error"
+            danger
+            text={error().text}
+            action={error().retry ? t("common.retry") : undefined}
+            onAction={() => error().retry?.()}
+          />
+        )}
+      </Show>
+      <Show when={transfer()}>
+        {(progress) => (
+          <div class="tp-toolbar__transfer">
+            <StatusStrip
+              icon={progress().state === "failed" ? "error" : undefined}
+              danger={progress().state === "failed"}
+              text={transferText(progress())}
+              action={
+                progress().state === "uploading"
+                  ? t("common.cancel")
+                  : progress().retryable
+                    ? t("terminal.retryUpload")
+                    : undefined
+              }
+              disabled={progress().state === "failed" && !props.state.connected}
+              onAction={() =>
+                progress().state === "uploading"
+                  ? props.state.upload.cancel()
+                  : props.state.upload.retry()
+              }
+            />
+            <Show when={progress().state === "failed"}>
+              <button
+                class="tp-strip__action"
+                type="button"
+                onClick={() => props.state.upload.cancel()}
+              >
+                {t("common.cancel")}
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </>
   );
 }
 

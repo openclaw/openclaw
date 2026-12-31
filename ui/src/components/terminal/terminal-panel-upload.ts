@@ -111,7 +111,9 @@ export function createTerminalPanelUpload(host: {
     const total = batch.files.length;
     const currentIndex = Math.min(batch.nextIndex, total - 1);
     return {
+      tab: batch.tab,
       completed: batch.nextIndex,
+      completedName: batch.files[batch.nextIndex - 1]?.name ?? "",
       canInsert:
         batch.paths.length > 0 && (batch.expiresAtMs === null || Date.now() < batch.expiresAtMs),
       current: currentIndex + 1,
@@ -272,7 +274,9 @@ export function createTerminalPanelUpload(host: {
     }
     if (!host.stagePaths?.(batch.tab, batch.paths, batch.files)) {
       batch.tab.controller.terminal.paste(batch.paths.join(" "));
-      batch.tab.controller.terminal.focus();
+      if (host.activeTab()?.controller === batch.tab.controller) {
+        batch.tab.controller.terminal.focus();
+      }
     }
     activeBatch = null;
     notifyBatch();
