@@ -1,4 +1,5 @@
 import { createChannelInboundEnvelopeBuilderAsync } from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -126,6 +127,8 @@ export async function dispatchA2aInbound(params: {
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
+  let interim: { text?: string } | undefined;
+  const dispatchEnded = createDeferred();
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -137,17 +140,34 @@ export async function dispatchA2aInbound(params: {
     batch,
   ) => {
     if (batch.completion.kind !== "progress") {
+      interim = undefined;
       run.finals.push(...batch.payloads);
       await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.onYielded = () => {
+  const retainCompletion = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
+  };
+  deliverQueuedReply.onYielded = retainCompletion;
+  deliverQueuedReply.onCommandWait = () => {
+    retainCompletion();
+    interim = {};
+    return async (answer) => {
+      if (!answer) {
+        // The command can end before the run's own text arrives.
+        await dispatchEnded.promise;
+      }
+      if (!interim || (answer && !filterA2aReplyPayload(answer))) {
+        return false;
+      }
+      const task = await params.store.complete(params.taskId, (answer ?? interim).text);
+      return task?.status.state === "TASK_STATE_COMPLETED";
+    };
   };
 
   const activeRun = activeRuns.get(route.sessionKey);
@@ -167,7 +187,12 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && !completionRetained) {
+          if (info.kind !== "final") {
+            return;
+          }
+          if (interim) {
+            interim.text ??= payload.text;
+          } else if (!completionRetained) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
@@ -241,6 +266,7 @@ export async function dispatchA2aInbound(params: {
       throw error;
     }
   } finally {
+    dispatchEnded.resolve();
     if (!queuedAsFollowup && !completionRetained) {
       await finishRun(
         runFailed
