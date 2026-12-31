@@ -95,7 +95,8 @@ describe("release publication state", () => {
   });
 
   it.each<[string, string, string[], string | undefined, number | undefined]>([
-    ["2026.9.4", version, [version], undefined, undefined],
+    [version, "2026.9.5-beta.3", [version], "already published (npm-readback)", 1],
+    ["2026.9.4", "2026.9.5-beta.3", [version], undefined, undefined],
     [
       "2026.9.7",
       "2026.9.7",
