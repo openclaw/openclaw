@@ -27,7 +27,7 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If the model runtime changes during initial preparation of a parent continuation,
+If the model runtime changes during initial preparation of a native child or a parent continuation,
 OpenClaw can make up to three preparation attempts. These attempts keep the
 original timeout and respect Stop. They do not repeat a turn that has started.
 
@@ -39,6 +39,30 @@ original error. `cleanup: "delete"` and session cleanup can still remove the run
 or its transcript.
 
 ## Liveness and recovery
+
+In the original chat, open **Panels** → **Subagents** and select the helper.
+OpenClaw checks the selected run before offering an action. For a local native
+helper, you may see:
+
+- **Resume** continues in the same conversation from the recorded pause. It does
+  not send the original task again or grant any missing approval.
+- **Retry** is available once if the model runtime changed repeatedly before a
+  continuation started. It can also start a retained quiet task if the runtime
+  changed before the first model request and the original input is still unread.
+  A timeout alone never enables Retry.
+- **Parent takeover** returns the helper's saved progress to the parent as
+  unfinished work without running the helper again.
+
+**Resume** and **Retry** use the original model and runtime. If that model fails,
+OpenClaw doesn’t send the recovered task to a fallback model.
+
+If no action is available, inspect the transcript before deciding what to do
+next. A stopped run, an older run without a verified checkpoint, or a run whose
+access, model, or execution location changed can’t be restarted from this panel.
+If a reply is lost, use **Check again** to check earlier requests without
+repeating them. You can do this even after the helper pauses again or finishes.
+If the helper is still finishing a failed run, **Check again** checks whether
+**Retry** is available. It doesn’t start the helper.
 
 A run that never reports an end stops counting as active after 2 hours, or after
 its run timeout plus a short grace period if that is longer.
