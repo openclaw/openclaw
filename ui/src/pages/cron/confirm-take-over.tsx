@@ -5,15 +5,16 @@ import { t } from "../../lib/reactive/i18n.ts";
 
 function describeCronWork({ payload, schedule, trigger }: CronJob): string {
   const command = (argv: string[]) => argv.map((part) => JSON.stringify(part)).join(" ");
+  const inFolder = (cwd: string | undefined, text: string) => (cwd ? `${cwd} $ ${text}` : text);
   return [
     schedule.kind === "on-exit"
-      ? schedule.command
+      ? inFolder(schedule.cwd, schedule.command)
       : schedule.kind === "stream"
-        ? command(schedule.command)
+        ? inFolder(schedule.cwd, command(schedule.command))
         : undefined,
     trigger?.script,
     payload.kind === "command"
-      ? command(payload.argv)
+      ? inFolder(payload.cwd, command(payload.argv))
       : payload.kind === "script"
         ? payload.script
         : payload.kind === "systemEvent"

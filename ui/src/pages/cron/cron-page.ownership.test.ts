@@ -621,6 +621,16 @@ it.each([
     says: '"backup" "--all files"',
   },
   {
+    name: "a watched command with its folder",
+    job: {
+      schedule: { kind: "on-exit" as const, command: "./backup.sh", cwd: "/srv/team-a" },
+      payload: { ...hostCommand, cwd: "/srv/team-b" },
+    },
+    on: true,
+    turnsOn: true,
+    says: '/srv/team-a $ ./backup.sh\n\n/srv/team-b $ "backup" "--all files"',
+  },
+  {
     name: "a command a person paused",
     job: { payload: hostCommand, enabled: false },
     on: false,

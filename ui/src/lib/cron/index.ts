@@ -559,56 +559,20 @@ async function updateCronJobDefinition(
   }
 }
 
-const LINKED_CRON_FIELDS = [
-  /^every/,
-  /^stagger|^scheduleExact/,
-  /^cron/,
-  /^event/,
-  /^activeHours/,
-  /^(originalS|s)cheduleAt/,
-  /^delivery(Mode|Channel|To|AccountId|ThreadId)$/,
-  /^failureAlert(Mode|DeliveryMode|Channel|To|AccountId|ThreadId)$/,
-];
-const CRON_KIND_FIELDS = {
-  scheduleKind: /^(originalSchedule|schedule|every|cron|stagger|event)/,
-  payloadKind: /^(payload|sessionTarget|timeoutSeconds)/,
-};
-
 function replaceEditedCronJob(state: CronState, job: CronJob) {
   const { cronForm: form, cronEditingJob: previous } = state;
   if (!state.cronFormEdited || !previous) {
     startCronEdit(state, job);
     return;
   }
-  const before = editFormFor(state, previous);
-  const draft = editFormFor(state, job);
-  const linked = [...LINKED_CRON_FIELDS];
-  for (const kind of ["scheduleKind", "payloadKind"] as const) {
-    if (before[kind] !== draft[kind] || before[kind] !== form[kind]) {
-      linked.unshift(CRON_KIND_FIELDS[kind]);
-    }
-  }
-  const groupOf = (key: string) => linked.find((fields) => fields.test(key)) ?? key;
-  const entries = Object.entries(form).filter(([key]) => key !== "enabled");
-  const typed = new Set(
-    entries
-      .filter(([key, value]) => key !== "originalScheduleAt" && value !== Reflect.get(before, key))
-      .map(([key]) => groupOf(key)),
-  );
-  for (const [key, value] of entries) {
-    if (typed.has(groupOf(key))) {
-      Reflect.set(draft, key, value);
-    }
+  const draft = { ...form, enabled: job.enabled };
+  if (
+    previous.ownerProfileId !== job.ownerProfileId &&
+    form.payloadModel === jobToForm(previous, form).payloadModel
+  ) {
+    draft.payloadModel = jobToForm(job, form).payloadModel;
   }
   setCronEditState(state, job, draft, true);
-}
-
-function editFormFor(state: CronState, job: CronJob) {
-  const form = jobToForm(job, state.cronForm);
-  if (state.cronEditingDisplayName) {
-    form.name = job.displayName ?? job.name;
-  }
-  return form;
 }
 
 async function reloadCronJobsSnapshot(state: CronState) {
@@ -762,10 +726,14 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
+  const form = jobToForm(job, state.cronForm);
   state.cronEditingDisplayName =
     !isReadOnlyCronPayload(job.payload) &&
     !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
-  setCronEditState(state, job, editFormFor(state, job));
+  if (state.cronEditingDisplayName) {
+    form.name = job.displayName ?? job.name;
+  }
+  setCronEditState(state, job, form);
 }
 
 function buildCloneName(name: string, existingNames: Set<string>) {
