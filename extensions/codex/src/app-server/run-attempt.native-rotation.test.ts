@@ -40,9 +40,6 @@ import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 setupRunAttemptTestHooks();
 vi.mock("openclaw/plugin-sdk/node-selection-runtime", { spy: true });
 
-// Native RPC and the final delivery sink are fixed I/O fixtures; Codex binding
-// inventory is in memory. SQLite session authority, monitor restoration, and
-// model admission run through their production owners.
 it.each(["startup", "projected input", "failed start", "no pressure"] as const)(
   "preserves active native child custody across the next parent attempt (%s)",
   async (scenario) => {
@@ -194,7 +191,6 @@ it.each(["startup", "projected input", "failed start", "no pressure"] as const)(
           },
         })}\n`,
       );
-      // Each parent attempt owns its admission; the successor cannot reuse the first run's.
       const successorParams = {
         ...attemptParams,
         runId: "rotation-successor",
@@ -211,9 +207,6 @@ it.each(["startup", "projected input", "failed start", "no pressure"] as const)(
         expect(await readCodexAppServerBinding(attemptParams.sessionFile)).toMatchObject({
           threadId: "parent-thread",
         });
-        // Generic startup failure retires this fixture's direct client and its
-        // monitor capabilities. Only the binding inventory remains authoritative;
-        // this row does not prove shared-client child admission after failure.
         expect(
           await testCodexAppServerBindingStore.readNativeSubagentAssignments?.(
             sessionBindingIdentity(attemptParams),
@@ -256,14 +249,12 @@ it.each(["startup", "projected input", "failed start", "no pressure"] as const)(
         aborted: false,
         promptError: null,
       });
-      // The child completes only after the successor has restored its custody.
       const childCompletion = childTurnCompletedNotification({
         status: "completed",
         items: [{ id: "final", type: "agentMessage", phase: "final_answer", text: "Child result" }],
       });
       await appServerHarness.notify(childCompletion);
       await Promise.all(completionSettlements);
-      // Replayed terminal notifications must not deliver the restored assignment twice.
       await appServerHarness.notify(childCompletion);
       await Promise.all(completionSettlements);
       expect(isCodexAppServerLiveThreadProtected(appServerHarness.client, "parent-thread")).toBe(
@@ -277,7 +268,6 @@ it.each(["startup", "projected input", "failed start", "no pressure"] as const)(
       ).toHaveLength(1);
     };
     try {
-      // Real completion custody is captured inside an admitted tool/Gateway scope.
       const rotationTestTool = admittedHostFixture.hostCapabilities.bindToolSurface([
         {
           name: "test_native_rotation",

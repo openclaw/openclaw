@@ -108,7 +108,6 @@ export async function startOrResumeThread(
       }
       assertReplacementAllowed("rotating a full native context");
       replacementPredecessor = binding;
-      // Child work keeps its native subscription; the existing idle owner retires it.
       binding = undefined;
     }
     let selectionBinding = binding;

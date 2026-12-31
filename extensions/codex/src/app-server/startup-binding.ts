@@ -328,7 +328,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
         projectedTurnTokens: params.projectedTurnTokens,
       },
     );
-    // Keep pending child assignments until the lifecycle commits the successor.
     params.assertCurrent?.();
     return { binding: undefined, replacementPredecessor: binding };
   }

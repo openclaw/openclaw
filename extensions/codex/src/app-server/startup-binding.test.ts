@@ -127,7 +127,6 @@ it.each(["expected", "ordinary", "revoked"])(
       );
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
     } else {
-      // The pressure path hands the saved binding to the replacement owner (#172232).
       await expect(operation).resolves.toBeUndefined();
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
     }
