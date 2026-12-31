@@ -754,6 +754,59 @@ describe("secrets apply", () => {
     );
   });
 
+  it("preserves dotenv values consumed by inline substitutions added by the migration plan", async () => {
+    const credential = "sk-plan-inline-reference"; // pragma: allowlist secret
+    const configDir = path.join(fixture.rootDir, "config");
+    const configPath = path.join(configDir, "openclaw.json");
+    const configEnvPath = path.join(configDir, ".env");
+    const secretPath = path.join(configDir, "secrets.json");
+    await fs.mkdir(configDir, { recursive: true });
+    await writeJsonFile(secretPath, { openai: credential });
+    await fs.chmod(secretPath, 0o600);
+    fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+    fixture.env.OPENAI_API_KEY = credential;
+    await writeJsonFile(configPath, {
+      models: { providers: { openai: createOpenAiProviderConfig(credential) } },
+    });
+    await writeProfiles({});
+    const envFile = `OPENAI_API_KEY=${credential}\nUNRELATED=value\n`;
+    await fs.writeFile(fixture.envPath, envFile, "utf8");
+    await fs.writeFile(configEnvPath, envFile, "utf8");
+    const plan = createPlan({
+      providerUpserts: {
+        filemain: { source: "file", path: secretPath, mode: "json" },
+        execmain: {
+          source: "exec",
+          command: "/bin/true",
+          env: { OPENAI_API_KEY: "${OPENAI_API_KEY}" },
+        },
+      },
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { source: "file", provider: "filemain", id: "/openai" },
+        }),
+      ],
+      options: SCRUB_OPTIONS,
+    });
+
+    await expect(apply(plan, true, true)).resolves.toMatchObject({ mode: "write", changed: true });
+
+    expect(await readText(fixture.envPath)).toBe(envFile);
+    expect(await readText(configEnvPath)).toBe(envFile);
+    const freshEnv: NodeJS.ProcessEnv = {
+      HOME: fixture.rootDir,
+      OPENCLAW_STATE_DIR: fixture.stateDir,
+      OPENCLAW_CONFIG_PATH: configPath,
+    };
+    loadGlobalRuntimeDotEnvFiles({ env: freshEnv, stateEnvPath: fixture.envPath });
+    expect(freshEnv.OPENAI_API_KEY).toBe(credential);
+    const fresh = await createConfigIO({ env: freshEnv }).readConfigFileSnapshot();
+    expect(fresh.valid).toBe(true);
+    expect(fresh.sourceConfig.secrets?.providers?.execmain).toMatchObject({
+      env: { OPENAI_API_KEY: credential },
+    });
+  });
+
   it.each([
     "config",
     "shorthand",
