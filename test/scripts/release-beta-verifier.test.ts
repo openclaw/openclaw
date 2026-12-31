@@ -243,6 +243,7 @@ describe("verifyBetaRelease workflow outcomes", () => {
       corePackages?: string[];
       dependencies?: Record<string, string>;
       emptyDistTags?: string;
+      metadata?: Record<string, Record<string, string | null>>;
     } = {
       version,
       distTag: "beta",
@@ -325,7 +326,7 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
     print(npm.tags[name]);
   } else {
     if (args[1] !== name + "@" + npm.version) throw new Error("Expected an exact npm version");
-    print({version: npm.version, "dist-tags": npm.tags[name], "dist.integrity": "sha512-test", "dist.tarball": "https://example.invalid/package.tgz"});
+    print({version: npm.version, "dist-tags": npm.tags[name], "dist.integrity": "sha512-test", "dist.tarball": "https://example.invalid/package.tgz", ...npm.metadata?.[name]});
   }
 } else if (args[0] === "run" && args[1] === "view" && args[2] === "44") {
   process.stdout.write(fs.readFileSync(path.join(path.dirname(process.argv[1]), args.includes("--attempt") ? "attempt.json" : "run.json")));
@@ -715,6 +716,64 @@ syncBuiltinESMExports();
     expect(diagnostic.selection.workflowRef).toBeNull();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(128 * 1024);
     expect(text).not.toMatch(/password|token=|synthetic-secret/u);
+  });
+
+  describe("superseded companion readback", () => {
+    const release = "2026.11.36";
+    const ahead = "2026.11.37";
+    const companion = "@openclaw/gateway-client";
+
+    function readback(
+      name: string,
+      selector: string | undefined,
+      distTag = "extended-stable",
+      metadata?: Record<string, string | null>,
+    ) {
+      return workflowFixture({}, true, undefined, {
+        version: release,
+        distTag,
+        corePackages: [companion],
+        metadata: metadata && { [companion]: metadata },
+        tags: {
+          openclaw: { [distTag]: release },
+          [companion]: { [distTag]: release },
+          "@openclaw/demo": { [distTag]: release },
+          [name]: selector === undefined ? {} : { [distTag]: selector },
+        },
+      });
+    }
+
+    it("accepts an exact published companion behind a newer extended-stable selector", async () => {
+      const fixture = readback(companion, ahead);
+      await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(true);
+    });
+
+    it.each([
+      ["version", ahead, "expected npm version"],
+      ["dist.integrity", null, "npm dist.integrity missing"],
+      ["dist.tarball", null, "npm dist.tarball missing"],
+    ] as const)("still verifies the companion %s", async (field, value, message) => {
+      const fixture = readback(companion, ahead, "extended-stable", { [field]: value });
+      await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
+        `${companion}: ${message}`,
+      );
+      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
+    });
+
+    it.each([
+      { name: companion, selector: undefined, distTag: "extended-stable" },
+      { name: companion, selector: "invalid", distTag: "extended-stable" },
+      { name: companion, selector: ahead, distTag: "latest" },
+      { name: "openclaw", selector: ahead, distTag: "extended-stable" },
+      { name: "@openclaw/demo", selector: ahead, distTag: "extended-stable" },
+    ])("rejects $name with $distTag pointing to $selector", async ({ name, selector, distTag }) => {
+      const fixture = readback(name, selector, distTag);
+      await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
+        `${name}: npm dist-tag ${distTag} points to ${selector ?? "<missing>"}`,
+      );
+      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
+    });
   });
 
   describe.each([
