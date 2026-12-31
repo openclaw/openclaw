@@ -1,3 +1,4 @@
+import { usageModelIdentity } from "../../../../src/shared/usage-aggregates.js";
 import type { SessionsUsageResult, UsageCreatorModel } from "../../../../src/shared/usage-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
@@ -9,17 +10,35 @@ function sameCreatorModel(a: UsageCreatorModel | undefined, b: CreatorModel | un
   return a?.provider === b?.provider && a?.model === b?.model;
 }
 
+function sameTotals(a: SessionsUsageResult["totals"], b: SessionsUsageResult["totals"]) {
+  return a.totalTokens === b.totalTokens && a.totalCost === b.totalCost;
+}
+
 function sameCreatorPopulation(previous: SessionsUsageResult, next: SessionsUsageResult) {
   const before = previous.aggregates.byCreator ?? [];
   const after = next.aggregates.byCreator ?? [];
-  if (before.length !== after.length || previous.overview?.total !== next.overview?.total) {
+  if (
+    before.length !== after.length ||
+    previous.overview?.total !== next.overview?.total ||
+    previous.aggregates.byModel.length !== next.aggregates.byModel.length ||
+    !sameTotals(previous.totals, next.totals)
+  ) {
     return false;
   }
   const groups = new Map(before.map((group) => [group.key, group]));
-  return after.every(({ key, sessionCount, totals }) => {
-    const group = groups.get(key);
-    return group?.sessionCount === sessionCount && group.totals.totalTokens === totals.totalTokens;
-  });
+  const models = new Map(
+    previous.aggregates.byModel.map((row) => [usageModelIdentity(row.provider, row.model), row]),
+  );
+  return (
+    after.every(({ key, sessionCount, totals }) => {
+      const group = groups.get(key);
+      return group?.sessionCount === sessionCount && sameTotals(group.totals, totals);
+    }) &&
+    next.aggregates.byModel.every(({ provider, model, count, totals }) => {
+      const row = models.get(usageModelIdentity(provider, model));
+      return row?.count === count && sameTotals(row.totals, totals);
+    })
+  );
 }
 
 export function createCreatorModelScope(
@@ -124,8 +143,8 @@ export function createCreatorModelScope(
       }
       const loading = overviewLoading() || request.pending;
       const inScope = report && matchesFilters(report.query);
-      const sameSearch = report?.query.query === currentQuery().query;
-      const current = inScope && (sameSearch || loading) ? report : undefined;
+      const fresh = report?.query === requested && requested?.query === currentQuery().query;
+      const current = inScope && (fresh || loading) ? report : undefined;
       return {
         model,
         rows: current?.usage?.rows,
@@ -133,7 +152,7 @@ export function createCreatorModelScope(
         partial: current?.partial,
         groups: current?.groups,
         loading,
-        retained: Boolean(current && !sameSearch),
+        retained: Boolean(current && !fresh),
       };
     },
   };

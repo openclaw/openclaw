@@ -205,6 +205,41 @@ it.each([false, true])(
   },
 );
 
+it("retires the old model split on a changed mix and a failed same-filter refresh", async () => {
+  const changed = [
+    session("Alex", [
+      ["first", 40],
+      ["second", 81],
+    ]),
+    rows[1]!,
+  ];
+  const refresh = Promise.withResolvers<ReturnType<typeof report>>();
+  let fresh = false;
+  let refreshing = false;
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    if (refreshing) {
+      return refresh.promise;
+    }
+    return report(params, fresh ? changed : rows);
+  });
+  await pick(page.element, "shared, first");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  fresh = true;
+  page.read().callbacks.display.onChange({ sessionSort: "recent", sessionSortDir: "asc" });
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["40"]));
+  refreshing = true;
+  const pending = page.refresh();
+  await page.updateComplete;
+  expect(page.querySelector(".usage-creators")?.closest("[hidden][inert]")).not.toBeNull();
+  refresh.reject(new Error("fixture overview failure"));
+  await pending;
+  await waitForSolid(() => expect(page.read().data.error).toContain("fixture overview failure"));
+  expect(cells(page.element)).toEqual([]);
+});
+
 it.each([
   [false, 0],
   [true, 0],
