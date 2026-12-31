@@ -524,9 +524,10 @@ actor MacGatewayProfileStore {
             } else {
                 nil
             }
+            let sendsSecret = browserSession == nil && item.credentials.personalTailscaleAuthentication != true
             return MacGatewayCatalogProfile(
                 profile: profile,
-                canPromote: token?.isEmpty == false,
+                canPromote: sendsSecret && token?.isEmpty == false,
                 usesBrowserIdentity: browserSession != nil,
                 browserSessionExpiresAt: browserSession?.expiresAt,
                 authKind: authKind,

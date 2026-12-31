@@ -851,6 +851,35 @@ struct MacGatewayBrowserSessionStoreTests {
         await store.dataStore.httpCookieStore.allCookies().first { $0.name == "ui-theme" }?.value
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func `primary promotion follows the token the saved Gateway actually sends`(personalTailscale: Bool) async throws {
+        try await self.withIsolatedStore { store in
+            let url = try #require(URL(string: "wss://primary-\(UUID().uuidString.lowercased()).tail1.ts.net"))
+            let profile = try await store.saveConnection(
+                name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            do {
+                if personalTailscale {
+                    try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
+                }
+                let catalog = try await store.catalogProfiles()
+                let entry = try #require(catalog.first { $0.profile.id == profile.id })
+                let endpoint = try await store.endpoint(profileID: profile.id)
+                if personalTailscale {
+                    #expect(endpoint.config.token == nil)
+                    #expect(!entry.canPromote)
+                } else {
+                    #expect(endpoint.config.token == "owner")
+                    #expect(entry.canPromote)
+                }
+            } catch {
+                try? await store.remove(profileID: profile.id)
+                throw error
+            }
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
     @MainActor
     private func withIsolatedStore(_ body: (MacGatewayProfileStore) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory
