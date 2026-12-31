@@ -192,13 +192,10 @@ async function verifySelection(
     const host = createAiTransportHost({
       buildModelFetch: () => async (input, init) => {
         requests.push(new Request(input, init));
-        const event = {
-          id: "reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return new Response(
+          'data: {"id":"reply","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
       },
     });
     await runWithAiTransportHost(host, async () => {

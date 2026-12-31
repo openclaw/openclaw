@@ -83,6 +83,7 @@ import {
   claudeCliSessionTranscriptHasContent,
   claudeCliSessionTranscriptHasOrphanedToolUse,
 } from "../command/attempt-execution.helpers.js";
+import { resolveClaudeCliProjectsDir } from "../command/claude-cli-project-dir.js";
 import {
   resolvePromptBuildHookResult,
   type ResolvedPromptBuildHookResult,
@@ -1339,11 +1340,12 @@ async function prepareCliRunContextWithinReadFence(
       savedAuthProfileIds.has(effectiveAuthProfileId)
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
-      backend: isSideQuestion
-        ? { ...processPerTurnBackend, sessionMode: "none" as const }
-        : params.disableCliLiveSession
-          ? processPerTurnBackend
-          : preparedBackend.backend,
+      backend:
+        isSideQuestion || preparedExecution?.singleUseSession
+          ? { ...processPerTurnBackend, sessionMode: "none" as const }
+          : params.disableCliLiveSession
+            ? processPerTurnBackend
+            : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
       ...(params.skillsSnapshot && !params.controlOperation
         ? {
@@ -1566,6 +1568,7 @@ async function prepareCliRunContextWithinReadFence(
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
     const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
+    const preparingFork = freshFork || params.forkCliSessionOnResume;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
@@ -1584,6 +1587,22 @@ async function prepareCliRunContextWithinReadFence(
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const privateContext = executionTarget.kind === "plugin";
+    const claudeForkHistory =
+      preparingFork &&
+      localClaude &&
+      cliHistoryAdmission?.replaysHistory &&
+      params.cliSessionBinding &&
+      (params.cliSessionBinding.forkNextResume || localFork) &&
+      params.cliSessionResumeAt
+        ? {
+            projectsDir: resolveClaudeCliProjectsDir(
+              undefined,
+              resolveCliChildEnv(preparedBackendFinal).env,
+            ),
+            cliSessionId: params.cliSessionBinding.sessionId,
+            throughCheckpointId: params.cliSessionResumeAt,
+          }
+        : undefined;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1600,16 +1619,17 @@ async function prepareCliRunContextWithinReadFence(
           config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
+          claudeForkHistory,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
-            Boolean(forkSource) &&
-            !reusableCliSessionId &&
-            !cliHistoryAdmission?.forkRequesterUserEntryId &&
-            privateContext,
+            (Boolean(forkSource) &&
+              !reusableCliSessionId &&
+              !cliHistoryAdmission?.forkRequesterUserEntryId &&
+              privateContext) ||
+            (freshFork && executionTarget.kind === "process"),
           forkImageInput:
-            (freshFork ||
-              params.forkCliSessionOnResume ||
+            (preparingFork ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
             privateContext
               ? { workspaceDir, config: runConfig }
@@ -1633,7 +1653,7 @@ async function prepareCliRunContextWithinReadFence(
       history: {
         replayed: Boolean(
           sessionPromptContext?.resumeContext ||
-          (shouldPrepareOpenClawHistoryPrompt && sessionPromptContext?.reseedMessages.length),
+          (!reusableCliSessionId && sessionPromptContext?.reseedMessages.length),
         ),
         gapNotice: Boolean(sessionPromptContext?.sessionGapContext),
       },
@@ -1730,11 +1750,17 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
+    const quoted = historyPromptCurrentTurn.replace(/["\\$`!]/gu, "$&$&").replace(/['@]/gu, "0000");
+    const room = Math.floor((114_000 - Buffer.byteLength(quoted)) / 4);
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
-          maxHistoryChars: autoReseedHistoryChars,
+          maxHistoryChars:
+            backendResolved.id === "google-gemini-cli"
+              ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
+              : autoReseedHistoryChars,
+          escapeFileReferences: backendResolved.config.imageArg === "@",
           workspaceDir,
           config: runConfig,
           abortSignal: params.abortSignal,
@@ -1921,6 +1947,11 @@ async function prepareCliRunContextWithinReadFence(
         : undefined,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
+      claudeForkHistory,
+      freshForkRetry:
+        historyInput && sessionPromptContext?.recoverFork
+          ? { prompt: historyPromptCurrentTurn, recover: sessionPromptContext.recoverFork }
+          : undefined,
       resumeContext: sessionPromptContext?.resumeContext,
       freshForkImageContext: sessionPromptContext?.freshForkImageContext,
       forkReplay: sessionPromptContext?.forkReplay,

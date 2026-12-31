@@ -11,6 +11,7 @@ import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
+import { downloadGeneratedVideoAsset } from "./provider-assets.js";
 import {
   resolveCapabilityModelCandidates,
   resolveCapabilityModelCandidatesAsync,
@@ -180,6 +181,48 @@ it("preserves missing, skipped, and failed attempts before the first usable resu
     ],
   });
 });
+
+it.each([503, 401, 403])(
+  "does not generate a fallback after a completed video download fails with HTTP %s",
+  async (status) => {
+    const generated: string[] = [];
+    const failure = new ProviderHttpError(`Video download failed (HTTP ${status})`, { status });
+    const result = runMediaGenerationCandidates({
+      request: {
+        ...candidateRequest("video", ["primary", "fallback"]),
+        authStore: createAuthProfileStoreFixture({
+          "primary:default": createApiKeyCredential("primary", "synthetic-key"),
+        }),
+      },
+      listProviders: () => [],
+      capability: "video",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: (candidate) => async () => {
+        generated.push(candidate.provider);
+        if (candidate.provider === "fallback") {
+          return { buffer: Buffer.from("another paid video") };
+        }
+        return downloadGeneratedVideoAsset({
+          url: "https://video.example.test/result.mp4",
+          timeoutMs: 1_000,
+          defaultTimeoutMs: 1_000,
+          fetchFn: fetch,
+          provider: "primary",
+          taskId: "completed-task",
+          label: "Video download",
+          requestFailedMessage: "Video download failed",
+          fetchResponse: async () => {
+            throw failure;
+          },
+        });
+      },
+    });
+
+    await expect(result).rejects.toBe(failure);
+    expect(generated).toEqual(["primary"]);
+    expect(failure.message).toContain("primary video task completed-task completed");
+  },
+);
 
 it("propagates async prepare failures without submitting a fallback", async () => {
   const error = new Error("provider registry unavailable");

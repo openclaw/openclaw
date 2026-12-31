@@ -196,6 +196,7 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
       const state: ReturnType<typeof readMemoryRetrievalIndexState> = {
         meta: null,
         hasIndexedChunks: false,
+        hasIndexedSessions: false,
         hasFtsContent: false,
         vectorState: { state: "empty" },
       };

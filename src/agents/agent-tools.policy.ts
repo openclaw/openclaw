@@ -2,13 +2,18 @@ import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
+import {
+  getToolPolicyChannelPlugin,
+  scheduledAccountStatus,
+} from "../channels/tool-policy-account.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
+import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
@@ -48,6 +53,9 @@ import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
+
+const MAX_MIGRATION_WARNINGS = 256;
+const seenMigrationWarnings = new Set<string>();
 
 const SUBAGENT_TOOL_DENY_ALWAYS = [
   "gateway",
@@ -386,36 +394,19 @@ export function resolveEffectiveToolPolicy(params: {
         .filter((entry) => entry.grants.length > 0);
       const uncovered = uncoveredEntries.flatMap((entry) => entry.grants);
       if (uncovered.length > 0) {
-        logWarn(
+        const warning =
           `tools policy: profile "${profile}"${agentId ? ` (agent "${agentId}")` : ""} has ` +
-            `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
-            `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
-            `explicitly if these tools should be available. See #47487.`,
-        );
+          `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
+          `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
+          `explicitly if these tools should be available. See #47487.`;
+        if (rememberBoundedKey(seenMigrationWarnings, warning, MAX_MIGRATION_WARNINGS)) {
+          logWarn(warning);
+        }
       }
     }
   }
 
   return { ...effectivePolicy, gatewayManagementActionsAllowed };
-}
-
-function scheduledAccountStatus(
-  plugin: ReturnType<typeof getLoadedChannelPlugin> | null,
-  config: OpenClawConfig,
-  accountId: string,
-) {
-  if (plugin === null) {
-    return "lookup failed";
-  }
-  try {
-    const matchesAccount = (id: string) => normalizeAccountId(id) === accountId;
-    if (plugin?.config.listAccountIds(config).some(matchesAccount) === true) {
-      return "account listed";
-    }
-    return plugin ? "account not listed" : "plugin not loaded";
-  } catch {
-    return "account list unreadable";
-  }
 }
 
 export function resolveGroupToolPolicy(params: {
@@ -458,18 +449,11 @@ export function resolveGroupToolPolicy(params: {
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
     if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
-      throw new Error(
-        `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
-      );
+      throw new MissingCronCreatorChannelError(accountId);
     }
     return undefined;
   }
-  let plugin;
-  try {
-    plugin = getLoadedChannelPlugin(channel);
-  } catch {
-    plugin = null;
-  }
+  const plugin = getToolPolicyChannelPlugin(channel);
   if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
     const processStatus = scheduledAccountStatus(plugin, params.config, accountId);
     if (processStatus !== "account listed") {

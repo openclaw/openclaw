@@ -67,6 +67,9 @@ export function registerPreActionCommandFixtures(programLocal: Command): void {
   const channels = programLocal.command("channels");
   command(channels, "add");
   command(channels, "send", ["--json"]);
+  const deadLetters = channels.command("dead-letters").option("--account <id>");
+  command(deadLetters, "list", ["--channel <name>", "--json"]);
+  applyParentDefaultHelpAction(deadLetters);
   applyParentDefaultHelpAction(channels);
   command(programLocal.command("message"), "send", ["--json"]);
 }

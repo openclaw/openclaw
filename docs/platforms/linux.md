@@ -41,9 +41,23 @@ Or mark the AppImage executable and run it. AppImages need FUSE 2
 (`sudo apt install libfuse2`, or `libfuse2t64` on Ubuntu 24.04+); without it,
 run with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-AppImages update themselves. The `.deb` does not add an APT repository, so
-install new versions yourself. Updating the app does not change an existing
-Gateway service.
+AppImages update themselves. If you chose an AppImage to open `openclaw://`
+links, **run the updated AppImage once at the original path before moving or
+renaming it**. This lets OpenClaw recognize the app you chose. If you already
+moved it and links stopped working, put it back under its original filename,
+run it once, then move it and launch it again. Use a path without spaces if
+`xdg-open` cannot launch it.
+
+If link registration times out on a slow drive, allow more time at launch.
+For example, `OPENCLAW_TIMEOUTS='{"desktop.linux-link-lookup":15000}' openclaw-desktop`
+raises the lookup limit from 5 to 15 seconds. Use whole milliseconds from 1 to 2147000000.
+The desktop app reads this value from its launch environment.
+`xdg-mime` gets 40% of the remaining time and another 20% to exit. The rest
+allows for GIO and file checks. After the limit, the app defers registration
+until the next launch. Writes already underway finish normally.
+
+The `.deb` does not add an APT repository, so install new versions yourself.
+Updating the app does not change an existing Gateway service.
 
 ### Desktop compatibility
 
@@ -358,11 +372,16 @@ On systemd 254+ with cgroup v2, managed services keep agent commands separate fr
 Gateway. No setting is needed. If this is not available, OpenClaw runs without it and
 logs the reason at startup.
 
-| Limit         | `agent-exec` value                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------ |
-| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                      |
-| `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection)                          |
-| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM |
+| Limit         | `agent-exec` value                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                                          |
+| `memory.high` | Memory left after the Gateway's reserve, at least the [shared host-exec RAM allowance](/tools/exec#host-memory-protection) |
+| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM                     |
+
+The Gateway's reserve is one eighth of memory, or 1.5 times the Gateway's own memory
+use if that is larger. Files that commands leave in a tmpfs such as `/tmp` or `/dev/shm`
+count toward `memory.high` until they are deleted. If commands slow down in every
+session without a `memory-limit` result, delete large leftover files there.
 
 Disk IO is not capped when the state directory is on ZFS, tmpfs, overlayfs, or NFS,
 which includes default Proxmox LXC containers. The Gateway then logs an

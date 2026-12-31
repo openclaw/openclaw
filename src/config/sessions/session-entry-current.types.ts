@@ -36,6 +36,7 @@ export type SessionEntryCurrentFacts = {
   lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
+  $creatorSession?: unknown;
   forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;
@@ -43,6 +44,7 @@ export type SessionEntryCurrentFacts = {
   subagentControlScope?: unknown;
   inheritedToolPolicyVersion?: unknown;
   inheritedToolPolicySource?: unknown;
+  inheritedToolPolicyScope?: unknown;
   delegatedOperatorSource?: unknown;
   inheritedToolAllow?: unknown;
   inheritedToolDeny?: unknown;

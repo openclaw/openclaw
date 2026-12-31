@@ -358,11 +358,12 @@ function repairTelegramTextAllowFrom(source: OpenClawConfig) {
   const changes: string[] = [];
   for (const { prefix, account } of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
     for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(prefix, account)) {
-      const text = holder[key];
-      const entry = normalizeTelegramAllowFromEntry(text);
-      if (typeof text === "string" && isNumericTelegramSenderUserId(entry)) {
+      const entry = normalizeTelegramAllowFromEntry(holder[key]);
+      if (isNumericTelegramSenderUserId(entry)) {
         holder[key] = [entry];
-        changes.push(`- ${sanitizeForLog(pathLabel)}: changed text to a list with one entry.`);
+        changes.push(
+          `- ${sanitizeForLog(pathLabel)}: changed a single value to a list with one entry.`,
+        );
       }
     }
   }

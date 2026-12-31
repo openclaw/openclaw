@@ -6,6 +6,7 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.sql
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import * as historyWorker from "../config/sessions/session-history-worker-runtime.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as catalog from "./session-transcript-catalog.js";
@@ -23,18 +24,11 @@ it("reads catalog titles and cursor pages in workers and observes later transcri
     await replaceSessionEntry(target, entry);
     await replaceTranscriptEvents(target, [
       { type: "session", version: 3, id: target.sessionId },
-      {
-        type: "message",
-        id: "question",
-        parentId: null,
-        message: { role: "user", content: "Plan the migration" },
-      },
-      {
-        type: "message",
-        id: "answer",
-        parentId: "question",
-        message: { role: "assistant", content: "Start with the history reader" },
-      },
+      messageEvent("question", null, { role: "user", content: "Plan the migration" }),
+      messageEvent("answer", "question", {
+        role: "assistant",
+        content: "Start with the history reader",
+      }),
     ]);
     await waitForSessionTranscriptProjection(target);
     const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });

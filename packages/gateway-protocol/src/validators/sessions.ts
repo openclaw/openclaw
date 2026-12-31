@@ -8,6 +8,16 @@ function checkSessionListOptions(data: unknown) {
   if (params?.subagentView !== undefined && params.spawnedBy === undefined) {
     return { keyword: "required", instancePath: "/subagentView", message: "requires spawnedBy" };
   }
+  if (
+    params?.subagentRequesterAgentId !== undefined &&
+    (params.spawnedBy !== "global" || !params.subagentView)
+  ) {
+    return {
+      keyword: "required",
+      instancePath: "/subagentRequesterAgentId",
+      message: "requires a global subagent view",
+    };
+  }
   const boundaries = params?.activityPulseBoundaries;
   return Array.isArray(boundaries) &&
     boundaries.every((boundary): boundary is number => typeof boundary === "number") &&
@@ -337,6 +347,15 @@ export const validateSessionsGroupsMutationResult = createProtocolValidator(
 export const validateSessionsCompactParams = createProtocolValidator(
   S.SessionsCompactParamsSchema,
   Checks.isSessionsCompactParams,
+);
+export const validateSandboxRecreateParams = createProtocolValidator(
+  S.SandboxRecreateParamsSchema,
+  Checks.isSandboxRecreateParams,
+);
+
+export const validateSessionsForceKillParams = createProtocolValidator(
+  S.SessionsForceKillParamsSchema,
+  Checks.isSessionsForceKillParams,
 );
 export const validateSessionsBranchesListParams = createProtocolValidator(
   S.SessionsBranchesListParamsSchema,

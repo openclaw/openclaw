@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   clearChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -15,7 +14,6 @@ import {
   prefetchSnapshotHost as snapshotHost,
   prefetchSessionRow as row,
   prefetchHistoryResult as historyResult,
-  prefetchSessionKeyFromCall as sessionKeyFromCall,
   settleSessionPrefetch as settlePromises,
 } from "./session-prefetch.test-support.ts";
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
@@ -32,41 +30,8 @@ describe("prefetch read retirement", () => {
     ({ cache, store, updatePrefetch } = fixture);
   });
   afterEach(async () => fixture.dispose());
-  it("retires the running reader and keeps the short schedule for new intent", async () => {
-    const first = "agent:main:first";
-    const intended = "agent:main:intended";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    let signal: AbortSignal | undefined;
-    const request = vi.fn(
-      (_method: string, params: unknown, options?: { signal?: AbortSignal }) => {
-        if ((params as { sessionKey: string }).sessionKey !== first) {
-          return Promise.resolve(historyResult(intended));
-        }
-        signal = options?.signal;
-        return response.promise;
-      },
-    );
-    onTestFinished(() => response.resolve(historyResult(first)));
-    const state = prefetchState(request, [row(first, NOW - 1), row(intended, NOW - 2)]);
-    updatePrefetch(state);
-    fixture.intend(first);
-    await advancePrefetch(300);
-    fixture.intend(intended);
-    expect(signal?.aborted).toBe(true);
-    await settlePromises();
-    await advancePrefetch(74);
-    expect(request).toHaveBeenCalledOnce();
-    await advancePrefetch(1);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([first, intended]);
-    response.resolve(historyResult(first));
-    await settlePromises();
-    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey: first })).toBeNull();
-    expect(
-      readChatSessionSnapshot(cache, snapshotHost, { sessionKey: intended })?.messages,
-    ).toEqual(historyResult(intended).messages);
-  });
   it.each([
-    "new intent",
+    "opening the chat",
     "foreground loading",
     "hidden document",
     "disconnect",
@@ -90,12 +55,11 @@ describe("prefetch read retirement", () => {
       const request = vi.spyOn(snapshot.client!, "request");
       onTestFinished(() => response.resolve(historyResult(key)));
       updatePrefetch(snapshot);
-      fixture.intend(key);
-      await advancePrefetch(300);
+      await advancePrefetch();
       expect(request).toHaveBeenCalledOnce();
 
-      if (change === "new intent") {
-        fixture.intend("agent:main:next");
+      if (change === "opening the chat") {
+        updatePrefetch({ ...snapshot, openSessionKeys: [key] });
       } else if (change === "foreground loading") {
         updatePrefetch({ ...snapshot, loadingSessionKeys: snapshot.openSessionKeys });
       } else if (change === "hidden document") {
@@ -119,53 +83,6 @@ describe("prefetch read retirement", () => {
     },
   );
 
-  it("keeps an opened chat's reader until another chat may preload", async () => {
-    const opened = "agent:main:opened";
-    const next = "agent:main:next";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    let signal: AbortSignal | undefined;
-    const request = vi.fn(
-      (_method: string, params: unknown, options?: { signal?: AbortSignal }) => {
-        if ((params as { sessionKey: string }).sessionKey === next) {
-          return Promise.resolve(historyResult(next));
-        }
-        signal = options?.signal;
-        return response.promise;
-      },
-    );
-    onTestFinished(() => response.resolve(historyResult(opened)));
-    const state = prefetchState(request, [row(opened, NOW - 1), row(next, NOW - 2)]);
-    updatePrefetch(state);
-    fixture.intend(opened);
-    await advancePrefetch(300);
-    updatePrefetch({ ...state, openSessionKeys: [opened], loadingSessionKeys: [opened] });
-    fixture.intend(next);
-    expect(signal?.aborted).toBe(false);
-
-    updatePrefetch({ ...state, openSessionKeys: [opened] });
-    expect(signal?.aborted).toBe(true);
-    await settlePromises();
-    await advancePrefetch(300);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([opened, next]);
-  });
-
-  it("does not retry a failed preload after its chat opens", async () => {
-    const key = "agent:main:opened";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    const request = vi.fn(() => response.promise);
-    const state = prefetchState(request, [row(key, NOW - 1)]);
-    updatePrefetch(state);
-    fixture.intend(key);
-    await advancePrefetch(300);
-    updatePrefetch({ ...state, openSessionKeys: [key] });
-    response.reject(
-      new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
-    );
-    await settlePromises();
-    await advancePrefetch(10_000);
-    expect(request).toHaveBeenCalledOnce();
-  });
-
   it("keeps a held prefetch when a different session is invalidated", async () => {
     const key = "agent:main:current";
     const response = createDeferred<ReturnType<typeof historyResult>>();
@@ -179,8 +96,7 @@ describe("prefetch read retirement", () => {
     );
     onTestFinished(() => response.resolve(historyResult(key)));
     updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
+    await advancePrefetch();
     clearChatMessagesFromCache(cache, snapshotHost, { sessionKey: "agent:main:other" });
     expect(signal?.aborted).toBe(false);
     response.resolve(historyResult(key));

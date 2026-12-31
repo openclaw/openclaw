@@ -9,6 +9,7 @@ export function RolePicker(props: {
   roles: Role[];
   disabled: boolean;
   onSelect: (role: MemberRole) => void;
+  triggerRef?: (element: HTMLButtonElement) => void;
 }) {
   return (
     <div class="ocid-access__role-picker">
@@ -18,6 +19,7 @@ export function RolePicker(props: {
         label={roleText("role")}
         searchable={false}
         disabled={props.disabled}
+        focusRef={({ trigger }) => props.triggerRef?.(trigger)}
         onChange={(value) => {
           if (grantableRoles(props.roles).some((role) => role.name === value)) {
             props.onSelect(value);

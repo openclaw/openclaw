@@ -26,7 +26,7 @@ import {
 } from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import type { AssignSnapshotRef } from "./snapshot-refs.js";
-import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
+import { ARIA_INTERACTIVE_ROLES, CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import {
   appendSnapshotUrls,
   SNAPSHOT_URL_SCRIPT,
@@ -42,7 +42,7 @@ async function findCursorInteractiveElements(
     const evaluated = (await send("Runtime.evaluate", {
       expression: `(() => {
           const out = [];
-          const roles = new Set(${JSON.stringify([...INTERACTIVE_ROLES])});
+          const roles = new Set(${JSON.stringify([...ARIA_INTERACTIVE_ROLES])});
           const tags = new Set(["a","button","input","select","textarea","details","summary"]);
           document.querySelectorAll("[${attr}]").forEach((el) => el.removeAttribute("${attr}"));
           for (const el of document.body ? document.body.querySelectorAll("*") : []) {
