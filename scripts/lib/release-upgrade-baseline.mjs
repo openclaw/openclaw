@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareAscii } from "./canonical-json.mjs";
 import {
@@ -304,19 +306,54 @@ function readPublishedVersions(args) {
     }
     return parsed;
   }
-  const raw = execFileSync(
-    "npm",
-    ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
-    },
-  );
-  const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed)) {
-    throw new Error("npm returned a non-array openclaw versions payload");
+  return queryPublishedVersions();
+}
+
+export function queryPublishedVersions() {
+  const attempts = 3;
+  for (let attempt = 1; ; attempt++) {
+    // --prefer-online alone still permits stale cache reads on registry errors.
+    const cache = mkdtempSync(join(tmpdir(), "openclaw-baseline-"));
+    let raw;
+    try {
+      raw = execFileSync(
+        "npm",
+        [
+          "view",
+          "openclaw",
+          "versions",
+          "--json",
+          "--silent",
+          "--prefer-online",
+          "--fetch-retries=0",
+          `--cache=${cache}`,
+        ],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "inherit"],
+          timeout: 30_000,
+          killSignal: "SIGKILL",
+        },
+      );
+    } catch (cause) {
+      if (attempt === attempts) {
+        throw new Error(`npm view openclaw versions failed after ${attempts} attempts`, { cause });
+      }
+      console.error(`npm view openclaw versions failed (attempt ${attempt}/${attempts}); retrying`);
+      continue;
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+    const parsed = JSON.parse(raw);
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.length ||
+      !parsed.every((v) => typeof v === "string" && v.trim())
+    ) {
+      throw new Error("npm returned an invalid openclaw versions payload");
+    }
+    return parsed;
   }
-  return parsed;
 }
 
 const isMain = process.argv[1] ? fileURLToPath(import.meta.url) === process.argv[1] : false;
