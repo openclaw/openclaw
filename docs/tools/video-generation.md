@@ -190,6 +190,8 @@ looping clip.
   respectively). Set `timeouts["plugin.xai.video-generation"]` or
   `timeouts["plugin.pixverse.video-generation"]` in milliseconds to change that
   default. A saved video timeout or an explicit request takes precedence.
+  The tool uses the configuration it started with. Changing a timeout during
+  provider setup applies to the next request, not the one already in progress.
 </ParamField>
 <ParamField path="providerOptions" type="object">
   Provider-specific options as a JSON object (e.g. `{"seed": 42, "draft": true}`).

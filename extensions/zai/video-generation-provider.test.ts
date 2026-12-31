@@ -3,8 +3,12 @@ import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type * as Video from "openclaw/plugin-sdk/video-generation";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
 let provider: Video.VideoGenerationProvider;
@@ -45,6 +49,10 @@ it.each([
   ["https://proxy.example/zai/", "https://proxy.example/zai"],
 ])("Z.AI generates and downloads video from %s via %s", async (configured, baseUrl) => {
   const processing = configured === undefined;
+  if (processing) {
+    setRuntimeConfigSnapshot({ timeouts: { "plugin.zai.video-generation": 30_000 } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+  }
   const remote = configured === "https://proxy.example/zai/";
   vi.useFakeTimers();
   const release = mockSubmit();
@@ -73,6 +81,9 @@ it.each([
     videos: [{ buffer: Buffer.from("mp4-bytes"), mimeType: "video/mp4" }],
     metadata: { taskId: "task-1", status: "SUCCESS" },
   });
+  if (processing) {
+    expect(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 600_000 });
+  }
   expect(postJsonRequestMock).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       url: `${baseUrl}/videos/generations`,

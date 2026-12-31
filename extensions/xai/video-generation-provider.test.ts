@@ -184,13 +184,21 @@ it.each<[string, boolean, VideoBudget, number, number]>([
   ["direct default", false, {}, 600_000, 600_000],
   ["direct unrelated map", false, { unrelated: true }, 600_000, 600_000],
   ["direct configured default", false, { scoped: 600_000 }, 560_000, 10_000],
-  ["direct host default", false, { host: 600_000, unrelated: true }, 560_000, 10_000],
+  ["direct unrelated snapshot", false, { host: 600_000, unrelated: true }, 600_000, 600_000],
+  ["direct empty map", false, { host: 600_000 }, 600_000, 600_000],
   ["direct environment default", false, { env: 600_000 }, 560_000, 10_000],
   ["registered default", true, {}, 560_000, 10_000],
   ["saved default", true, { saved: 600_000, scoped: 800_000 }, 560_000, 10_000],
   ["explicit default", true, { explicit: 600_000, saved: 800_000 }, 560_000, 10_000],
   ["scoped before host", true, { scoped: 700_000, host: 600_000 }, 660_000, 110_000],
-  ["host before environment", true, { scoped: 0, host: 700_000, env: 600_000 }, 660_000, 110_000],
+  [
+    "environment after invalid map",
+    true,
+    { scoped: 0, host: 700_000, env: 600_000 },
+    560_000,
+    10_000,
+  ],
+  ["registered unrelated snapshot", true, { unrelated: true, host: 700_000 }, 560_000, 10_000],
   ["environment", true, { env: 700_000 }, 660_000, 110_000],
 ])(
   "keeps the %s allowance through download",
@@ -268,6 +276,33 @@ it.each<[string, boolean, VideoBudget, number, number]>([
     }
   },
 );
+
+it("keeps the captured config when video setup overlaps a timeout reload", async () => {
+  vi.useFakeTimers();
+  const updated = { timeouts: { "plugin.xai.video-generation": 1_000 } };
+  try {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    auth.mockImplementationOnce(async () => {
+      setRuntimeConfigSnapshot(updated);
+      return { apiKey: "provider-key" };
+    });
+    complete();
+    await expect(generate()).resolves.toMatchObject({
+      videos: [{ buffer: Buffer.from("video-bytes") }],
+    });
+    complete();
+    await expect(generate({ cfg: updated })).resolves.toMatchObject({
+      videos: [{ buffer: Buffer.from("video-bytes") }],
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect([request(0), request(1)]).toMatchObject([{ timeoutMs: 600_000 }, { timeoutMs: 1_000 }]);
+    expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([600_000, 600_000, 1_000, 1_000]);
+  } finally {
+    clearRuntimeConfigSnapshot();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  }
+});
 
 it("stops polling an unfinished task at the deadline without resubmitting", async () => {
   vi.useFakeTimers();

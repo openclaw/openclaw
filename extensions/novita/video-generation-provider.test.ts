@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as providerHttp from "openclaw/plugin-sdk/provider-http-test-mocks";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type * as Video from "openclaw/plugin-sdk/video-generation";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
 
 const { postJsonRequestMock, fetchWithTimeoutMock } = providerHttp.getProviderHttpMocks();
@@ -114,6 +118,8 @@ it.each<[string, Partial<Video.VideoGenerationRequest>, unknown]>([
 });
 
 it("waits through queued and processing tasks before downloading", async () => {
+  setRuntimeConfigSnapshot({ timeouts: { "plugin.novita.video-generation": 30_000 } });
+  onTestFinished(clearRuntimeConfigSnapshot);
   for (const status of ["TASK_STATUS_QUEUED", "TASK_STATUS_PROCESSING"]) {
     fetchWithTimeoutMock.mockResolvedValueOnce(Response.json({ task: { status } }));
   }
@@ -126,6 +132,7 @@ it("waits through queued and processing tasks before downloading", async () => {
     await vi.advanceTimersByTimeAsync(1);
     const result = await pending;
 
+    expect(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 120_000 });
     expect(result.videos).toMatchObject([video]);
     const pollUrl = `${baseUrl}/v3/async/task-result?task_id=task-1`;
     expect(fetchWithTimeoutMock.mock.calls.map(([url]) => url)).toEqual([

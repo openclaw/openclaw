@@ -36,6 +36,7 @@ Page text and page errors are untrusted external content. If a site needs a sign
 | `requestLogin`                   | Asks the user to [sign in from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in). Pass the `targetId` on the host browser, end the turn, and wait for the tab. |
 
 - Set `timeouts["plugin.browser.client.open-tab"]` in milliseconds for slower pages. A value above 120,000 also raises the default navigation ceiling for `open`. An explicit `plugin.browser.navigation.max` still caps it.
+- On Chrome MCP, `timeouts["plugin.browser.mcp.request"]` limits each request. A larger limit does not extend the time allowed to open a tab or wait for the new page to respond.
 - For `requests` and `errors`, `limit` keeps the most recent entries (default 50). `clear=true` empties the **whole** log after reading, including entries that were not returned.
 - `text`, `requests`, `errors`, `emulate`, `download`, and `waitfordownload` do not work with [existing-session profiles](/tools/browser/existing-session#existing-session-feature-limitations).
 - If a screenshot times out and the next one returns a recovery error, retry later, or close and reopen that tab.

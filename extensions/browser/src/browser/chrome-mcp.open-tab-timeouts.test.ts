@@ -145,9 +145,25 @@ describe("Chrome MCP open-tab budgets", () => {
       lists: [undefined, 90_000, 95_000],
     },
     {
+      budgets: { tab: 120_000, create: 5_000, nav: 5_000 },
+      expected: [
+        [5_000, 60_000],
+        [5_000, 10_000],
+      ],
+      lists: [undefined, 5_000, 10_000],
+    },
+    {
+      budgets: { tab: 120_000, create: 90_000, nav: 90_000, request: 110_000 },
+      expected: [
+        [90_000, 95_000],
+        [90_000, 95_000],
+      ],
+      lists: [110_000, 90_000, 95_000],
+    },
+    {
       budgets: { tab: 120_000, create: 5_000, nav: 5_000, request: 90_000 },
       expected: [
-        [5_000, 90_000],
+        [5_000, 60_000],
         [5_000, 10_000],
       ],
       lists: [90_000, 5_000, 10_000],

@@ -3,12 +3,16 @@ import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type {
   VideoGenerationProvider,
   VideoGenerationRequest,
 } from "openclaw/plugin-sdk/video-generation";
 import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
 let provider: VideoGenerationProvider;
@@ -104,6 +108,9 @@ it.each<{ model: string; request: Request; input: Record<string, unknown> }>([
 });
 
 it("uses model-specific capabilities through the shared runtime", async () => {
+  vi.useFakeTimers();
+  setRuntimeConfigSnapshot({ timeouts: { "plugin.kie.video-generation": 30_000 } });
+  onTestFinished(clearRuntimeConfigSnapshot);
   mockSuccess();
   const result = await generateRuntimeVideo(
     {
@@ -121,6 +128,7 @@ it("uses model-specific capabilities through the shared runtime", async () => {
       log: { warn: vi.fn(), debug: vi.fn() },
     },
   );
+  expect(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 600_000 });
   expectPost(1, `${API}/createTask`, {
     model: "grok-imagine/text-to-video",
     input: { prompt: PROMPT, duration: 29, resolution: "1080p", aspect_ratio: "16:9" },

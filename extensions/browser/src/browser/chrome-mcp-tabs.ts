@@ -297,18 +297,17 @@ async function openChromeMcpTabWithLease(
     };
     options.signal?.throwIfAborted();
     const createCallTimeoutMs = withinTabBudget(
-      requestCapMs ??
-        Math.max(
-          DEFAULT_REQUEST_TIMEOUT_MSEC,
-          resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
-        ),
+      Math.max(
+        DEFAULT_REQUEST_TIMEOUT_MSEC,
+        resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
+      ),
     );
     try {
       const result = await operation.callTool(
         "new_page",
         {
           url: initialUrl,
-          timeout: Math.min(newPageTimeoutMs, createCallTimeoutMs),
+          timeout: Math.min(newPageTimeoutMs, createCallTimeoutMs, requestCapMs ?? Infinity),
         },
         {
           preserveSessionOnTimeout:

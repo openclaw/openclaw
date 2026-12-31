@@ -100,9 +100,9 @@ it("submits async Wan generation, polls task status, and downloads the resulting
 });
 
 it.each([
-  { installed: 240_000, map: undefined, env: undefined, caller: undefined, expected: 240_000 },
+  { installed: 240_000, map: undefined, env: undefined, caller: undefined, expected: 120_000 },
   { installed: 240_000, map: 30_000, env: 15_000, caller: undefined, expected: 30_000 },
-  { installed: 240_000, map: -1, env: 15_000, caller: undefined, expected: 240_000 },
+  { installed: 240_000, map: -1, env: 15_000, caller: undefined, expected: 15_000 },
   { installed: undefined, map: 30_000, env: 30_000, caller: 120_000, expected: 120_000 },
   { installed: undefined, map: 120_000, env: 120_000, caller: 30_000, expected: 30_000 },
   { installed: undefined, map: undefined, env: 30_000, caller: undefined, expected: 30_000 },
