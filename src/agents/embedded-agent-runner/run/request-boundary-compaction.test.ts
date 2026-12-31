@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import {
   createBoundaryAwareStreamFnForModel,
@@ -18,7 +19,12 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import {
+  capturePreparedTranscriptModelPromptProjection,
+  rewritePreparedTranscriptMessageAtAnchor,
+} from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
@@ -31,12 +37,14 @@ import {
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { sessionChanges, type SessionRowChange } from "../../../sessions/session-row-changes.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -58,8 +66,10 @@ import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
+import { persistIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   clearPromptCacheKeepWarmState,
+  notePromptCacheKeepWarmChange,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
@@ -414,6 +424,9 @@ async function fixture(
     model?: Model;
     maxOutputTokens?: number;
     outputProvider?: string | null;
+    createLateSummaryWriter?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["createLateSummaryWriter"];
     resolveOutputTokens?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["resolveOutputTokens"];
@@ -518,6 +531,7 @@ async function fixture(
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
+          createLateSummaryWriter: options.createLateSummaryWriter,
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
@@ -3135,6 +3149,9 @@ describe("idle summary held by keep-warm", () => {
       extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
       summary?: string;
       resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
+      createLateSummaryWriter?: NonNullable<
+        Parameters<typeof fixture>[0]
+      >["createLateSummaryWriter"];
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -3179,6 +3196,7 @@ describe("idle summary held by keep-warm", () => {
         modelSwitch: options.modelSwitch,
         extension: options.extension,
         resolveOutputTokens: options.resolveOutputTokens,
+        createLateSummaryWriter: options.createLateSummaryWriter,
       })),
     };
   }
@@ -3691,6 +3709,206 @@ describe("idle summary held by keep-warm", () => {
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(requests).toHaveLength(0);
   });
+
+  it("rebuilds a cold return without asking the utility model after a plugin cancels", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({
+      createLateSummaryWriter,
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(before).toHaveBeenCalledOnce();
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("rebuilds a cold return when the utility model cannot be prepared", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        throw new Error("The account store cannot be read.");
+      },
+    });
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("keeps the notes of a late summary when an older held summary goes away", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.row = f.scope;
+    await f.manager.appendMessageAsync({ role: "user", content: "and silver?", timestamp: 11 });
+    const lastReply = await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "silver too" }], "stop", 12),
+    );
+    await f.manager.appendMessageAsync({ role: "user", content: "I am back", timestamp: 13 });
+    f.session.agent.state.messages = f.manager.buildSessionContext().messages;
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(heldFor(f.manager)).toBeUndefined();
+    await f.prepareRequest(100);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: lastReply },
+    });
+  });
+
+  it.each([
+    ["cannot be read", undefined],
+    ["is no longer in the transcript", "gone"],
+  ])("rebuilds a cold return when its last reply %s", async (_name, missingReply) => {
+    let breakHistory = () => {};
+    const lookup = vi.fn(() => {
+      if (!missingReply) {
+        throw new Error("history unavailable");
+      }
+      return [{ ...reply, id: missingReply }];
+    });
+    const request = vi.fn();
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        breakHistory();
+        return {
+          route: { provider: "utility", model: "small" },
+          createRequest: () => request,
+        };
+      },
+    });
+    const branch = f.manager[sessionManagerReadTranscriptBranch]();
+    const reply = expectDefined(
+      branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant"),
+      "last reply",
+    );
+    breakHistory = () => {
+      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(lookup);
+    };
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toEqual([]);
+  });
+
+  it("asks for no late summary while a ready one is kept after a failed append", async () => {
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({ createLateSummaryWriter });
+    vi.spyOn(f.manager, "appendCompactionAsync").mockRejectedValueOnce(new Error("disk is busy"));
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(heldFor(f.manager)).toBeDefined();
+    expect(compactionEntries(f.manager)).toEqual([]);
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the notes of a late summary that was saved although its append failed", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    promptCacheKeepWarmState.held.clear();
+    const append = f.manager.appendCompactionAsync.bind(f.manager);
+    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+      await append(...args);
+      throw new Error("lost acknowledgement");
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
+  });
+
+  it.each(["saves", "removes"] as const)(
+    "%s the row of a held summary when a transcript write is still open",
+    async (action) => {
+      const f = await idleSession();
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.row = f.scope;
+      await persistIdleSummary(held);
+      const { generation } = held.source;
+      const entryId = await f.manager.appendMessageAsync({
+        role: "user",
+        content: "and silver?",
+        timestamp: 11,
+      });
+      const anchor = expectDefined(
+        await readActiveTranscriptEntryAnchorAsync({ ...f.scope, entryId: entryId! }),
+        "message anchor",
+      );
+      const changes: SessionRowChange[] = [];
+      const unsubscribe = sessionChanges.subscribeFacts((change) => {
+        changes.push(change);
+      });
+      try {
+        await capturePreparedTranscriptModelPromptProjection(
+          anchor,
+          "[media attached: notes.txt]\n\nand silver?",
+          () => {},
+        );
+      } finally {
+        unsubscribe();
+      }
+      await runOpenClawAgentWriteAdmission(
+        toDatabaseOptions(resolveSqliteTranscriptScope(anchor)),
+        async () => {
+          if (action === "removes") {
+            promptCacheKeepWarmState.held.discard(idleKey, held);
+          } else {
+            changes.forEach((change) => notePromptCacheKeepWarmChange(change, Date.now()));
+            expect(held.source.generation).not.toBe(generation);
+          }
+          await import("../../prompt-cache-idle-summary-store.js");
+          await nextTurn();
+          await nextTurn();
+        },
+        false,
+        undefined,
+        undefined,
+        undefined,
+        "transcript-only",
+      );
+      await vi.waitFor(() =>
+        expect(loadSessionEntry(f.scope)?.idleSummary?.source.generation).toBe(
+          action === "saves" ? held.source.generation : undefined,
+        ),
+      );
+    },
+  );
 
   it("asks a plugin once when it cancels the compaction that applies a held summary", async () => {
     const before = vi.fn().mockReturnValueOnce({ cancel: true });

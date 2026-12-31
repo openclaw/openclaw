@@ -24,7 +24,10 @@ import {
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
+import {
+  describeMessageActionPartialDelivery,
+  projectGatewayQueuedDeliveryResult,
+} from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -679,7 +682,7 @@ function* createMessageToolSteps(
                 return jsonResult(queuedDelivery);
               }
               decisions.recordTypedDenial(error);
-              throw error;
+              throw describeMessageActionPartialDelivery(error);
             }
           }
           if (
