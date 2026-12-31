@@ -13,6 +13,7 @@ import type {
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
@@ -27,7 +28,11 @@ type MappedMcpSource = {
 
 const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 60_000;
 
-function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
+function mapMcpServers(
+  raw: unknown,
+  sourceLabel: string,
+  warnings: string[],
+): Record<string, unknown> | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
@@ -59,7 +64,9 @@ function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
         Number.isFinite(value.timeout) &&
         value.timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
       ) {
-        next.requestTimeoutMs = value.timeout;
+        warnings.push(
+          `The ${Math.ceil(value.timeout / 1_000)} second Claude time limit for MCP server "${sanitizeTerminalText(name)}" (${sourceLabel}) is not imported. OpenClaw stops its tool calls after 60 seconds by default. To allow more, set a request timeout with openclaw mcp configure --timeout <seconds>. It also applies to tool discovery.`,
+        );
       }
       mapped[name] = next;
     }
@@ -67,7 +74,10 @@ function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
   return Object.keys(mapped).length > 0 ? mapped : undefined;
 }
 
-async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[]> {
+async function collectMcpSources(
+  source: ClaudeSource,
+  warnings: string[],
+): Promise<MappedMcpSource[]> {
   const sources: MappedMcpSource[] = [];
   const add = (
     sourceId: string,
@@ -75,7 +85,7 @@ async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[
     sourcePath: string | undefined,
     raw: unknown,
   ) => {
-    const servers = mapMcpServers(raw);
+    const servers = mapMcpServers(raw, sourceLabel, warnings);
     if (servers && sourcePath) {
       sources.push({ sourceId, sourceLabel, sourcePath, servers });
     }
@@ -143,6 +153,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
+  const mcpWarnings: string[] = [];
   const skillWarnings: string[] = [];
   const memoryOnly =
     ctx.itemKinds !== undefined &&
@@ -157,7 +168,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     })),
   );
   if (!memoryOnly) {
-    const mcpSources = await collectMcpSources(source);
+    const mcpSources = await collectMcpSources(source, mcpWarnings);
     const counts = new Map<string, number>();
     for (const mcpSource of mcpSources) {
       for (const name of Object.keys(mcpSource.servers)) {
@@ -267,6 +278,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
+    ...mcpWarnings,
     ...skillWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [

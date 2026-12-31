@@ -336,7 +336,7 @@ it.each([true, false])(
   },
 );
 
-it("imports only Claude MCP tool timeouts longer than the OpenClaw default", async () => {
+it("warns about Claude MCP time limits longer than the OpenClaw default", async () => {
   const url = "https://mcp.example.com/mcp";
   await writeFile(
     path.join(projectDir, ".mcp.json"),
@@ -356,13 +356,17 @@ it("imports only Claude MCP tool timeouts longer than the OpenClaw default", asy
 
   expect(result.summary.errors).toBe(0);
   expect(context.config.mcp?.servers).toEqual({
-    remote: { url, requestTimeoutMs: 600_000 },
-    local: { command: "node", requestTimeoutMs: 60_001 },
+    remote: { url },
+    local: { command: "node" },
     sameAsDefault: { url },
     short: { command: "node" },
     notFinite: { url },
     invalid: { url },
   });
+  expect(result.warnings).toEqual([
+    expect.stringContaining('The 600 second Claude time limit for MCP server "remote"'),
+    expect.stringContaining('The 61 second Claude time limit for MCP server "local"'),
+  ]);
 });
 
 it("honors CLAUDE_CONFIG_DIR for a relocated Claude home", async () => {
