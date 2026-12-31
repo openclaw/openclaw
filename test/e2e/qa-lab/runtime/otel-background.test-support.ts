@@ -229,12 +229,18 @@ export async function sendOtelChannelReply(
     | "sessionless"
     | "untracked"
     | "group"
+    | "direct-group"
     | "failed"
     | "unknown"
     | "not-sent"
     | "mixed",
 ) {
   try {
+    if (phase === "direct-group") {
+      return await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+        sendOtelGroupReply(channel),
+      );
+    }
     if (phase === "untracked") {
       await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
         deliverTestPayload(channel),
@@ -252,43 +258,7 @@ export async function sendOtelChannelReply(
       runDispatch: async () => {
         const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
         if (phase === "group") {
-          const { dispatchInboundMessageWithBufferedDispatcher } =
-            await import("../../../../src/auto-reply/dispatch.js");
-          await dispatchInboundMessageWithBufferedDispatcher({
-            cfg: {
-              agents: { entries: { alice: {}, bob: {} } },
-              broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
-            },
-            ctx: {
-              Provider: channel,
-              Surface: channel,
-              OriginatingChannel: channel,
-              NativeChannelId: "example",
-              ChatType: "group",
-              MessageSid: "group-message",
-              Body: "Synthetic request",
-            },
-            dispatcherOptions: {
-              deliver: async () => {
-                await deliverTestPayload(channel);
-              },
-            },
-            dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
-              logMessageDispatchStarted({
-                channel,
-                sessionKey: ctx.SessionKey,
-                source: "replyResolver",
-              });
-              dispatcher.sendFinalReply({ text: "Synthetic reply" });
-              logMessageProcessed({
-                channel,
-                sessionKey: ctx.SessionKey,
-                agentId: ctx.AgentId,
-                outcome: "completed",
-              });
-              return result;
-            },
-          });
+          await sendOtelGroupReply(channel);
           return result;
         }
         if (phase === "resolver") {
@@ -316,6 +286,42 @@ export async function sendOtelChannelReply(
   } finally {
     await waitForDiagnosticEventsDrained();
   }
+}
+
+async function sendOtelGroupReply(channel: string) {
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  return await dispatchInboundMessageWithBufferedDispatcher({
+    cfg: {
+      agents: { entries: { alice: {}, bob: {} } },
+      broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
+    },
+    ctx: {
+      Provider: channel,
+      Surface: channel,
+      OriginatingChannel: channel,
+      NativeChannelId: "example",
+      ChatType: "group",
+      MessageSid: "group-message",
+      Body: "Synthetic request",
+    },
+    dispatcherOptions: {
+      deliver: async () => {
+        await deliverTestPayload(channel);
+      },
+    },
+    dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+      logMessageDispatchStarted({ channel, sessionKey: ctx.SessionKey, source: "replyResolver" });
+      dispatcher.sendFinalReply({ text: "Synthetic reply" });
+      logMessageProcessed({
+        channel,
+        sessionKey: ctx.SessionKey,
+        agentId: ctx.AgentId,
+        outcome: "completed",
+      });
+      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+    },
+  });
 }
 
 function deliverAnnouncement(trace: DiagnosticTraceContext) {

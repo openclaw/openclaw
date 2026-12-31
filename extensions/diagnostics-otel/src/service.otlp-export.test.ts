@@ -1085,27 +1085,30 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test("keeps participant processing separate from the shared delivery parent", async () => {
-  await startOtelService({ traces: true });
-  await sendOtelChannelReply("telegram", "group");
-  const spans = sdk.exporter.getFinishedSpans();
-  const messages = spans.filter((span) => span.name === "openclaw.message.processed");
-  const turn = messages.find((span) => !span.parentSpanContext);
-  expect(turn).toBeDefined();
-  expect(messages).toHaveLength(3);
-  const children = messages.filter((span) => span !== turn);
-  expect(
-    children
-      .map((span) => span.attributes["openclaw.agent"])
-      .toSorted((a, b) => String(a).localeCompare(String(b))),
-  ).toEqual(["alice", "bob"]);
-  const deliveries = spans.filter((span) => span.name === "openclaw.message.delivery");
-  expect(deliveries).toHaveLength(2);
-  for (const child of [...children, ...deliveries]) {
-    expect(child.spanContext().traceId).toBe(turn?.spanContext().traceId);
-    expect(child.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
-  }
-});
+test.each(["group", "direct-group"] as const)(
+  "keeps participant processing separate from the shared delivery parent: %s",
+  async (phase) => {
+    await startOtelService({ traces: true });
+    await sendOtelChannelReply("telegram", phase);
+    const spans = sdk.exporter.getFinishedSpans();
+    const messages = spans.filter((span) => span.name === "openclaw.message.processed");
+    const turn = messages.find((span) => !span.parentSpanContext);
+    expect(turn).toBeDefined();
+    expect(messages).toHaveLength(3);
+    const children = messages.filter((span) => span !== turn);
+    expect(
+      children
+        .map((span) => span.attributes["openclaw.agent"])
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["alice", "bob"]);
+    const deliveries = spans.filter((span) => span.name === "openclaw.message.delivery");
+    expect(deliveries).toHaveLength(2);
+    for (const child of [...children, ...deliveries]) {
+      expect(child.spanContext().traceId).toBe(turn?.spanContext().traceId);
+      expect(child.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+    }
+  },
+);
 
 test("sets delivery status from the send and leaves an unknown result unset", async () => {
   await startOtelService({ traces: true });
