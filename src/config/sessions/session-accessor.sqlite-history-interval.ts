@@ -23,7 +23,10 @@ import {
 } from "./session-accessor.sqlite-closed-reset-interval.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
-import { iterateUnindexedActiveTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
+import {
+  findUnindexedActiveTranscriptEntry,
+  iterateUnindexedActiveTranscriptNavigation,
+} from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
@@ -191,7 +194,23 @@ export function readDisplayableActiveEventsById(
       selected.set(row.event_id, row);
     }
   }
-  if (projection.hasUnindexedPrefix && missing.size) {
+  if (projection.hasUnindexedPrefix && missing.size === 1) {
+    const [onlyId] = missing;
+    const row = findUnindexedActiveTranscriptEntry(projection, onlyId!);
+    if (
+      row &&
+      (row.message_position !== null || isVisibleHistoryNonMessageEvent(row.event)) &&
+      (maxBytes === undefined || row.serialized_bytes - 1 <= maxBytes)
+    ) {
+      selected.set(onlyId!, {
+        event_seq: row.event_seq,
+        serialized_bytes: row.serialized_bytes - 1,
+        active_position: row.active_position,
+        message_position: row.message_position,
+        event_type: typeof row.event.type === "string" ? row.event.type : null,
+      });
+    }
+  } else if (projection.hasUnindexedPrefix && missing.size) {
     for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
       eventIds: [...missing],
     })) {
