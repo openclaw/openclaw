@@ -318,7 +318,7 @@ export function formatMemoryIndexRebuildGuidance(
     configuredProvider === "none"
       ? "Rebuilding uses keyword indexing only and does not call an embedding provider."
       : "Rebuilding may call the configured embedding provider and can incur provider cost.";
-  return `${command}. ${disclosure}`;
+  return `${command}. If this Gateway is running, it must be stopped first and started again afterward. ${disclosure}`;
 }
 
 export function resolveMemoryIndexSearchDiagnostic(
