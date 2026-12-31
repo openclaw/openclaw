@@ -45,6 +45,7 @@ const serialGatewayFiles =
       "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",
+      "subagent-recovery",
     )
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");

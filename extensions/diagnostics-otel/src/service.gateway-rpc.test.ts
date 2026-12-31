@@ -151,7 +151,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         trace: DiagnosticTraceContext,
         method: string,
         scheme: "http" | "https",
-      ) => (statusCode?: number) => void)
+      ) => (statusCode?: number, failed?: boolean, route?: string) => void)
     | undefined;
   let resolve:
     | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
@@ -208,6 +208,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     status: { code: SpanStatusCode.ERROR },
   });
   expect(live?.spanId).toBe(server?.spanContext().spanId);
+  expect(server?.attributes).not.toHaveProperty("http.route");
   expect(spanNamed(spans, "openclaw.message.processed")?.parentSpanContext?.spanId).toBe(
     live?.spanId,
   );
@@ -226,7 +227,13 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     httpRequest: true,
     parentSpanId: "1234567890abcdef",
   });
-  start?.(forwarded, "POST", "https")(202);
+  start?.(forwarded, "POST", "https")(202, false, "/hooks/{name}");
+  const accepted = spanNamed(finishedSpans(), "POST /hooks/{name}");
+  expect(accepted).toMatchObject({
+    kind: SpanKind.SERVER,
+    parentSpanContext: { traceId: forwarded.traceId, spanId: forwarded.parentSpanId },
+    attributes: { "http.route": "/hooks/{name}", "http.response.status_code": 202 },
+  });
   const copiedParent = await queuedCopy(probe);
   start?.(probe, "GET", "http")(200);
   expect(resolve?.(probe)).toBeDefined();
@@ -265,6 +272,12 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     expect(messageSpan.parentSpanContext).toBeUndefined();
     expect(messageSpan.attributes["openclaw.parent_missing"]).toBe(true);
   }
+  const lateEnd = start?.(createDiagnosticTraceContext({ httpRequest: true }), "PUT", "https");
+  await stopStartedOtelServices();
+  lateEnd?.(200, false, "/{pluginRoute}");
+  expect(finishedSpansNamed("PUT")).toHaveLength(1);
+  expect(spanNamed(finishedSpans(), "PUT")?.attributes).not.toHaveProperty("http.route");
+  expect(finishedSpansNamed("PUT /{pluginRoute}")).toHaveLength(0);
 });
 
 test("falls back to the live run when the finished exec tool is evicted", async () => {

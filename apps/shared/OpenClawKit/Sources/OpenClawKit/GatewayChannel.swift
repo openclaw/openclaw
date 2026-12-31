@@ -100,6 +100,13 @@ public actor GatewayChannelActor {
     private let connectSnapshotAdmissionHandler: (@Sendable (HelloOk, UInt64) async -> Void)?
     private let pushHandler: (@Sendable (GatewayPush, UInt64) async -> Void)?
     private var connectOptions: GatewayConnectOptions?
+    private var helloFeatures: [String: ProtoAnyCodable]?
+    private var disableFeatureCatalog = false
+    private var negotiatesFeatureCatalog: Bool {
+        self.connectOptions?.role == "operator" && self.connectOptions?.clientId == "openclaw-ios" &&
+            !self.disableFeatureCatalog
+    }
+
     private let disconnectHandler: (@Sendable (String, UInt64) async -> Void)?
     private let reconnectTLSFailureHandler: (@Sendable (GatewayTLSValidationError) async -> Void)?
 
@@ -658,15 +665,22 @@ public actor GatewayChannelActor {
             options: options,
             displayName: clientDisplayName,
             platform: platform)
+        var caps = options.caps
+        if role == "operator" {
+            caps += ["presence-deltas", "health-summary", "question-form-message"]
+        }
+        if self.negotiatesFeatureCatalog {
+            let capability = "hello-feature-catalog-v1"
+            caps.append(capability)
+            if let revision = self.helloFeatures?["catalogRevision"]?.stringValue {
+                caps.append("\(capability):\(revision)")
+            }
+        }
         var params: [String: ProtoAnyCodable] = [
             "minProtocol": ProtoAnyCodable(protocols.lowerBound),
             "maxProtocol": ProtoAnyCodable(protocols.upperBound),
             "client": ProtoAnyCodable(client),
-            "caps": ProtoAnyCodable(options.caps + (role == "operator" ? [
-                "presence-deltas",
-                "health-summary",
-                "question-form-message",
-            ] : [])),
+            "caps": ProtoAnyCodable(caps),
             "locale": ProtoAnyCodable(primaryLocale),
             "userAgent": ProtoAnyCodable(ProcessInfo.processInfo.operatingSystemVersionString),
             "role": ProtoAnyCodable(role),
@@ -1051,11 +1065,27 @@ extension GatewayChannelActor {
                 expectedProtocol: gatewayIntValue(details["expectedProtocol"]?.value),
                 minimumProbeProtocol: gatewayIntValue(details["minimumProbeProtocol"]?.value))
         }
-        guard let payload = res.payload else {
+        guard var payload = res.payload else {
             throw Self.failure(1, "connect failed (missing payload)")
+        }
+        if var hello = payload.dictionaryValue, let features = hello["features"]?.dictionaryValue,
+           features["catalogUnchanged"]?.boolValue == true
+        {
+            guard let cached = self.helloFeatures, let revision = cached["catalogRevision"]?.stringValue,
+                  revision == features["catalogRevision"]?.stringValue
+            else {
+                self.helloFeatures = nil
+                self.disableFeatureCatalog = true
+                throw Self.failure(1, "connect failed (unknown feature catalog revision)")
+            }
+            hello["features"] = ProtoAnyCodable(cached)
+            payload = ProtoAnyCodable(hello)
         }
         let payloadData = try self.encoder.encode(payload)
         let ok = try decoder.decode(HelloOk.self, from: payloadData)
+        if self.negotiatesFeatureCatalog {
+            self.helloFeatures = ok.features["catalogRevision"]?.stringValue?.isEmpty == false ? ok.features : nil
+        }
         if let tick = ok.policy["tickIntervalMs"]?.doubleValue {
             self.tickIntervalMs = tick
         }

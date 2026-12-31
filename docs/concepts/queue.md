@@ -188,6 +188,7 @@ The chat shows where a message came from when it was not the Web UI, for example
 | [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
 
 - `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
+- Spoken requests from phone calls, meetings and most Talk sessions share their own pool, also sized by `agents.defaults.maxConcurrent`, so they don't wait for text turns in other chats. Requests in one chat still run one at a time. Text and speech together can run up to twice the limit. Requests on a [CLI backend](/gateway/cli-backends) use that backend's own queue.
 - Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.
 - [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - Foreground work can overtake normal work by up to 15 seconds and background work by up to 30 seconds. Running turns are never interrupted for priority.
