@@ -2901,6 +2901,7 @@
     "native.apple.3d91de55ac46969e": "Bị chặn bởi danh sách kỹ năng được phép.",
     "native.apple.3daa9d32e2ab1652": "Tự động kết nối khi khởi chạy",
     "native.apple.3dcede2497f8ebb1": "Chuyển sang camera trước",
+    "native.apple.3dda6bca69adb7ac": "Không thể lưu khóa API. Vui lòng thử lại.",
     "native.apple.3de95899b3297585": "Thời gian gửi tin nhắn trên Watch không hợp lệ.",
     "native.apple.3df72eeef2997669": "Bật TLS cho Gateway, hoặc nhập tên máy chủ HTTPS Tailscale Serve của bạn trong Thiết lập thủ công. Chỉ dùng chế độ Không mã hóa với địa chỉ LAN riêng đáng tin cậy.",
     "native.apple.3dfd01a0e7106a37": "Tắt %@?",

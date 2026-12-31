@@ -330,13 +330,25 @@ export function mergePreparedUserTurnMessageForRuntime(params: {
   }
   const runtimeMeta = readOpenClawMessageMeta(params.runtimeMessage);
   const preparedMeta = readOpenClawMessageMeta(params.preparedMessage);
+  const runtime = params.runtimeMessage.content;
+  let content = params.preparedMessage.content;
+  if (
+    Array.isArray(runtime) &&
+    runtime.some((block) => asOptionalRecord(block)?.type === "image")
+  ) {
+    const first = runtime[0];
+    content =
+      preparedMeta?.mediaImageLayout &&
+      typeof content === "string" &&
+      first?.type === "text" &&
+      first.text !== content
+        ? runtime.with(0, { ...first, text: content })
+        : runtime;
+  }
   return {
     ...params.runtimeMessage,
     ...params.preparedMessage,
     ...(preparedMeta ? { __openclaw: { ...runtimeMeta, ...preparedMeta } } : {}),
-    ...(Array.isArray(params.runtimeMessage.content) &&
-    params.runtimeMessage.content.some((block) => asOptionalRecord(block)?.type === "image")
-      ? { content: params.runtimeMessage.content }
-      : {}),
+    content,
   };
 }
