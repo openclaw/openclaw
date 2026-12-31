@@ -157,7 +157,15 @@ function observeTerminalResponse(
       onTerminal(event.response);
     }
   }
+  function settled() {
+    return (
+      trace.terminal || trace.done || trace.lastEvent === "error" || trace.lastEvent === "invalid"
+    );
+  }
   function observe(input: ReadableStreamReadResult<Uint8Array>) {
+    if (settled()) {
+      return;
+    }
     for (
       let next = decoder.next(input);
       !next.done && next.value !== undefined;
@@ -168,9 +176,6 @@ function observeTerminalResponse(
       const data: string[] = [];
       const lines = frame.split(/\r\n?|\n/);
       for (const [index, raw] of lines.entries()) {
-        if (trace.done || trace.lastEvent === "error" || trace.lastEvent === "invalid") {
-          return;
-        }
         const line = firstLine ? raw : raw.replace(/^\uFEFF/, "");
         firstLine = false;
         if (line === "event" || line.startsWith("event:")) {
@@ -184,6 +189,9 @@ function observeTerminalResponse(
         if (eventName || data.length) {
           try {
             observeRecord(eventName, data.join("\n"));
+            if (settled()) {
+              return;
+            }
           } catch (error) {
             if (!(error instanceof SyntaxError) || terminated || index + 1 < lines.length) {
               trace.lastEvent = "invalid";
