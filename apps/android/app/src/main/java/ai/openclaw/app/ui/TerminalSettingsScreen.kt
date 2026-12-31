@@ -2,9 +2,13 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -19,6 +23,7 @@ import androidx.compose.ui.Modifier
  * Control UI focus document (`/focus/terminal`, the same ghostty-web surface the
  * desktop Control UI uses) for the currently connected gateway.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TerminalSettingsScreen(
   viewModel: MainViewModel,
@@ -42,6 +47,8 @@ internal fun TerminalSettingsScreen(
       )
     }
   val name = nativeString("Terminal")
+  val keyboardVisible = WindowInsets.isImeVisible
+  SideEffect { toolbar.keyboardVisible = keyboardVisible }
   ControlUiScreenFrame(
     title = name,
     onBack = onBack,

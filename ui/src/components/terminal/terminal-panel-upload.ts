@@ -35,6 +35,7 @@ type TerminalUploadBatch = {
   state: "uploading" | "failed";
   error: string | null;
   retryable: boolean;
+  answered: boolean;
   abortController: AbortController;
 };
 
@@ -64,6 +65,7 @@ export function createTerminalPanelUpload(host: {
 }) {
   const [dragActive, setDragActive] = createSignal(false);
   let activeBatch: TerminalUploadBatch | null = null;
+  let chosenTab: TerminalUploadTab | undefined;
   let dragDepth = 0;
   let notifyBatch = () => {};
   const currentBatch = projectSource(() => activeBatch, {
@@ -119,6 +121,7 @@ export function createTerminalPanelUpload(host: {
       current: currentIndex + 1,
       error: batch.error,
       fileName: batch.files[currentIndex]?.name ?? "",
+      reason: batch.retryable && !batch.answered ? null : batch.error,
       retryable: batch.retryable,
       state: batch.state,
       total,
@@ -143,11 +146,10 @@ export function createTerminalPanelUpload(host: {
     return hasActiveTab() && !hasPendingBatch();
   }
 
-  function uploadFiles(files: File[]): void {
+  function uploadFiles(files: File[], tab = host.activeTab()): void {
     if (!admitUpload()) {
       return;
     }
-    const tab = host.activeTab();
     if (files.length === 0 || !tab || !host.client() || hasPendingBatch()) {
       return;
     }
@@ -161,6 +163,7 @@ export function createTerminalPanelUpload(host: {
       state: "uploading",
       error: null,
       retryable: false,
+      answered: false,
       abortController: new AbortController(),
     };
     activeBatch = batch;
@@ -191,6 +194,7 @@ export function createTerminalPanelUpload(host: {
     batch.state = "failed";
     batch.error = formatUiError(error);
     batch.retryable = retryable;
+    batch.answered = typeof error === "object" && error !== null && "gatewayCode" in error;
     notifyBatch();
   }
 
@@ -321,18 +325,23 @@ export function createTerminalPanelUpload(host: {
     hasPendingBatch,
     chooseFiles(this: void): void {
       if (admitUpload()) {
+        chosenTab = host.activeTab();
         host.fileInput()?.click();
       }
     },
     handleFileSelection(event: Event): void {
       const input = event.currentTarget as HTMLInputElement;
-      if (!admitUpload()) {
-        input.value = "";
-        return;
-      }
       const files = Array.from(input.files ?? []);
       input.value = "";
-      uploadFiles(files);
+      const tab = chosenTab ?? host.activeTab();
+      chosenTab = undefined;
+      if (files.length > 0 && tab && !host.isCurrent(tab)) {
+        host.setError(t("terminal.uploadShellClosed"));
+      } else if (files.length > 0 && !host.client()) {
+        host.setError(t("terminal.uploadPaused"));
+      } else {
+        uploadFiles(files, tab);
+      }
     },
     handleDragEnter(event: DragEvent): void {
       if (!admitDraggedFiles(event)) {

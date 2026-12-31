@@ -19,7 +19,7 @@ import {
   focusTerminalSession,
   repaintTerminalSession,
 } from "./terminal-panel-session-rendering.ts";
-import { terminalFolderName } from "./terminal-panel-session-types.ts";
+import { hasUnconfirmedTerminalInput, terminalFolderName } from "./terminal-panel-session-types.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -195,11 +195,15 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       },
       onExit: (tab, info) => handleExit(tab.id, info),
       captureDeliveryError,
-      onDelivered: (tab) => {
-        if (tab.inputUncertain) {
-          tab.inputUncertain = false;
-          host.publish();
-        }
+      onSendingInput: (tab) => {
+        const sent = (tab.inputSent ?? 0) + 1;
+        updateInput(tab, { inputSent: sent });
+        return () => {
+          updateInput(tab, { inputConfirmed: sent, inputUncertain: false });
+          if (state.error?.text === t("terminal.inputPaused")) {
+            api.setError(null);
+          }
+        };
       },
     });
     if (!isTerminalOperationCurrent(operation, options.restore?.batch)) {
@@ -231,7 +235,9 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       readiness: ownedReadiness,
       onDeliveryError: (action) => reportDeliveryError[action],
     });
-    tab.folderName ??= terminalFolderName(tab, state.tabs, result.title);
+    const details = recovery.detailsFor(result.sessionId);
+    tab.folderName ??= details?.name ?? terminalFolderName(tab, state.tabs, result.title);
+    tab.inputUncertain ||= details?.inputUncertain;
     updateState({ tabs: [...state.tabs] });
     recovery.persist();
   }
@@ -435,7 +441,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     host.publish();
   }
 
-  const captureDeliveryError = (tab: TerminalPanelSessionTab, action: "input" | "resize") =>
+  const captureDeliveryError = (
+    tab: TerminalPanelSessionTab,
+    action: "input" | "reply" | "resize",
+  ) =>
     captureTerminalDeliveryError(
       host,
       state,
@@ -443,7 +452,27 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       tab,
       (text) => api.setError(text),
       action,
+      (uncertain) =>
+        updateInput(tab, {
+          inputConfirmed: tab.inputSent,
+          inputUncertain: uncertain || tab.inputUncertain,
+        }),
     );
+
+  function updateInput(
+    tab: TerminalPanelSessionTab,
+    change: Pick<TerminalPanelSessionTab, "inputSent" | "inputConfirmed" | "inputUncertain">,
+  ): void {
+    const { inputUncertain } = tab;
+    const unconfirmed = hasUnconfirmedTerminalInput(tab);
+    Object.assign(tab, change);
+    if (tab.inputUncertain !== inputUncertain) {
+      host.publish();
+    }
+    if (host.inputs.toolbar && hasUnconfirmedTerminalInput(tab) !== unconfirmed) {
+      recovery.persist();
+    }
+  }
 
   function retireOperations(): void {
     ownedLifecycleGeneration += 1;
@@ -586,8 +615,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       closeEmptyPanel();
     },
     switchTo(tabId: string, focus = true): void {
-      updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
+      if (!tab) {
+        return;
+      }
+      updateState({ activeId: tabId });
       void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };
@@ -595,6 +627,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const recovery = new TerminalPanelSessionRecovery({
     storageScope: () =>
       host.inputs.page ? `:page:${JSON.stringify(host.inputs.routeTarget)}` : "",
+    durable: () => host.inputs.toolbar !== undefined,
     ownerDocument: () => host.inputs.ownerDocument,
     tabs: () => state.tabs,
     captureOperation: () => captureTerminalOperation(),

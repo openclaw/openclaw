@@ -90,7 +90,7 @@ export function createBoardViewState(
   let mutationPending = false;
   let mutationRequestId = 0;
   let previous: BoardViewProps | undefined;
-  let removal: AbortController | undefined;
+  let removal: { request: AbortController; name: string; title: string } | undefined;
   const visitedTabs = new Set<string>();
   const tabs = createMemo(() => orderedBoardTabs(props.snapshot?.tabs ?? []));
   const activeTab = createMemo(
@@ -138,9 +138,18 @@ export function createBoardViewState(
   });
   const contentHeights = { get: (name: string) => presentation.contentHeights[name]?.height };
   const fitAutoContent = () => props.fitAutoContent || boardChromeRowPx() > 0;
-  onSettled(() => () => {
-    stopGesture();
-    removal?.abort();
+  onSettled(() => {
+    const stopBack = listen(window, "openclaw:native-file-back", (event) => {
+      if (removal) {
+        event.preventDefault();
+        removal.request.abort();
+      }
+    });
+    return () => {
+      stopBack();
+      stopGesture();
+      removal?.request.abort();
+    };
   });
 
   function sync(local: Presentation): void {
@@ -163,8 +172,6 @@ export function createBoardViewState(
       local.commandGeometry = undefined;
     }
     if (ownerChanged) {
-      const pendingRemoval = removal;
-      queueMicrotask(() => pendingRemoval?.abort());
       local.initialLoading = true;
       host.scrollTop = 0;
       visitedTabs.clear();
@@ -192,6 +199,13 @@ export function createBoardViewState(
         if (!tabIds.has(tabId)) {
           visitedTabs.delete(tabId);
         }
+      }
+    }
+    const pendingRemoval = removal;
+    if (pendingRemoval && (ownerChanged || snapshotChanged)) {
+      const target = props.snapshot?.widgets.find((widget) => widget.name === pendingRemoval.name);
+      if (ownerChanged || !target || (target.title || target.name) !== pendingRemoval.title) {
+        queueMicrotask(() => pendingRemoval.request.abort());
       }
     }
     if (ownerChanged || before?.activeTabId !== props.activeTabId) {
@@ -409,8 +423,9 @@ export function createBoardViewState(
       const title = widget.title || widget.name;
       const board = boardName();
       const request = new AbortController();
-      removal?.abort();
-      removal = request;
+      const pending = { request, name: widget.name, title };
+      removal?.request.abort();
+      removal = pending;
       const confirmed = await showConfirmDialog({
         title: t("board.widget.deleteTitle", { title }),
         message: board
@@ -420,15 +435,12 @@ export function createBoardViewState(
         danger: true,
         compact: true,
         signal: request.signal,
+      }).finally(() => {
+        if (removal === pending) {
+          removal = undefined;
+        }
       });
-      const current = props.snapshot?.widgets.find((entry) => entry.name === widget.name);
-      if (
-        !confirmed ||
-        request.signal.aborted ||
-        !props.canMutate ||
-        !current ||
-        current.instanceId !== widget.instanceId
-      ) {
+      if (!confirmed || request.signal.aborted || !props.canMutate) {
         return;
       }
       await applyOps(

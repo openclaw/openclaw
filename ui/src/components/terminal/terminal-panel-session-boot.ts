@@ -46,7 +46,8 @@ export function captureTerminalDeliveryError(
   client: TerminalGatewayClient | null,
   tab: TerminalPanelSessionTab,
   setError: (text: string) => void,
-  action: "input" | "resize" = "input",
+  action: "input" | "reply" | "resize" = "input",
+  onInputFailed: (uncertain: boolean) => void = () => {},
 ): (error?: unknown) => void {
   const recoveryScope = client?.recoveryScope;
   return (error) => {
@@ -59,9 +60,12 @@ export function captureTerminalDeliveryError(
     ) {
       if (!host.inputs.toolbar) {
         setError(t("terminal.deliveryFailed"));
-      } else if (action === "input" && !(error instanceof TerminalInputPausedError)) {
-        tab.inputUncertain = true;
-        host.publish();
+      } else if (action === "input") {
+        const refused = error instanceof TerminalInputPausedError;
+        if (refused && host.inputs.gatewayConnected) {
+          setError(t("terminal.inputPaused"));
+        }
+        onInputFailed(!refused);
       }
     }
   };
@@ -118,9 +122,9 @@ export async function bootTerminalPanelSession(params: {
   onExit: (tab: TerminalPanelSessionTab, info: Parameters<TerminalSink["onExit"]>[0]) => void;
   captureDeliveryError: (
     tab: TerminalPanelSessionTab,
-    action: "input" | "resize",
+    action: "input" | "reply" | "resize",
   ) => (error: unknown) => void;
-  onDelivered: (tab: TerminalPanelSessionTab) => void;
+  onSendingInput: (tab: TerminalPanelSessionTab) => () => void;
 }) {
   const { panel, connection } = params;
   const host = document.createElement("div");
@@ -147,17 +151,13 @@ export async function bootTerminalPanelSession(params: {
       panel.inputs.gatewayConnected &&
       panel.inputs.available &&
       !tabReference.current?.controller.readOnly,
-    () => {
-      if (tabReference.current) {
-        params.onDelivered(tabReference.current);
-      }
-    },
+    () => (tabReference.current ? params.onSendingInput(tabReference.current) : () => {}),
   );
   const { createTerminalDefaultColorQueryResponder } =
     await import("@openclaw/libterminal/browser");
   const defaultColorQueries = createTerminalDefaultColorQueryResponder({
     getColors: terminalDynamicColors,
-    reply: (data) => startupInput.onData(TERMINAL_OUTPUT_ENCODER.encode(data)),
+    reply: startupInput.onReply,
   });
   const createController = (parent: HTMLElement, controllerOptions?: { readOnly?: boolean }) =>
     createIsolatedGhosttyTerminal(
@@ -238,6 +238,9 @@ export async function bootTerminalPanelSession(params: {
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
+            }
+            if (data.length > newlyObservedFrom) {
+              params.onOutput(tab);
             }
           }
         });

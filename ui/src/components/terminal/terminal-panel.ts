@@ -393,11 +393,12 @@ export function createTerminalPanel(
       const tab = terminalSessions.state.tabs.find((entry) => entry.id === id);
       const client = element.client;
       if (
-        tab?.status === "live" &&
+        tab &&
+        (tab.status === "live" || (tab.status === "connecting" && !tab.pendingOpen)) &&
         (element.toolbar !== undefined || (element.mobile && !tab.agentOwned))
       ) {
         let confirmed: boolean;
-        const name = tab.folderName ?? tab.shellName ?? "";
+        const name = tab.folderName ?? tab.shellName ?? i18n.t("terminal.title");
         const request = new AbortController();
         closing = request;
         try {

@@ -4,38 +4,16 @@ import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { observeWindowResize } from "../../lib/reactive/window-resize.ts";
 import type { TabFocus } from "../../lib/tabs.ts";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
 import type { PanelTabStripTab } from "../panel-tab-strip-types.ts";
 import { MaterialIcon, type MaterialIconName } from "../solid/material-icon.tsx";
 import { PhoneSheet } from "../solid/phone-sheet.tsx";
 import type { PopoverHandle } from "../solid/popover.tsx";
-import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
+import { terminalTabStatusLabel, type TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
 registerEnglishCatalog(registerTerminalEnglish);
-
-const KEYBOARD_MIN_HEIGHT = 120;
-
-function createKeyboardState() {
-  const [open, setOpen] = createSignal(false);
-  let width = 0;
-  let tallest = 0;
-  const measure = () => {
-    if (window.innerWidth !== width) {
-      width = window.innerWidth;
-      tallest = 0;
-    }
-    tallest = Math.max(tallest, window.innerHeight);
-    setOpen(tallest - window.innerHeight > KEYBOARD_MIN_HEIGHT);
-  };
-  onSettled(() => {
-    measure();
-    return observeWindowResize(window, measure);
-  });
-  return open;
-}
 
 function toolbarStatus(tab: TerminalPanelTab, connected: boolean): string {
   if (tab.status === "exited") {
@@ -66,6 +44,10 @@ function TabMark(props: { tab: TerminalPanelTab; active: boolean; connected: boo
   );
 }
 
+function exitLabel(tab: TerminalPanelTab): string | null {
+  return tab.status === "exited" ? terminalTabStatusLabel(tab) : null;
+}
+
 function SheetRow(props: { icon: MaterialIconName; label: string; onClick: () => void }) {
   return (
     <button class="tp-sheet__row" type="button" onClick={() => props.onClick()}>
@@ -75,7 +57,7 @@ function SheetRow(props: { icon: MaterialIconName; label: string; onClick: () =>
   );
 }
 
-export function terminalTabName(tab: TerminalPanelTab): string {
+function terminalTabName(tab: TerminalPanelTab): string {
   return tab.folderName ?? t("terminal.title");
 }
 
@@ -87,8 +69,8 @@ export function TerminalToolbar(props: {
   viewportId: string;
   gatewayNameRef: (read: () => string) => void;
 }) {
-  const keyboardOpen = createKeyboardState();
   const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
+  const keyboardOpen = () => nativeHost().keyboardVisible === true;
   const gatewayName = () => nativeHost().gatewayName ?? "";
   props.gatewayNameRef(gatewayName);
   const [activeOutside, setActiveOutside] = createSignal(false);
@@ -98,7 +80,16 @@ export function TerminalToolbar(props: {
   let afterSheet: (() => void) | undefined;
   const sessions = createMemo(() => props.state.tabs.map((tab) => ({ ...tab })));
   const active = () => sessions().find((tab) => tab.id === props.state.activeId);
-  const status = (tab: TerminalPanelTab) => toolbarStatus(tab, props.state.connected);
+  const receiving = (tab: TerminalPanelViewState["tabs"][number]) =>
+    props.state.connected && !(tab.status === "live" && tab.controller.readOnly);
+  const status = (tab: TerminalPanelViewState["tabs"][number]) =>
+    toolbarStatus(tab, receiving(tab));
+  const countText = () => {
+    const tab = activeOutside() ? active() : undefined;
+    return tab
+      ? terminalTabName(tab)
+      : t("terminal.sessionCount", { count: String(props.state.tabs.length) });
+  };
   const paused = (tab: TerminalPanelTab) => !props.state.connected && tab.status !== "exited";
   const sessionRowRef = (id: string) =>
     elementRef<HTMLElement>((element) => {
@@ -130,7 +121,7 @@ export function TerminalToolbar(props: {
         closable: selected,
         statusLabel: session ? status(session) : null,
         icon: session ? (
-          <TabMark tab={session} active={selected} connected={props.state.connected} />
+          <TabMark tab={session} active={selected} connected={receiving(session)} />
         ) : undefined,
       });
     });
@@ -166,7 +157,7 @@ export function TerminalToolbar(props: {
         >
           <MaterialIcon name="arrow_back" size={24} />
         </button>
-        <h2 class="tp-toolbar__title">
+        <h2 id={`${props.idPrefix}-title`} class="tp-toolbar__title">
           <Show
             when={props.state.tabs.length > 1}
             fallback={
@@ -174,7 +165,7 @@ export function TerminalToolbar(props: {
                 {(tab) => (
                   <>
                     <span>{terminalTabName(tab())}</span>
-                    <TabMark tab={tab()} active connected={props.state.connected} />
+                    <TabMark tab={tab()} active connected={receiving(tab())} />
                     <span class="sr-only">{status(tab())}</span>
                   </>
                 )}
@@ -186,16 +177,10 @@ export function TerminalToolbar(props: {
               label={t("terminal.allSessions")}
               class="tp-sheet"
               triggerClass="tp-toolbar__count"
-              triggerAriaLabel={t("terminal.allSessionsCount", {
-                count: String(props.state.tabs.length),
-              })}
+              triggerAriaLabel={`${countText()}, ${t("terminal.allSessions")}`}
               trigger={
                 <>
-                  <span>
-                    {activeOutside() && active()
-                      ? terminalTabName(active()!)
-                      : t("terminal.sessionCount", { count: String(props.state.tabs.length) })}
-                  </span>
+                  <span>{countText()}</span>
                   <MaterialIcon name="expand_more" size={20} />
                 </>
               }
@@ -231,7 +216,7 @@ export function TerminalToolbar(props: {
                   >
                     <span>
                       <span>{terminalTabName(tab())}</span>
-                      <small>{status(tab())}</small>
+                      <small>{exitLabel(tab()) ?? status(tab())}</small>
                     </span>
                     <Show when={tab().id === props.state.activeId}>
                       <MaterialIcon name="check" size={20} />
@@ -274,7 +259,9 @@ export function TerminalToolbar(props: {
               <div class="tp-sheet__info">
                 <strong>{terminalTabName(tab())}</strong>
                 <small>
-                  {[tab().shellName, gatewayName(), status(tab())].filter(Boolean).join(" · ")}
+                  {[tab().shellName, gatewayName(), exitLabel(tab()) ?? status(tab())]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </small>
                 <small>{tab().cwd}</small>
               </div>
@@ -409,14 +396,14 @@ export function TerminalToolbarStatus(props: {
         total: String(progress.total),
       });
     }
-    if (!progress.retryable && progress.error) {
-      return progress.error;
-    }
-    return progress.completed === 0
-      ? t("terminal.uploadFileFailed", { file })
-      : progress.completed === 1
-        ? t("terminal.uploadPartFailed", { done: progress.completedName, file })
-        : t("terminal.uploadPartsFailed", { count: String(progress.completed), file });
+    const { reason } = progress;
+    const outcome =
+      progress.completed === 0
+        ? t("terminal.uploadFileFailed", { file })
+        : progress.completed === 1
+          ? t("terminal.uploadPartFailed", { done: progress.completedName, file })
+          : t("terminal.uploadPartsFailed", { count: String(progress.completed), file });
+    return reason ? `${outcome} ${reason}` : outcome;
   };
   return (
     <>
@@ -458,14 +445,21 @@ export function TerminalToolbarStatus(props: {
                   ? t("common.cancel")
                   : progress().retryable
                     ? t("terminal.retryUpload")
-                    : undefined
+                    : progress().canInsert
+                      ? t("terminal.insertUploadedPaths")
+                      : undefined
               }
               disabled={progress().state === "failed" && !props.state.connected}
-              onAction={() =>
-                progress().state === "uploading"
-                  ? props.state.upload.cancel()
-                  : props.state.upload.retry()
-              }
+              onAction={() => {
+                const { upload } = props.state;
+                if (progress().state === "uploading") {
+                  upload.cancel();
+                } else if (progress().retryable) {
+                  upload.retry();
+                } else {
+                  upload.insertCompleted();
+                }
+              }}
             />
             <Show when={progress().state === "failed"}>
               <button

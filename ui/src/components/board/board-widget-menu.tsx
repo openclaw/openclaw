@@ -1,7 +1,8 @@
-import { createMemo, createSignal, createUniqueId } from "solid-js";
+import { createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import { isNativeAndroidHost } from "../../app/native-web-chrome.ts";
 import type { BoardTab, BoardWidget } from "../../lib/board/types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { Icon } from "../solid/icon.tsx";
 import { MaterialIcon, type MaterialIconName } from "../solid/material-icon.tsx";
 import { MenuHeading } from "../solid/menu-heading.tsx";
@@ -123,6 +124,16 @@ export function BoardWidgetMenu(props: {
   const id = createUniqueId();
   const android = isNativeAndroidHost();
   const [section, setSection] = createSignal<BoardMenuSection>();
+  let menu: MenuHandle | undefined;
+  onSettled(() =>
+    android
+      ? listen(window, "openclaw:native-file-back", (event) => {
+          if (menu?.overlay.open && menu.close()) {
+            event.preventDefault();
+          }
+        })
+      : undefined,
+  );
   const items = createMemo(
     () =>
       boardWidgetMenuEntries({
@@ -137,7 +148,10 @@ export function BoardWidgetMenu(props: {
     <Menu
       id={id}
       lazy
-      ref={props.ref}
+      ref={(handle) => {
+        menu = handle;
+        props.ref(handle);
+      }}
       class="board-widget__menu"
       panelClass="board-widget__menu-panel"
       triggerClass="board-widget__menu-trigger"
