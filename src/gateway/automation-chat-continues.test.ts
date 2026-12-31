@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
 import * as wakeOwner from "../sessions/wake.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { setUserProfileRole, syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
@@ -33,12 +33,42 @@ type Case = {
   assignedBy?: "agent" | "person";
   assignedAt?: number;
   config?: OpenClawConfig;
+  assignedRole?: string;
   continuesWith?: string[];
 };
 
+const githubLogin = "automation-owner";
+
+function administratorRoles(selected: {
+  githubLogin?: string;
+  withoutDefault?: boolean;
+}): OpenClawConfig {
+  const sessions = { others: "write" } as const;
+  return {
+    gateway: {
+      roles: {
+        ...(selected.withoutDefault ? {} : { default: "reader" }),
+        definitions: {
+          reader: { scopes: ["operator.read"], agents: "*", sessions },
+          administrator: { scopes: ["operator.admin"], agents: "*", sessions },
+        },
+        ...(selected.githubLogin
+          ? { assignments: { byGithubLogin: { [selected.githubLogin]: "administrator" } } }
+          : {}),
+      },
+    },
+  };
+}
+
 async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
   setRuntimeConfigSnapshot({});
-  const profile = ensureProfileForEmail("owner@example.test");
+  const profile = syncGitHubIdentity({
+    identity: { accountId: 12345, login: githubLogin },
+    authenticationAlias: { kind: "email", email: "owner@example.test" },
+  });
+  if (chat.assignedRole) {
+    setUserProfileRole(profile.id, chat.assignedRole);
+  }
   const owner = { type: "human", id: profile.id } as const;
   const fixture = await recoveryFixture(stateDir, profile.id, {});
   const target = { ...fixture.target, sessionKey: "agent:main:dashboard:started" };
@@ -71,6 +101,22 @@ it.each<Case>([
   {
     name: "started by an automation of an administrator",
     config: role(["operator.admin"]),
+    continuesWith: ["operator.admin"],
+  },
+  {
+    name: "started by an automation of an assigned administrator",
+    config: administratorRoles({}),
+    assignedRole: "administrator",
+    continuesWith: ["operator.admin"],
+  },
+  {
+    name: "started by an automation of a GitHub administrator",
+    config: administratorRoles({ githubLogin }),
+    continuesWith: ["operator.admin"],
+  },
+  {
+    name: "started by an automation when no default role is set",
+    config: administratorRoles({ githubLogin, withoutDefault: true }),
     continuesWith: ["operator.write"],
   },
   { name: "started by an automation of a reader", config: role(["operator.read"]) },
