@@ -388,6 +388,7 @@ function createTelegramDispatchReplyOptions(
             const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
             turn.previewLifecycle.reset();
             turn.finalDispatchClaimed = false;
+            turn.progressCompositor.beginNewTurn();
             turn.progressCompositor.beginAssistantMessage();
             if (turn.answerLane.finalized) {
               await rotateLaneForNewMessage(turn, turn.answerLane);
