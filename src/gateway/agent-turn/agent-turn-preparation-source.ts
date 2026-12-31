@@ -58,13 +58,16 @@ export function createAgentTurnPreparationSource(params: {
       requestedSessionKey = sessionKey ?? requestedSessionKey;
       preparation.agentId = agentId ?? preparation.agentId;
       if (!input) {
+        const queued = readQueuedChatInputAdmission(params.runId);
+        const replay = queued?.recoverQueuedInput && queued;
         input = reserveSessionControllerSource(`agent-request:${params.runId}`, {
           protocolRunId: params.runId,
           sourceTurnId: params.runId,
           policy: { mode: "followup" },
           adapter: {
-            preparation,
-            stopQueuedInput: readQueuedChatInputAdmission(params.runId)?.stopQueuedInput,
+            preparation: replay ? { replayTarget: replay.target } : preparation,
+            initiatingPersonalOperator: replay?.operatorAuthority,
+            stopQueuedInput: queued?.stopQueuedInput,
             requester: params.requester,
             authority: { assertCurrent: () => params.assertAdmissionCurrent?.() },
           },

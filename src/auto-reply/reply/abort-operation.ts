@@ -247,6 +247,7 @@ export function abortSessionRunTargetWithOutcome(params: {
   const resolveCapture = () =>
     (selectedCapture ??= typeof params.capture === "function" ? params.capture() : params.capture);
   const retiring = new Set<string>();
+  const savedStops = new Set<string>();
   const trackRetirement = (sessionId: string, start: () => Promise<void>) => {
     if (retiring.has(sessionId)) {
       return;
@@ -284,6 +285,7 @@ export function abortSessionRunTargetWithOutcome(params: {
         failures = await saveQueuedAgentStops(
           resolveCapture().controller.inputs,
           params.assertCurrent,
+          (runId) => savedStops.add(runId),
         );
         return applyParentStop();
       });
@@ -320,7 +322,13 @@ export function abortSessionRunTargetWithOutcome(params: {
         );
       }
     },
+    afterParent: (result) => {
+      result.queuedCancelled += savedStops.size;
+    },
     onCancelled: (target) => {
+      if ("mailbox" in target && target.protocolRunId) {
+        savedStops.delete(target.protocolRunId);
+      }
       const selected = params.commandTarget.controller;
       if (
         "mailbox" in target

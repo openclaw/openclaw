@@ -239,13 +239,31 @@ export async function handleChatAbortRequestWithLifecycle(
     reservedCandidate.sourceAdapter?.preparation
   ) {
     const adapter = reservedCandidate.sourceAdapter;
-    const knownAgentId = adapter.preparation?.agentId;
+    const replay = adapter.preparation?.replayTarget;
+    const knownAgentId = replay?.agentId ?? adapter.preparation?.agentId;
+    const matchesTarget = (admittedTarget: typeof replay, sessionId: string) =>
+      resolveChatAbortSessionRestriction({
+        runId,
+        requestedSessionId: sessionId,
+        narrow: true,
+        admittedTarget,
+        sessionKey: canonicalAbortSessionKey,
+        agentId: normalizeAgentId(abortAgentId),
+      }).ok;
+    if (
+      replay &&
+      (replay.sessionKey !== canonicalAbortSessionKey ||
+        !matchesTarget(sessionMutationAuthorization?.admittedTarget ?? replay, replay.sessionId))
+    ) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "runId does not match session target");
+      return;
+    }
     const rejection =
-      requiredSessionId !== undefined
+      requiredSessionId !== undefined && !matchesTarget(replay, requiredSessionId)
         ? "runId does not match session incarnation"
         : knownAgentId && normalizeAgentId(knownAgentId) !== normalizeAgentId(abortAgentId)
           ? "runId does not match agentId"
-          : !canRequesterAbortChatRun({ requester: adapter.requester }, requester, {
+          : !canRequesterAbortChatRun(adapter, requester, {
                 requireOwnerMatch: true,
               })
             ? "unauthorized"
@@ -254,11 +272,13 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
       return;
     }
+    let saved = false;
     if (adapter.stopQueuedInput) {
       await saveQueuedAgentStop(reservedCandidate, adapter.stopQueuedInput, () => {
         assertCurrent();
         return getReservedRpcSourceInput(runId, { resolveGatewayContext }) === reservedCandidate;
       });
+      saved = true;
     }
     const stopped = cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ inputs: [reservedCandidate] }),
@@ -272,7 +292,7 @@ export async function handleChatAbortRequestWithLifecycle(
     if (failure) {
       throw failure.error;
     }
-    const aborted = stopped.abortedInputs.includes(reservedCandidate);
+    const aborted = saved || stopped.abortedInputs.includes(reservedCandidate);
     respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
     return;
   }

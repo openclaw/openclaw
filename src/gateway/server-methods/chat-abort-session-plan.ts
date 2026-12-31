@@ -505,6 +505,7 @@ export function prepareChatSessionAbort(
         for (const error of await saveQueuedAgentStops(
           targetByInput.keys(),
           params.assertCurrent,
+          recordRun,
         )) {
           failures.add(error);
         }

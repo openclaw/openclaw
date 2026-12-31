@@ -247,8 +247,11 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
-    registration.entry.adapter.stopQueuedInput =
-      readQueuedChatInputAdmission(runId)?.stopQueuedInput;
+    const queued = readQueuedChatInputAdmission(runId);
+    registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
+    if (queued?.recoverQueuedInput) {
+      registration.entry.adapter.initiatingPersonalOperator = queued.operatorAuthority;
+    }
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }

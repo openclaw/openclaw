@@ -704,7 +704,10 @@ export type SessionControllerSourceAdapter = {
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
   readonly signal?: AbortSignal;
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
-  readonly preparation?: Readonly<{ agentId?: string }>;
+  readonly preparation?: Readonly<{
+    agentId?: string;
+    replayTarget?: Readonly<{ agentId: string; sessionKey: string; sessionId: string }>;
+  }>;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;

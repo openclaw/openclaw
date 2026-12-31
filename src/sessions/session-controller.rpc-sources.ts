@@ -335,11 +335,12 @@ export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
 export async function saveQueuedAgentStops(
   inputs: Iterable<SessionControllerInput>,
   assertCurrent?: () => void,
+  onSaved?: (runId: string) => void,
 ) {
   const failures: unknown[] = [];
   for (const input of inputs) {
-    const entry =
-      input.protocolRunId && getRpcSourceForSignal(input.protocolRunId, input.abortSignal);
+    const runId = input.protocolRunId;
+    const entry = runId && getRpcSourceForSignal(runId, input.abortSignal);
     if (
       !entry ||
       entry.adapter.kind !== "agent" ||
@@ -353,6 +354,7 @@ export async function saveQueuedAgentStops(
         assertCurrent?.();
         return isRpcSourceRegistered(entry) && isRpcSourceWaitingForTurn(entry);
       });
+      onSaved?.(runId);
     } catch (error) {
       failures.push(error);
     }
