@@ -705,6 +705,9 @@ export function createPersistentModelCatalogAccess(
       attempt.failed(error, scope, "provider");
     };
     const promise = runWithPreparedPluginGeneration(params, async () => {
+      if (options.startAfter) {
+        await options.startAfter;
+      }
       if (fullRefresh || providers.length) {
         const candidate = await acquireProviderCatalog(
           demand.providers,

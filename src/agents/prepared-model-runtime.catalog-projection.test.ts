@@ -6,9 +6,16 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import * as modelsListSession from "../gateway/server-methods/models-list-session.js";
+import { modelsHandlers } from "../gateway/server-methods/models.js";
 import { sessionCreateHandlers } from "../gateway/server-methods/sessions-create.js";
 import type { GatewayClient, RespondFn } from "../gateway/server-methods/types.js";
-import { readPreparedGatewayModelCatalog } from "../gateway/server-model-catalog.js";
+import { registerGatewayModelCatalogPrivateAccess } from "../gateway/server-model-catalog-auth.js";
+import {
+  loadPreparedGatewayModelCatalogSnapshot,
+  readPreparedGatewayModelCatalog,
+  readPreparedGatewayModelCatalogOwnerSnapshot,
+} from "../gateway/server-model-catalog.js";
 import { gatewayConnect } from "../gateway/server/client-fixtures.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import * as providerPolicy from "../plugins/provider-policy-surface.js";
@@ -90,6 +97,100 @@ it.each(["merge", "replace"] as const)(
     }
   },
 );
+
+async function publishDeferredCatalog() {
+  const config = configuredProvider("custom", {
+    api: "openai-completions",
+    baseUrl: "https://fixture.invalid/v1",
+    models: [configuredModel("listed")],
+  });
+  config.gateway = { controlUi: { enabled: false } };
+  mocks.configuredAgentIds = ["default"];
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+  });
+  const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
+  return { config, owner };
+}
+
+it("starts the renewal of a hung list after one second, so waiting refreshes finish", async () => {
+  const { config, owner } = await publishDeferredCatalog();
+  const getConfig = () => config;
+  const context = createDirectChatContext({ getRuntimeConfig: getConfig });
+  registerGatewayModelCatalogPrivateAccess(context.loadGatewayModelCatalogSnapshot, {
+    loadDeferred: (params) => loadPreparedGatewayModelCatalogSnapshot({ ...params, getConfig }),
+    readPrepared: (params) =>
+      readPreparedGatewayModelCatalogOwnerSnapshot({ ...params, getConfig }),
+  });
+  const entered = createDeferred();
+  const hung = createDeferred<never>();
+  using prepareList = vi
+    .spyOn(modelsListSession, "prepareSessionModelsList")
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return hung.promise;
+    });
+  const list = (params: Record<string, unknown>, caps: string[] = []) => {
+    const respond = vi.fn<RespondFn>();
+    const done = modelsHandlers["models.list"]!({
+      req: { type: "req", id: "list", method: "models.list" },
+      params: { agentId: "default", ...params },
+      client: { connect: { ...gatewayConnect(["operator.read"]), caps } },
+      context,
+      respond,
+      isWebchatConnect: () => false,
+    });
+    return { respond, done };
+  };
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn++) {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const first = list({});
+  try {
+    await entered.promise;
+    const refresh = list({ refresh: true }, ["model-catalog-refresh-wait"]);
+    const agentRun = owner.loadFullModelCatalog!({
+      providerIds: ["custom"],
+      includeNative: false,
+      refresh: true,
+      wait: true,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    await settle();
+    expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalled();
+    await Promise.all([refresh.done, agentRun]);
+    expect(refresh.respond.mock.calls[0]?.[0]).toBe(true);
+    expect(first.respond).not.toHaveBeenCalled();
+    expect(prepareList).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    hung.reject(new Error("list closed"));
+    await expect(first.done).rejects.toThrow("list closed");
+  }
+});
+
+it("reports providers as pending while a renewal waits to start", async () => {
+  const { owner } = await publishDeferredCatalog();
+  const replied = createDeferred();
+  const renewal = owner.loadFullModelCatalog!({ changedOnly: true, startAfter: replied.promise });
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(owner.modelCatalog.pendingProviders).toContain("custom");
+  expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+  replied.resolve();
+  await renewal;
+  expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledOnce();
+});
 
 it("retains the prepared plugin generation during deferred catalog normalization", async () => {
   const config = {};
