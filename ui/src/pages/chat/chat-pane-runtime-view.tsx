@@ -452,32 +452,39 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
-        createEffect<{
-          frame: ReturnType<typeof frame>;
-          presented: boolean;
-          messageId: string | undefined;
-        }>(
-          (previous) => ({
-            frame: frame(),
-            presented: runtime.presented,
-            messageId:
+        let openedMessageUrl: string | undefined;
+        createEffect(
+          () => {
+            const layout = frame();
+            const presented = runtime.presented;
+            const messageId =
+              presented &&
               runtime.routeMessageId &&
-              runtime.presented &&
-              (previous?.messageId === runtime.routeMessageId ||
-                transcriptPosition.read() ||
-                !state?.chatMessages.length ||
-                runtime.replyNavigationId === runtime.routeMessageId) &&
               state &&
               getChatHistoryLoadState(state).phase === "committed"
                 ? runtime.routeMessageId
-                : undefined,
-          }),
+                : undefined;
+            return {
+              frame: layout,
+              presented,
+              messageId,
+              positionReady:
+                messageId &&
+                (transcriptPosition.read() ||
+                  !state?.chatMessages.length ||
+                  runtime.replyNavigationId === messageId),
+            };
+          },
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
-            if (next.messageId && next.messageId !== previous?.messageId) {
-              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
+            if (next.messageId !== previous?.messageId) {
+              openedMessageUrl = undefined;
+            }
+            if (next.messageId && next.positionReady && openedMessageUrl !== window.location.href) {
+              openedMessageUrl = window.location.href;
+              void runtime.openReplyMessage(next.messageId, new URL(openedMessageUrl));
             }
             if (next.presented) {
               minutePoll.start();

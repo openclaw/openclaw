@@ -343,6 +343,49 @@ suite.define(() => {
         .toEqual([null, null, ""]);
     },
   );
+  it("opens the same message ID in another transcript while Retry is visible", async () => {
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const selected = earlier[1]!;
+    const archived = { ...selected, content: "The earlier plan allowed $360." };
+    const anchor = { messageId: selected["__openclaw"].id, sessionId: previousId };
+    const match = { cursor: tail.olderCursor };
+    const gw = await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        ...scenario.methodResponses,
+        "chat.history": {
+          cases: [
+            {
+              match,
+              response: { __mockError: { code: "UNAVAILABLE", message: "History unavailable." } },
+            },
+            {
+              match: anchor,
+              response: { messages: [archived], sessionId: previousId, sessionInfo: row },
+            },
+            { response: tail },
+          ],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+    await page.getByRole("button", { name: "Retry earlier messages", exact: true }).waitFor();
+    await waitForTranscriptScrollIdle(page.locator(".chat-pane-cache__pane--active .chat-thread"));
+    await page.evaluate((transcript) => {
+      const destination = new URL(location.href);
+      destination.searchParams.set("transcript", transcript);
+      history.pushState(null, "", destination);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, previousId);
+    await page
+      .locator(".sidebar-markdown-reader")
+      .getByText(archived.content, { exact: true })
+      .waitFor({ timeout: 5_000 });
+    expect(await gw.getRequests("chat.history", anchor)).toHaveLength(1);
+    expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+  });
   it("preserves the opener and locates the chosen message in a real new tab", async () => {
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const dashboardScenario = { ...scenario, sessions: [{ ...row, boardFace: "dashboard" }] };
