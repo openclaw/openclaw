@@ -203,12 +203,11 @@ describe("append upsert handling (#20952)", () => {
       try {
         sock.ev.emit("messages.upsert", { type: "append", messages });
         await waitForInboundWorkDrained();
-        expect(onMessage.mock.calls.map(([msg]) => msg.event.id).toSorted()).toEqual([
-          "asked-again",
-          "asked-before-notice",
-          "reacted-to",
-          "waiting",
-        ]);
+        expect(
+          onMessage.mock.calls
+            .map(([msg]) => String(msg.event.id))
+            .toSorted((a, b) => a.localeCompare(b)),
+        ).toEqual(["asked-again", "asked-before-notice", "reacted-to", "waiting"]);
         expect(sock.sendMessage).toHaveBeenCalledTimes(4);
         expect(
           log.mock.calls.flatMap(([text, meta]) =>
