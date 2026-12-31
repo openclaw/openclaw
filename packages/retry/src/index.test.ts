@@ -120,6 +120,8 @@ it.each([
   [2, 1, 100, 250, 0.5, 250],
   [2, 1, 100, 450, 0.5, 300],
   [1_016, 0, 1_000, 30_000, 0, 30_000],
+  [1_025, 0, 0, 30_000, 0, 0],
+  [1_025, 0.5, 0, 30_000, 0.25, 0],
   [7, 0, 2_000, 30_000, 0.25, 24_000],
   [7, 0.25, 2_000, 30_000, 0.25, 25_500],
   [7, 0.5, 2_000, 30_000, 0.25, 27_000],
@@ -380,13 +382,13 @@ it.each<{
   expect(operation).toHaveBeenCalledTimes(delays.length + 1);
 });
 
-it("keeps a zero full-jitter backoff at zero when the exponent overflows", async () => {
+it.each([0, 0.1, "full"] as const)("keeps zero backoff on overflow: jitter=%s", async (jitter) => {
   const delays = new Set<number>();
   await expect(
     retry.retryAsync(createRetryOperation(1_025), {
       attempts: 1_026,
       minDelayMs: 0,
-      jitter: "full",
+      jitter,
       onRetry: ({ delayMs }) => delays.add(delayMs),
     }),
   ).resolves.toBe("ok");
