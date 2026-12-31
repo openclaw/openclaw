@@ -12,6 +12,8 @@ struct ChatOpenRowRefreshTests {
         private(set) var requests: [String] = []
         private var rows: [OpenClawChatSessionEntry]
         var isLongReadOffline = false
+        private var holdsHistory = false
+        private var heldHistory: [CheckedContinuation<Void, Never>] = []
 
         init(rows: [OpenClawChatSessionEntry]) {
             self.rows = rows
@@ -19,6 +21,18 @@ struct ChatOpenRowRefreshTests {
 
         func replace(_ rows: [OpenClawChatSessionEntry]) {
             self.rows = rows
+        }
+
+        func holdHistory(_ holds: Bool) {
+            self.holdsHistory = holds
+            guard !holds else { return }
+            self.heldHistory.forEach { $0.resume() }
+            self.heldHistory = []
+        }
+
+        func waitForHistory() async {
+            guard self.holdsHistory else { return }
+            await withCheckedContinuation { self.heldHistory.append($0) }
         }
 
         func setLongReadOffline(_ offline: Bool) {
@@ -74,7 +88,8 @@ struct ChatOpenRowRefreshTests {
         var showsReactions = false
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            try JSONDecoder().decode(
+            await self.gateway.waitForHistory()
+            return try JSONDecoder().decode(
                 OpenClawChatHistoryPayload.self,
                 from: Data(#"{"sessionKey":"\#(sessionKey)","sessionId":"session","messages":[]}"#.utf8))
         }
@@ -188,6 +203,27 @@ struct ChatOpenRowRefreshTests {
         #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
     }
 
+    @Test(arguments: [nil, "parentSessionKey", "spawnedBy"])
+    func `a reply in another chat reads the open chat only for a helper`(parent: String?) async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "atlas"),
+            Self.row(Self.other, model: "atlas"),
+        ])
+        await model.fetchSessions(limit: 50)
+        let link = parent.map { #","\#($0)":"\#(Self.open)"# + "\"" } ?? ""
+        let changed = try JSONDecoder().decode(
+            OpenClawChatSessionEntry.self,
+            from: Data((#"{"key":"\#(Self.other)","model":"atlas","updatedAt":2"# + link + "}").utf8))
+        for phase in ["start", "end"] {
+            await model.handleTransportEvent(.sessionsChanged(.init(
+                sessionKey: Self.other, reason: "lifecycle", phase: phase, runId: "run", session: changed)))?.value
+        }
+
+        let read = "5 \(Self.open)"
+        #expect(await gateway.requests == ["50 all"] + (parent == nil ? [] : [read, read]))
+        #expect(model.sessions.first { $0.key == Self.other }?.updatedAt == 2)
+    }
+
     @Test func `a change to the open chat reads only that chat`() async throws {
         let (model, gateway) = try self.model([
             Self.row(Self.open, model: "atlas"),
@@ -224,6 +260,14 @@ struct ChatOpenRowRefreshTests {
         #expect(Set(model.sessions.map(\.key)) == [Self.open, Self.other])
     }
 
+    private func reconnectAfterReactions(_ model: OpenClawChatViewModel, _ gateway: Gateway) async throws {
+        await gateway.holdHistory(true)
+        let recovery = try #require(model.handleTransportEvent(.reconnected))
+        await model.reactionState.refreshTask?.value
+        await gateway.holdHistory(false)
+        await recovery.value
+    }
+
     @Test func `reactions after a new connection keep an older open chat without a longer list`() async throws {
         let newer = try (0..<60).map { try Self.row("agent:main:newer-\($0)", model: "atlas", updatedAt: 9) }
         let (model, gateway) = try self.model(
@@ -234,8 +278,7 @@ struct ChatOpenRowRefreshTests {
         await model.fetchSessions(limit: nil)
         let before = await gateway.requests.count
 
-        await model.handleTransportEvent(.reconnected)?.value
-        await model.reactionState.refreshTask?.value
+        try await self.reconnectAfterReactions(model, gateway)
 
         #expect(await Array(gateway.requests.dropFirst(before)) == ["50 all", "5 \(Self.open)"])
         #expect(model.currentSessionEntry()?.key == Self.open)
@@ -244,8 +287,7 @@ struct ChatOpenRowRefreshTests {
         try await gateway.replace(newer + (0..<5).map { try Self.row("\(Self.open)-\($0)", model: "similar") }
             + [Self.row(Self.open, model: "atlas")])
         let second = await gateway.requests.count
-        await model.handleTransportEvent(.reconnected)?.value
-        await model.reactionState.refreshTask?.value
+        try await self.reconnectAfterReactions(model, gateway)
         #expect(await Array(gateway.requests.dropFirst(second)) == ["50 all", "5 \(Self.open)", "200 all"])
         #expect(model.currentSessionEntry()?.key == Self.open)
     }

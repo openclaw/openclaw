@@ -1,7 +1,8 @@
-import { SpanStatusCode } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
+  parseDiagnosticTraceparent,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
@@ -15,6 +16,7 @@ import {
 import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import { assignOtelModelContentAttributes } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { contextForTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
@@ -134,10 +136,15 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (runtime.captureContent) {
         assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       }
+      const restart = contextForTraceContext(
+        parseDiagnosticTraceparent(privateData.restartTraceparent),
+      );
+      const predecessor = restart && trace.getSpanContext(restart);
       runtime.trackInternalOrTrustedSpan(
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.harness.run", spanAttrs, undefined, {
+          links: predecessor ? [{ context: predecessor }] : undefined,
           parentContext: runtime.activeTrustedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),

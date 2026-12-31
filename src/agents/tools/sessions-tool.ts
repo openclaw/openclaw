@@ -440,10 +440,13 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       if (values.model !== undefined && !inProcessGatewayAvailable) {
         return jsonResult({ status: "forbidden", error: "Model patch needs in-process gateway." });
       }
-      const patchGateway: AgentToolGatewayRequestCaller = async (request) =>
-        values.model === undefined
-          ? await gatewayRequest(request)
-          : await withAgentSessionModelPatchOrigin(async () => await gatewayRequest(request));
+      const patchGateway: AgentToolGatewayRequestCaller = async (request) => {
+        const patchRequest =
+          values.archived === false ? { ...request, timeoutMs: null, signal } : request;
+        return values.model === undefined
+          ? await gatewayRequest(patchRequest)
+          : await withAgentSessionModelPatchOrigin(async () => await gatewayRequest(patchRequest));
+      };
       if (params.targets !== undefined) {
         return jsonResult(
           await runSessionsToolPatchMany({
@@ -459,7 +462,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         readToolStringParam(params, "sessionKey"),
         gatewayRequest,
       );
-      const { archived, snoozedUntil } = values;
+      const { archived, snoozedUntil, sidebarRoot } = values;
       const requestedSessionId = readToolStringParam(params, "expectedSessionId");
       const renameSessionId = isRequesterSession
         ? normalizeOptionalString(opts.agentSessionId)
@@ -472,7 +475,9 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       }
       const selfSnooze = isRequesterSession && typeof snoozedUntil === "number";
       const lifecycle =
-        typeof archived === "boolean" || (snoozedUntil !== undefined && !selfSnooze);
+        typeof archived === "boolean" ||
+        typeof sidebarRoot === "boolean" ||
+        (snoozedUntil !== undefined && !selfSnooze);
       const expectedSessionId = restrictedRename
         ? renameSessionId
         : (requestedSessionId ?? (lifecycle && isRequesterSession ? renameSessionId : undefined));

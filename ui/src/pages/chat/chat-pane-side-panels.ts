@@ -515,10 +515,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     state: ChatPageHost,
     question: string,
     draft = "",
-    images: ChatAttachment[] = [],
+    attachments: ChatAttachment[] = [],
   ): Promise<boolean> {
     if (this.sideChatLoading || !this.onPaneSessionChange || this.state !== state) {
-      if (images.length && this.state === state) {
+      if (attachments.length && this.state === state) {
         showToast({ severity: "error", message: t("chat.sendErrors.newSessionFailed") });
       }
       return false;
@@ -559,7 +559,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           },
           question,
           draft,
-          images,
+          attachments,
         ))
       );
     } catch (error) {
