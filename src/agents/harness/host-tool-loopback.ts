@@ -438,7 +438,7 @@ export async function openHarnessToolLoopback(params: {
           );
           if (final && !finalSourceReply.signal.aborted) {
             finalSourceReplyCall = {
-              args,
+              args: call.requestArgs ?? args,
               text: collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n"),
             };
             finalSourceReply.abort();

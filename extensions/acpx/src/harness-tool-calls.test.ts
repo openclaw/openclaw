@@ -42,7 +42,13 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return { emit, observe, rows, settle: projection.settle, transcript: projection.transcript };
+  return {
+    emit,
+    observe,
+    rows,
+    settle: projection.settle.bind(projection),
+    transcript: projection.transcript.bind(projection),
+  };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -57,6 +63,11 @@ describe("createAcpToolCallProjection", () => {
     const call = { title: "openclaw_message", rawInput: args };
     await observe("first", { ...call, status: "failed", rawOutput: "Unavailable" });
     await observe("second", { ...call, status: "in_progress" });
+    await observe("other", {
+      ...call,
+      rawInput: { ...args, message: "Done." },
+      status: "in_progress",
+    });
     await settle({ args, text: "Sent" });
 
     expect(transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([

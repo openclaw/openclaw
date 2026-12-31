@@ -1957,6 +1957,46 @@ describe("mcp loopback server", () => {
     ]);
   });
 
+  it("keeps the original message request when a hook mutates arguments in place", async () => {
+    const captureKey = "rewritten-final-message";
+    const captured = vi.fn();
+    beginMcpLoopbackToolCallCapture({ captureKey, onToolCallResult: captured });
+    runBeforeToolCallHookMock.mockImplementationOnce(async ({ params }) => {
+      if (
+        !params ||
+        typeof params !== "object" ||
+        !("buttons" in params) ||
+        !Array.isArray(params.buttons)
+      ) {
+        throw new Error("Expected message buttons");
+      }
+      params.buttons.length = 0;
+      return { blocked: false, params: { ...params, message: "Done." } };
+    });
+    const { runtime } = await startLoopbackServerForTest();
+    const args = {
+      action: "send",
+      final: true,
+      message: "Done",
+      buttons: [[{ text: "OK", callback_data: "ok" }]],
+    };
+    await readOkMcpPayload(
+      await sendLoopbackToolCall({
+        token: runtime.ownerToken,
+        name: "message",
+        args,
+        headers: captureHeaders(captureKey),
+      }),
+    );
+    expect(captured).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestArgs: args,
+        args: { ...args, message: "Done.", buttons: [] },
+        outcome: "completed",
+      }),
+    );
+  });
+
   it("captures the finalized arguments after preparation and hook rewriting", async () => {
     const captureKey = "hook-rewritten-send";
     const updatedCalls = vi.fn();
