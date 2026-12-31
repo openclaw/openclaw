@@ -91,7 +91,7 @@ export function registerMessageActionProvenanceTests({
     const text = "visible",
       messageIds = [params.messageId];
     progress.push({ ...mutation, channel, text, normalized: text, messageIds });
-    registerMessageActionPlugin({ id: channel });
+    registerMessageActionPlugin({ id: channel, action: "delete" });
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
       Object.assign(jsonResult({ ok: true }), {
         [Symbol.for("openclaw.messageAction.appliedMutation")]: mutation,

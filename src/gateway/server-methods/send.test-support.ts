@@ -177,7 +177,7 @@ export function createMessageMethodPluginFixtures(mocks: {
     registrySuffix = "message-action",
   }: {
     id?: ChannelPlugin["id"];
-    action?: "send" | "sendAttachment";
+    action?: "send" | "sendAttachment" | "delete";
     chatType?: "direct" | "group";
     threading?: ChannelPlugin["threading"];
     registrySuffix?: string;

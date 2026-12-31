@@ -27,7 +27,8 @@ const loaderMocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../../plugins/channel-plugin-ids.js", () => ({
+vi.mock("../../plugins/channel-plugin-ids.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/channel-plugin-ids.js")>()),
   resolveDiscoverableScopedChannelPluginIds: loaderMocks.resolveDiscoverableScopedChannelPluginIds,
 }));
 

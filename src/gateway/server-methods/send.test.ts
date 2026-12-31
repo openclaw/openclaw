@@ -380,7 +380,7 @@ describe("gateway send conversation ownership", () => {
       plugin: mocks.getChannelPlugin(channel),
       configured: [channel],
     }));
-    mocks.dispatchChannelMessageAction.mockResolvedValue({
+    mocks.dispatchChannelMessageAction.mockReset().mockResolvedValue({
       details: { action: "handled" },
     });
     mocks.sendPoll.mockResolvedValue({ messageId: "poll-1" });
