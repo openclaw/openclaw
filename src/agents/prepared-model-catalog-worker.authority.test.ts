@@ -211,7 +211,7 @@ function fixture(
 }
 
 it("keeps catalog scans from pausing only until discovery inputs are ready", async () => {
-  const { worker, outcome } = fixture();
+  const { worker, dispatched, outcome } = fixture();
   const ready = createDeferredCore();
   const captureInputs = providerRuntime.captureProviderSyntheticAuthFacts;
   using capture = vi
@@ -224,12 +224,13 @@ it("keeps catalog scans from pausing only until discovery inputs are ready", asy
   const pauses: boolean[] = [];
   const observe = () => void pauses.push(pauseIfDue() !== undefined);
   transport.enqueued.mockImplementation(observe);
-  const discovery = worker.loadCatalog();
+  const rejected = expect(worker.loadCatalog()).rejects.toThrow("discovery stopped");
   await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
   observe();
   ready.resolve();
+  await dispatched.promise;
   outcome.reject(new Error("discovery stopped"));
-  await expect(discovery).rejects.toThrow("discovery stopped");
+  await rejected;
   expect(pauses).toEqual([false, true]);
 });
 

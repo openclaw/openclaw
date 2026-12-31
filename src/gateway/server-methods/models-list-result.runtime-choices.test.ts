@@ -882,7 +882,6 @@ describe("cooperative models list preparation regressions", () => {
         const input = slicedPicker(workspaceDir, (count) => {
           if (count === 20) {
             at.push(turns);
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8);
           }
         });
         await import("../../plugins/manifest-model-suppression.js");
@@ -904,9 +903,11 @@ describe("cooperative models list preparation compatibility invariants", () => {
         const assertCurrent = vi.fn();
         const observe = vi.fn(() => assertCurrent.mock.calls.length);
         const input = slicedPicker(workspaceDir, observe);
+        let rowsInStep = 0;
         const withCurrent = async <T>(read: () => T): Promise<Awaited<T>> => {
+          const before = observe.mock.calls.length;
           const result = read();
-          expect(observe.mock.calls.length === 0 || observe.mock.calls.length >= 20).toBe(true);
+          rowsInStep += observe.mock.calls.length - before;
           return await result;
         };
         const draftAccountSelection = {
@@ -921,9 +922,8 @@ describe("cooperative models list preparation compatibility invariants", () => {
         }[kind];
         await buildModelsListResult({ ...input, ...authority });
         expect(new Set(observe.mock.results.map(({ value }) => value)).size).toBe(1);
-        expect(observe.mock.results[0]?.value).toBeGreaterThanOrEqual(
-          kind === "withCurrent" ? 0 : 1,
-        );
+        expect(observe.mock.results[0]?.value > 0).toBe(kind !== "withCurrent");
+        expect(rowsInStep).toBe(kind === "assertCurrent" ? 0 : 20);
       },
       { agentEnv: "main" },
     ),

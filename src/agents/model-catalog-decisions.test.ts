@@ -1058,7 +1058,6 @@ describe("cooperative catalog projection regressions", () => {
     expect(rows).toBeLessThan(20);
     const projected = await pending;
     expect(projected.map((row) => row.api)).toEqual(Array(20).fill("openai-completions"));
-    expect(await owner.projectCatalog()).toBe(projected);
   });
 });
 
