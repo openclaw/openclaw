@@ -1,6 +1,12 @@
+import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import type { FailoverError } from "../failover-error.js";
-import { createCliExitFailoverError } from "./exit-error.js";
+import { submitChildInput } from "../../process/supervisor/adapters/child-stdin.js";
+import {
+  type FailoverError,
+  isTimeoutError,
+  resolveModelFallbackError,
+} from "../failover-error.js";
+import { createCliExitFailoverError, resolveCliRunError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
   provider: "anthropic",
@@ -8,6 +14,46 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
   sessionId: "session-1",
   lane: "run",
 };
+
+function markStdinFailure(cause: Error) {
+  const stdin = new Writable({
+    write() {
+      throw cause;
+    },
+  });
+  expect(() => submitChildInput(stdin, "prompt", () => {})).toThrow(cause);
+}
+
+describe("resolveCliRunError", () => {
+  it("keeps a broken CLI pipe eligible for fallback without reporting an HTTP timeout", () => {
+    const cause = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+    markStdinFailure(cause);
+    const error = resolveCliRunError(cause, context);
+
+    expect(isTimeoutError(error)).toBe(false);
+    expect(resolveModelFallbackError(error)).toMatchObject({
+      kind: "failover",
+      error: {
+        ...context,
+        reason: "unknown",
+        code: "cli_input_closed",
+        status: undefined,
+        cause,
+      },
+    });
+  });
+
+  it("does not label a plugin transport socket write as closed child input", () => {
+    const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+    expect(resolveCliRunError(error, context)).not.toMatchObject({ code: "cli_input_closed" });
+  });
+
+  it("preserves an explicit timeout even when the CLI reports a broken pipe", () => {
+    const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE", status: 408 });
+    markStdinFailure(error);
+    expect(resolveCliRunError(error, context)).toMatchObject({ reason: "timeout", status: 408 });
+  });
+});
 
 const RESUME_AT_ARG = "--resume-session-at";
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";

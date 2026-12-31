@@ -3,24 +3,39 @@ import type { Writable } from "node:stream";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { ManagedRunStdin } from "../types.js";
 
+const closedChildInputs = new WeakSet<object>();
+
+function markChildInputFailure(error: unknown) {
+  if (error instanceof Error && extractErrorCode(error) === "EPIPE") {
+    closedChildInputs.add(error);
+  }
+  return error;
+}
+
+export function isChildInputClosedError(error: unknown): boolean {
+  return error instanceof Error && closedChildInputs.has(error);
+}
+
 export function submitChildInput(
   stream: Writable | null | undefined,
   input: string,
   onInputSubmitted: () => void,
 ) {
   if (!stream?.writable || stream.destroyed || stream.writableEnded) {
-    throw Object.assign(new Error("stdin is not writable"), { code: "EPIPE" });
+    throw markChildInputFailure(
+      Object.assign(new Error("stdin is not writable"), { code: "EPIPE" }),
+    );
   }
   const firstWrite = stream instanceof Socket && stream.bytesWritten === 0;
   try {
     stream.write(input);
   } catch (error) {
     onInputSubmitted();
-    throw error;
+    throw markChildInputFailure(error);
   }
   const failure = stream.errored;
   if (firstWrite && failure && extractErrorCode(failure) === "EPIPE") {
-    throw failure;
+    throw markChildInputFailure(failure);
   }
   onInputSubmitted();
 }

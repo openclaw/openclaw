@@ -1,6 +1,9 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
-import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import {
+  renderCliInputClosedFailure,
+  renderStorageFailureSummary,
+} from "../agents/failover/assistant-request-failure-copy.js";
 import { isFailoverError } from "../agents/failover/error.js";
 import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
@@ -22,10 +25,14 @@ import {
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 
-function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | undefined {
+function readFailoverDisplayMessage(candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
     if (!isFailoverError(candidate)) {
       continue;
+    }
+    const cliFailure = renderCliInputClosedFailure(candidate);
+    if (cliFailure) {
+      return cliFailure;
     }
     // The first FailoverError owns the presentation decision (PR #209947): an unmarked
     // fallback summary keeps the whole-chain failure instead of a nested leg's copy.
@@ -106,7 +113,7 @@ export function errorShapeFromError(
                 : isSandboxProvisioningError(error)
                   ? formatErrorMessageWithCode(error)
                   : (message ??
-                    readProviderAuthoredDisplayMessage(candidates) ??
+                    readFailoverDisplayMessage(candidates) ??
                     formatErrorMessageWithCode(error)),
               metadata,
             );

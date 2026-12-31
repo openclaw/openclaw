@@ -9,13 +9,12 @@ import {
   renderStorageFailureSummary,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
-import {
-  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  getFailoverErrorCode,
-  isFailoverError,
-} from "../../agents/failover/error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE, isFailoverError } from "../../agents/failover/error.js";
 import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
-import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
+import {
+  renderFailoverCodeUserCopy,
+  renderFailoverLifecycleUserCopy,
+} from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
@@ -228,10 +227,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
-        renderFailoverCodeUserCopy(
-          getFailoverErrorCode(terminalValue),
-          isFailoverError(terminalValue) ? terminalValue.reason : undefined,
-        ) ??
+        renderFailoverLifecycleUserCopy(terminalValue) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
       if (oauthFailure?.summary) {

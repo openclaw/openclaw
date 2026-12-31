@@ -512,6 +512,24 @@ describe("createAgentCommandLifecycle", () => {
     },
   );
 
+  it("retains the exhausted chain when the last CLI input closed", () => {
+    const message = "All models failed (2): pipe-cli/primary | backup-cli/secondary";
+    const attempt = { reason: "unknown", code: "cli_input_closed" } as const;
+    const error = new FailoverError(message, {
+      ...attempt,
+      attempts: [
+        { ...attempt, provider: "pipe-cli", model: "primary" },
+        { ...attempt, provider: "backup-cli", model: "secondary" },
+      ],
+    });
+
+    createLifecycle().emitBasicError(error);
+
+    expect(emittedEvent().data.error).toBe(
+      "All models failed (2): pipe-cli/primary: local CLI input pipe closed | backup-cli/secondary: local CLI input pipe closed",
+    );
+  });
+
   it("publishes bounded selected-profile recovery from basic lifecycle errors", () => {
     const profileId = "openai:private-profile";
     const rawCause = `Codex app-server auth profile "${profileId}" was not found`;

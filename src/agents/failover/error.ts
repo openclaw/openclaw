@@ -12,6 +12,9 @@ import type { FailoverReason } from "./signal.js";
 const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
 
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
+export const CLI_INPUT_CLOSED_CODE = "cli_input_closed";
+export const CLI_INPUT_CLOSED_LABEL = "local CLI input pipe closed";
+export const CLI_INPUT_CLOSED_TEXT = `The ${CLI_INPUT_CLOSED_LABEL}. Check the CLI configuration or choose another model.`;
 export const MODEL_CHAT_UNSUPPORTED_TEXT = "This model doesn't support chat; pick another model.";
 export const MODEL_CHAT_REJECTED_CODE = "model_chat_rejected";
 export const MODEL_CHAT_REJECTED_TEXT =

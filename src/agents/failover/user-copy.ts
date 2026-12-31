@@ -24,6 +24,7 @@ import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  renderCliInputClosedFailure,
   renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
@@ -33,10 +34,14 @@ import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-e
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_INPUT_CLOSED_CODE,
+  CLI_INPUT_CLOSED_TEXT,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
   MODEL_CHAT_UNSUPPORTED_TEXT,
+  getFailoverErrorCode,
+  isFailoverError,
   type CliTimeoutContext,
   type FallbackAttemptRecord,
 } from "./error.js";
@@ -77,7 +82,16 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
             ? TEMPORARY_AUTHORIZATION_COPY.refresh_contention
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
-              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+              : code === CLI_INPUT_CLOSED_CODE
+                ? CLI_INPUT_CLOSED_TEXT
+                : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+
+export function renderFailoverLifecycleUserCopy(error: unknown) {
+  const code = getFailoverErrorCode(error);
+  const failover = isFailoverError(error) ? error : undefined;
+  return renderCliInputClosedFailure(error) ?? renderFailoverCodeUserCopy(code, failover?.reason);
+}
+
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 export function renderOverloadCause(modelRef?: string): string {

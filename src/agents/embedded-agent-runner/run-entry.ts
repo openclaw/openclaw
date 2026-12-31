@@ -22,6 +22,7 @@ import {
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
+import { CLI_INPUT_CLOSED_CODE, CLI_INPUT_CLOSED_LABEL } from "../failover/error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import {
@@ -765,9 +766,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       to: actual,
                       backup,
                       reason: route.fallbackReason,
-                      ...(route.fallbackAfterRefusal
-                        ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
-                        : {}),
+                      reasonLabel: route.fallbackAfterRefusal
+                        ? PROVIDER_REFUSAL_FAILOVER_LABEL
+                        : options.previousAttempts?.at(-1)?.code === CLI_INPUT_CLOSED_CODE
+                          ? CLI_INPUT_CLOSED_LABEL
+                          : undefined,
                       position: ++transition,
                       requestedFastMode: attempted.requestedFastMode,
                     },

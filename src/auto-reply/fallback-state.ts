@@ -1,6 +1,7 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import { CLI_INPUT_CLOSED_CODE, CLI_INPUT_CLOSED_LABEL } from "../agents/failover/error.js";
 import { hasLongWindowRateLimitEvidence } from "../agents/failover/retry-evidence.js";
 import {
   isProviderRefusalFallbackAttempt,
@@ -82,6 +83,9 @@ function formatFallbackAttemptReason(
 ): string {
   if (isProviderRefusalFallbackAttempt(attempt)) {
     return PROVIDER_REFUSAL_FAILOVER_LABEL;
+  }
+  if (attempt.code === CLI_INPUT_CLOSED_CODE) {
+    return CLI_INPUT_CLOSED_LABEL;
   }
   if (attempt.reason === "auth") {
     return attempt.authProfileReason === "expired"

@@ -107,6 +107,20 @@ it.each([
   }
 });
 
+it("identifies a closed CLI input pipe without showing subprocess output", () => {
+  for (const includeErrorDetails of [false, true]) {
+    expect(
+      buildFallbackNotice({
+        ...pair("primary", "a", "fallback", "b"),
+        attempts: [
+          { ...attempt, reason: "unknown", code: "cli_input_closed", error: "private diagnostic" },
+        ],
+        includeErrorDetails,
+      }),
+    ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; local CLI input pipe closed)");
+  }
+});
+
 it("summarizes wrapped quota errors without showing provider JSON or a misleading reset", () => {
   const attempts = [
     {
