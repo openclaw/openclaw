@@ -219,7 +219,6 @@ describe("deferred logical-turn lifecycle", () => {
         const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
         const attempt = await beginReplyMessageInjectionTarget(target, "followup", {
           isInboundUserMessage: true,
-          fromChatWindow: true,
           waitForTranscriptCommit: true,
           assertCurrent: () => signal.throwIfAborted(),
           toolAuthorityOverlay: {
