@@ -192,18 +192,37 @@ it("remembers a withdrawal made in the page file after the file is restored", as
   expect(index).not.toContain("Harbour plan");
 });
 
-it("lists a claim again once its evidence is restored", async () => {
+it("skips excluded dependencies without a scan and restores the whole chain with its evidence", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
   const saved = await claim(f, "The harbour opens in May.");
+  await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "project",
+      title: "Ferry service",
+      body: "Timetable work",
+      dependencies: [saved.id],
+    },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
   const { metadata } = await f.current(saved.id, { metadataView: "full" });
   const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
   const original = await readFile(evidence);
   await writeFile(evidence, "changed evidence");
   await search(f);
-  expect(await newChat(f)).not.toContain("The harbour opens in May.");
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The harbour opens in May.");
+  expect(index).not.toContain("Ferry service");
+  expect(index).not.toContain("The ferry leaves at nine.");
   await writeFile(evidence, original);
-  expect(await newChat(f)).toContain("The harbour opens in May.");
+  const restored = await openChat(f);
+  expect(restored).toContain(FULL);
+  expect(restored).toContain("The harbour opens in May.");
+  expect(restored).toContain("Ferry service (1 new claims)");
 });
 
 it("does not read a very large import again once a search covered it", async () => {

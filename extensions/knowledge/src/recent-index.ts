@@ -36,6 +36,7 @@ type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
+  private readonly unproven = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
     { path: string; raw: string; record?: LoadedRecord } | undefined
@@ -171,13 +172,10 @@ class RecentRecords {
     if (!row || !this.hasEvidence(record)) {
       return undefined;
     }
-    if (row.proven || record.lifecycle === "merged") {
-      return record;
+    if (!row.proven && record.lifecycle !== "merged") {
+      this.unproven.add(record);
     }
-    if (usable(record)) {
-      throw new ScanRequired();
-    }
-    return undefined;
+    return record;
   }
   resolve(id: string): LoadedRecord | undefined {
     let record = this.load(id);
@@ -188,7 +186,10 @@ class RecentRecords {
   }
   private supported(record: LoadedRecord): boolean {
     const reachable = new Set([record]);
-    for (const { metadata } of reachable) {
+    let needsScan = false;
+    for (const current of reachable) {
+      needsScan ||= this.unproven.has(current);
+      const { metadata } = current;
       const problems = annotationProblems(metadata, (id) => {
         const target = this.find(id);
         return target ? [target] : [];
@@ -203,6 +204,9 @@ class RecentRecords {
         }
         reachable.add(target);
       }
+    }
+    if (needsScan) {
+      throw new ScanRequired();
     }
     return true;
   }
