@@ -123,7 +123,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
-  - Channel replies use the exported turn as their parent when available. The status describes the delivery operation: `OK` for a confirmed send, `ERROR` if the send or a required follow-up step fails, and unset if nothing was sent or the outcome is unknown. For example, a failed pin can produce `ERROR` even if the message arrived.
+  - Channel replies use the exported turn as their parent when available. The status describes the delivery operation: `OK` for a confirmed send, `ERROR` if the send or a required follow-up step fails, and unset if nothing was sent or the outcome is unknown. IRC and Twitch chat writes have local IDs but no server acknowledgement, so their status stays unset. A failed pin can produce `ERROR` even if the message arrived.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

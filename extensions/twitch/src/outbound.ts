@@ -99,7 +99,7 @@ export const twitchOutbound = {
 
     return {
       channel: "twitch",
-      ...(result.outcome ? { outcome: result.outcome } : {}),
+      ...(result.outcome ? { outcome: result.outcome } : { meta: { deliveryUnconfirmed: true } }),
       messageId: result.messageId,
       receipt: result.receipt,
       timestamp: Date.now(),
