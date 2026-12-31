@@ -199,9 +199,9 @@ one when nothing changed. `--full-integrity-check` always makes a new one.
 
 ## Retired Dreaming data
 
-Stable `2026.12.15`, beta `2026.12.18-beta.1`, and earlier releases still support
-Dreaming. Later versions remove its generated files under `memory/.dreams/` and its
-SQLite records at startup. Diaries and reports you can edit are kept.
+Builds that include the Dreaming retirement change remove its generated files
+under `memory/.dreams/` and its SQLite records at startup. Builds without that
+change still support Dreaming. Diaries and reports you can edit are kept.
 
 If the cleanup stops, restart OpenClaw or run `openclaw doctor --fix`. Do not
 delete the shared database or workspace. See

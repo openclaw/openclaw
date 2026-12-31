@@ -108,8 +108,13 @@ function prepare(candidate: Candidate, runtime = "openclaw", selection?: ModelPr
   });
 }
 
-function expectInapplicable(candidate: Candidate, reason: string, runtime = "openclaw") {
-  for (const selection of [{ agent: profileId }, { defaults: profileId }]) {
+function expectInapplicable(
+  candidate: Candidate,
+  reason: string,
+  runtime = "openclaw",
+  selections: ModelProfileSelection[] = [{ agent: profileId }, { defaults: profileId }],
+) {
+  for (const selection of selections) {
     try {
       prepare(candidate, runtime, selection);
     } catch (error) {
@@ -616,11 +621,13 @@ it("keeps the 5.0 class scoped to chat", () => {
 
 it("leaves native Claude outside the embedded leaf", () => {
   const candidate = model("claude-opus-5");
-  const { resolved } = prepare(candidate, "claude-cli").modelProfile;
-  expect(resolved.profileId).toBe("openclaw/base");
-  expect(resolved.diagnostics).toContainEqual({
-    profileId,
-    reason: `${profileId}:mismatch:runtime`,
-  });
-  expectInapplicable(candidate, "mismatch:runtime", "claude-cli");
+  for (const selection of [undefined, { defaults: profileId }]) {
+    const { resolved } = prepare(candidate, "claude-cli", selection).modelProfile;
+    expect(resolved.profileId).toBe("openclaw/base");
+    expect(resolved.diagnostics).toContainEqual({
+      profileId,
+      reason: `${profileId}:mismatch:runtime`,
+    });
+  }
+  expectInapplicable(candidate, "mismatch:runtime", "claude-cli", [{ agent: profileId }]);
 });

@@ -95,6 +95,7 @@ extension ChatSessionSidebarModel {
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
         merge("lastRunId", \.lastRunId)
+        merge("backgroundProcessCount", \.backgroundProcessCount)
         merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
@@ -134,10 +135,12 @@ extension ChatSessionSidebarModel {
             merged.thinkingLevels = nil
             merged.thinkingOptions = nil
             merged.thinkingDefault = nil
+            merged.effectiveThinkingLevel = nil
         }
         merge("thinkingLevels", \.thinkingLevels)
         merge("thinkingOptions", \.thinkingOptions)
         merge("thinkingDefault", \.thinkingDefault)
+        merge("effectiveThinkingLevel", \.effectiveThinkingLevel)
         return merged
     }
 }

@@ -36,7 +36,20 @@ class ChatTimelineTest {
         .single()
     assertTrue(group.tools.all { it.activity.activityPrepared })
     assertEquals(listOf("raw result", "raw result"), group.tools.map { it.activity.result })
-    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools.map { it.activity }))
+    assertEquals(
+      null,
+      group.tools
+        .last()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Outcome unknown",
+      group.tools
+        .last()
+        .activity.activity
+        ?.title,
+    )
     assertEquals(
       null,
       group.tools
@@ -80,6 +93,36 @@ class ChatTimelineTest {
     )
     val group = timeline.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(listOf(ChatToolActivity("call-1", "read", "path: README.md", "contents", false)), group.tools.map { it.activity })
+  }
+
+  @Test
+  fun resultOnlyUserRowsStayWithTheirCallsUntilTheUserWritesAgain() {
+    fun tool(
+      row: String,
+      role: String,
+      type: String,
+      call: String,
+      at: Long,
+    ) = ChatMessage(row, role, listOf(ChatMessageContent(type = type, toolActivity = ChatToolActivity(call, "exec", null, call.takeIf { type == "toolResult" }, false))), at)
+    val messages =
+      listOf(
+        tool("call-a", "assistant", "toolCall", "a", 1),
+        tool("call-b", "assistant", "toolCall", "b", 2),
+        tool("result-b", "user", "toolResult", "b", 3),
+        tool("result-a", "user", "toolResult", "a", 4),
+        tool("call-c", "assistant", "toolCall", "c", 5),
+        textMessage(id = "typed", role = "user", text = "next"),
+        tool("late-c", "user", "toolResult", "c", 7),
+      )
+
+    val groups =
+      prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main")
+        .buildTimeline(0, emptyList(), null)
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .map { group -> group.tools.map { it.activity.toolCallId to it.activity.result } }
+
+    assertEquals(listOf(listOf("c" to "c"), listOf("a" to "a", "b" to "b", "c" to null)), groups)
   }
 
   @Test

@@ -62,6 +62,11 @@ export async function captureGroupThreadToolReply<T>(
   return { result, observed: capture.observed, text: capture.text };
 }
 
+export function bindGroupThreadToolReply<T>(run: () => T): () => T {
+  const capture = toolReplies.getStore();
+  return capture ? () => toolReplies.run(capture, run) : run;
+}
+
 export function finalizeGroupThreadToolReply(
   text: string | undefined,
   event: PluginHookMessageSendingEvent,
@@ -88,6 +93,11 @@ export function withGroupThreadTurn<T>(scope: GroupThreadScope, run: () => Promi
       owned.active = false;
     }
   });
+}
+
+export function bindGroupThreadTurn(): (<T>(run: () => Promise<T>) => Promise<T>) | undefined {
+  const scope = turns.getStore();
+  return scope?.active ? (run) => turns.run(scope, run) : undefined;
 }
 
 function currentScope(): GroupThreadScope | undefined {

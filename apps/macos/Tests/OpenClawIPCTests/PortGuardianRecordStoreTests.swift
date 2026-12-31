@@ -579,7 +579,9 @@ struct PortGuardianRecordStoreTests {
         let currentSchemaVersion = try #require(schemaVersions["state"] as? Int)
         try #require(currentSchemaVersion >= 4)
 
-        for version in 4...currentSchemaVersion {
+        let withdrawnSchemaVersion = 43
+        let newestReadableVersion = max(currentSchemaVersion, withdrawnSchemaVersion)
+        for version in 4...newestReadableVersion {
             let databaseURL = fixture.root.appendingPathComponent("supported-v\(version).sqlite")
             try Self.seedVersionedPortGuardianDatabase(databaseURL, schemaVersion: version)
             let store = try PortGuardianRecordStore(databaseURL: databaseURL)
@@ -591,7 +593,7 @@ struct PortGuardianRecordStoreTests {
             #expect(try store.records() == [record])
         }
 
-        for version in [currentSchemaVersion + 1, 99] {
+        for version in [newestReadableVersion + 1, 99] {
             let databaseURL = fixture.root.appendingPathComponent("newer-v\(version).sqlite")
             try Self.seedVersionedPortGuardianDatabase(databaseURL, schemaVersion: version)
             #expect(throws: PortGuardianStoreError.self) {

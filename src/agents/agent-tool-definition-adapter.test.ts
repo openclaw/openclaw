@@ -18,6 +18,7 @@ import {
 import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createHostWorkspaceEditTool } from "./agent-tools.read.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ClientToolDefinition } from "./command/shared-types.js";
 import {
@@ -113,14 +114,17 @@ describe("agent tool definition adapter", () => {
     });
   });
 
-  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
-    "carries a structured denial code from a thrown %s refusal into details",
-    async (toolName) => {
+  it.each([
+    ["exec", false],
+    ["node_exec", true],
+    ["gateway_exec", false],
+    ["sandbox_exec", false],
+  ])(
+    "carries a structured denial from a thrown %s refusal into details (expired=%s)",
+    async (toolName, timedOut) => {
       const result = await executeTool(
         toolFixture(toolName, async () => {
-          throw Object.assign(new Error("exec denied: allowlist miss"), {
-            code: "SYSTEM_RUN_DENIED",
-          });
+          throw execDeniedError("exec denied: allowlist miss", { timedOut });
         }),
         "denial-call",
       );
@@ -131,6 +135,7 @@ describe("agent tool definition adapter", () => {
         error: "exec denied: allowlist miss",
         code: "SYSTEM_RUN_DENIED",
       });
+      expect((result.details as { timedOut?: boolean }).timedOut).toBe(timedOut || undefined);
     },
   );
 

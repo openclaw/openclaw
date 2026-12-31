@@ -254,7 +254,11 @@ export async function prepareProjectMemoryBootstrap(
       log.warn(
         "project memory recall skipped: 1000ms budget exceeded; continuing without project candidates",
       );
-      return [];
+      return [
+        "## Project Memory",
+        "Project facts were not loaded because recall exceeded its time budget. Their current state is unknown.",
+        "",
+      ];
     };
     return remainingMs
       ? raceWithTimeout(() => loadProjectMemoryBootstrap(params, signal), remainingMs, skip, {

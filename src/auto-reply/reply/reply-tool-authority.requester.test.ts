@@ -308,6 +308,40 @@ describe("reply requester authority", () => {
     );
   });
 
+  it.each([
+    { policyChannel: undefined, groupChannel: "#ops", expected: { deny: ["exec"] } },
+    { policyChannel: undefined, groupChannel: undefined, expected: { deny: ["exec"] } },
+    { policyChannel: "", groupChannel: "#ops", expected: undefined },
+    { policyChannel: "#ops", groupChannel: "#other", expected: { deny: ["exec"] } },
+  ])(
+    "looks up tool rules by policy channel $policyChannel and channel $groupChannel",
+    ({ policyChannel, groupChannel, expected }) => {
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        groups: {
+          resolveToolPolicy: (room) =>
+            room.groupChannel === "#ops" ? { deny: ["exec"] } : undefined,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      const ctx = {
+        Provider: "discord",
+        Surface: "discord",
+        ChatType: "channel",
+        From: "discord:channel:777",
+        SessionKey: "agent:main:discord:channel:777",
+        GroupSubject: "#ops",
+        GroupChannel: groupChannel,
+        GroupPolicyChannel: policyChannel,
+        SenderId: "222",
+      };
+      expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual(expected);
+    },
+  );
+
   it("passes the thread's parent conversation to the channel group policy", () => {
     const plugin: ChannelPlugin = {
       ...createChannelTestPluginBase({ id: "discord" }),

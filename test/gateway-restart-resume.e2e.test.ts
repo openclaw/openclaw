@@ -215,7 +215,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 resumeInput: restarting,
                 ordinal: requestOrdinal,
               });
-              gate(`${restarting ? "resume" : "ready"}:0:stream`).resolve();
+              gate(restarting ? "memory:resumed" : "memory:started").resolve();
               return;
             }
             text("Synthetic restart resume session");
@@ -1308,7 +1308,7 @@ it
             idempotencyKey: randomUUID(),
             toolBindings: { knowledge_scribe: memoryImport },
           });
-          await provider.wait("ready:0:stream");
+          await provider.wait("memory:started");
           await instance.crashGateway();
           await client.close();
           client = undefined;
@@ -1321,7 +1321,12 @@ it
           });
           provider.restart();
           await instance.startGateway();
-          await provider.wait("resume:0:stream");
+          await provider.wait("memory:resumed");
+          expect(
+            provider.calls.find(
+              (call) => call.resumeInput && call.input.includes(MEMORY_IMPORT_NOTE),
+            )?.input,
+          ).toContain(marker(0, "stream"));
           await instance.crashGateway();
           const successor = saved();
           expect(successor?.lifecycleRunId).toEqual(expect.any(String));

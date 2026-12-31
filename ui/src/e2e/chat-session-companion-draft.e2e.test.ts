@@ -232,6 +232,26 @@ suite.define(() => {
     });
   });
 
+  it("keeps a draft in front while the user types and the window narrows", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      const side = await openSideDraft(page);
+      await page.keyboard.type("What ");
+      await page.setViewportSize({ width: 900, height: 900 });
+      await expect.poll(() => chatInputs(page).filter({ visible: true }).count()).toBe(1);
+      await page.keyboard.type("changed?");
+      expect(await side.isVisible()).toBe(true);
+      expect(await side.inputValue()).toBe("What changed?");
+      expect(page.url()).toBe(parentUrl);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        message: "What changed?",
+      });
+    });
+  });
+
   it("gives a draft's width back to the pane it split from", async () => {
     await suite.withPage({ viewport: { width: 2200, height: 900 } }, async ({ page }) => {
       await installMockGateway(page);
@@ -495,6 +515,7 @@ suite.define(() => {
       const side = await openSideDraft(page);
       await chatInputs(page).first().click();
       await page.setViewportSize({ width: 900, height: 900 });
+      await expect.poll(() => side.isVisible()).toBe(false);
       await page.keyboard.press("ControlOrMeta+Shift+S");
       await expect.poll(() => side.isVisible()).toBe(true);
       await gateway.deferNext("sessions.create");

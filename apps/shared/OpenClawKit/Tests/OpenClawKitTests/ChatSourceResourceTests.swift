@@ -175,6 +175,26 @@ struct ChatSourceResourceTests {
         #expect(await fixture.requests.count == 1)
     }
 
+    @Test func `replies share a portrait only for the same profile revision and route`() async throws {
+        let fixture = SourceResourceFixture(config: Self.disabledConfig)
+        let loader = try self.loader(fixture)
+        await fixture.setResponse(.init(data: Data(), statusCode: 503, mimeType: "application/json"))
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") == nil)
+        await fixture.setResponse(.init(data: SourceResourceFixture.png, statusCode: 200, mimeType: "image/png"))
+        let first = try #require(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png"))
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") === first)
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "8") !== first)
+        await loader.invalidate()
+        #expect(await loader.loadProfileAvatar(id: "sam", revision: "abc123-png") !== first)
+        let base = "https://gateway.example.com/control/api/users/sam/avatar?v="
+        #expect(await fixture.requests.map(\.url.absoluteString) == [
+            base + "abc123-png",
+            base + "abc123-png",
+            base + "8",
+            base + "abc123-png",
+        ])
+    }
+
     @Test func `prepared favicons remain host and route scoped within the existing budget`() async throws {
         let fixture = SourceResourceFixture(config: Self.enabledConfig)
         let loader = try self.loader(fixture)

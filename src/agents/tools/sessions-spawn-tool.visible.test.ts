@@ -207,7 +207,7 @@ describe("sessions_spawn visible work receipts", () => {
     expect(result.details).toMatchObject({ status: "accepted", publicRead: true });
   });
 
-  it("starts a visible child at the requested thinking level", async () => {
+  it("starts a visible child with the requested thinking level and run budget", async () => {
     hoisted.inProcessCreationMock.mockResolvedValue({
       key: "agent:main:dashboard:thinking-child",
       sessionId: "thinking-child",
@@ -223,11 +223,18 @@ describe("sessions_spawn visible work receipts", () => {
     });
     const spawn = (thinking: string) =>
       withGatewayToolCallerIdentity({ agentId: "main", sessionKey: "agent:main:main" }, () =>
-        tool.execute("thinking-spawn", { task: "inspect", visible: true, thinking }),
+        tool.execute("thinking-spawn", {
+          task: "inspect",
+          visible: true,
+          thinking,
+          runTimeoutSeconds: 17,
+        }),
       );
     await expect(spawn("High")).resolves.toMatchObject({ details: { status: "accepted" } });
     expect(hoisted.inProcessCreationMock.mock.calls[0]?.[1]).toMatchObject({
       thinkingLevel: "high",
+      timeoutMs: 17_000,
+      task: expect.stringContaining("Run budget: at most 17 seconds"),
     });
     await expect(spawn("loud")).resolves.toMatchObject({
       details: { status: "error", error: expect.stringContaining('Invalid thinking level "loud"') },

@@ -116,6 +116,7 @@ export function createSessionsPage(
   let deepLinkSessionKey: string | null = null;
 
   let pageEpoch = 0;
+  let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
   let listBinding: SessionsPageListBinding | undefined;
@@ -489,8 +490,9 @@ export function createSessionsPage(
     if (!scope) {
       return;
     }
+    const request = ++deviceRequest;
     const options = await loadSessionDevices(scope);
-    if (isRequestScopeCurrent(scope)) {
+    if (request === deviceRequest && isRequestScopeCurrent(scope)) {
       state.deviceOptions = options;
     }
   }
@@ -650,10 +652,17 @@ export function createSessionsPage(
           (row) => state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );
         const outcome = await archiveActions.archiveMany(rows);
-        if (outcome === "completed") {
-          state.selectedSessions = new Map();
+        if (outcome !== "completed") {
+          return outcome;
         }
-        return outcome;
+        const remaining = new Map(state.selectedSessions);
+        for (const row of rows) {
+          if (remaining.get(row.key)?.sessionId === row.sessionId) {
+            remaining.delete(row.key);
+          }
+        }
+        state.selectedSessions = remaining;
+        return remaining.size ? "stale" : "completed";
       },
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),

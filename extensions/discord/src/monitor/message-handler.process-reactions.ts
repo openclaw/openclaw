@@ -62,16 +62,19 @@ export function createDiscordMessageReactionRuntime(params: {
     rest: feedbackRest,
     ...createDiscordRuntimeAccountContext({ cfg, accountId }),
   };
+  const sourceTarget = `${messageChannelId}/${message.id}`;
+  let sourceHasReaction = false;
   const createReactionAdapter = (channelId: string, messageId: string): StatusReactionAdapter => ({
     setReaction: async (emoji) => {
       await reactMessageDiscord(channelId, messageId, emoji, ackReactionContext);
+      sourceHasReaction ||= `${channelId}/${messageId}` === sourceTarget;
     },
     removeReaction: async (emoji) => {
       await removeReactionDiscord(channelId, messageId, emoji, ackReactionContext);
     },
   });
   const discordAdapter = createReactionAdapter(messageChannelId, message.id);
-  let statusReactionTarget = `${messageChannelId}/${message.id}`;
+  let statusReactionTarget = sourceTarget;
   let statusReactionsActive = statusReactionsEnabled;
   const logReactionFailure = (target: string, error: unknown) =>
     logAckFailure({ log: logVerbose, channel: "discord", target, error });
@@ -100,6 +103,7 @@ export function createDiscordMessageReactionRuntime(params: {
     }
     const { channelId: trackedChannelId, messageId: trackedMessageId, emoji } = target;
     const nextTarget = `${trackedChannelId}/${trackedMessageId}`;
+    sourceHasReaction ||= nextTarget === sourceTarget;
     if (
       statusReactionsActive &&
       statusReactionTarget === nextTarget &&
@@ -123,6 +127,7 @@ export function createDiscordMessageReactionRuntime(params: {
   };
 
   let initialAckReactionQueued = false;
+  let reactionsSettled = Promise.resolve();
   const queueInitialAckReactionAfterRecord = () => {
     if (initialAckReactionQueued) {
       return;
@@ -133,9 +138,29 @@ export function createDiscordMessageReactionRuntime(params: {
       return;
     }
     if (shouldSendAckReaction && ackReaction) {
-      void discordAdapter.setReaction(ackReaction).catch((err: unknown) => {
-        logReactionFailure(`${messageChannelId}/${message.id}`, err);
+      reactionsSettled = discordAdapter.setReaction(ackReaction).catch((err: unknown) => {
+        logReactionFailure(sourceTarget, err);
       });
+    }
+  };
+
+  const showJoinedReaction = async () => {
+    if (
+      params.isRoomEvent ||
+      params.sourceRepliesAreToolOnly ||
+      ackReactionScope !== "group-mentions" ||
+      !ackReaction
+    ) {
+      return;
+    }
+    await reactionsSettled;
+    if (sourceHasReaction) {
+      return;
+    }
+    try {
+      await discordAdapter.setReaction("👍");
+    } catch (err) {
+      logVerbose(`discord joined reaction failed target=${sourceTarget}: ${String(err)}`);
     }
   };
 
@@ -143,18 +168,22 @@ export function createDiscordMessageReactionRuntime(params: {
     dispatchAborted: boolean;
     dispatchError: boolean;
     finalDeliveryFailed: boolean;
+    joinedActiveRun: boolean;
   }) => {
-    if (!statusReactionsActive) {
-      return;
-    }
-    if (!result.dispatchAborted) {
-      if (result.dispatchError || result.finalDeliveryFailed) {
-        await statusReactions.setError();
-      } else {
-        await statusReactions.setDone();
+    const failed = result.dispatchError || result.finalDeliveryFailed;
+    if (statusReactionsActive) {
+      if (!result.dispatchAborted) {
+        if (failed) {
+          await statusReactions.setError();
+        } else {
+          await statusReactions.setDone();
+        }
       }
+      reactionsSettled = statusReactions.restoreInitial();
     }
-    void statusReactions.restoreInitial();
+    if (result.joinedActiveRun && !result.dispatchAborted && !failed) {
+      void showJoinedReaction();
+    }
   };
 
   return {

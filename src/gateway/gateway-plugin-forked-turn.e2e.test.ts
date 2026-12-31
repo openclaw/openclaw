@@ -282,6 +282,55 @@ describe("plugin forked turns through the real Gateway", () => {
     },
   );
 
+  it.each([
+    { when: "it still fits", promptTokens: 172_000, maxTokens: 4_096, summaries: 0 },
+    { when: "it no longer fits", promptTokens: 185_000, maxTokens: 4_096, summaries: 1 },
+    { when: "its reply would not fit", promptTokens: 172_000, maxTokens: 32_000, summaries: 1 },
+  ])(
+    "writes $summaries summaries of a nearly full chat for a fork when $when",
+    { timeout: 150_000 },
+    async ({ promptTokens, maxTokens, summaries }) => {
+      await withForkGateway(
+        (config) => {
+          const mock = expectDefined(config.models?.providers?.["mock-openai"], "mock provider");
+          const model = expectDefined(mock.models[0], "mock model");
+          return {
+            ...config,
+            models: {
+              ...config.models,
+              providers: {
+                "mock-openai": {
+                  ...mock,
+                  models: [{ ...model, contextWindow: 200_000, maxTokens }],
+                },
+              },
+            },
+          };
+        },
+        async (fixture) => {
+          const sessionKey = `agent:main:dashboard:direct:fork-proof-full-${randomUUID()}`;
+          const message = "detail ".repeat(15_000);
+          await fixture.dashboardTurn(sessionKey, message);
+          await fixture.dashboardTurn(sessionKey, message);
+          fixture.foreground.promptTokens = promptTokens;
+          const turn = await fixture.dashboardTurn(sessionKey, message);
+          await expect(fixture.fork(turn, {})).resolves.toMatchObject({
+            ok: true,
+            result: { status: "settled" },
+          });
+          expect(fixture.summaryRequests).toHaveLength(summaries);
+          expect(JSON.stringify(fixture.forkRequests[0]).includes("FORK_SUMMARY")).toBe(
+            summaries > 0,
+          );
+          expect(fixture.proof.toolCalls).toHaveLength(1);
+          expect(fixture.proof.settled).toEqual([
+            expect.objectContaining({ ok: true, text: "FORK_DONE" }),
+          ]);
+        },
+      );
+    },
+  );
+
   it(
     "drains an in-flight fork through settlement on reload and refuses the retired runtime",
     { timeout: 150_000 },
@@ -451,13 +500,75 @@ describe("plugin forked turns through the real Gateway", () => {
   );
 
   it(
-    "falls back for legacy turns, skips steering, and refuses a turn whose input is gone",
+    "keeps the turn's sender when someone else sends /status before the fork",
     { timeout: 150_000 },
     async () => {
       await withForkGateway(
         (config) => ({
           ...config,
           tools: { ...config.tools, toolsBySender: { "id:42": { deny: ["fork_proof_note"] } } },
+        }),
+        async (fixture) => {
+          for (const compacted of [false, true]) {
+            const sessionKey = `agent:main:telegram:direct:fork-status-${randomUUID()}`;
+            const { sessionId, scope } = await fixture.channelTurn(sessionKey, "42");
+            const append = async <T>(work: (session: SessionManager) => Promise<T>) =>
+              work(await SessionManager.openAsync({ ...scope, sessionId }, fixture.workspaceDir));
+            if (compacted) {
+              await append(async (session) => {
+                const kept = await session.appendCustomEntryAsync("test.kept", {});
+                await session.appendCompactionAsync("Earlier work", kept, 100);
+              });
+            }
+            await fixture.client.request("chat.send", {
+              sessionKey,
+              message: "/status",
+              idempotencyKey: randomUUID(),
+            });
+            const stored = () => JSON.stringify(loadTranscriptEventsSync({ ...scope, sessionId }));
+            await expect.poll(stored, { timeout: 30_000 }).toContain('"excludeFromContext":true');
+            const notice = {
+              role: "assistant",
+              content: [{ type: "text", text: "Posted notice" }],
+              api: "openclaw-transcript",
+              provider: "openclaw",
+              model: "delivery-mirror",
+              stopReason: "stop",
+              timestamp: Date.now(),
+            };
+            const entryId = await append((session) =>
+              // SAFETY: fixtures follow the stored message shapes the transcript owner accepts.
+              session.appendMessageAsync(notice as never),
+            );
+            const turn = {
+              sessionKey,
+              sessionId,
+              entryId: expectDefined(entryId, "notice"),
+              scope,
+            };
+            const result = await fixture.fork(turn, {});
+            expect({ compacted, result }).toEqual({
+              compacted,
+              result: { ok: true, result: { status: "refused", reason: "tool_policy" } },
+            });
+          }
+        },
+      );
+    },
+  );
+
+  it(
+    "falls back for legacy turns, skips steering, and refuses a turn whose input is gone",
+    { timeout: 150_000 },
+    async () => {
+      await withForkGateway(
+        (config) => ({
+          ...config,
+          tools: {
+            ...config.tools,
+            exec: { host: "gateway", security: "full", ask: "off" },
+            toolsBySender: { "id:42": { deny: ["fork_proof_note"] } },
+          },
         }),
         async (fixture) => {
           const assistant = (text: string) => ({
@@ -477,7 +588,10 @@ describe("plugin forked turns through the real Gateway", () => {
             stopReason: "stop",
             timestamp: 2,
           });
-          const storedTurn = async (messages: Array<Record<string, unknown>>): Promise<Turn> => {
+          const storedTurn = async (
+            messages: Array<Record<string, unknown>>,
+            cutBefore?: object,
+          ): Promise<Turn> => {
             const sessionKey = `agent:main:dashboard:direct:fork-proof-stored-${randomUUID()}`;
             await fixture.client.request("sessions.create", { key: sessionKey });
             const scope = {
@@ -492,6 +606,10 @@ describe("plugin forked turns through the real Gateway", () => {
             );
             let entryId: string | undefined;
             for (const message of messages) {
+              if (message === cutBefore) {
+                const kept = await session.appendCustomEntryAsync("test.kept", {});
+                await session.appendCompactionAsync("Earlier work", kept, 100);
+              }
               // SAFETY: fixtures follow the stored message shapes the transcript owner accepts.
               entryId = (await session.appendMessageAsync(message as never)) ?? entryId;
             }
@@ -550,6 +668,46 @@ describe("plugin forked turns through the real Gateway", () => {
             ok: true,
             result: { status: "refused", reason: "tool_policy" },
           });
+
+          const notice = {
+            ...assistant("Posted notice"),
+            api: "openclaw-transcript",
+            provider: "openclaw",
+            model: "delivery-mirror",
+            timestamp: 3,
+          };
+          const writer = await connectGatewayClient({
+            url: `ws://127.0.0.1:${fixture.port}`,
+            token: fixture.token,
+            scopes: ["operator.write"],
+          });
+          try {
+            for (const cutBefore of [undefined, notice]) {
+              const ask = (senderId: string) => {
+                const requesterOrigin = { sessionKey: "agent:main:telegram:direct:x", senderId };
+                const input = { role: "user", content: "Long task ".repeat(400), timestamp: 1 };
+                return storedTurn(
+                  [{ ...input, __openclaw: { requesterOrigin } }, assistant("Working"), notice],
+                  cutBefore,
+                );
+              };
+              const refused = { ok: true, result: { status: "refused", reason: "tool_policy" } };
+              const settled = { ok: true, result: { status: "settled" } };
+              await expect(fixture.fork(await ask("42"), {})).resolves.toEqual(refused);
+              const allowed = await ask("7");
+              await expect(fixture.fork(allowed, {})).resolves.toMatchObject(settled);
+              expect(fixture.proof.settled.at(-1)).toMatchObject({ ok: true, error: undefined });
+              const exec = { tools: ["exec"] };
+              fixture.forkScript.calls = [{ name: "exec", args: { command: "echo OWNER_RAN" } }];
+              await expect(fixture.fork(allowed, exec, writer)).resolves.toEqual(refused);
+              await expect(fixture.fork(allowed, exec)).resolves.toMatchObject(settled);
+              expect(fixture.proof.settled.at(-1)).toMatchObject({ ok: true, error: undefined });
+              expect(fixture.forkToolOutputs()).toEqual([expect.stringContaining("OWNER_RAN")]);
+              fixture.forkScript.calls = [];
+            }
+          } finally {
+            await disconnectGatewayClient(writer);
+          }
 
           const orphan = await storedTurn([assistant("Orphan reply")]);
           await expect(fixture.fork(orphan, {})).resolves.toMatchObject({

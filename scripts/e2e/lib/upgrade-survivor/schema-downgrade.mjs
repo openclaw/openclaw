@@ -11,9 +11,14 @@ import {
 } from "./reader-fixture.mjs";
 import { killFixtureProcessGroup, startNodeFixture } from "./release-process.mjs";
 import { inspectFixtureStores } from "./schema-store-facts.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const barrierPath = fileURLToPath(new URL("./schema-downgrade-barrier.mjs", import.meta.url));
 const positiveVersion = (value) => Number.isSafeInteger(value) && value > 0;
+const withdrawsSchema = (prior, store) =>
+  store.role === "shared" &&
+  prior?.version === 43 &&
+  store.version === writtenSchemas({ state: prior.version, agent: 0 }).state;
 const errorText = (error) => String(error?.message ?? error).slice(-4096);
 const fileSha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
@@ -78,7 +83,7 @@ export function classifySchemaDowngrade({
     if (prior && prior.role !== store.role) {
       fail(store.relativePath, "Candidate changed the store owner");
     }
-    if (prior && store.version < prior.version) {
+    if (prior && store.version < prior.version && !withdrawsSchema(prior, store)) {
       fail(store.relativePath, "Candidate regressed the committed schema");
     }
     if (advanced && store.version !== target) {
@@ -118,7 +123,8 @@ export function classifySchemaDowngrade({
         continue;
       }
       const restored = final.get(store.relativePath);
-      const expected = store.raised ? prior : current.get(store.relativePath);
+      const retained = current.get(store.relativePath);
+      const expected = store.raised || withdrawsSchema(prior, retained) ? prior : retained;
       if (
         !restored ||
         restored.role !== expected.role ||
@@ -335,8 +341,8 @@ export async function runSchemaDowngrade({
       candidateBuild.version,
       "Candidate manifest/build version mismatch",
     );
-    const schemaVersions = manifest.openclaw?.schemaVersions;
-    assert(schemaVersions, "Candidate package is missing schema targets");
+    assert(manifest.openclaw?.schemaVersions, "Candidate package is missing schema targets");
+    const schemaVersions = writtenSchemas(manifest.openclaw.schemaVersions);
     receipt.schemaVersions = schemaVersions;
     const restoreManifestPath = path.join(
       path.dirname(path.resolve(prefix, prepared.target)),

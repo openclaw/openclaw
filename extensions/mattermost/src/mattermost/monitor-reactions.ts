@@ -31,6 +31,7 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
       return;
     }
 
+    const routingCfg = monitor.readConfig?.() ?? cfg;
     const action = payload.event === "reaction_removed" ? "removed" : "added";
     const senderName = normalizeOptionalString((await resolveUserInfo(userId))?.username) ?? userId;
     const channelId =
@@ -43,17 +44,21 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
       return;
     }
     const reactedPost = await monitor.resources.resolvePostInfo(postId);
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId,
-      senderId: userId,
-      ...(reactedPost
-        ? {
-            postId: reactedPost.id,
-            threadRootId: normalizeOptionalString(reactedPost.root_id),
-          }
-        : {}),
-      dropLabel: "reaction",
-    });
+    const eventPlan = await buildMattermostEventPlan(
+      monitor,
+      {
+        channelId,
+        senderId: userId,
+        ...(reactedPost
+          ? {
+              postId: reactedPost.id,
+              threadRootId: normalizeOptionalString(reactedPost.root_id),
+            }
+          : {}),
+        dropLabel: "reaction",
+      },
+      routingCfg,
+    );
     if (!eventPlan) {
       return;
     }
