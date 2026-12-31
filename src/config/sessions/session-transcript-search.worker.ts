@@ -253,11 +253,17 @@ function* readSessionTranscriptSearch(
   const recentWindow = params.recentWindow === true && params.order !== "recent";
   const metadataSessionKeys =
     recentWindow && params.sessionKeys && !filtered ? new Set<string>() : undefined;
-  using heldSnapshot =
+  const snapshotRows =
     filtered && !postgres
-      ? iterateSqliteQuerySync(connection, selectedWindows.limit(1))[Symbol.iterator]()
+      ? iterateSqliteQuerySync(connection, selectedWindows.limit(1))
       : undefined;
-  if (heldSnapshot?.next().done) {
+  using heldSnapshot = snapshotRows && {
+    first: snapshotRows.next(),
+    [Symbol.dispose]: () => {
+      snapshotRows.return?.();
+    },
+  };
+  if (heldSnapshot?.first.done) {
     return { hits: [], truncated: false };
   }
   const stale = executeSqliteQuerySync(
