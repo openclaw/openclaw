@@ -11,6 +11,7 @@ import {
   removeTempDirectory,
   removeTempDirectoryAsync,
 } from "./sqlite-readonly-location-cleanup.js";
+import { inspectSqliteReadOnlyLocation } from "./sqlite-readonly-location.inspection.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
@@ -19,6 +20,7 @@ import {
 import {
   createSqliteReadOnlyWorkerFailure,
   readSqliteReadOnlyWorkerValue,
+  SqliteReadOnlyInspectionContentionError,
 } from "./sqlite-readonly-worker-protocol.js";
 import {
   isSqliteSnapshotCapacityError,
@@ -30,6 +32,7 @@ import {
   sqliteSnapshotStagingError,
 } from "./sqlite-snapshot-staging.js";
 import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
+import * as stagingToken from "./sqlite-staging-token.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(() => {
@@ -263,6 +266,25 @@ function decodeCleanupFailure(failure: unknown) {
   expect(decoded).toBeInstanceOf(SqliteSnapshotCleanupError);
   return decoded;
 }
+
+it.each([{ errcode: 261 }, { code: "SQLITE_LOCKED" }])(
+  "keeps staging token contention retryable after cleanup: %o",
+  async (lock) => {
+    const root = tempDirs.make("sqlite-capacity-token-");
+    vi.spyOn(stagingToken, "acquireSqliteStagingToken").mockImplementationOnce(() => {
+      throw Object.assign(new Error("token locked"), lock);
+    });
+    const reply = await inspectSqliteReadOnlyLocation(["staging-create", root], new Map(), vi.fn());
+    expect(fs.readdirSync(root)).toEqual([]);
+    expect(reply).toMatchObject({ ok: false, operation: "snapshot" });
+    expect(() =>
+      readSqliteReadOnlyWorkerValue(
+        { kind: "launched", stdout: JSON.stringify(reply), stderr: "", status: 1 },
+        "staging-create",
+      ),
+    ).toThrow(SqliteReadOnlyInspectionContentionError);
+  },
+);
 
 it("retains both ownership and cleanup failures when allocation cannot finish", () => {
   const root = tempDirs.make("sqlite-capacity-token-");

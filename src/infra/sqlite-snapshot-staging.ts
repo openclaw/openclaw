@@ -9,6 +9,7 @@ import {
 import { realpathOrUndefined } from "./realpath-or-undefined.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import {
+  isSqliteLockError,
   markSqliteInspectionOperation,
   readSqliteInspectionOperation,
 } from "./sqlite-error-diagnostics.js";
@@ -214,7 +215,10 @@ export function createSqliteSnapshotStagingTokenSync(
     );
     return { directory, release: snapshotToken(directory, "create") };
   } catch (error) {
-    const failure = sqliteSnapshotStagingError(root, error, true);
+    const failure =
+      directory && isSqliteLockError(error)
+        ? markSqliteInspectionOperation(error, "snapshot")
+        : sqliteSnapshotStagingError(root, error, true);
     if (directory) {
       const errors: unknown[] = [failure];
       if (!removeTempDirectory(directory, (error) => errors.push(error))) {
