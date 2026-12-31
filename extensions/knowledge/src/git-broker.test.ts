@@ -1,8 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import type { Worker } from "node:worker_threads";
+import { once } from "node:events";
+import { setImmediate } from "node:timers/promises";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import { runExec, runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { serveGit } from "./git-broker.js";
+import type { GitRequest } from "./git-command.js";
 import { StorageClient } from "./storage-client.js";
 import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 
@@ -13,6 +17,7 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
 }));
 
 const dirs = useTestTempDirs();
+const workerOf = (client: object) => Reflect.get(client, "worker") as Worker | undefined;
 const command = vi.mocked(runUtf8CommandWithTimeout);
 type Outcome = Awaited<ReturnType<typeof runUtf8CommandWithTimeout>>;
 const outcome = (code: number | null, stdout = ""): Outcome => ({
@@ -138,21 +143,68 @@ it("closing the store cancels a running brokered command and waits for it", asyn
   await closing;
 });
 
-it("a replacement worker waits for the lost worker's running command", async () => {
+it("a replacement channel holds its first request until the previous one stops", async () => {
+  command.mockResolvedValue(outcome(0, "ready"));
+  const previous = Promise.withResolvers<void>();
+  const { port1: requester, port2: port } = new MessageChannel();
+  const stop = serveGit({ type: "git", port, signal: new SharedArrayBuffer(4) }, previous.promise);
+  onTestFinished(async () => {
+    previous.resolve();
+    await stop();
+    requester.close();
+  });
+  const received = once(port, "message");
+  const reply = once(requester, "message");
+
+  const request: GitRequest = {
+    id: 1,
+    command: { argv: ["git", "version"], cwd: ".", env: {}, timeoutMs: 1000 },
+  };
+  requester.postMessage(request, []);
+  await received;
+  await setImmediate();
+  expect(command).not.toHaveBeenCalled();
+
+  previous.resolve();
+  expect(await reply).toStrictEqual([{ id: 1, result: { status: 0, stdout: "ready" } }]);
+});
+
+it("a lost worker's command is cancelled and its save is recorded once by the replacement", async () => {
   const held = heldCommand();
   const { client, save, git } = await fixture();
   const lost = expect(save("Lost")).rejects.toThrow("Knowledge storage worker exited");
   await held.started;
-  // SAFETY: the client keeps its live Worker in this private field.
-  await (Reflect.get(client, "worker") as Worker).terminate();
+  await workerOf(client)?.terminate();
   await lost;
 
   command.mockImplementation(runLikeBroker);
   const replacement = save("Replacement");
   await held.aborted;
-  expect(command).toHaveBeenCalledTimes(1);
-
   held.release();
+
   expect((await replacement).git?.state).toBe("committed");
   expect(git("rev-list", "--count", "HEAD")).toBe("2");
+});
+
+it("a command that finishes after its checkpoint was retried changes nothing", async () => {
+  let late: (() => ReturnType<typeof runUtf8CommandWithTimeout>) | undefined;
+  command.mockImplementation(async (argv, options) => {
+    if (!late && argv.includes("update-ref")) {
+      late = () => runLikeBroker(argv, options);
+      throw new Error("Command process cleanup could not be confirmed");
+    }
+    return runLikeBroker(argv, options);
+  });
+  const { save, git } = await fixture();
+
+  expect((await save("Unconfirmed")).git?.state).toBe("pending");
+  expect((await save("Next")).git?.state).toBe("committed");
+  const history = git("rev-parse", "HEAD");
+  expect(git("rev-list", "--count", "HEAD")).toBe("2");
+
+  expect((await late?.())?.code).toBe(1);
+  expect(git("rev-parse", "HEAD")).toBe(history);
+  expect(git("diff", "--cached", "--name-only")).toBe("");
+  expect((await save("After")).git?.state).toBe("committed");
+  expect(git("rev-list", "--count", "HEAD")).toBe("3");
 });
