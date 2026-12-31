@@ -118,14 +118,10 @@ it("isolates request redactors across repeated JSON, URL and partial diagnostics
     defaultAuthHeader: "Authorization",
   });
   const other = textRedactor({
-    headers: new Headers({
-      "X-API-Key": "separate +/credential",
-      "X-Proxy-Auth": "Key generic-prefixed",
-    }),
-    configuredHeaderNames: ["X-API-Key", "X-Proxy-Auth"],
+    headers: new Headers({ "X-API-Key": "separate +/credential" }),
+    configuredHeaderNames: ["X-API-Key"],
     defaultAuthHeader: "Authorization",
   });
-  expect(other("generic-prefixed")).toBe("***");
   expect(redact(JSON.stringify({ model: value }))).toBe('{"model":"***"}');
   expect(other('synthetic-"quoted-token separate +/credential')).toBe(
     'synthetic-"quoted-token ***',

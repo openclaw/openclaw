@@ -32,7 +32,6 @@ import {
   createProviderHttpError,
   providerOperationRetryConfig,
   readProviderJsonObjectResponse,
-  readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   asOptionalRecord,
@@ -108,41 +107,12 @@ async function fetchGeminiEmbeddingPayload(params: {
         },
         onResponse: async (res) => {
           if (!res.ok) {
-            let errorBodyClone: Response | undefined;
-            try {
-              errorBodyClone = res.clone();
-            } catch {
-              errorBodyClone = undefined;
-            }
-            try {
-              const error = await createProviderHttpError(res, "gemini embeddings failed", {
-                requestHeaders: headers,
-                signal: params.signal,
-                maxBodyBytes: GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
-                retryAfterMsFromBody: extractGoogleRetryInfoDelayMs,
-              });
-              let retryInfoSource: unknown = error.errorBody;
-              if (errorBodyClone) {
-                try {
-                  retryInfoSource = await readResponseTextLimited(
-                    errorBodyClone,
-                    GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
-                    { signal: params.signal },
-                  );
-                } catch {
-                  params.signal?.throwIfAborted();
-                  retryInfoSource = error.errorBody;
-                }
-              }
-              params.signal?.throwIfAborted();
-              const retryAfterMs = extractGoogleRetryInfoDelayMs(retryInfoSource);
-              if (retryAfterMs !== undefined) {
-                error.retryAfterMs = Math.max(retryAfterMs, error.retryAfterMs ?? 0);
-              }
-              throw error;
-            } finally {
-              void errorBodyClone?.body?.cancel().catch(() => undefined);
-            }
+            throw await createProviderHttpError(res, "gemini embeddings failed", {
+              requestHeaders: headers,
+              signal: params.signal,
+              maxBodyBytes: GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
+              retryAfterMsFromBody: extractGoogleRetryInfoDelayMs,
+            });
           }
           return await readProviderJsonObjectResponse(res, "gemini embeddings failed");
         },

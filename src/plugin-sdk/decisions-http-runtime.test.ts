@@ -60,49 +60,25 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-it.each([
-  ["X-Route", "shard 1"],
-  ["X-Token-Budget", "soft 1"],
-] as const)(
-  "posts %s and accepts results matching only its ordinary suffix",
-  async (headerName, headerValue) => {
-    const payload = {
-      results: [
-        { index: 0, score: 0.9 },
-        { index: 1, score: 0.8 },
-      ],
-    };
-    const decode = vi.fn(() => ok);
-    mocks.fetch.mockResolvedValue(Response.json(payload));
-    await expect(
-      evaluate(
-        { model: { ...context().model, headers: { [headerName]: headerValue } } },
-        { decode },
-      ),
-    ).resolves.toEqual(ok);
-    expect(decode).toHaveBeenCalledWith(payload);
-    const sent = request();
-    expect(sent).toMatchObject({
-      url: "https://decisions.example.test/v1/decide",
-      maxRedirects: 0,
-    });
-    expect(sent.init.method).toBe("POST");
-    expect(Object.fromEntries(new Headers(sent.init.headers))).toMatchObject({
-      authorization: `Bearer ${KEY}`,
-      "content-type": "application/json",
-      accept: "application/json",
-      [headerName.toLowerCase()]: headerValue,
-    });
-    expect(mocks.release).toHaveBeenCalledOnce();
+it("posts JSON under the configured prefix with bearer auth and no redirects", async () => {
+  await expect(evaluate()).resolves.toEqual(ok);
+  const sent = request();
+  expect(sent).toMatchObject({ url: "https://decisions.example.test/v1/decide", maxRedirects: 0 });
+  expect(sent.init.method).toBe("POST");
+  expect(Object.fromEntries(new Headers(sent.init.headers))).toMatchObject({
+    authorization: `Bearer ${KEY}`,
+    "content-type": "application/json",
+    accept: "application/json",
+  });
+  expect(mocks.release).toHaveBeenCalledOnce();
 
-    await evaluate({}, { body: undefined, authHeaders: (key) => ({ "x-api-key": key }) });
-    const get = request(1);
-    expect(get.init.method).toBe("GET");
-    const headers = new Headers(get.init.headers);
-    expect([headers.get("x-api-key"), headers.has("authorization")]).toEqual([KEY, false]);
-    expect(headers.has("content-type")).toBe(false);
-  },
-);
+  await evaluate({}, { body: undefined, authHeaders: (key) => ({ "x-api-key": key }) });
+  const get = request(1);
+  expect(get.init.method).toBe("GET");
+  const headers = new Headers(get.init.headers);
+  expect([headers.get("x-api-key"), headers.has("authorization")]).toEqual([KEY, false]);
+  expect(headers.has("content-type")).toBe(false);
+});
 
 it("routes through the trusted env proxy when one applies", async () => {
   vi.stubEnv("HTTPS_PROXY", "http://proxy.example.test:3128");

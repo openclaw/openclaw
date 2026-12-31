@@ -45,28 +45,32 @@ describe("redactedCaptureHeaders", () => {
     const { headers, contentType, redactHeaderValues } = prepareCaptureRequestHeaders({
       "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
       "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+      "X-Token-Budget": "soft 1",
+      "X-Proxy-Auth": "Key generic-credential",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });
     expect(headers).toEqual({
       "cf-aig-authorization": "[REDACTED]",
       "Ocp-Apim-Subscription-Key": "[REDACTED]",
+      "X-Token-Budget": "[REDACTED]",
+      "X-Proxy-Auth": "[REDACTED]",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });
     expect(contentType).toBe("application/json");
     expect(
       redactCaptureText(
-        "echo Bearer synthetic-cloudflare-token synthetic-cloudflare-token synthetic-subscription-key",
+        'echo Bearer synthetic-cloudflare-token synthetic-cloudflare-token synthetic-subscription-key generic-credential {"used":1}',
         redactHeaderValues,
       ),
-    ).toBe("echo *** *** ***");
+    ).toBe('echo *** *** *** *** {"used":1}');
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
     const { headers: redacted, redactHeaderValues } = prepareCaptureRequestHeaders(
       {
-        "X-Routing-Target": "Key staging-private-route",
+        "X-Routing-Target": "Custom staging-private-route",
         Accept: "text/plain",
       },
       ["x-routing-target"],
@@ -76,8 +80,11 @@ describe("redactedCaptureHeaders", () => {
       Accept: "text/plain",
     });
     expect(
-      redactCaptureText("echo Key staging-private-route staging-private-route", redactHeaderValues),
-    ).toBe("echo *** ***");
+      redactCaptureText(
+        "echo Custom staging-private-route staging-private-route",
+        redactHeaderValues,
+      ),
+    ).toBe("echo *** staging-private-route");
   });
 
   it("redacts configured values only in the request that uses them", () => {

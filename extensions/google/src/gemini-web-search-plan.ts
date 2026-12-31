@@ -2,7 +2,7 @@ import {
   formatProviderHttpErrorMessage,
   ProviderHttpError,
   readProviderJsonObjectResponse,
-  readProviderResponseErrorText,
+  redactProviderResponseErrorText,
   truncateErrorDetail,
 } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -10,6 +10,7 @@ import {
   readGooglePlanErrorCode,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { withTrustedWebSearchEndpoint } from "openclaw/plugin-sdk/provider-web-search";
+import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
 import { parseGoogleOauthApiKey } from "../oauth-token-shared.js";
@@ -77,12 +78,13 @@ export async function executeGeminiPlanSearch(params: {
     },
     async (response) => {
       if (!response.ok) {
-        const errorText = await readProviderResponseErrorText(
-          response,
-          16 * 1024,
-          requestHeaders,
-          params.signal,
-        );
+        const prefix = await readResponseTextPrefix(response, 16 * 1024, {
+          signal: params.signal,
+          chunkTimeoutMs: 10_000,
+          onIdleTimeout: ({ chunkTimeoutMs }) =>
+            new Error(`error body read stalled for ${chunkTimeoutMs}ms`),
+        });
+        const errorText = prefix.text;
         const authError = readGooglePlanAuthError(errorText, response.status);
         const code = authError
           ? authError === "scope-missing"
@@ -92,7 +94,11 @@ export async function executeGeminiPlanSearch(params: {
         const errorMessage = formatProviderHttpErrorMessage({
           label: "Google Interactions API error",
           status: response.status,
-          detail: truncateErrorDetail(errorText),
+          detail: truncateErrorDetail(
+            redactProviderResponseErrorText(errorText, requestHeaders, {
+              sourceTruncated: prefix.truncated,
+            }),
+          ),
         });
         const retryAfter = response.headers.get("retry-after");
         const message = formatGooglePlanError({
@@ -101,7 +107,7 @@ export async function executeGeminiPlanSearch(params: {
           code,
         });
         throw new ProviderHttpError(
-          message ??
+          (message && redactProviderResponseErrorText(message, requestHeaders)) ??
             (response.status === 401
               ? "Google rejected your Google AI Ultra plan sign-in. Sign in again with Google."
               : errorMessage),

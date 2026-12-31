@@ -2,6 +2,7 @@ import { decodeHtmlEntities } from "../shared/html-entities.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
+const AUTH_CREDENTIAL_SCHEME = /^(?:basic|bearer|bot|key|token)$/iu;
 const REDACTED_SECRET = "***";
 const MAX_DECODE_PASSES = 8;
 const MIN_EMBEDDED_MATCH_LENGTH = 6;
@@ -490,7 +491,11 @@ export function collectRequestHeaderSecretValues(
     }
     const prefixed = /^\s*(\S+)\s+(.+?)\s*$/u.exec(headerValue);
     const credentialComponent = prefixed?.[2];
-    if (!credentialComponent) {
+    if (
+      !credentialComponent ||
+      (!AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName) &&
+        !AUTH_CREDENTIAL_SCHEME.test(prefixed?.[1] ?? ""))
+    ) {
       return [headerValue];
     }
     const values = [headerValue, credentialComponent];

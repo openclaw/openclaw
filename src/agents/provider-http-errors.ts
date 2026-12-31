@@ -210,7 +210,10 @@ type ProviderErrorPayloadMetadata = {
   type?: string;
 };
 
-function resolveProviderErrorPayloadMetadata(payload: unknown): ProviderErrorPayloadMetadata {
+function resolveProviderErrorPayloadMetadata(
+  payload: unknown,
+  redact?: (text: string) => string,
+): ProviderErrorPayloadMetadata {
   const root = asOptionalRecord(payload);
   const detailObject = asOptionalRecord(root?.detail);
   const subject = asOptionalRecord(root?.error) ?? detailObject ?? root;
@@ -220,15 +223,20 @@ function resolveProviderErrorPayloadMetadata(payload: unknown): ProviderErrorPay
   const errorDescription =
     trimToUndefined(subject.error_description) ?? trimToUndefined(root?.error_description);
   const oauthCode = errorDescription ? trimToUndefined(root?.error) : undefined;
-  const message =
+  let message =
     trimToUndefined(subject.message) ??
     trimToUndefined(subject.detail) ??
     errorDescription ??
     trimToUndefined(root?.message) ??
     trimToUndefined(root?.error) ??
     trimToUndefined(root?.detail);
-  const type = trimToUndefined(subject.type);
-  const code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
+  let type = trimToUndefined(subject.type);
+  let code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
+  if (redact) {
+    message = message && redact(message);
+    type = type && redact(type);
+    code = code && redact(code);
+  }
   const metadata = [type ? `type=${type}` : undefined, code ? `code=${code}` : undefined]
     .filter((value): value is string => Boolean(value))
     .join(", ");
@@ -325,7 +333,13 @@ async function extractProviderErrorInfo(
     : rawBody;
   const body = redactProviderErrorBody(safeBody);
   try {
-    const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
+    const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(rawBody), (text) =>
+      redactSensitiveText(
+        options?.requestHeaders
+          ? redactProviderResponseErrorText(text, options.requestHeaders)
+          : text,
+      ),
+    );
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
       code: metadata.code,
