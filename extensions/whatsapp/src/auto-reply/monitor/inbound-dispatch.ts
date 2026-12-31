@@ -30,7 +30,7 @@ import {
   identitiesOverlap,
 } from "../../identity.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { inboundMedia, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
   type DeliverableWhatsAppOutboundPayload,
   normalizeWhatsAppOutboundPayload,
@@ -217,19 +217,9 @@ export async function prepareWhatsAppInboundContext(params: {
         })
       : undefined;
 
-  const media = await toInboundMediaFactsWithMetadata(
-    params.msg.payload.media
-      ? [
-          {
-            path: params.msg.payload.media?.path,
-            url: params.msg.payload.media?.url ?? params.msg.payload.media?.path,
-            contentType: params.msg.payload.media?.type,
-            kind: params.msg.payload.media?.kind,
-          },
-        ]
-      : undefined,
-    { transcribed: (_entry, index) => params.mediaTranscribedIndexes?.includes(index) === true },
-  );
+  const media = await toInboundMediaFactsWithMetadata(inboundMedia(params.msg.payload), {
+    transcribed: (_entry, index) => params.mediaTranscribedIndexes?.includes(index) === true,
+  });
   const mentions =
     wasMentioned !== undefined
       ? {

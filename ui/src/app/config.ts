@@ -2,7 +2,6 @@ import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeRouteBasePath } from "@openclaw/uirouter";
 import {
   CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
-  CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
   CONTROL_UI_ENVIRONMENT_ATTRIBUTE,
   CONTROL_UI_TERMINAL_ENABLED_ATTRIBUTE,
   type ControlUiBootstrapConfig,
@@ -15,11 +14,13 @@ import { registerListener } from "../../../src/shared/listeners.js";
 import { uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { normalizeAssistantIdentity } from "../lib/assistant-identity.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
+import { readDocumentBootstrap } from "./browser.ts";
 import { resolveControlUiAuthCandidates, type ControlUiAuthSource } from "./control-ui-auth.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 
 type ApplicationConfig = {
+  chatTimeouts?: ControlUiBootstrapConfig["chatTimeouts"];
   preferences?: ControlUiBootstrapConfig["preferences"];
   assistantIdentity: ReturnType<typeof normalizeAssistantIdentity>;
   serverVersion: string | null;
@@ -111,6 +112,7 @@ function loadControlUiPresentation(
 
 function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): ApplicationConfig {
   return {
+    chatTimeouts: parsed.chatTimeouts,
     preferences: parsed.preferences,
     assistantIdentity: normalizeAssistantIdentity({
       agentId: parsed.assistantAgentId,
@@ -198,6 +200,7 @@ async function loadApplicationConfig(params: {
 
 export function createApplicationConfigCapability(params: {
   resourceBasePath: string;
+  embedded?: ControlUiBootstrapConfig | null;
   getAuth?: () => ControlUiAuthSource;
 }) {
   let current = DEFAULT_APPLICATION_CONFIG;
@@ -218,20 +221,17 @@ export function createApplicationConfigCapability(params: {
   const sameOrigin = new URL(url, window.location.origin).origin === window.location.origin;
   const resolveAuth = () =>
     sameOrigin ? resolveControlUiAuthCandidates(params.getAuth?.() ?? {}) : [];
-  const embedded = sameOrigin
-    ? document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE)
-    : null;
+  const embedded =
+    sameOrigin &&
+    (params.embedded === undefined
+      ? readDocumentBootstrap(params.resourceBasePath)
+      : params.embedded);
   let loadedAt = Number.NEGATIVE_INFINITY;
   let seamColor: string | undefined;
   if (embedded) {
-    const parsed: ControlUiBootstrapConfig = JSON.parse(embedded);
-    if (
-      normalizeRouteBasePath(parsed.basePath) === normalizeRouteBasePath(params.resourceBasePath)
-    ) {
-      current = normalizeApplicationConfig(parsed);
-      loadedAt = Date.now();
-      seamColor = parsed.seamColor;
-    }
+    current = normalizeApplicationConfig(embedded);
+    loadedAt = Date.now();
+    seamColor = embedded.seamColor;
   }
   loadControlUiPresentation(current.environment, seamColor, () => publishedVersion === 0);
   let authCandidates: string[] = [];

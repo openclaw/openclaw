@@ -778,6 +778,7 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     private let parkingHook: (@Sendable () async -> Void)?
     private var loadDelayNanoseconds: UInt64 = 0
     private var enqueueRelease: DeleteGate?
+    private var claimRelease: DeleteGate?
     private var recoveryAvailable = true
     private var terminalWriteResult: OpenClawChatOutboxUpdateResult = .updated
     private var terminalWriteGate: OutboxTestGate?
@@ -849,6 +850,10 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     func releaseEnqueue() async {
         await self.enqueueRelease?.open()
         self.enqueueRelease = nil
+    }
+
+    func holdClaims(until release: DeleteGate) {
+        self.claimRelease = release
     }
 
     func holdNextLoad() {
@@ -924,7 +929,8 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     }
 
     func claimNextCommand(in scopes: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand? {
-        self.isSuperseding ? nil : await self.base.claimNextCommand(in: scopes)
+        await self.claimRelease?.wait()
+        return self.isSuperseding ? nil : await self.base.claimNextCommand(in: scopes)
     }
 
     func markCommandQueued(

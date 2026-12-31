@@ -24,6 +24,7 @@ import {
   type ParsedSessionChangedEvent,
 } from "./session-row-reconcile.ts";
 import { preserveOmittedThinkingMetadata } from "./session-thinking-metadata.ts";
+import { replaceWindowRow, sessionCandidates } from "./session-window-index.ts";
 
 export {
   preserveRosterPresentationMetadata,
@@ -51,19 +52,6 @@ export function mapSessionResultRows(
   project: (row: GatewaySessionRow) => GatewaySessionRow,
 ): SessionsListResult | null {
   return result && projectSessionResultRows(result, result.sessions.map(project));
-}
-
-function replaceSessionResultRow(
-  result: SessionsListResult,
-  key: string,
-  row: GatewaySessionRow | undefined,
-): SessionsListResult {
-  const sessions = result.sessions.filter((candidate) => candidate.key !== key);
-  if (row) {
-    sessions.push(row);
-    sessions.sort(compareSessionRowsByUpdatedAt);
-  }
-  return { ...result, count: sessions.length, sessions };
 }
 
 export function appendSessionResults(
@@ -154,15 +142,11 @@ function reconcileSessionChangedSnapshot(
   parsed: ParsedSessionChangedEvent | null,
   options: SessionReconcileOptions = {},
   project?: SessionChangedRowProjection,
+  existing?: GatewaySessionRow,
 ): SessionChangedResult {
   if (!parsed) {
     return { applied: false, result };
   }
-  const [info] = parsed;
-  const selectedGlobalAgentId = info?.agentId ?? options.selectedGlobalAgentId ?? null;
-  const existing = info
-    ? result?.sessions.find(createExistingSessionMatcher(info.key, selectedGlobalAgentId))
-    : undefined;
   const { row, admittedRow, reconciled, eventTs, ownershipChanged, disposition, ...eventResult } =
     reconcileParsedSessionChangedRow(existing, parsed, options, project);
   if (disposition === "outside-scope") {
@@ -172,7 +156,7 @@ function reconcileSessionChangedSnapshot(
     if (!result || !existing) {
       return { ...eventResult, result };
     }
-    const sessions = result.sessions.filter((candidate) => candidate !== existing);
+    const sessions = replaceWindowRow(result.sessions, existing, undefined, true);
     return { ...eventResult, result: { ...result, count: sessions.length, sessions } };
   }
   if (!reconciled) {
@@ -181,7 +165,11 @@ function reconcileSessionChangedSnapshot(
   if (!result || !existing) {
     return { applied: false, result };
   }
-  const next = row === existing ? result : replaceSessionResultRow(result, existing.key, row);
+  let next = result;
+  if (row !== existing) {
+    const sessions = replaceWindowRow(result.sessions, existing, row);
+    next = { ...result, count: sessions.length, sessions };
+  }
   const timestamped = eventTs !== undefined && eventTs > next.ts ? { ...next, ts: eventTs } : next;
   const published = ownershipChanged ? { ...timestamped, owners: undefined } : timestamped;
   return { ...eventResult, row, admittedRow, result: published };
@@ -216,13 +204,25 @@ export function reconcileParsedSessionChanged(
     if (info && !accepts(info)) {
       continue;
     }
-    if (info && index !== 0) {
-      const matches = createExistingSessionMatcher(info.key, info.agentId);
-      if (nextResult?.sessions.some((row) => row.sessionId !== info.sessionId && matches(row))) {
-        continue;
+    let existing: GatewaySessionRow | undefined;
+    if (info && nextResult) {
+      const candidates = sessionCandidates(nextResult.sessions, info.key);
+      if (candidates.length) {
+        const agentId = info.agentId ?? options.selectedGlobalAgentId ?? null;
+        const matches = createExistingSessionMatcher(info.key, agentId);
+        if (index !== 0) {
+          const ancestor =
+            agentId === info.agentId
+              ? matches
+              : createExistingSessionMatcher(info.key, info.agentId);
+          if (candidates.some((row) => row.sessionId !== info.sessionId && ancestor(row))) {
+            continue;
+          }
+        }
+        existing = candidates.find(matches);
       }
     }
-    const changed = reconcileSessionChangedSnapshot(nextResult, parsed, options, project);
+    const changed = reconcileSessionChangedSnapshot(nextResult, parsed, options, project, existing);
     primary ??= changed;
     nextResult = changed.result;
     if (changed.admittedRow) {
@@ -289,5 +289,12 @@ export function reconcileSessionHistory(
   if (reduced.disposition !== "accepted") {
     return resultWithDefaults;
   }
-  return replaceSessionResultRow(resultWithDefaults, matching?.key ?? row.key, reduced.row);
+  const sessions = matching
+    ? replaceWindowRow(result.sessions, matching, reduced.row)
+    : result.sessions.filter((candidate) => candidate.key !== row.key);
+  if (!matching && reduced.row) {
+    sessions.push(reduced.row);
+    sessions.sort(compareSessionRowsByUpdatedAt);
+  }
+  return { ...resultWithDefaults, count: sessions.length, sessions };
 }
