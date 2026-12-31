@@ -1,5 +1,6 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
+  AgentProfilesError,
   type AgentProfileV2Origin,
   type AgentProfileV2OwnerSection,
   type AgentProfileV2ResolutionOptions,
@@ -152,12 +153,27 @@ export function prepareOpenClawModelProfiles(
     ownerDefaults.set(profileId, settings.data.embedded.chat.defaults);
   }
 
+  function resolveSelection(context: ModelProfileContext, selection?: ProfileSelection) {
+    const resolution = { fallbackProfileId, baseProfileIds };
+    const explicit = resolveExplicitProfile(selection?.agent, selection?.defaults);
+    try {
+      return resolveAgentProfileV2(prepared, context, { ...resolution, explicit });
+    } catch (error) {
+      const [reason] = error instanceof AgentProfilesError ? error.issues : [];
+      if (explicit?.source !== "defaults-explicit" || !reason?.endsWith(":mismatch:runtime")) {
+        throw error;
+      }
+      const automatic = resolveAgentProfileV2(prepared, context, resolution);
+      const skipped = Object.freeze({ profileId: explicit.profileId, reason });
+      return Object.freeze({
+        ...automatic,
+        diagnostics: Object.freeze([skipped, ...automatic.diagnostics]),
+      });
+    }
+  }
+
   function resolveTask(context: ModelProfileContext, selection?: ProfileSelection) {
-    const resolved = resolveAgentProfileV2(prepared, context, {
-      fallbackProfileId,
-      baseProfileIds,
-      explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
-    });
+    const resolved = resolveSelection(context, selection);
     const { task } = context;
     const embeddedChat = task === "chat" && context.runtime === "embedded";
     for (const owner of resolved.requiredOwners) {

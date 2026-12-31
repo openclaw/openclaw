@@ -39,7 +39,10 @@ import {
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  filterSessionMessageHistoryVisibility,
+  projectReplyPreview,
+} from "./session-transcript-read-kernel.js";
 import type {
   ReadSessionMessageByIdResult,
   SessionTranscriptPageOptions,
@@ -621,18 +624,28 @@ export async function prepareCliSessionHistoryReader(
       },
     },
   };
-  prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
+  prepared.readers.readSessionMessageByIdAsync = async (...args) => {
+    const local = await readers.readSessionMessageByIdAsync(...args);
+    return needsImportedMessage(local) ? readIndexedMessage(...args) : local;
+  };
+  prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
+    const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
+    for (const [offset, local] of results.entries()) {
+      if (needsImportedMessage(local)) {
+        results[offset] = projectReplyPreview(
+          await readIndexedMessage(readScope, batch.messageIds[offset]!, batch.options),
+          batch,
+          prepared.readers,
+        );
+      }
+    }
+    return results;
+  };
   return prepared;
 }
 
-async function readCanonicalOrImportedMessage(
-  readers: Readers,
-  args: Parameters<Readers["readSessionMessageByIdAsync"]>,
-  readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
-): Promise<ReadSessionMessageByIdResult> {
-  const local = await readers.readSessionMessageByIdAsync(...args);
-  return local.found || local.historyHidden ? local : readImported(local);
+function needsImportedMessage(local: ReadSessionMessageByIdResult) {
+  return !local.found && !local.historyHidden;
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -650,16 +663,14 @@ export async function readChatHistoryMessageFromReaders(
     allowResetArchiveFallback: true,
     historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
   };
-  return readCanonicalOrImportedMessage(
-    readers,
-    [scope, params.messageId, options],
-    async (missing) => {
-      const cli = await prepareCliSessionHistoryReader(params, readers);
-      try {
-        return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : missing;
-      } finally {
-        cli?.dispose();
-      }
-    },
-  );
+  const local = await readers.readSessionMessageByIdAsync(scope, params.messageId, options);
+  if (!needsImportedMessage(local)) {
+    return local;
+  }
+  const cli = await prepareCliSessionHistoryReader(params, readers);
+  try {
+    return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : local;
+  } finally {
+    cli?.dispose();
+  }
 }

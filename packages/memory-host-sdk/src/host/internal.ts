@@ -238,18 +238,21 @@ function isAllowedMemoryFilePath(filePath: string, multimodal?: MemoryMultimodal
   );
 }
 
+function readErrorCode(cause: unknown): string | undefined {
+  return cause !== null &&
+    typeof cause === "object" &&
+    "code" in cause &&
+    typeof cause.code === "string"
+    ? cause.code
+    : undefined;
+}
+
 class MemorySourceScanError extends Error {
   readonly path: string;
   readonly code?: string;
 
   constructor(sourcePath: string, cause: unknown) {
-    const code =
-      cause !== null &&
-      typeof cause === "object" &&
-      "code" in cause &&
-      typeof cause.code === "string"
-        ? cause.code
-        : undefined;
+    const code = readErrorCode(cause);
     const detail = cause instanceof Error ? cause.message : String(cause);
     super(`memory source scan failed at ${sourcePath}${code ? ` (${code})` : ""}: ${detail}`, {
       cause,
@@ -288,6 +291,7 @@ async function collectMemoryFilesFromDir(
   shouldSkipPath?: (absPath: string) => boolean,
   extraPathEntries?: NormalizedExtraMemoryPath[],
   discovery?: MemoryFileDiscovery,
+  onUnreadableDirectory?: (directory: string, code?: string) => void,
 ): Promise<void> {
   const descend = (entry: { path: string; name: string; kind: string }) =>
     !shouldSkipPath?.(entry.path) &&
@@ -344,9 +348,15 @@ async function collectMemoryFilesFromDir(
   const scan = await scanMemorySource(dir, () =>
     walkDirectory(dir, { symlinks: "skip", descend, include }),
   );
-  const operationalFailure = scan.failedDirs.find((failure) => !isFileMissingError(failure.error));
-  if (operationalFailure) {
-    throw new MemorySourceScanError(operationalFailure.path, operationalFailure.error);
+  const operationalFailures = scan.failedDirs.filter(
+    (failure) => !isFileMissingError(failure.error),
+  );
+  const [firstFailure] = operationalFailures;
+  if (firstFailure && !onUnreadableDirectory) {
+    throw new MemorySourceScanError(firstFailure.path, firstFailure.error);
+  }
+  for (const failure of operationalFailures) {
+    onUnreadableDirectory?.(failure.path, readErrorCode(failure.error));
   }
   // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private path array.
   const paths = scan.entries.map((entry) => entry.path).sort();
@@ -362,8 +372,13 @@ export async function listMemoryFiles(
   onSkippedSymlinkRoot?: (root: string) => void,
   excludePaths?: readonly string[] | false,
   discovery?: MemoryFileDiscovery,
+  onUnreadableDirectory?: (relativePath: string, code?: string) => void,
 ): Promise<string[]> {
   const result: string[] = [];
+  const reportUnreadable =
+    onUnreadableDirectory &&
+    ((directory: string, code?: string) =>
+      onUnreadableDirectory(path.relative(workspaceDir, directory).replace(/\\/g, "/"), code));
   const memoryDir = path.join(workspaceDir, "memory");
   const lstat = async (filePath: string): Promise<MemoryDiscoveryStat> => {
     if (discovery) {
@@ -425,6 +440,7 @@ export async function listMemoryFiles(
           shouldSkipWorkspaceMemoryPath,
           undefined,
           discovery,
+          reportUnreadable,
         );
       }
     }
@@ -458,6 +474,7 @@ export async function listMemoryFiles(
           shouldSkipWorkspaceMemoryPath,
           entries,
           discovery,
+          reportUnreadable,
         );
         continue;
       }
