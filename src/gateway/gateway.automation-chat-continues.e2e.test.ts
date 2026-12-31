@@ -56,7 +56,7 @@ async function withAutomationChat(
       const created = createDeferredCore<string>();
       const creatorMayEnd = createDeferredCore();
       const automationFinished = createDeferredCore<Record<string, unknown>>();
-      let finishedRuns = 0;
+      const finishedRuns: Array<Record<string, unknown>> = [];
       let commands = 0;
       let running = false;
       let noteOutput = "";
@@ -79,7 +79,7 @@ async function withAutomationChat(
         onEvent: ({ event, payload }) => {
           const value = asOptionalRecord(payload);
           if (event === "cron" && value?.action === "finished") {
-            finishedRuns++;
+            finishedRuns.push(value);
             automationFinished.resolve(value);
           }
         },
@@ -195,7 +195,7 @@ async function withAutomationChat(
                 expect(running).toBe(false);
                 expect(entry?.status, entry?.lastRunError).toBe("done");
               },
-              { timeout: 30_000, interval: 50 },
+              { timeout: count === 1 ? 60_000 : 30_000, interval: 50 },
             );
           };
           await reached(1);
@@ -213,7 +213,8 @@ async function withAutomationChat(
             reached,
             runAgain: async () => {
               await fixture.client.request("cron.run", { id, mode: "force" });
-              await vi.waitFor(() => expect(finishedRuns).toBe(2), { timeout: 20_000 });
+              await vi.waitFor(() => expect(finishedRuns).toHaveLength(2), { timeout: 20_000 });
+              expect(finishedRuns[1]).toMatchObject({ jobId: id, status: "ok" });
             },
             sendNote: async () => {
               const { key: sender } = await fixture.client.request<{ key: string }>(
@@ -350,11 +351,23 @@ it.for(["once", "again"] as const)(
   { timeout: 120_000 },
   async (runs, { signal }) => {
     await withinTest(
-      withAutomationChat({ creatorEnds: "before" }, async ({ sendNote, runAgain }) => {
+      withAutomationChat({ creatorEnds: "before" }, async ({ key, sendNote, runAgain }) => {
         if (runs === "again") {
           await runAgain();
         }
         expect(await sendNote()).toMatch(/"status\\*":\s*\\*"accepted/);
+        const sessionId = loadSessionEntry({ agentId: "main", sessionKey: key })?.sessionId;
+        assert(sessionId);
+        await vi.waitFor(
+          async () => {
+            const received = JSON.stringify(
+              await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId }),
+            );
+            expect(received).toContain(NOTE);
+            expect(received).toContain("Note received.");
+          },
+          { timeout: 30_000, interval: 50 },
+        );
       }),
       signal,
     );

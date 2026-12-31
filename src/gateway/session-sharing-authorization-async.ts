@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
@@ -10,7 +9,6 @@ import {
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
-import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { matchesSessionParticipationSource } from "../config/sessions/session-participation-source.js";
@@ -188,7 +186,6 @@ export async function prepareSessionPrincipalRunAuthority(
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
   let storePath: string | undefined;
-  let withoutRole = false;
   const release = () => {
     sharing?.release?.();
     admitted?.release();
@@ -202,8 +199,6 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
-      const enforced = isOperatorRoleEnforcedFor(getConfig(), subject);
-      withoutRole = !enforced && !subject.openclawIdMember;
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
@@ -211,27 +206,25 @@ export async function prepareSessionPrincipalRunAuthority(
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
-        memberOnly: !params.preserveRecordedSource && enforced && !subject.openclawIdMember,
+        memberOnly:
+          !params.preserveRecordedSource &&
+          isOperatorRoleEnforcedFor(getConfig(), subject) &&
+          !subject.openclawIdMember,
         assertCurrent,
       });
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      const { profileId, agentId, operation } = params;
-      const automation =
-        params.sessionPrincipal &&
-        withoutRole &&
-        continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
-      const start = { scopes: ["operator.write"], gatewayAccessGrant: null, assignedRole: null };
-      const facts = automation
-        ? ({ kind: "recorded", snapshot: { profileId, ...start }, agentId } as const)
-        : ({ kind: "person", operation, snapshot: { profileId }, agentId } as const);
+      const facts = {
+        kind: "person",
+        operation: params.operation,
+        snapshot: { profileId: params.profileId },
+        agentId: params.agentId,
+      } as const;
       admitted = decideOperatorAdmission(
         facts,
         await prepareOperatorAdmission(facts, params.context),
       );
-      const { authority } = admitted;
-      admitted.authority = createAdmittedRunOperatorAuthority({ ...authority, roleOnly: true });
     }
     const { scopes, openclawIdPrincipal } = admitted.authority;
     const ceiling = params.participationCeiling;

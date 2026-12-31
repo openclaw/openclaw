@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -6,8 +6,11 @@ import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-o
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole, syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
@@ -15,6 +18,8 @@ import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authoriza
 
 const automationRun = "agent:main:cron:daily:run:first";
 const createdAt = 1_000;
+
+afterEach(() => setOpenClawIdMemberAccountLookup(undefined));
 const agent = { type: "agent", id: "main" } as const;
 
 type Role = Parameters<typeof gatewayWithRole>[1];
@@ -33,7 +38,10 @@ type Case = {
   assignedAt?: number;
   config?: OpenClawConfig;
   assignedRole?: string;
+  linkedAccount?: string;
+  profileDeleted?: true;
   continuesWith?: string[];
+  stopsWith?: { refusal: string } | { name: string };
 };
 
 const githubLogin = "automation-owner";
@@ -68,6 +76,13 @@ async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
   if (chat.assignedRole) {
     setUserProfileRole(profile.id, chat.assignedRole);
   }
+  if (chat.linkedAccount) {
+    await linkCanonicalOpenClawIdUserProfile({
+      profileId: profile.id,
+      accountId: chat.linkedAccount,
+      email: null,
+    });
+  }
   const owner = { type: "human", id: profile.id } as const;
   const fixture = await recoveryFixture(stateDir, profile.id, {});
   const target = { ...fixture.target, sessionKey: "agent:main:dashboard:started" };
@@ -87,6 +102,9 @@ async function startedChat(stateDir: string, chat: Omit<Case, "name">) {
     assignedBy: chat.assignedBy === "person" ? owner : agent,
     assignedAt: chat.assignedAt ?? createdAt,
   });
+  if (chat.linkedAccount) {
+    setOpenClawIdMemberAccountLookup((accountId) => accountId === chat.linkedAccount);
+  }
   return { fixture, profile, target };
 }
 
@@ -120,15 +138,41 @@ it.each<Case>([
   },
   { name: "started by an automation of a reader", config: role(["operator.read"]) },
   {
+    name: "started by an automation of a member whose role is empty",
+    config: role([]),
+    stopsWith: { refusal: "role-denies" },
+  },
+  {
+    name: "started by an automation of a linked member without configured roles",
+    linkedAccount: "linked-member",
+    stopsWith: { refusal: "agent-not-in-role" },
+  },
+  {
+    name: "started by an automation of a linked member without a default role",
+    linkedAccount: "linked-member",
+    config: administratorRoles({ withoutDefault: true }),
+    stopsWith: { refusal: "agent-not-in-role" },
+  },
+  {
     name: "started by an automation of a member who only sees their own chats",
     config: role(["operator.write"], "none"),
   },
   { name: "handed to someone else later", assignedAt: createdAt + 1 },
   { name: "assigned by a person", assignedBy: "person" },
-  { name: "started from another chat", creator: "agent:main:dashboard:other" },
+  {
+    name: "started from another chat",
+    creator: "agent:main:dashboard:other",
+    stopsWith: { refusal: "role-denies" },
+  },
+  {
+    name: "whose owner's profile was deleted",
+    profileDeleted: true,
+    stopsWith: { name: "UserProfileNotFoundError" },
+  },
   { name: "started from the automation's own chat", creator: "agent:main:cron:daily" },
   {
     name: "whose owner was removed from the Gateway",
+    stopsWith: { refusal: "requester-access-ended" },
     config: {
       gateway: {
         auth: {
@@ -145,6 +189,11 @@ it.each<Case>([
       setRuntimeConfigSnapshot(chat.config);
       fixture.setConfig(chat.config);
     }
+    if (chat.profileDeleted) {
+      openOpenClawStateDatabase()
+        .db.prepare("DELETE FROM user_profiles WHERE id = ?")
+        .run(profile.id);
+    }
     const turn = prepareSessionPrincipalRunAuthority({
       context: fixture.context,
       profileId: profile.id,
@@ -157,7 +206,14 @@ it.each<Case>([
     if (chat.continuesWith) {
       expect(await turn).toMatchObject({ scopes: chat.continuesWith, roleOnly: true });
     } else {
-      await expect(turn).rejects.toThrow();
+      const stopped = await turn.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(stopped).toBeInstanceOf(Error);
+      if (chat.stopsWith) {
+        expect(stopped).toMatchObject(chat.stopsWith);
+      }
     }
   });
 });
