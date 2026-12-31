@@ -85,7 +85,7 @@ openclaw pairing approve whatsapp <CODE>
 
 - **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway has kept the message for recovery. Do not resend it.
 - **Offline queue:** queued messages can stay pending until the account reconnects.
-- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old.
+- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline DMs up to 24 hours old and group messages up to 20 minutes old. A DM older than 20 minutes is skipped if you replied to it from your phone.
 - **Group mentions:** `@+<digits>` and `@<digits>` in text and captions become native mentions when they match a current participant.
 - **Ignored chats:** `@status` and `@broadcast`.
 - **Sessions:** direct chats follow `session.dmScope` (default `main`, the agent main session). With the default `session.groupScope: "per-group"`, each group uses `agent:<agentId>:whatsapp:group:<jid>`.
@@ -346,7 +346,7 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 
 ## Troubleshooting
 
-If a DM goes unanswered after a restart or reconnect, run `openclaw channels logs --channel whatsapp --json`. Search for `Skipped WhatsApp DM` and match the `messageId`. The log shows whether the DM arrived outside the [catch-up window](#runtime-model) or lacked a valid timestamp.
+If a DM goes unanswered after a restart or reconnect, run `openclaw channels logs --channel whatsapp --json` and search for `Skipped WhatsApp DM`. The entry has the `messageId` and the reason.
 
 Access denials appear in Gateway logs as `Inbound message blocked (reason=...)`, at most once per reason per minute.
 
