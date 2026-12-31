@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { sha256StableValue } from "../../../packages/normalization-core/src/node-crypto.ts";
 import { renameSync, writeFileSync } from "node:fs";
 import { text as bodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -137,17 +138,47 @@ async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly 
   }catch{return "carrier-lookup-error";}
 }
 
+// Read only the existing scoped record; no warm-state helper, cache writes or refresh.
+async function snapshotBase(page:Page,key:string,sid:string,ws:string,read:boolean){
+  return Promise.race([delay(2500).then(()=>null),evaluateControlUiContext(page,async(app,{key,sid,ws,read})=>{
+    const c=app.gateway.snapshot.client;
+    const account=(c?.recoveryScopeReady?c.recoveryScope:c?.offlineRecoveryScope)?.trim();
+    if(!account || c?.offlineRecoveryRetired)return null;
+    const u=new URL(ws),gateway=u.protocol+"//"+u.host+u.pathname.replace(/\/+$/u,"")+u.search;
+    const recordKey="scope:"+JSON.stringify([gateway,account])+"\u0000"+key;
+    const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(sid+"\u0000"+recordKey));
+    const scope=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+    if(!read || !(await indexedDB.databases()).some(x=>x.name==="openclaw-chat-snapshots"))return {scope,snapshot:null};
+    const db=await new Promise<IDBDatabase>((ok,no)=>{const r=indexedDB.open("openclaw-chat-snapshots");
+      r.onupgradeneeded=()=>r.transaction?.abort();r.onsuccess=()=>ok(r.result);r.onerror=r.onblocked=()=>no(new Error("snapshot"));});
+    try{
+      const rec=await new Promise<any>((ok,no)=>{const tx=db.transaction("snapshots","readonly");
+        const r=tx.objectStore("snapshots").get(recordKey);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(new Error("snapshot"));});
+      const s=rec?.snapshot;
+      if(rec?.projectionVersion!==21 || rec.sessionKey!==recordKey || rec.sessionId!==sid || s?.sessionId!==sid ||
+         s.pagination?.hasMore!==false || s.pagination?.needsBoundary || !Array.isArray(s.messages) || s.messages.length>7 ||
+         JSON.stringify(s.messages).length>65536)return {scope,snapshot:null};
+      return {scope,snapshot:{rows:s.messages,cursor:typeof s.deltaCursor==="string"?s.deltaCursor:null}};
+    }finally{db.close();}
+  },{key,sid,ws,read})]);
+}
+const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+const rev=(rows:any[])=>rows.map(row=>sha256StableValue(row).digest.slice(0,16));
+const revision=(x:any):x is string[]=>Array.isArray(x) && x.length<=7 && x.every(s=>typeof s==="string" && /^[a-f0-9]{16}$/.test(s));
+type ReadTrace={method:string;scope:string;cursor:boolean;outer:boolean|null;nested:boolean|null;kind:string;check:string|null};
+
 type Finger=ReturnType<typeof fp>;
 type Mount={indices:number[];uniqueKeys:number;header64:number;total64:number;viewport:number;scrollExtent:number;sizes64:number[];work:number;open:number};
 type Render={user:boolean;expanded:boolean;mount:Mount|null;occurrences:number[];ordered:boolean;rows:{saved:boolean;text:Finger}[]};
-async function render(page:Page,key:string,user:string,aid:string){
+async function render(page:Page,key:string,user:string,aid:string,causal?:()=>boolean){
   const pane=page.locator(".chat-pane-cache__pane--active");
+  let joinedFrames=0,joinedSince=0;
   const deadline=performance.now()+10000;let since=0,frames=0,last="",sig:Render|undefined,opens=0;
   // Inspect through the ordinary disclosure. A missing pane, virtualized user row or unstable
   // view cannot attest a stable mismatch. Hash only rendered text; never store DOM or HTML.
   do{
     const toggle=pane.locator('.chat-work-group > .chat-activity-group__summary[aria-expanded="false"]');
-    if(await toggle.count()){need(++opens<=4,"unstable disclosure");await toggle.first().click();since=0;last="";frames=0;continue;}
+    if(await toggle.count()){need(++opens<=4,"unstable disclosure");await toggle.first().click();since=0;last="";frames=0;joinedFrames=0;joinedSince=0;continue;}
     const sample=await page.evaluate(async({key,user,aid,needles})=>{
       await new Promise<void>(done=>requestAnimationFrame(()=>done()));
       const s=window.openclawControlUi?.snapshot(),p=document.querySelector(".chat-pane-cache__pane--active .chat-thread");
@@ -196,13 +227,14 @@ async function render(page:Page,key:string,user:string,aid:string){
     },{key,user,aid,needles:[...notes,finalText]});
     if(sample){
       sig={...sample,rows:sample.rows.map(r=>({saved:r.saved,text:fp(r.text)}))};
-      const next=JSON.stringify(sig);if(next!==last){last=next;since=performance.now();frames=0;}frames++;
-    }else{sig=undefined;last="";frames=0;since=0;}
+      const next=JSON.stringify(sig);if(next!==last){last=next;since=performance.now();frames=0;joinedFrames=0;joinedSince=0;}frames++;
+      if(causal?.()){joinedSince ||= performance.now();joinedFrames++;}else{joinedSince=0;joinedFrames=0;}
+    }else{sig=undefined;last="";frames=0;since=0;joinedSince=0;joinedFrames=0;}
     // Observe the whole window: a briefly quiet placeholder is not a terminal render.
     await delay(100);
   }while(performance.now()<deadline);
   need(sig && sig.expanded && since && performance.now()-since>=1500 && frames>=8,"incomplete render");
-  return {at:0,...sig,frames:Math.min(frames,120),stableMs:Math.min(10000,Math.floor(performance.now()-since))};
+  return {at:0,...sig,...(causal?{joinedFrames:Math.min(120,joinedFrames),joinedMs:joinedSince?Math.min(10000,Math.floor(performance.now()-joinedSince)):0}:{}),frames:Math.min(frames,120),stableMs:Math.min(10000,Math.floor(performance.now()-since))};
 }
 
 it("preserves phased commentary and the complete final across a real chat reload.",{timeout:240000,retry:0},async()=>{
@@ -213,7 +245,7 @@ it("preserves phased commentary and the complete final across a real chat reload
   type Flag="composerAttempt"|"composerSubmitted"|"wireRequest"|"wireIdValid"|"ackMatch"|"providerArrival"|"providerFinished"|"terminalSeen"|"terminalMatch"|"settled"|"storageRead"|"storageJoined"|"historyRequest"|"historyResponse"|"historyJoined"|"domBefore"|"domAfter";
   const flags="composerAttempt composerSubmitted wireRequest wireIdValid ackMatch providerArrival providerFinished terminalSeen terminalMatch settled storageRead storageJoined historyRequest historyResponse historyJoined domBefore domAfter".split(" ");
   const facts=()=>Object.fromEntries(flags.map(k=>[k,null])) as Record<Flag,boolean|null>;
-  const summaries=variants.map(variant=>({variant,state:"not-started",decision:null as Decision|null,facts:facts()}));
+  const summaries=variants.map(variant=>({variant,state:"not-started",decision:null as Decision|null,facts:facts(),read:null as ReadTrace|null,firstFailure:null as ReadTrace|null}));
   let observing:Variant|undefined,unassignedDecision:Decision|null=null,lastReport="",diagnosticsClosed=false;
   const report=()=>{
     if(diagnosticsClosed)return;
@@ -222,6 +254,19 @@ it("preserves phased commentary and the complete final across a real chat reload
     writeFileSync("/trial/diagnostic.next",json,{mode:0o600,flag:"wx"});
     renameSync("/trial/diagnostic.next","/trial/diagnostic.json");lastReport=json;
   };
+  const saveCase=()=>{let body=JSON.stringify({stage,finished,requests,unexpected,cases});
+    if(Buffer.byteLength(body)>8192){
+      // Keep independent observations, never a verdict, if a complete evidence envelope will not fit.
+      const partial=cases.map(({variant,disk,history,before,after})=>{
+        const view=(s:any)=>s?{user:s.user,expanded:s.expanded,ordered:s.ordered,occurrences:s.occurrences,
+          frames:s.frames,stableMs:s.stableMs,rows:s.rows}:null;
+        return {variant,disk,history:history?{kind:history.kind,method:history.method,request:history.request,sid:history.sid,user:history.user,rows:history.rows}:null,
+          before:view(before),after:view(after)};
+      });
+      body=JSON.stringify({stage,finished:false,requests,unexpected,cases:partial});
+    }
+    need(Buffer.byteLength(body)<=8192,"case bound");
+    writeFileSync("/trial/case.next",body,{flag:"wx",mode:0o600});renameSync("/trial/case.next","/trial/case.json");};
   report();
   let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,close:(()=>Promise<unknown>)|undefined;
   try{
@@ -275,10 +320,25 @@ it("preserves phased commentary and the complete final across a real chat reload
       const diskRead=async()=>await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env});
       const result:any={variant:v,sid,clean:false,sends:0,reloads:0};cases.push(result);
       const page=await ctx.newPage();let epoch=0,broken=false,terminal=false,closed=false,ack="",aid="",uid="";
-      let history:any,historyCount=0,sockets=0,navigations=0;
+      let history:any,historyCount=0,sockets=0,navigations=0,wireUrl="",scopeBefore="",scopeAfter="";
+      let base:{rows:any[];cursor:string|null;at:number}|undefined;
+      const bound=()=>!!history && (!history.binding || history.binding.mode==="wire-revision" || (!!scopeBefore && scopeBefore===scopeAfter));
+      const trace=(x:ReadTrace)=>{summary.read={...x};if(x.check && !summary.firstFailure)summary.firstFailure={...x};report();};
+      const project=(m:any)=>({entry:token(m.__openclaw.id),saved:m.__openclaw.id===aid,segment:m.openclawStreamFallback?.source==="segment",
+        item:m.openclawStreamFallback?.itemId===undefined?null:blocks(v).some(x=>x.id===m.openclawStreamFallback.itemId)?m.openclawStreamFallback.itemId:"other",
+        replacement:typeof m.openclawStreamFallback?.replacementText==="string"?fp(m.openclawStreamFallback.replacementText):null,...fp(content(m)!)});
+      const material=(m:any)=>["user","assistant"].includes(m?.role) && typeof m.__openclaw?.id==="string" &&
+        (m.role!=="assistant" || m.__openclaw.runId===undefined || m.__openclaw.runId===ack) && !m.__openclaw.truncated && content(m)!==undefined;
+      const rowKey=(m:any)=>JSON.stringify([m?.role,m?.__openclaw?.id,m?.openclawStreamFallback?.itemId??null]);
+      const rowProof=(m:any)=>sha256StableValue([m.role,m.__openclaw.id,m.openclawStreamFallback?.source==="segment",
+        m.openclawStreamFallback?.itemId??null,fp(content(m)!).length,fp(content(m)!).sha,
+        typeof m.openclawStreamFallback?.replacementText==="string"?fp(m.openclawStreamFallback.replacementText).sha:null]).digest;
       page.on("framenavigated",frame=>{if(frame===page.mainFrame())navigations++;});
       page.on("websocket",ws=>{
-        const gen=epoch,frames=new ControlUiWebSocketFrames(),pending=new Map<string,{method:string;source?:string}>();
+        const gen=epoch,frames=new ControlUiWebSocketFrames(),pending=new Map<string,{method:string;source?:string;read?:ReadTrace;
+          cursor?:unknown;known?:unknown;at?:number;held?:{rows:any[];at:number}}>();
+        let held:{rows:any[];at:number}|undefined;
+        wireUrl=ws.url();
         if(++sockets!==gen+1)broken=true;
         ws.on("close",()=>{frames.dispose();if(!closed && gen===epoch)broken=true;});
         ws.on("socketerror",()=>{if(!closed && gen===epoch)broken=true;});
@@ -291,11 +351,15 @@ it("preserves phased commentary and the complete final across a real chat reload
             observed("wireIdValid");pending.set(requestId,{method:f.method,source:token(q.idempotencyKey)});
           }else if(gen===1 && (["chat.startup","chat.history"].includes(f.method) ||
             (f.method==="sessions.messages.subscribe" && q?.initialHistory))){
-            if((q?.key && q.key!==key)||(q?.sessionKey && q.sessionKey!==key))return;
-            observed("historyRequest");pending.set(wireId(f.id),{method:f.method});
+            const sub=f.method==="sessions.messages.subscribe",params=sub?q.initialHistory:q;
+            const target=sub?q?.key:q?.sessionKey;
+            const scope=target===key?(sub?"subscription-key":"direct-key"):target!==undefined?"wrong-key":
+              f.method==="chat.startup" && typeof q?.shortId==="string"?"short-ref":"missing";
+            const read:ReadTrace={method:f.method,scope,cursor:params?.cursor!==undefined,outer:null,nested:null,kind:"unknown",check:null};
+            observed("historyRequest");trace(read);pending.set(wireId(f.id),{method:f.method,read,cursor:params?.cursor,known:params?.knownState?.messages,at:++tick,held});
           }
         }catch{broken=true;}});
-        ws.on("framereceived",({payload})=>{try{
+        ws.on("framereceived",({payload})=>{let processing:ReadTrace|undefined;try{
           const packet=frames.received(payload);if(!packet?.complete)return;
           const f=JSON.parse(packet.text),q=f.payload;
           if(f.type==="event" && f.event==="chat" && q?.sessionKey===key && ["error","aborted","final"].includes(q.state)){
@@ -308,30 +372,82 @@ it("preserves phased commentary and the complete final across a real chat reload
             need(f.ok && q?.status==="started" && q.runId===req.source,"ack");ack=token(q.runId);
             result.send={request:wireId(f.id),source:ack};return;
           }
-          observed("historyResponse");const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok?q.initialHistory.payload:null):q;
-          if(!f.ok || !h || h.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages) ||
-             h.kind==="delta" || h.inFlightRun || h.turnBoundaryPending || h.windowReset || h.hasMore || h.olderCursor || h.offset>0 ||
-             h.sessionInfo?.hasActiveRun===true || !h.messages.every((m:any)=>["user","assistant"].includes(m?.role)))return;
-          const users=h.messages.filter((m:any)=>m.role==="user");
-          if(users.length!==1 || users[0].__openclaw?.id!==uid || content(users[0])!==user || h.messages[0]!==users[0])return;
-          const rows=h.messages.slice(1);if(rows.length>6 || rows.some((m:any)=>!m.__openclaw?.id || m.__openclaw.truncated===true || content(m)===undefined))return;
-          const summary=rows.map((m:any)=>({entry:token(m.__openclaw.id),saved:m.__openclaw.id===aid,segment:m.openclawStreamFallback?.source==="segment",
-            item:m.openclawStreamFallback?.itemId===undefined?null:blocks(v).some(x=>x.id===m.openclawStreamFallback.itemId)?m.openclawStreamFallback.itemId:"other",
-            replacement:typeof m.openclawStreamFallback?.replacementText==="string"?fp(m.openclawStreamFallback.replacementText):null,...fp(content(m)!)}));
-          const item={method:req.method,request:wireId(f.id),sid:h.sessionId,user:uid,at:++tick,rows:summary};
-          if(history && JSON.stringify(history.rows)!==JSON.stringify(summary))broken=true;
-          history??=item;historyCount++;observed("historyJoined");
-        }catch{broken=true;}});
+          const tr=req.read!;processing=tr;const sub=req.method==="sessions.messages.subscribe",nested=q?.initialHistory;
+          observed("historyResponse");tr.outer=f.ok===true;tr.nested=sub?(typeof nested?.ok==="boolean"?nested.ok:null):null;
+          const h=sub?nested?.payload:q,kind=h?.kind;
+          tr.kind=!h?"unknown":kind==="delta"?"delta":kind==="reset"?"reset":kind===undefined || kind==="window"?"window":"other";
+          const fail=(why:string)=>{tr.check=why;trace(tr);};
+          if(!tr.outer){fail("outer");return;}if(sub && tr.nested!==true){fail("nested");return;}
+          if(tr.scope==="wrong-key" || tr.scope==="missing"){fail("request-scope");return;}
+          if(tr.kind!=="window" && tr.kind!=="delta"){fail("kind");return;}
+          const delta=tr.kind==="delta";
+          if(!delta && Array.isArray(h.messages) && h.messages.some((x:any)=>typeof x==="number"))tr.kind="references";
+          if((!delta && (h.sessionKey!==key || h.sessionId!==sid)) ||
+             (delta && (tr.scope==="short-ref" || (h.sessionKey!==undefined && h.sessionKey!==key) ||
+                (h.sessionId!==undefined && h.sessionId!==sid))) ||
+             (h.sessionInfo?.key!==undefined && h.sessionInfo.key!==key) ||
+             (h.sessionInfo?.sessionId!==undefined && h.sessionInfo.sessionId!==sid)){fail("response-scope");return;}
+          if(!Array.isArray(h.messages) || h.messages.length>7 || h.inFlightRun || h.turnBoundaryPending || h.windowReset ||
+             h.hasMore || h.olderCursor || h.offset>0 || h.sessionInfo?.hasActiveRun===true){fail("partial");return;}
+          let rows:any[]=h.messages,refs:(number|null)[]=rows.map(()=>null),binding:any=null;
+          const bind=(mode:string,b:{rows:any[];at:number},requestToken:string,baseToken:string)=>{
+            binding={mode,sid,at:b.at,requestAt:req.at,next:mode==="cursor"?fp(h.deltaCursor).sha:null,requested:fp(requestToken).sha,base:fp(baseToken).sha,proofs:b.rows.map(rowProof),refs};
+          };
+          if(delta){
+            if(typeof req.cursor!=="string" || !req.cursor || req.cursor.length>4096 || typeof h.deltaCursor!=="string" || !h.deltaCursor || h.deltaCursor.length>4096){fail("cursor");return;}
+            if(!base || !base.cursor || base.at>=req.at! || !base.rows.every(material) ||
+               base.rows.length>7 || new Set(base.rows.map(rowKey)).size!==base.rows.length){fail("base");return;}
+            if(base.cursor!==req.cursor){fail("cursor");return;}
+            rows=base.rows.slice();refs=rows.map((_,i)=>i);
+            // Replay only identical item-qualified rows or an unambiguous ordered suffix.
+            // A replacement/reordering not proven here is not a history or UI failure.
+            let lastSeq=rows.at(-1)?.__openclaw?.seq ?? 0,addedId="";
+            for(const e of h.messages){
+              const m=e?.message,mid=m?.__openclaw?.id,seq=m?.__openclaw?.seq;
+              if(e?.sessionKey!==key || !material(m) || (e.messageId!==undefined && e.messageId!==mid) ||
+                 (e.messageSeq!==undefined && e.messageSeq!==seq) || (e.runId!==undefined && m.role==="assistant" && e.runId!==ack)){fail("delta-row");return;}
+              const i=rows.findIndex(x=>rowKey(x)===rowKey(m));
+              if(i>=0){if(rowProof(rows[i])!==rowProof(m)){fail("delta-conflict");return;}continue;}
+              if(!Number.isSafeInteger(seq) || !Number.isSafeInteger(lastSeq) || seq<=0 || seq<lastSeq ||
+                 (seq===lastSeq && mid!==addedId) || rows.length>=7){fail("delta-order");return;}
+              rows.push(m);refs.push(null);lastSeq=seq;addedId=mid;
+            }
+            bind("cursor",base,req.cursor,base.cursor);
+          }else if(rows.some(x=>typeof x==="number")){
+            const known=req.known,next=h.stateRevision?.messages;
+            if(!revision(known) || !revision(next) || next.length!==rows.length || tr.cursor){fail("revision");return;}
+            const b=[req.held,base].find(b=>b && b.at<req.at! && b.rows.every(material) && same(rev(b.rows),known));
+            if(!b){fail("base");return;}
+            if(rows.some((x,i)=>typeof x==="number" && (!Number.isSafeInteger(x) || x<0 || x>=b.rows.length ||
+              next[i]!==known[x]))){fail("ref-index");return;}
+            refs=rows.map(x=>typeof x==="number"?x:null);rows=rows.map(x=>typeof x==="number"?b.rows[x]:x);
+            if(!rows.every(material) || !same(rev(rows),next)){fail("revision");return;}
+            bind(b===base?"snapshot-revision":"wire-revision",b,JSON.stringify(known),JSON.stringify(rev(b.rows)));
+          }
+          if(!rows.every(material) || rows.length<1 || rows.length>7){fail("material");return;}
+          if(!delta && revision(h.stateRevision?.messages) && same(rev(rows),h.stateRevision.messages))held={rows,at:++tick};
+          const users=rows.filter(x=>x.role==="user"),u=users[0];
+          if(users.length!==1 || u!==rows[0] || content(u)!==user || (uid && u.__openclaw.id!==uid)){fail("user");return;}
+          const summaryRows=rows.slice(1).map(project);
+          // No settled answer can be proved by just the request cursor or an empty cached base.
+          if(binding && (!summaryRows.length || !summaryRows.some(x=>x.saved))){fail("answer");return;}
+          const item={method:req.method,request:wireId(f.id),sid,user:token(u.__openclaw.id),at:++tick,rows:summaryRows,
+            kind:delta?"delta":"window",scope:tr.scope,binding};
+          if(history && !same(history.rows,summaryRows)){broken=true;fail("conflict");return;}
+          history??=item;result.history=history;historyCount++;tr.check=null;trace(tr);if(bound())observed("historyJoined");saveCase();
+        }catch{if(processing){processing.check="malformed";trace(processing);}else broken=true;}});
       });
       const url=controlUiSessionUrl(server.baseUrl,key);
       await page.goto(url);await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
       const controls=chatControls(page);await controls.composer.waitFor();
       need((await diskRead()).every((e:any)=>e.type!=="message"),"not clean");result.clean=true;
       readActiveSession=diskRead;active=v;stage="send";await controls.composer.fill(user);observed("composerAttempt");await controls.send.click();observed("composerSubmitted");
-      await until(async()=>ack && terminal && !broken && result.provider?.finished?true:undefined);
+      await until(async()=>ack || undefined);
       const settled=await rpc<{status:string}>("agent.wait",{runId:ack,timeoutMs:40000});observed("settled",settled.status==="ok");need(settled.status==="ok","settlement");
+      await until(async()=>!unexpected && result.provider?.finished?true:undefined);
       active=undefined;readActiveSession=undefined;stage="storage";
-      const rows=(await diskRead()).filter((e:any)=>e.type==="message") as any[];observed("storageRead");
+      try{
+      try{const rows=(await diskRead()).filter((e:any)=>e.type==="message") as any[];observed("storageRead");
       need(rows.length===2 && rows[0].message.role==="user" && content(rows[0].message)===user &&
         rows[1].message.role==="assistant" && rows[1].message.__openclaw?.runId===ack,"one saved assistant");
       uid=token(rows[0].id);aid=token(rows[1].id);need(uid!==aid,"distinct rows");
@@ -341,21 +457,41 @@ it("preserves phased commentary and the complete final across a real chat reload
         need(b.type==="text" && s.v===1 && s.id===expected.id && s.phase===expected.phase && b.text===expected.text,"storage block identity");
         return {id:s.id,phase:s.phase,...fp(b.text)};
       })};
-      observed("storageJoined");stage="before";result.before=await render(page,key,user,aid);result.before.at=++tick;observed("domBefore");
+      observed("storageJoined");}catch{result.disk=null;}saveCase();
+      stage="before";try{result.before=await render(page,key,user,aid);result.before.at=++tick;observed("domBefore");}
+      catch{result.before=null;}saveCase();
+      try{const b=await snapshotBase(page,key,sid,wireUrl,true);scopeBefore=b?.scope??"";
+        if(b?.snapshot)base={...b.snapshot,at:++tick};
+      }catch{/* No snapshot, no cursor join. A direct window can still stand on its own. */}
       const conn=()=>evaluateControlUiContext(page,app=>app.gateway.snapshot.hello?.server.connId);
       const firstConn=token(await conn()),doc=randomUUID();await page.evaluate(tag=>{Object.defineProperty(window,"__folioDoc",{value:tag});},doc);
       stage="reload";epoch=1;result.reloadedAt=++tick;result.reloads++;await page.reload();
-      await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
-      result.fresh=firstConn!==token(await conn()) && await page.evaluate(()=>!("__folioDoc" in window));
-      await until(async()=>history);result.history=history;stage="after";
-      try{result.after=await render(page,key,user,aid);result.after.at=++tick;observed("domAfter");}catch{result.after=null;}
-      result.history=history;result.valid=historyCount>0 && sockets===2 && navigations===2 && !broken && !unexpected && result.fresh && terminal && result.sends===1;
-      need(result.valid,"continuity");closed=true;await page.close();observing=undefined;
+      stage="after";let post:Promise<void>|undefined;
+      try{
+        await waitForControlUiGatewayReady(page);
+        post=render(page,key,user,aid,bound).then(s=>{result.after=s;result.after.at=++tick;observed("domAfter");saveCase();},
+          ()=>{result.after=null;});
+        await assertServedUi(page,server.baseUrl);
+        result.fresh=firstConn!==token(await conn()) && await page.evaluate(()=>!("__folioDoc" in window));
+        scopeAfter=(await snapshotBase(page,key,sid,wireUrl,false))?.scope??"";
+        if(bound())observed("historyJoined");else if(history?.binding && summary.read){trace({...summary.read,check:"owner"});}
+      }catch{result.fresh=false;}
+      if(post)await post;else result.after=null;
+      if(!history && !broken)await until(async()=>history,5000).catch(()=>undefined);
+      result.history=history??null;result.sameScope=!!scopeBefore && scopeBefore===scopeAfter;
+      result.scopeTags=[scopeBefore||null,scopeAfter||null];
+      result.valid=bound() && historyCount>0 && sockets===2 && navigations===2 && !broken && !unexpected && result.fresh &&
+        terminal && result.sends===1;saveCase();
+      }catch{result.valid=false;saveCase();}
+      // Evidence can be missing; transport isolation cannot. Do not start another turn on a
+      // live/uncertain run. The first provider response finished and agent.wait already settled.
+      closed=true;await page.close();need(page.isClosed() && result.provider?.finished && settled.status==="ok" &&
+        result.sends===1 && requests===variants.indexOf(v)+1 && !unexpected,"clean case boundary");observing=undefined;
     }
     stage="observed";finished=true;
     for(const r of cases){
       const expected=blocks(r.variant).map(x=>fp(x.text));
-      need([r.before,r.after].every(view=>view && JSON.stringify(view.rows.map((x:any)=>x.text))===JSON.stringify(expected) &&
+      need(r.valid && r.disk && r.history && r.after?.joinedFrames>=8 && r.after.joinedMs>=1500 && [r.before,r.after].every(view=>view && JSON.stringify(view.rows.map((x:any)=>x.text))===JSON.stringify(expected) &&
         JSON.stringify(view.occurrences)===JSON.stringify(r.variant==="control"?[0,0,1]:[1,1,1]) &&
         (r.variant==="control" || view.ordered)) &&
         JSON.stringify(r.history.rows.map((x:any)=>[x.saved,x.segment,x.item,x.length,x.sha,x.replacement]))===JSON.stringify(blocks(r.variant).map(x=>
@@ -363,8 +499,7 @@ it("preserves phased commentary and the complete final across a real chat reload
     }
   }finally{
     diagnosticsClosed=true;
-    try{const body=JSON.stringify({stage,finished,requests,unexpected,cases});need(Buffer.byteLength(body)<=8192,"case bound");
-      writeFileSync("/trial/case.json",body,{flag:"wx",mode:0o600});}
+    try{saveCase();}
     finally{try{await browser?.close();}finally{await close?.();}}
   }
 });

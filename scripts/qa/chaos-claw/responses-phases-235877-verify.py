@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "responses-phases-235877"
-PARENT = "3b0bba0426c698305b7ee068877cbf45b0a087a8"
+PARENT = "079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -209,8 +209,18 @@ def case_diagnostics(data):
     flags=set("composerAttempt composerSubmitted wireRequest wireIdValid ackMatch providerArrival providerFinished terminalSeen terminalMatch settled storageRead storageJoined historyRequest historyResponse historyJoined domBefore domAfter".split())
     reasons=set("route-order json model-stream role-parts framing authored-prompt-mismatch carrier-shape carrier-lookup-error carrier-zero carrier-multiple accepted".split())
     for v,s in zip(("control","phased"),slots,strict=True):
-        need(type(s) is dict and set(s)=={"variant","state","decision","facts"} and s["variant"]==v and
+        need(type(s) is dict and set(s)=={"variant","state","decision","facts","read","firstFailure"} and s["variant"]==v and
              s["state"] in ("not-started","started") and (s["decision"] is None or s["decision"] in reasons),"diagnostic slot")
+        for field in ("read","firstFailure"):
+            tr=s[field]
+            if tr is None:continue
+            need(type(tr) is dict and set(tr)=={"method","scope","cursor","outer","nested","kind","check"} and
+                 tr["method"] in ("chat.history","chat.startup","sessions.messages.subscribe") and
+                 tr["scope"] in ("direct-key","subscription-key","short-ref","wrong-key","missing") and type(tr["cursor"]) is bool and
+                 all(tr[k] is None or type(tr[k]) is bool for k in ("outer","nested")) and
+                 tr["kind"] in ("unknown","delta","reset","window","references","other") and
+                 (tr["check"] is None or tr["check"] in "request-scope outer nested kind response-scope partial cursor base delta-row delta-order delta-conflict revision ref-index material user answer conflict malformed owner".split()) and
+                 (field!="firstFailure" or tr["check"] is not None),"read diagnostic")
         x=s["facts"]
         need(type(x) is dict and set(x)==flags and all(val is None or type(val) is bool for val in x.values()),"diagnostic facts")
         need((s["state"]!="not-started" or (s["decision"] is None and all(val is None for val in x.values()))) and
@@ -231,13 +241,47 @@ def trial(status):
     result=dict(profile=PROFILE,suite=SUITE,title=TITLE,harness=build["harness"],parent=PARENT,run=build["run"],attempt=1,
                 product=PRODUCT,tree=TREE,final=fp(answer),outcome="inconclusive",cases=[],caseDiagnostics=[dict(variant=v,state="unknown") for v in ("control","phased")],
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),priorRun="52890551071",prepRun="52862523074",
-                priorPhaseTrial=dict(run="52894887332",head=PARENT,attempt=1,jobs=["163755572797","163755743587"],
+                priorPhaseSecond=dict(run="52896783700",head=PARENT,attempt=1,jobs=["163761746765","163761895750"],artifact="18302510376",
+                                      sha256="f0a202168ef40cfa55862bfbccfae7fd33d2fae1d5778f790054a82f001c3411"),
+                priorPhaseTrial=dict(run="52894887332",head="3b0bba0426c698305b7ee068877cbf45b0a087a8",attempt=1,jobs=["163755572797","163755743587"],
                                      artifact="18300439475",sha256="46c79b3ee42ee36a5055017187111cc077fdac9d2eb3752fc31bc03beb8ed8dd"))
     boundary="selection"
     def eq(a,b):return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
     def ident(x):return matches(r"[A-Za-z0-9_-]{1,100}",x)
     def capped(x,n):return type(x) is int and 0<=x<=n
     def fingerprint(t):return type(t) is dict and set(t)=={"length","sha"} and capped(t["length"],16384) and matches(r"[a-f0-9]{64}",t["sha"])
+    def safe_row(x):
+        return (type(x) is dict and set(x)=={"entry","saved","segment","item","replacement","length","sha"} and ident(x["entry"]) and
+                type(x["saved"]) is bool and type(x["segment"]) is bool and
+                (x["item"] is None or x["item"]=="other" or matches(r"msg_(?:control|phased)_[0-2]",x["item"])) and
+                (x["replacement"] is None or fingerprint(x["replacement"])) and fingerprint({"length":x["length"],"sha":x["sha"]}))
+    def independent(c,v):
+        # Diagnostic projections only. A missing sibling observation or a missing second
+        # case does not erase one already observed, and these summaries cannot award a grade.
+        o=dict(variant=v,storage=None,history=None,before=None,after=None)
+        if type(c) is not dict or c.get("variant")!=v:return o
+        disk=c.get("disk")
+        if (type(disk) is dict and ident(disk.get("user")) and ident(disk.get("assistant")) and
+            type(disk.get("blocks")) is list and 0<len(disk["blocks"])<=3 and
+            all(type(b) is dict and set(b)=={"id","phase","length","sha"} and matches(r"msg_(?:control|phased)_[0-2]",b["id"]) and
+                b["phase"] in ("commentary","final_answer") and fingerprint({"length":b["length"],"sha":b["sha"]}) for b in disk["blocks"])):
+            o["storage"]=[disk["user"],disk["assistant"],[[b["id"],b["phase"],b["length"],b["sha"]] for b in disk["blocks"]]]
+        h=c.get("history")
+        if (type(h) is dict and h.get("kind") in ("delta","window") and wire_id(h.get("request")) and ident(h.get("sid")) and
+            ident(h.get("user")) and type(h.get("rows")) is list and len(h["rows"])<=6 and all(safe_row(x) for x in h["rows"])):
+            o["history"]=[h["kind"],h["request"],h["sid"],h["user"],[[x["entry"],x["item"],x["segment"],x["length"],x["sha"],
+                [x["replacement"]["length"],x["replacement"]["sha"]] if x["replacement"] else None] for x in h["rows"]]]
+        for label in ("before","after"):
+            s=c.get(label)
+            if (type(s) is dict and s.get("user") is True and s.get("expanded") is True and type(s.get("ordered")) is bool and
+                type(s.get("occurrences")) is list and len(s["occurrences"])==3 and all(capped(x,7) for x in s["occurrences"]) and
+                type(s.get("rows")) is list and len(s["rows"])<=6 and
+                all(type(x) is dict and type(x.get("saved")) is bool and fingerprint(x.get("text")) for x in s["rows"]) and
+                capped(s.get("frames"),120) and s["frames"]>=8 and capped(s.get("stableMs"),10000) and s["stableMs"]>=1500):
+                o[label]=[s["occurrences"],s["ordered"],s["frames"],s["stableMs"],[[x["saved"],x["text"]["length"],x["text"]["sha"]] for x in s["rows"]]]
+        return o
+    def row_proof(role,entry,segment,item,length,sha,replacement):
+        return hashlib.sha256(json.dumps([role,entry,segment,item,length,sha,replacement],separators=(",",":")).encode("ascii")).hexdigest()
     try:
         need(read(data/"entry",8)==b"1\n","entry")
         # Diagnostics may survive a timeout without a usable case or reporter. Never grade them.
@@ -257,6 +301,8 @@ def trial(status):
         boundary="case-diagnostics";need(diags is not None,"invalid case diagnostics")
         boundary="observation";d=obj(data/"case.json",8192)
         if d.get("stage") in ("setup","clean-chat","send","storage","before","reload","after","observed"):result["lastStage"]=d["stage"]
+        cs=d.get("cases");need(type(cs) is list and len(cs)<=2,"case count")
+        result["observations"]=[independent(cs[i] if i<len(cs) else None,v) for i,v in enumerate(("control","phased"))]
         need(d["finished"] is True and d["stage"]=="observed" and eq(d["requests"],2) and d["unexpected"] is False and
              type(d["cases"]) is list and len(d["cases"])==2,"complete trial")
         previous=0;ids=set()
@@ -270,7 +316,7 @@ def trial(status):
             need(set(send)=={"request","source"} and wire_id(send["request"]) and ident(send["source"]) and
                  set(disk)=={"at","user","assistant","blocks"} and eq(disk["blocks"],parts) and
                  ident(disk["assistant"]) and ident(disk["user"]) and disk["assistant"]!=disk["user"] and ident(c["sid"]) and
-                 set(h)=={"method","request","sid","user","at","rows"} and h["sid"]==c["sid"] and h["user"]==disk["user"] and
+                 set(h)=={"method","request","sid","user","at","rows","kind","scope","binding"} and h["sid"]==c["sid"] and h["user"]==disk["user"] and
                  wire_id(h["request"]) and h["method"] in ("chat.history","chat.startup","sessions.messages.subscribe"),"record join")
             for x in [*send.values(),c["sid"],h["request"]]:need(x not in ids,"distinct turns");ids.add(x)
             stamps=[disk["at"],c["before"]["at"],c["reloadedAt"],h["at"]]+([c["after"]["at"]] if c["after"] is not None else [])
@@ -283,17 +329,40 @@ def trial(status):
                 need(type(x) is dict and set(x)==set(expectedRows[0]) and ident(x["entry"]) and type(x["segment"]) is bool and
                      x["saved"] is (x["entry"]==disk["assistant"]) and x["item"] in ([None,"other"]+[b["id"] for b in parts]) and
                      (x["replacement"] is None or fingerprint(x["replacement"])) and fingerprint({"length":x["length"],"sha":x["sha"]}),"projected row")
+            need(h["scope"] in (("subscription-key",) if h["method"]=="sessions.messages.subscribe" else
+                 ("direct-key","short-ref") if h["method"]=="chat.startup" else ("direct-key",)),"request scope")
+            b=h["binding"]
+            if b is None:need(h["kind"]=="window","materialized window")
+            else:
+                need(type(b) is dict and set(b)=={"at","requestAt","sid","mode","requested","base","next","proofs","refs"} and b["sid"]==h["sid"] and
+                     all(number(b[k]) for k in ("at","requestAt")) and b["at"]<b["requestAt"]<h["at"] and c["reloadedAt"]<b["requestAt"] and
+                     (b["mode"]=="wire-revision" or (c.get("sameScope") is True and type(c.get("scopeTags")) is list and len(c["scopeTags"])==2 and
+                      matches(r"[0-9a-f]{64}",c["scopeTags"][0]) and c["scopeTags"][0]==c["scopeTags"][1])) and matches(r"[0-9a-f]{64}",b["requested"]) and
+                     b["base"]==b["requested"] and h["rows"] and any(x["saved"] for x in h["rows"]),"scoped cache binding")
+                need((b["mode"]=="cursor" and h["kind"]=="delta" and h["scope"]!="short-ref" and matches(r"[0-9a-f]{64}",b["next"])) or
+                     (b["mode"] in ("wire-revision","snapshot-revision") and h["kind"]=="window" and b["next"] is None),"response binding type")
+                proofs=b["proofs"];refs=b["refs"];need(type(proofs) is list and len(proofs)<=7 and all(matches(r"[0-9a-f]{64}",x) for x in proofs) and
+                     type(refs) is list and len(refs)==1+len(h["rows"]),"base row mapping")
+                user=fp("Read the "+v+" folio.");joined=[row_proof("user",h["user"],False,None,user["length"],user["sha"],None)]
+                joined.extend(row_proof("assistant",x["entry"],x["segment"],x["item"],x["length"],x["sha"],
+                    x["replacement"]["sha"] if x["replacement"] else None) for x in h["rows"])
+                need(all(i is None or (type(i) is int and 0<=i<len(proofs) and joined[k]==proofs[i]) for k,i in enumerate(refs)),"row proof")
+                if b["mode"]=="cursor":
+                    need(eq(refs,list(range(len(proofs)))+[None]*(len(joined)-len(proofs))),"delta did not preserve its base")
+                else:need(any(i is not None for i in refs),"numeric ref absent")
             views=[];matches_view=[]
             for label in ("before","after"):
                 view=c[label]
                 if label=="after" and view is None:
                     views.append(None);matches_view.append(False);continue
-                need(type(view) is dict and set(view)=={"at","user","expanded","mount","ordered","occurrences","rows","frames","stableMs"} and
+                need(type(view) is dict and set(view)==({"at","user","expanded","mount","ordered","occurrences","rows","frames","stableMs"} | ({"joinedFrames","joinedMs"} if label=="after" else set())) and
                      view["user"] is view["expanded"] is True and type(view["ordered"]) is bool and
                      type(view["occurrences"]) is list and len(view["occurrences"])==3 and all(capped(x,7) for x in view["occurrences"]) and
                      type(view["frames"]) is int and 8<=view["frames"]<=120 and type(view["stableMs"]) is int and 1500<=view["stableMs"]<=10000 and
                      type(view["rows"]) is list and len(view["rows"])<=6 and all(type(x) is dict and set(x)=={"saved","text"} and type(x["saved"]) is bool and
                          fingerprint(x["text"]) for x in view["rows"]),"stable visible evidence")
+                if label=="after":need(capped(view["joinedFrames"],view["frames"]) and view["joinedFrames"]>=8 and
+                                      capped(view["joinedMs"],view["stableMs"]) and view["joinedMs"]>=1500,"post-join stable DOM")
                 m=view["mount"]
                 if m is not None:
                     need(type(m) is dict and set(m)=={"indices","uniqueKeys","header64","total64","viewport","scrollExtent","sizes64","open","work"} and
@@ -309,12 +378,15 @@ def trial(status):
                 matches_view.append(eq([x["text"] for x in view["rows"]],[fp(s) for s in texts]) and
                                     eq(view["occurrences"],[0,0,1] if i==0 else [1,1,1]) and (not i or view["ordered"]))
             history_ok=eq(h["rows"],expectedRows)
-            result["cases"].append(dict(variant=v,sid=c["sid"],send=send,disk=disk,history=h,reloadedAt=c["reloadedAt"],before=views[0],after=views[1],
+            need(all(diags["summaries"][i]["facts"][k] is True for k in ("wireIdValid","ackMatch","providerFinished","settled","terminalMatch","storageJoined","historyJoined","domBefore")),"missing case witness")
+            result["cases"].append(dict(variant=v,sid=c["sid"],send=send,disk=disk,history=h,
+                                        scopeTag=(c["scopeTags"][0] if b and b["mode"]!="wire-revision" else None),
+                                        reloadedAt=c["reloadedAt"],before=views[0],after=views[1],
                                         oneReload=True,oneSend=True,completedOutput=c["provider"]))
             if v=="control":need(history_ok and all(matches_view),"control mismatch");continue
             if not history_ok:
                 # Require a materialized response positively joined to the saved record.
-                if failed and any(x["saved"] for x in h["rows"]):result["outcome"]="history-mismatch"
+                if failed and b is None and any(x["saved"] for x in h["rows"]):result["outcome"]="history-mismatch"
             elif not all(matches_view):
                 boundary="phased-render"
                 after=views[1]
@@ -334,10 +406,27 @@ def trial(status):
     result["boundary"]=boundary
     need(int(os.environ["DEADLINE"])*1000-time.time_ns()//1_000_000>60_000 and time.monotonic_ns()//1_000_000<int(os.environ["STOP_MS"]),"expired")
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    if len(result["cases"])==2:result.pop("observations",None) # both full witnesses already included
+    elif "observations" in result:result["cases"]=[] # incomplete: keep both independent projections
     payload=encode()
     if len(payload)>8192:
+        # Reversibly intern repeated fingerprints in the public receipt. Indices reference
+        # this receipt's table; scalar lengths, row/item identities and causal order remain.
+        table=[];indices={}
+        def pack(x):
+            if type(x) is str and matches(r"[0-9a-f]{64}",x):
+                if x not in indices:indices[x]=len(table);table.append(x)
+                return {"hashIndex":indices[x]}
+            if type(x) is list:return [pack(i) for i in x]
+            if type(x) is dict:return {k:pack(i) for k,i in x.items()}
+            return x
+        for k in ("cases","observations"):
+            if k in result:result[k]=pack(result[k])
+        result["hashTable"]=table;payload=encode()
+    if len(payload)>8192:
         # Never publish a verdict stripped of its witnesses; keep only bounded diagnostic progress.
-        result.update(cases=[],outcome="inconclusive",boundary="receipt-bound");payload=encode()
+        result.update(cases=[],outcome="inconclusive",boundary="receipt-bound");result.pop("hashTable",None);
+        result["observations"]=[independent(c,v) for c,v in zip(d.get("cases",[]),("control","phased"))];payload=encode()
     need(len(payload)<=8192,"receipt bound")
     with (root/"receipt.json").open("xb") as f:f.write(payload)
     if result["outcome"]!="pass":raise SystemExit(21 if result["outcome"]=="inconclusive" else 20)

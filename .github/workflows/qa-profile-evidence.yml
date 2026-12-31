@@ -456,7 +456,8 @@ jobs:
             }
             if (["queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE)) {
               const phaseCase = process.env.CHECK_PROFILE === "responses-phases-235877";
-              const phaseParent = "3b0bba0426c698305b7ee068877cbf45b0a087a8";
+              const phaseParent = "079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb";
+              const phaseFirst = "3b0bba0426c698305b7ee068877cbf45b0a087a8";
               const phaseBase = "5f697d58e84cd51f9404982b767559fb34997d87";
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
@@ -540,7 +541,7 @@ jobs:
               };
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
-                for (const [name, sha, expected] of [["signed-child", context.sha, signedParent], ...(phaseCase ? [["signed-first-phase-trial", phaseParent, phaseBase], ["signed-phase-prerequisite", phaseBase, parent]] : []), ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                for (const [name, sha, expected] of [["signed-child", context.sha, signedParent], ...(phaseCase ? [["signed-second-phase-trial", phaseParent, phaseFirst], ["signed-first-phase-trial", phaseFirst, phaseBase], ["signed-phase-prerequisite", phaseBase, parent]] : []), ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -669,21 +670,28 @@ jobs:
                     zip.digest === "sha256:" + digest);
                 }
                 if (phaseCase) {
-                  const phase = await onlyDispatch("unique-first-phase-trial", phaseParent);
-                  verifyRun(phase, 52894887332, phaseParent, "responses-phases-235877", "failure");
-                  insist(phase.workflow_id === prior.workflow_id);
-                  const phaseJobs = await attemptJobs("first-phase-trial-jobs", phase);
-                  for (const [id, name, conclusion] of [[163755572797, "Authorize workflow actor", "success"],
-                    [163755743587, "Verify real Responses phases through a Chromium reload", "failure"]]) {
-                    const found = phaseJobs.filter(j => j.id === id || j.name === name);
-                    insist(found.length === 1 && found[0].id === id && found[0].name === name && found[0].conclusion === conclusion);
+                  for (const [tag,head,id,authId,jobId,zipId,digest] of [
+                    ["first-phase-trial",phaseFirst,52894887332,163755572797,163755743587,18300439475,
+                     "46c79b3ee42ee36a5055017187111cc077fdac9d2eb3752fc31bc03beb8ed8dd"],
+                    ["second-phase-trial",phaseParent,52896783700,163761746765,163761895750,18302510376,
+                     "f0a202168ef40cfa55862bfbccfae7fd33d2fae1d5778f790054a82f001c3411"],
+                  ]) {
+                    const phase = await onlyDispatch("unique-" + tag, head);
+                    verifyRun(phase, id, head, "responses-phases-235877", "failure");
+                    insist(phase.workflow_id === prior.workflow_id);
+                    const phaseJobs = await attemptJobs(tag + "-jobs", phase);
+                    for (const [wanted, name, conclusion] of [[authId, "Authorize workflow actor", "success"],
+                      [jobId, "Verify real Responses phases through a Chromium reload", "failure"]]) {
+                      const found = phaseJobs.filter(j => j.id === wanted || j.name === name);
+                      insist(found.length === 1 && found[0].id === wanted && found[0].name === name && found[0].conclusion === conclusion);
+                    }
+                    const list = await read(tag + "-receipt", "/actions/runs/" + id + "/artifacts?per_page=100&page=1");
+                    insist(list.total_count === 1 && Array.isArray(list.artifacts) && list.artifacts.length === 1);
+                    const artifact = list.artifacts[0];
+                    insist(artifact.id === zipId && artifact.expired === false && artifact.workflow_run?.id === phase.id &&
+                      artifact.workflow_run.head_sha === head && artifact.name === "responses-phases-235877-" + head + "-" + id + "-1" &&
+                      artifact.digest === "sha256:" + digest);
                   }
-                  const list = await read("first-phase-trial-receipt", "/actions/runs/52894887332/artifacts?per_page=100&page=1");
-                  insist(list.total_count === 1 && Array.isArray(list.artifacts) && list.artifacts.length === 1);
-                  const artifact = list.artifacts[0];
-                  insist(artifact.id === 18300439475 && artifact.expired === false && artifact.workflow_run?.id === phase.id &&
-                    artifact.workflow_run.head_sha === phaseParent && artifact.name === "responses-phases-235877-" + phaseParent + "-52894887332-1" &&
-                    artifact.digest === "sha256:46c79b3ee42ee36a5055017187111cc077fdac9d2eb3752fc31bc03beb8ed8dd");
                 }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
@@ -3824,7 +3832,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=3b0bba0426c698305b7ee068877cbf45b0a087a8
+          parent=079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/responses-phases-235877-{run.sh,verify.py} scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3832,9 +3840,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          c5aa714f4330cb5f689f9fc49a5a2a934299fedc793f0f43fb75cc8ea722dd50  scripts/qa/chaos-claw/responses-phases-235877-run.sh
-          8eb6f9dddf48c1f517130d58d9eb9dfc1006016947ef74878766b5b8fd24af7b  scripts/qa/chaos-claw/responses-phases-235877-verify.py
-          571090315942f45dc0ccdcae5a5e848c716a1d4dbc0b2e2a086a07c01a3aed67  scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt
+          890dd487d5ea286186559f7db4740e5231a1301fcdb7b754e4caefeeab8c417d  scripts/qa/chaos-claw/responses-phases-235877-run.sh
+          d472551f517b9fda947cd52f6e3bdd109d3dc669f0420fa733ee0274de150e96  scripts/qa/chaos-claw/responses-phases-235877-verify.py
+          1f84f9274a72cc724d33ecfe0ec9fc522b332ad8aa2e4cf12fb9370283604a05  scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
