@@ -39,9 +39,6 @@ export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "para
 
 export type BedrockReasoningReplay = "claude" | "native" | "omit" | "unknown";
 
-// First-generation Nova rejects reasoning in message history, AWS's DeepSeek-R1 multi-turn
-// example removes it, and gpt-oss writes replayed reasoning into its visible answer:
-// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-deepseek.html
 const REASONING_REPLAY_OMITTED = /\bnova-(?:micro|lite|pro|premier)\b|deepseek[.-]r1|gpt-oss/iu;
 
 function classifyReasoningReplay(modelId: string): BedrockReasoningReplay {
