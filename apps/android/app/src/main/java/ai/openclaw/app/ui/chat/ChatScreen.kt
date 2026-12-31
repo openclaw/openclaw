@@ -19,8 +19,8 @@ import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPullRequest
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -47,7 +47,6 @@ import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
-import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
@@ -56,13 +55,12 @@ import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
-import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sessionMenuItems
+import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.voiceGatewayName
 import android.os.SystemClock
@@ -104,7 +102,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -116,12 +113,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
-import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -995,7 +988,7 @@ internal fun ChatScreen(
     onLoadHistoryPage = { part ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
-    onReviewChanges = if (sessionDiffAvailable) ({ reviewDiff.open(composerOwner, sessionKey) }) else null,
+    onReviewChanges = if (sessionDiffAvailable) ({ reviewChanges = true }) else null,
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
