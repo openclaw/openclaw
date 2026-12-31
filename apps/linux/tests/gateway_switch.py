@@ -1810,7 +1810,33 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         direct.unlink()
         vendor.unlink()
         vendor.parent.rmdir()
-        self.record("restart keeps the readable vendor launcher ahead of the fallback")
+        # The same priority applies inside a child directory. 1.2.1
+        # can skip the quoted commands and use the system copy.
+        child = nested / direct.name
+        hidden = nested / vendor.relative_to(applications)
+        system_copy = launcher.with_name(direct.name)
+        direct.write_text(remaining.read_text().replace("/usr/bin/echo router", f'"{receiver}"'))
+        child.write_bytes(direct.read_bytes())
+        hidden.parent.mkdir()
+        hidden.write_text(remaining.read_text().replace("router %u", "ignored %c"))
+        system_copy.write_text(remaining.read_text().replace("router %u", "system %u"))
+        system_index.write_text(f"[MIME Cache]\n{mime}={remaining.name};\n")
+        for mode in (0o700, 0o100):
+            cache.write_text(f"[MIME Cache]\n{mime}={direct.name};{launcher.name};{remaining.name};\n")
+            nested.chmod(mode)
+            try:
+                links.restart_for_registration()
+                if self.chrome.command("xdg-mime", "query", "default", mime) != direct.name:
+                    raise RuntimeError("A shadowed vendor command displaced the selected desktop ID")
+                if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("A nested launcher displaced the quoted GIO receiver")
+            finally:
+                nested.chmod(0o700)
+        for entry in (child, hidden, direct, system_copy):
+            entry.unlink()
+        hidden.parent.rmdir()
+        system_index.write_bytes(original_index)
+        self.record("restart preserves direct and vendor precedence at both directory levels")
         files.unlink()
         bare.unlink()
         system_bridge.unlink()

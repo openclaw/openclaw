@@ -926,8 +926,8 @@ fn generic_route(
             UriDelivery::min
         };
         let mut found = None;
-        if nested_match(std::iter::once(dir), id, |path| {
-            if let Some(value) = generic_handler(path)? {
+        if nested_match(std::iter::once(dir), id, |child| {
+            if let Some(value) = generic_command(child, id)? {
                 found = Some(combine(value, found.unwrap_or(value)));
             }
             Ok(false)
@@ -950,7 +950,7 @@ fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::R
 fn nested_match(
     roots: impl Iterator<Item = PathBuf>,
     id: &str,
-    mut check: impl FnMut(&Path) -> std::io::Result<bool>,
+    mut check_directory: impl FnMut(&Path) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
     // Both generic openers retry the same filename (or vendor/file)
     // beneath every child directory. A stale-looking ID can still work.
@@ -961,14 +961,28 @@ fn nested_match(
         .split_once('-')
         .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."))
         .map(|(dir, file)| Path::new(dir).join(file));
+    // The opener checks each directory once. A readable direct file
+    // takes precedence over vendor/file even when its command is quoted.
+    let mut checked = std::collections::HashSet::new();
     any_desktop_file(roots, Some(id), |root, path, index| {
+        if index {
+            return Ok(false);
+        }
         let child = path
             .strip_prefix(root)
             .expect("entry below application directory");
         let nested = |name: &Path| child != name && child.ends_with(name);
-        Ok(!index
-            && (nested(Path::new(id)) || vendor.as_deref().is_some_and(nested))
-            && check(path)?)
+        let dir = if nested(Path::new(id)) {
+            path.parent()
+        } else if vendor.as_deref().is_some_and(nested) {
+            path.parent().and_then(Path::parent)
+        } else {
+            None
+        };
+        let Some(dir) = dir else {
+            return Ok(false);
+        };
+        Ok(checked.insert(dir.to_owned()) && check_directory(dir)?)
     })
 }
 
@@ -1149,10 +1163,8 @@ fn any_desktop_file(
                     let Some(id) = nested_id else {
                         return Err(error);
                     };
-                    for path in generic_paths(&dir, id) {
-                        if visit(&root, &path, false)? {
-                            return Ok(true);
-                        }
+                    if visit(&root, &dir.join(id), false)? {
+                        return Ok(true);
                     }
                     continue;
                 }
