@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  formatErrorMessage,
+  formatErrorMessageWithCode,
+  formatUncaughtError,
+} from "../infra/errors.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   assertOkOrThrowProviderError as assertProviderOk,
@@ -241,6 +246,11 @@ it("keeps raw control metadata while redacting diagnostic output", async () => {
     expect(JSON.stringify(error)).not.toContain(representation);
     expect(inspect(error)).not.toContain(representation);
     expect(summarizeProviderTransportError(error)).not.toContain(representation);
+    expect(formatErrorMessageWithCode(error)).not.toContain(representation);
+    expect(formatErrorMessage(new Error("wrapper", { cause: error }))).not.toContain(
+      representation,
+    );
+    expect(formatUncaughtError(error)).not.toContain(representation);
   }
 });
 

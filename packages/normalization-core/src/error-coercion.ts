@@ -60,8 +60,11 @@ function isAggregateErrorObject(error: Error): boolean {
   return false;
 }
 
-function readProperty(value: object, key: string): unknown {
+function readProperty(value: object, key: string, includeHidden = true): unknown {
   try {
+    if (!includeHidden && Object.getOwnPropertyDescriptor(value, key)?.enumerable === false) {
+      return undefined;
+    }
     return (value as Record<string, unknown>)[key];
   } catch {
     return undefined;
@@ -83,7 +86,7 @@ function formatStatusAndCode(value: unknown): string | undefined {
     }
   } catch {}
   const statusValue = readProperty(value, "status");
-  const codeValue = readProperty(value, "code");
+  const codeValue = readProperty(value, "code", false);
   if (statusValue === undefined && codeValue === undefined) {
     return undefined;
   }
@@ -152,7 +155,7 @@ export function formatErrorMessage(
       seenMessages.add(message);
     };
     if (options.includeCode) {
-      const code = readProperty(value, "code");
+      const code = readProperty(value, "code", false);
       if (typeof code === "string" || typeof code === "number") {
         appendCauseMessage(String(code));
       }
@@ -166,7 +169,7 @@ export function formatErrorMessage(
         } else {
           appendCauseMessage(message);
         }
-        const code = readProperty(cause, "code");
+        const code = readProperty(cause, "code", false);
         if (typeof code === "string" || typeof code === "number") {
           appendCauseMessage(String(code));
         }
