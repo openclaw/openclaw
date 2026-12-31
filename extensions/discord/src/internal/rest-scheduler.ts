@@ -143,6 +143,11 @@ export class RestScheduler<TData> {
     request.detachAbort?.();
     request.detachAbort = undefined;
     this.queuedRequests = Math.max(0, this.queuedRequests - 1);
+    if (this.queuedRequests === 0 && this.drainTimer) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = undefined;
+      this.drainTimerAt = undefined;
+    }
   }
 
   private cancelQueuedRequest(request: ScheduledRequest<TData>): void {
@@ -257,7 +262,6 @@ export class RestScheduler<TData> {
       this.drainTimerAt = undefined;
       this.drainQueues();
     }, timeoutMs);
-    this.drainTimer.unref();
   }
 
   private drainQueues(): void {
@@ -283,7 +287,7 @@ export class RestScheduler<TData> {
     | { bucket: BucketState<TData>; queued: ScheduledRequest<TData>; waitMs?: never }
     | { bucket?: never; queued?: never; waitMs?: number } {
     const now = Date.now();
-    if (this.globalRateLimitUntil > now) {
+    if (this.queuedRequests > 0 && this.globalRateLimitUntil > now) {
       return { waitMs: this.globalRateLimitUntil - now };
     }
     for (const [key, bucket] of this.buckets) {

@@ -72,6 +72,20 @@ describe("RestScheduler", () => {
     expect(executor).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps the CLI alive during a rate limit until the last request is cancelled", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+    const scheduler = new RestScheduler(async () => "sent");
+    recordLimit(scheduler, 1);
+    const controller = new AbortController();
+    const request = scheduler.enqueue({ ...messageRequest, signal: controller.signal });
+
+    expect(timeout.mock.results[0]?.value.hasRef()).toBe(true);
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("ignores deadlines beyond the Date range", async () => {
     vi.useFakeTimers({ now: MAX_DATE_TIMESTAMP_MS });
     const executor = vi.fn(async () => "sent");
