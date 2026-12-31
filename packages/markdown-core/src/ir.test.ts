@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { chunkText } from "./chunk-text.js";
 import type { MarkdownIRWithMetadata as IRWithMetadata } from "./ir-metadata.js";
-import { applyMarkdownTextEdits, isAutoLinkedMarkdownLink } from "./ir-spans.js";
+import { applyMarkdownTextEdits, isAutoLinkedMarkdownLink, mergeStyleSpans } from "./ir-spans.js";
 import {
   appendMarkdownIR,
   chunkMarkdownIR,
@@ -427,4 +427,18 @@ it("keeps equal-position insertions in caller order and leaves an empty projecti
   const unchanged = applyMarkdownTextEdits("😀XY", []);
   expect(unchanged.text).toBe("😀XY");
   expect(unchanged.mapOffset(2)).toBe(2);
+});
+
+it("merges identical style spans across intervening styles", () => {
+  const s = makeStyle;
+  const q = markdownToIR("> ## *a* **b**\n>> c", { headingStyle: "bold" });
+  const d = (open: string, close = open) => ({ open, close });
+  const styleMarkers = { bold: d("*"), italic: d("_"), blockquote: d("[", "]") };
+  expect(renderMarkdownWithMarkers(q, { styleMarkers, escapeText: String })).toBe("[*_a_ b*\n\nc]");
+  const c = (a: number, b: number, language: string) => ({ ...s(a, b, "code_block"), language });
+  const bq = [s(0, 3, "blockquote"), s(1, 2, "italic"), s(3, 6, "blockquote")];
+  const raw = [s(0, 2, "code_block"), c(2, 4, ""), c(6, 8, "ts"), s(4, 7, "italic"), c(4, 6, "ts")];
+  const code = [s(0, 2, "code_block"), c(2, 4, ""), s(4, 7, "italic"), c(4, 8, "ts")];
+  const one = [s(0, 1, "bold")];
+  expect([[], one, bq, raw, code].map(mergeStyleSpans)).toEqual([[], one, bq, code, code]);
 });

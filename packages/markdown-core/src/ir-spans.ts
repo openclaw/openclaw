@@ -148,7 +148,10 @@ export function mergeAnnotationSpans(spans: MarkdownAnnotationSpan[]): MarkdownA
 }
 
 export function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
-  const sorted = spans.toSorted((a, b) => {
+  if (spans.length <= 1) {
+    return spans[0] ? [{ ...spans[0] }] : [];
+  }
+  const compareStyleSpans = (a: MarkdownStyleSpan, b: MarkdownStyleSpan) => {
     if (a.start !== b.start) {
       return a.start - b.start;
     }
@@ -156,23 +159,28 @@ export function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[]
       return a.end - b.end;
     }
     return a.style.localeCompare(b.style);
-  });
+  };
+  const sorted = spans.toSorted(compareStyleSpans);
 
   const merged: MarkdownStyleSpan[] = [];
+  const lastByKey = new Map<string, MarkdownStyleSpan>();
+  let extended = false;
   for (const span of sorted) {
-    const previous = merged.at(-1);
+    const key = span.language === undefined ? span.style : `${span.style}\0${span.language}`;
+    const previous = lastByKey.get(key);
     if (
       previous &&
-      previous.style === span.style &&
-      previous.language === span.language &&
       (span.start < previous.end || (span.start === previous.end && span.style !== "blockquote"))
     ) {
+      extended ||= span.end > previous.end;
       previous.end = Math.max(previous.end, span.end);
       continue;
     }
-    merged.push({ ...span });
+    const next = { ...span };
+    merged.push(next);
+    lastByKey.set(key, next);
   }
-  return merged;
+  return extended ? merged.toSorted(compareStyleSpans) : merged;
 }
 
 export function sliceStyleSpans(
