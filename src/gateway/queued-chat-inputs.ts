@@ -66,6 +66,16 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
+function readSendingAgentId(
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+  target: Target,
+) {
+  return (
+    readReplyRecipient(message)?.agentId ??
+    (message.provenance?.sourceSessionKey === target.sessionKey ? target.agentId : undefined)
+  );
+}
+
 async function readSendingSession(
   context: GatewayRequestContext,
   send: { sourceSessionKey: string; sourceAgentId?: string; acceptedAt: number },
@@ -181,7 +191,7 @@ async function failQueuedInput(
       target,
       {
         provenance: message.provenance,
-        sourceAgentId: readReplyRecipient(message)?.agentId,
+        sourceAgentId: readSendingAgentId(message, target),
         inputId: row.input_id,
         runId: row.run_id,
         acceptedAt: row.accepted_at,
@@ -281,7 +291,7 @@ async function recoverSessionSend(
       context,
       {
         sourceSessionKey,
-        sourceAgentId: readReplyRecipient(message)?.agentId,
+        sourceAgentId: readSendingAgentId(message, target),
         acceptedAt: row.accepted_at,
       },
       assertCurrent,

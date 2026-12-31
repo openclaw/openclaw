@@ -111,7 +111,7 @@ agent continues only if it was still running when the Gateway stopped. See
 - Scheduled runs and external harness work, which follow their own rules
 - Terminals and background processes
 - Live `sessions_send` exchanges between agents: a sender waiting for an answer stops waiting
-- `sessions_send` messages between chats that were still waiting to run. The sending agent is told, as described in [Automatic resume](#automatic-resume).
+- Waiting `sessions_send` messages whose chats or access no longer exist, and those to an agent's own sub-agents. See [Automatic resume](#automatic-resume).
 
 The conversation stays available. Send a new message to continue, and check anything the
 agent may already have done.
