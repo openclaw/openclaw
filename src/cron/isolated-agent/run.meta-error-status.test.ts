@@ -486,7 +486,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
     {
       kind: "openrouter",
-      message: "429 Rate limit exceeded: requests per minute. Retry-After: 0.118 seconds",
+      message: "429 requests per minute: Limit 30, Used 30, Requested 100. Try again in 118ms.",
     },
   ];
 
@@ -635,6 +635,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       errorCode: "rate_limit_exceeded",
     },
     { kind: "wrapped-plan-quota", hadPotentialSideEffects: false },
+    { kind: "code-quota", hadPotentialSideEffects: false },
+    { kind: "wrapped-code-quota", hadPotentialSideEffects: false },
     ...perMinuteRefusals.map(({ kind, message }) => ({
       kind,
       message,
@@ -705,6 +707,11 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         errorMessage:
           codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
+        ...(kind.endsWith("code-quota") && {
+          errorMessage: "429 Resource exhausted.; Retry-After: 30 seconds",
+          errorCode: "usage_limit_reached",
+          retryAfterMs: 30_000,
+        }),
         ...(quota && {
           errorMessage: "HTTP 429: Resource exhausted. Retry-After: 30 seconds",
           errorType: "usage_limit_reached",

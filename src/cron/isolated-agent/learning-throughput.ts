@@ -1,5 +1,8 @@
 import type { FailoverError } from "../../agents/failover/error.js";
-import { isBillingErrorMessage } from "../../agents/failover/message-patterns.js";
+import {
+  isBillingErrorMessage,
+  isProviderRequestSizeCeilingError,
+} from "../../agents/failover/message-patterns.js";
 import {
   classifyRateLimitWindow,
   resolveRetryAfterMs,
@@ -23,18 +26,12 @@ function throughputDeadline(refusal: Refusal, now: number) {
     reason !== "rate_limit" ||
     !rawError ||
     isBillingErrorMessage(rawError) ||
+    isProviderRequestSizeCeilingError(rawError) ||
     classifyRateLimitWindow({ message: rawError, errorType: errorType ?? code }, now, {
       preferLongWindow: true,
     }).kind !== "short"
   ) {
     return undefined;
-  }
-  for (const match of rawError.matchAll(
-    /\bLimit\s+(\d+),\s*(?:Used\s+\d+,\s*)?Requested\s+(\d+)/gi,
-  )) {
-    if (Number(match[2]) > Number(match[1])) {
-      return undefined;
-    }
   }
   const deadline = Math.max(now + (resolveRetryAfterMs(rawError, now) ?? 0), rateLimitResetAt ?? 0);
   return Number.isSafeInteger(deadline) && deadline >= now ? deadline : undefined;
