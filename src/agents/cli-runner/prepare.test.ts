@@ -3958,7 +3958,7 @@ describe("prepareCliRunContext", () => {
       const response = { output: "Batch number: 784", details: { origin: "native read" } };
       const records: unknown[] = [];
       let singleUse = false;
-      const backend: CliBackendPlugin = {
+      const backend: Parameters<typeof setRawCliBackendForPrepareTest>[0] = {
         id: "google-gemini-cli",
         pluginId: "google",
         modelProvider: "google",
