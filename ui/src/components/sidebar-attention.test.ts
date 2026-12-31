@@ -862,7 +862,7 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
-  it.each([false, true])(
+  it.each(["none", "node", "agent"])(
     "keeps the displayed sidebar login offer when replaced=%s",
     async (replace) => {
       const request = respond({
@@ -887,6 +887,7 @@ ${"detail".repeat(60)}  end"`,
           warningText: LOGIN_APPROVAL_WARNING,
           host: "node",
           nodeId: "node-lab-east",
+          agentId: "reports-east",
           scope: {
             kind: "standing-grant",
             automation: "Nightly report",
@@ -903,25 +904,28 @@ ${"detail".repeat(60)}  end"`,
         await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
         expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
         expect(element.textContent).toContain("node-lab-east");
+        expect(element.textContent).toContain("reports-east");
         expect(element.textContent).toContain("Nightly report");
         expect(element.textContent).not.toContain("echo masked");
         const shown = element.querySelector(".sidebar-approval-row__command");
         expect(shown?.textContent).toContain(offer.request.command);
         expect(getComputedStyle(shown!).whiteSpace).toBe("pre-wrap");
+        const replacement =
+          replace === "node" ? { nodeId: "node-lab-west" } : { agentId: "reports-west" };
         const action = vi.spyOn(overlays, "decideApproval").mockImplementationOnce((...args) => {
-          if (replace) {
+          if (replace !== "none") {
             harness.emitEvent("exec.approval.requested", {
               ...offer,
-              request: { ...offer.request, nodeId: "node-lab-west" },
+              request: { ...offer.request, ...replacement },
             });
           }
           return decide(...args);
         });
         element.querySelector<HTMLButtonElement>(selector)!.click();
         await action.mock.results[0]!.value;
-        if (replace) {
+        if (replace !== "none") {
           expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
-          expect(overlays.snapshot.approvalQueue[0]?.request.nodeId).toBe("node-lab-west");
+          expect(overlays.snapshot.approvalQueue[0]?.request).toMatchObject(replacement);
         } else {
           expect(request).toHaveBeenCalledWith("approval.resolve", {
             id: "login",

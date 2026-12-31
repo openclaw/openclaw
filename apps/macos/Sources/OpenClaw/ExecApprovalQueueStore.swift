@@ -68,6 +68,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
                 warning: self.warningText,
                 host: request.decodeIfPresent(String.self, forKey: .host),
                 nodeId: request.decodeIfPresent(String.self, forKey: .nodeId),
+                agentId: self.agentID,
                 scope: request.decodeIfPresent(ApprovalScope.self, forKey: .scope))
         }
         let command = try request.decodeIfPresent(String.self, forKey: .command)
@@ -105,6 +106,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
                 warning: result.warningText,
                 host: presentation.host?.value as? String,
                 nodeId: presentation.nodeid?.value as? String,
+                agentId: presentation.agentid?.value as? String,
                 scope: presentation.scope)
             text = [presentation.commandtext]
             decisions = presentation.alloweddecisions.map(\.rawValue)

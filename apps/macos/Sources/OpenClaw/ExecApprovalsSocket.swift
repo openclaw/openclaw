@@ -10,7 +10,7 @@ struct ExecLoginDetails {
     let target: String?
     let summary: String
 
-    init?(warning: String?, host: String?, nodeId: String?, scope: ApprovalScope?) {
+    init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?) {
         guard warning?.hasPrefix(ExecLoginReview.warning) == true else { return nil }
         switch host {
         case "node":
@@ -23,6 +23,9 @@ struct ExecLoginDetails {
             self.target = nil
         }
         var text = self.target ?? String(localized: "Destination unavailable. Review this request in the Control UI.")
+        if let agent = ExecApprovalsPromptPresenter.agentLabel(agentId) {
+            text += " · " + agent
+        }
         if case let .standingGrant(grant) = scope {
             let name = ExecApprovalCommandDisplaySanitizer.sanitize(grant.automation)
             let duration = if let days = grant.expiresindays {
@@ -60,7 +63,12 @@ struct ExecApprovalPromptRequest: Codable {
     var scope: ApprovalScope?
 
     var loginDetails: ExecLoginDetails? {
-        ExecLoginDetails(warning: self.warningText, host: self.host, nodeId: self.nodeId, scope: self.scope)
+        ExecLoginDetails(
+            warning: self.warningText,
+            host: self.host,
+            nodeId: self.nodeId,
+            agentId: self.agentId,
+            scope: self.scope)
     }
 
     static func allowedDecisions(

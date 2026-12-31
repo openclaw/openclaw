@@ -208,6 +208,10 @@ enum ExecApprovalsPromptPresenter {
         return panel
     }
 
+    nonisolated static func agentLabel(_ agentId: String?) -> String? {
+        self.sanitizedContextValue(agentId).map { String(format: String(localized: "Agent %@"), $0) }
+    }
+
     nonisolated static func sanitizedContextValue(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else { return nil }

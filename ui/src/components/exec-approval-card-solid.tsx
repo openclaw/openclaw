@@ -205,6 +205,14 @@ function LoginTarget(props: { approval: ExecApprovalRequest }) {
             {" "}
             <bdi class="mono">{request().nodeId}</bdi>
           </Show>
+          <Show when={request().agentId?.trim()}>
+            {(agent) => (
+              <>
+                {" · "}
+                {t("chat.messages.agentName")} <bdi class="mono">{agent()}</bdi>
+              </>
+            )}
+          </Show>
         </Show>
       </div>
     </Show>

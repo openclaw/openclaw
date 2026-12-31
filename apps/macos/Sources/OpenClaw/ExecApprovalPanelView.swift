@@ -56,13 +56,12 @@ struct ExecApprovalPanelView: View {
                     .font(.system(size: 13, weight: .semibold))
                 Text("Allow this command?")
                     .font(.system(size: 23, weight: .semibold))
-                let agent = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.agentId)
                 let host = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.host)
                 let summary = [
-                    agent.map { String(format: String(localized: "Agent %@"), $0) },
+                    ExecApprovalsPromptPresenter.agentLabel(self.request.agentId),
                     host.map { String(format: String(localized: "Host %@"), $0) },
                 ].compactMap(\.self).joined(separator: " · ")
-                if !summary.isEmpty {
+                if self.request.loginDetails == nil, !summary.isEmpty {
                     Text(verbatim: summary)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
