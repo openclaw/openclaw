@@ -37,6 +37,10 @@ it("omits the audience fields when the embedded run has none", () => {
   expect(context).not.toHaveProperty("assertMemoryAudienceCurrent");
 });
 
+it("reports the deprecated turnTainted field as false for released plugins", () => {
+  expect(build().turnTainted).toBe(false);
+});
+
 it("keeps cancelled hook settlement read-only without consulting retired authority", () => {
   const controller = new AbortController();
   const run = {
