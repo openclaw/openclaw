@@ -114,7 +114,13 @@ async function tap(params: {
   values?: string[];
   allowFrom?: string[];
   ctx?: AgentComponentContext;
-  thread?: { id: string; parentId?: string; guildId: string; name?: string };
+  thread?: {
+    id: string;
+    parentId?: string;
+    parent?: { name: string };
+    guildId: string;
+    name?: string;
+  };
   update?: ReturnType<typeof vi.fn>;
   editReply?: ReturnType<typeof vi.fn>;
   fetchChannel?: (id: string) => Promise<unknown>;
@@ -339,6 +345,7 @@ const lobby = async () => ({ type: ChannelType.GuildText, name: "lobby" });
 
 async function tapInThread(params: {
   parentId?: string;
+  parent?: { name: string };
   guild: object;
   fetchChannel: (id: string) => Promise<unknown>;
   isPolicyCurrent?: () => boolean;
@@ -354,7 +361,13 @@ async function tapInThread(params: {
     components,
     customId: controlIds(components)[0]!,
     type: ComponentType.Button,
-    thread: { id: "357", parentId: params.parentId, guildId: "145", name: "focus" },
+    thread: {
+      id: "357",
+      parentId: params.parentId,
+      parent: params.parent,
+      guildId: "145",
+      name: "focus",
+    },
     fetchChannel: params.fetchChannel,
     ctx: {
       ...context(params.allowFrom),
@@ -450,6 +463,26 @@ it.each([
     expected: allow.tools,
   },
   {
+    name: "the allow of a named # parent that lists the sender",
+    parent: { name: "café" },
+    guild: {
+      ...deny,
+      channels: { "*": {}, "#café": { ...allow, users: ["123456789"] } },
+    },
+    expected: allow.tools,
+    requests: 0,
+  },
+  {
+    name: "the server's rules in a named second garden without a wildcard entry",
+    parent: { name: "garden" },
+    guild: {
+      ...deny,
+      channels: { "135000000000000444": { ...allow, users: ["1"] }, garden: allow },
+    },
+    expected: deny.tools,
+    requests: 0,
+  },
+  {
     name: "the server's rules in a second garden",
     guild: {
       ...deny,
@@ -484,6 +517,7 @@ it.each([
   const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
   const { payload, policy } = await tapInThread({
     parentId: "9001",
+    parent: row.parent,
     guild: row.guild,
     fetchChannel,
   });
@@ -514,6 +548,18 @@ it.each([
     fetchChannel: cafe,
   },
   {
+    name: "a named # parent without the sender",
+    parent: { name: "café" },
+    channels: { "*": {}, "#café": { users: ["1"] } },
+    requests: 0,
+  },
+  {
+    name: "a named parent without the sender beside an open channel",
+    parent: { name: "café" },
+    channels: { "*": {}, café: { users: ["1"] }, caf: {} },
+    requests: 0,
+  },
+  {
     name: "a parent channel that can't be loaded",
     channels: { "*": {}, lobby: {} },
     fetchChannel: missing,
@@ -530,6 +576,7 @@ it.each([
   const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
   const { reply, update } = await tapInThread({
     parentId: "parentId" in row ? row.parentId : "9001",
+    parent: row.parent,
     guild: { channels: row.channels },
     fetchChannel,
   });
@@ -568,10 +615,17 @@ it("accepts the next click after the parent channel loaded too slowly", async ()
     fetchChannel,
     components: sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]),
   };
-  const first = await tapInThread(params);
-
-  expect(first.update).not.toHaveBeenCalled();
-  expect(first.reply).toHaveBeenCalledExactlyOnceWith({ content: tryAgain, ephemeral: true });
+  vi.useFakeTimers();
+  try {
+    const pending = tapInThread(params);
+    await vi.waitFor(() => expect(fetchChannel).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = await pending;
+    expect(first.update).not.toHaveBeenCalled();
+    expect(first.reply).toHaveBeenCalledExactlyOnceWith({ content: tryAgain, ephemeral: true });
+  } finally {
+    vi.useRealTimers();
+  }
   load.resolve(await lobby());
   await load.promise;
   const { policy } = await tapInThread(params);
@@ -583,7 +637,7 @@ it("accepts the next click after the parent channel loaded too slowly", async ()
 
 it("keeps the button usable when access changes while the parent channel loads", async () => {
   let current = true;
-  const { reply, update } = await tapInThread({
+  const params = {
     parentId: "9001",
     guild: { channels: { "*": {}, lobby: {} } },
     fetchChannel: async () => {
@@ -591,7 +645,9 @@ it("keeps the button usable when access changes while the parent channel loads",
       return await lobby();
     },
     isPolicyCurrent: () => current,
-  });
+    components: sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]),
+  };
+  const { reply, update } = await tapInThread(params);
 
   expect(update).not.toHaveBeenCalled();
   expect(dispatchReplyMock).not.toHaveBeenCalled();
@@ -599,6 +655,9 @@ it("keeps the button usable when access changes while the parent channel loads",
     content: "Access policy changed. Try this interaction again.",
     ephemeral: true,
   });
+  current = true;
+  await tapInThread(params);
+  expect(dispatchReplyMock).toHaveBeenCalledOnce();
 });
 
 it("starts a tapped turn under the sender's ingress decision bound to it", async () => {

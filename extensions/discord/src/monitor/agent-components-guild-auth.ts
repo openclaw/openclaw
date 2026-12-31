@@ -172,7 +172,9 @@ export async function resolveAuthorizedComponentInteraction(params: {
       await replyUnavailableComponentInteraction(params.interaction, notice);
       return null;
     }
-    const { channelKey = "*" } = resolveDiscordPolicyScope({
+  }
+  if (parentName) {
+    const { channelKey = "" } = resolveDiscordPolicyScope({
       cfg: ctx.cfg,
       accountId: ctx.accountId,
       groupId: interactionCtx.channelId,
@@ -181,7 +183,7 @@ export async function resolveAuthorizedComponentInteraction(params: {
       groupSpace: guildInfo?.id,
     });
     const rule = resolveDiscordChannelConfig({ guildInfo, channelId: channelKey, channelSlug: "" });
-    if (!(await admitMember(rule))) {
+    if (channelKey && !(await admitMember(rule))) {
       return null;
     }
   }

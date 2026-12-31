@@ -206,7 +206,7 @@ describe("buildDiscordNativeInteractionContext", () => {
         groupSpace: ctx.GroupSpace,
       }),
     ).toEqual(isThread ? undefined : { deny: ["exec"] });
-    expect(ctx.GroupPolicyChannel).toBe(isThread ? (parent ?? "") : undefined);
+    expect(ctx.GroupPolicyChannel).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.MessageThreadId).toBe(isThread ? "chan-1" : undefined);
     expect(ctx.ThreadParentId).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.ChannelPromptContext).toBeUndefined();

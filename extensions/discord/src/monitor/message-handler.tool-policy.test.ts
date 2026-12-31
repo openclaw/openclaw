@@ -176,7 +176,51 @@ it.each<{
     parentKey: "café-chat",
     arrival: serverDeny,
     parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a parent entry matched by its full name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "café",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
     expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by its short name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "caf",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by ID",
+    parentId: "246",
+    parentKey: "246",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a # parent that lists another sender",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "#café",
+    arrival: serverDeny,
+    parentByName: { users: ["222"], tools: { allow: ["exec"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a # parent that lists the sender",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "#café",
+    arrival: serverDeny,
+    parentByName: { users: ["111"], tools: { allow: ["exec"] } },
+    expected: { deny: ["exec"] },
   },
   {
     name: "its own entry and an unknown parent",
@@ -239,6 +283,8 @@ it.each<{
     const payload = result!.ctxPayload;
     expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
     expect(turnPolicy(cfg, payload, "357")).toEqual(row.expected);
+    const withoutSnapshot = { ...payload, ConversationToolPolicy: undefined };
+    expect(turnPolicy(cfg, withoutSnapshot, "357")).toEqual(row.expected);
     if (row.arrival === granted) {
       expect(turnPolicy(config(serverDeny), payload, "357")).toEqual({ deny: ["exec"] });
     }
