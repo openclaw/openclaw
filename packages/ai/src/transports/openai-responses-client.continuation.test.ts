@@ -2060,6 +2060,7 @@ describe("native OpenAI Responses SSE continuation", () => {
 
   it.each([
     "committed",
+    "edit previous reply",
     "unstored",
     "unmarked",
     "other response",
@@ -2078,6 +2079,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const mixed = scenario === "mixed reversed";
     const parallel = mixed || scenario.startsWith("async ");
+    let editedPreviousReply = false;
     const requestModel = parallel ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
     const stream = wrapStreamFnWithProviderPromptState({
@@ -2095,10 +2097,21 @@ describe("native OpenAI Responses SSE continuation", () => {
             apiKey,
             asyncToolExecution: parallel,
             sessionId: "session-1",
-            onPayload: (payload) =>
-              payload && typeof payload === "object"
-                ? { ...payload, store: scenario !== "unstored" }
-                : payload,
+            onPayload: (payload) => {
+              if (!isRecord(payload)) {
+                return payload;
+              }
+              if (scenario === "edit previous reply" && Array.isArray(payload.input)) {
+                const index = payload.input.findIndex(
+                  (item: unknown) => isRecord(item) && item.role === "assistant",
+                );
+                if (index >= 0) {
+                  payload.input[index] = wireMessage("msg_previous", "Normalized.");
+                  editedPreviousReply = true;
+                }
+              }
+              return { ...payload, store: scenario !== "unstored" };
+            },
           },
         )
       ).result();
@@ -2161,6 +2174,17 @@ describe("native OpenAI Responses SSE continuation", () => {
     }));
     const messages: Context["messages"] = [
       userMessage("checkpoint"),
+      ...(scenario === "edit previous reply"
+        ? [
+            {
+              ...result,
+              responseId: "resp_previous",
+              stopReason: "stop" as const,
+              content: [{ type: "text" as const, text: "Previous reply." }],
+            },
+            userMessage("Look it up."),
+          ]
+        : []),
       {
         ...result,
         model: scenario === "other model" ? "other" : result.model,
@@ -2182,6 +2206,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
     }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
+    if (scenario === "edit previous reply") {
+      expect(editedPreviousReply).toBe(true);
+    }
     if (scenario === "async reversed" || mixed) {
       expect(messages.slice(-2)).toMatchObject([
         { role: "toolResult", toolCallId: calls[1].id, content: [{ text: "executed 1" }] },
@@ -2189,9 +2216,14 @@ describe("native OpenAI Responses SSE continuation", () => {
       ]);
     }
     if (
-      !["committed", "unstored", "rate limited", "async reversed", "mixed reversed"].includes(
-        scenario,
-      )
+      ![
+        "committed",
+        "edit previous reply",
+        "unstored",
+        "rate limited",
+        "async reversed",
+        "mixed reversed",
+      ].includes(scenario)
     ) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);

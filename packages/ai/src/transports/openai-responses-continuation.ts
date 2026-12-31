@@ -966,14 +966,20 @@ export class PersistentResponsesTurn {
   }
 
   preserveCompactedToolInput(request: ResponsesContinuationRequest) {
-    if (!this.#compacted) {
+    if (!this.#compacted || !this.#previous || !request.input) {
       return undefined;
     }
+    const round = this.#previous.lastResponseItems.filter((item) => item.type !== "reasoning");
+    const lastCall = request.input.findLastIndex((item) => item.type === "function_call");
+    const start = lastCall - round.findLastIndex((item) => item.type === "function_call");
     const items = (payload: ResponsesContinuationRequest) =>
       projectJsonObject(
-        (payload.input ?? []).filter(
-          (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
-        ),
+        (payload.input ?? [])
+          .slice(Math.max(0, start))
+          .filter(
+            (item) =>
+              item.type === "function_call" || ("role" in item && item.role === "assistant"),
+          ),
       );
     const original = items(request);
     return (payload: ResponsesContinuationRequest) => {

@@ -416,6 +416,7 @@ export function joinSelectedReplyBlocks<T>(
   enforceFinalTag = false,
 ) {
   const groups: string[] = [];
+  const groupStarts: number[] = [];
   let parts: string[] = [];
   let index = 0;
   const joinGroup = () =>
@@ -424,6 +425,7 @@ export function joinSelectedReplyBlocks<T>(
     );
   const flush = () => {
     const group = joinGroup();
+    groupStarts.push(index - parts.length);
     groups.push(
       enforceFinalTag && index < selected.length && group.includes("<")
         ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
@@ -447,7 +449,11 @@ export function joinSelectedReplyBlocks<T>(
   if (parts.length) {
     flush();
   }
-  return groups.filter(Boolean).join("\n");
+  return preserveItemBoundaries(groups, (at) =>
+    startsReplyItem(selected, groupStarts[at] ?? 0, itemId),
+  )
+    .filter(Boolean)
+    .join("\n");
 }
 
 export function joinReplyBlocks(

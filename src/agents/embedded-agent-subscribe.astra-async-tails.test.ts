@@ -1855,21 +1855,23 @@ it.each<{
       recover: !sameItem,
       delivered: [sameItem ? "Done." : answer],
     });
+    const trace = (header: string, withProgress = false) => {
+      const text = signed([header, json]);
+      if (withProgress) {
+        text.splice(1, 0, {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+        });
+      }
+      return { text, enforce: false, recover: sameItem, delivered: [sameItem ? answer : json] };
+    };
     return [
       tagged(["<fi", "nal>Done.</final>"]),
       tagged(["<final", ">Done.</final>"]),
-      {
-        text: signed(["[Tool Result for ID lookup]", json]),
-        enforce: false,
-        recover: sameItem,
-        delivered: [sameItem ? answer : json],
-      },
-      {
-        text: signed(["Tool call: lookup", json]),
-        enforce: false,
-        recover: sameItem,
-        delivered: [sameItem ? answer : json],
-      },
+      trace("[Tool Result for ID lookup]"),
+      trace("Tool call: lookup"),
+      trace("Tool call: lookup", true),
     ];
   }),
   ...[true, false].map((recover) => ({
