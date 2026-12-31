@@ -3,7 +3,6 @@
 
 installer_version_is_blank() {
     local method="$1" value="$2"
-    [[ -z "$value" ]] && return 0
     [[ "$method" == npm ]] || return 1
 
     local LC_ALL=C

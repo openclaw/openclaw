@@ -1893,10 +1893,9 @@ esac
       "Missing value for --prefix",
       "unbound variable",
     ],
-    ["empty version", 'parse_args --git --version ""', "Missing value for --version", ""],
     [
       "nonbreaking space",
-      'LC_ALL=C parse_args --version "\u00a0"',
+      'LC_ALL=C parse_args --npm --version "\u00a0"',
       "Missing value for --version",
       "",
     ],
@@ -1930,15 +1929,22 @@ esac
     }
   });
 
-  it("preserves a Git ref that npm would trim when --git follows --version", () => {
-    const result = runInstallCliShell(`parse_args --version "\u00a0" --git
-      printf '%s:%s' "$INSTALL_METHOD" "$OPENCLAW_VERSION"`);
+  it.each([
+    ["", "v2026.12.24"],
+    ["\u00a0", "\u00a0"],
+  ])("resolves version %j when --git follows --version", (pin, expected) => {
+    const result = runInstallCliShell(`
+      installer_npm_view() { [[ "$*" == "openclaw dist-tags.latest" ]] && echo 2026.12.24; }
+      parse_args --version "${pin}" --git
+      printf '%s:%s' "$INSTALL_METHOD" "$(resolve_git_openclaw_ref)"`);
     expect(result.status).toBe(0);
-    expect(result.stdout).toBe("git:\u00a0");
+    expect(result.stdout).toBe(`git:${expected}`);
   });
 
   it("reports an empty version as one JSON error even when --json comes later", () => {
-    const result = runInstallCliShell('main --version "" --json --no-onboard');
+    const result = runInstallCliShell('main --version "" --json --no-onboard', {
+      OPENCLAW_INSTALL_METHOD: "npm",
+    });
     expect(result.status).toBe(1);
     expect(result.stderr).toBe("");
     expect(result.stdout).toBe(

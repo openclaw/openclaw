@@ -343,6 +343,12 @@ describe("install.sh", () => {
     );
   });
 
+  const versionInstaller = `
+      unset OPENCLAW_INSTALL_METHOD
+      OPENCLAW_BETA=0
+      OPENCLAW_RUNTIME=node
+      ${strictInstaller}`;
+
   it.each([
     ["--bogus", "Unknown option: --bogus"],
     ['--version ""', "Missing value for --version"],
@@ -353,8 +359,8 @@ describe("install.sh", () => {
     ],
     ["--version --no-onboard", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
-    const result = runInstallShell(`${strictInstaller}
-      parse_args --dry-run --no-prompt ${args}
+    const result = runInstallShell(`${versionInstaller}
+      parse_args --npm --dry-run --no-prompt ${args}
       main
     `);
     expect(result.status).toBe(2);
@@ -362,24 +368,27 @@ describe("install.sh", () => {
   });
 
   it("keeps the npm beta channel when the supplied version is blank", () => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+    const result = runSuccessfulInstall(`${versionInstaller}
       parse_args --npm --version "" --beta --dry-run
       main
     `);
     expect(result.stdout).toContain("Beta channel");
   });
 
-  it("preserves a Git ref that npm would trim when the checkout prompt selects Git", () => {
-    const result = runSuccessfulInstall(`unset OPENCLAW_INSTALL_METHOD
-      ${strictInstaller}
+  it.each([
+    ["", "v2026.12.24"],
+    ["\u00a0", "\u00a0"],
+  ])("resolves version %j when the checkout prompt selects Git", (pin, expected) => {
+    const result = runSuccessfulInstall(`${versionInstaller}
       is_promptable() { return 0; }
       choose_install_method_interactive() { echo prompted >&2; echo git; }
-      parse_args --version "\u00a0" --dry-run
+      installer_npm_view() { [[ "$*" == "openclaw dist-tags.latest" ]] && echo 2026.12.24; }
+      parse_args --version "${pin}" --dry-run
       main
-      printf '%s:%s' "$INSTALL_METHOD" "$OPENCLAW_VERSION"
+      printf '%s:%s' "$INSTALL_METHOD" "$(resolve_git_openclaw_ref)"
     `);
     expect(result.stderr).toContain("prompted");
-    expect(result.stdout).toMatch(/git:\u00a0$/u);
+    expect(result.stdout.endsWith(`git:${expected}`)).toBe(true);
   });
 
   it("stops before pnpm when the selected checkout refuses its source build", () => {
