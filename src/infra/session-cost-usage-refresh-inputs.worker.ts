@@ -658,14 +658,14 @@ export function createUsageCostCollectionAccess(params: {
       const latestMaxSeq = latestCold ? latest.coldLastSeq : latest.maxSeq;
       const expectCold = options?.cold ?? false;
       const expectEmpty = options?.empty ?? false;
-      return Boolean(
+      return (
         latestCold === expectCold &&
         (expectEmpty
           ? latestCold
             ? latest.coldCount === 0
             : latest.maxSeq === null
           : latestMaxSeq !== null && latestMaxSeq >= maxSeq) &&
-        sameTranscriptRewrite(rewrite, latest),
+        sameTranscriptRewrite(rewrite, latest)
       );
     },
     async refreshReplay(marker: SqliteSessionFileMarker) {
