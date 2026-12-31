@@ -504,6 +504,7 @@ export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly
 
 export type CliHistoryIndex = {
   readonly count: number;
+  readonly fileBytes: number;
   readonly importedCount: number;
   appendLocal: (messages: readonly { message: unknown; seq: number }[]) => void;
   appendImported: (message: unknown) => void;

@@ -509,7 +509,7 @@ openclaw-activity-page {
 /* Person profile: a detail page whose header, usage and list scroll together.
    It starts at the top of the content area so the wash reaches the edge. */
 .activity-feed--profile {
-  margin-top: calc(-1 * var(--space-4));
+  margin-top: calc(-1 * var(--space-4) - var(--toolbar-inset, 0px));
 }
 
 .activity-feed__main.activity-profile {
