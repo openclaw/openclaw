@@ -4411,6 +4411,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       { deliver: true, external: true },
     ],
     [
+      "does not inherit a session key stored as the external target",
+      "session-key-target-no-inherit",
+      {
+        channel: "telegram",
+        to: "agent:main:telegram:direct:6812765697",
+        accountId: "default",
+      },
+      "agent:main:telegram:direct:6812765697",
+      { clientMode: GATEWAY_CLIENT_MODES.CLI, deliver: true },
+    ],
+    [
       "keeps explicit delivery routes for legacy thread sessions",
       "legacy-thread-channel-peer-routing",
       { channel: "telegram", to: "telegram:6812765697", accountId: "default", threadId: "42" },
