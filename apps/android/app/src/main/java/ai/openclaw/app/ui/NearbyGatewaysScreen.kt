@@ -61,13 +61,14 @@ internal fun NearbyGatewaysScreen(
 
   fun name(endpoint: GatewayEndpoint) = gateways.firstOrNull { it.stableId == endpoint.stableId }?.displayName ?: endpoint.name
 
+  val activeStableId by viewModel.activeGatewayStableId.collectAsState()
   val reviewed = discovered.firstOrNull { it.stableId == reviewedStableId }
   if (reviewed != null) {
     BackHandler { reviewedStableId = null }
     GatewaySwitchReviewScreen(
       gatewayName = name(reviewed),
       address = nearbyAddress(reviewed),
-      currentName = currentName,
+      currentName = currentName.takeIf { reviewed.stableId != activeStableId },
       onCancel = { reviewedStableId = null },
       onConnect = { address ->
         val latest = viewModel.gateways.value.firstOrNull { it.stableId == reviewed.stableId && nearbyAddress(it) == address }
