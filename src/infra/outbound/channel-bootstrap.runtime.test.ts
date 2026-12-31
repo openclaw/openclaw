@@ -166,6 +166,45 @@ describe("bootstrapOutboundChannelPlugin", () => {
     expect(bootstrapOutboundChannelPlugin(discordParams)).toBeUndefined();
   });
 
+  it.each([
+    ["active", "send"],
+    ["active", "react"],
+    ["scoped", "send"],
+    ["scoped", "react"],
+  ] as const)(
+    "respects the %s handler's %s refusal without reloading the plugin",
+    async (scope, action) => {
+      const channel = createChannelTestPluginBase({ id: "live-archive" });
+      const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
+      const handleAction = vi.fn();
+      const actions = { supportsAction: vi.fn(() => false), handleAction };
+      const live = createTestRegistry([
+        { pluginId: channel.id, source: "live", plugin: { ...channel, actions } },
+        { pluginId: fallback.id, source: "live", plugin: fallback },
+      ]);
+      const fresh = registry(
+        { ...channel, actions: { supportsAction: () => true, handleAction } },
+        channel.id,
+      );
+      setActivePluginRegistry(scope === "active" ? live : fresh);
+      loaderMocks.loadPluginRegistryHandle.mockReturnValue(fresh);
+      const select = () =>
+        resolveMessageChannelSelection({
+          channel: channel.id,
+          cfg: { channels: { [channel.id]: {} } },
+          action,
+          fallbackChannel: fallback.id,
+        });
+      const result = scope === "scoped" ? withPluginRuntimeRegistryScope(live, select) : select();
+      await expect(result).rejects.toThrow(
+        `Message action ${action} not supported for channel ${channel.id}.`,
+      );
+      expect(actions.supportsAction).toHaveBeenCalledWith({ action });
+      expect(loaderMocks.loadPluginRegistryHandle).not.toHaveBeenCalled();
+      expect(handleAction).not.toHaveBeenCalled();
+    },
+  );
+
   it("preserves a cold action refusal before considering the current group", async () => {
     const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
     setActivePluginRegistry(registry(fallback, "fallback"));

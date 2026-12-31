@@ -20,10 +20,10 @@ import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { hasChannelMessageActionHandler } from "./channel-action-support.js";
 
-function resolveSendCapableRegistry(
+function resolveRegistrationPlan(
   registry: PluginRegistry | null | undefined,
   params: OutboundChannelBootstrapParams,
-): PluginRegistry | undefined {
+): Extract<OutboundChannelBootstrapPlan, { kind: "resolved" }> | undefined {
   const plugin = findChannelRegistration(registry, params.channel)?.plugin;
   if (
     hasChannelMessageActionHandler(plugin, params.action) ||
@@ -31,10 +31,11 @@ function resolveSendCapableRegistry(
       ? hasChannelMessageSender(plugin)
       : (plugin?.outbound?.sendText ?? plugin?.message?.send?.text))
   ) {
-    return registry ?? undefined;
+    return { kind: "resolved", registry: registry ?? undefined };
   }
   if (params.action && plugin?.actions?.handleAction) {
     params.onActionDeclined?.();
+    return { kind: "resolved", registry: undefined };
   }
   return undefined;
 }
@@ -66,9 +67,9 @@ function resolveBootstrapPlan(
   const scopedRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const scopedEntry = findChannelRegistration(scopedRegistry, params.channel);
   const activeRegistry = scopedEntry ? scopedRegistry : getActivePluginRegistry();
-  const activeSendRegistry = resolveSendCapableRegistry(activeRegistry, params);
-  if (activeSendRegistry) {
-    return { kind: "resolved", registry: activeSendRegistry };
+  const activePlan = resolveRegistrationPlan(activeRegistry, params);
+  if (activePlan) {
+    return activePlan;
   }
 
   const agentId = tryResolveAmbientOwnerAgentId(cfg, params.agentId);
@@ -114,7 +115,7 @@ function loadBootstrapPlan(
   } catch {
     return undefined;
   }
-  return resolveSendCapableRegistry(registry, params);
+  return resolveRegistrationPlan(registry, params)?.registry;
 }
 
 export function bootstrapOutboundChannelPlugin(
