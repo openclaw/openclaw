@@ -16,14 +16,6 @@ export function detectSupportedImageMimeType(buffer: Uint8Array): string | null 
   if (startsWithAscii(buffer, 0, "BM") && isBmp(buffer)) {
     return "image/bmp";
   }
-  if (buffer.length >= 8) {
-    if (startsWith(buffer, [0x49, 0x49, 0x2a, 0]) && readUint32(buffer, 4, "little") >= 8) {
-      return "image/tiff";
-    }
-    if (startsWith(buffer, [0x4d, 0x4d, 0, 0x2a]) && readUint32(buffer, 4, "big") >= 8) {
-      return "image/tiff";
-    }
-  }
   return null;
 }
 

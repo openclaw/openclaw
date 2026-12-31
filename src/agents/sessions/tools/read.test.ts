@@ -303,20 +303,11 @@ console.log("headless-read-ok");`,
     expect(textContent(result)).toContain("does not support images");
   });
 
-  it.each([
-    ["bmp", ONE_PIXEL_BMP],
-    [
-      "tiff",
-      Buffer.from(
-        "SUkqAGIAAABRUVFRWvAIAAgACABIAAAAAQAAAEgAAAABAAAATGF2YzYyLjExLjEwMAAPAAAAAQAAAOsAAAABAAAAgAAAAAEAAADwAAAAAQAAAIAAAAABAAAA8AAAAAEAAAAQAP4ABAABAAAAAAAAAAABBAABAAAAAgAAAAEBBAABAAAAAgAAAAIBAwADAAAADgAAAAMBAwABAAAAAQAAAAYBAwABAAAABgAAABEBBAABAAAACAAAABUBAwABAAAAAwAAABYBBAABAAAAAAgAABcBBAABAAAABgAAABoBBQABAAAAFAAAABsBBQABAAAAHAAAACgBAwABAAAAAgAAADEBAgAOAAAAJAAAABICAwACAAAAAgACABQCBQAGAAAAMgAAAAAAAAA=",
-        "base64",
-      ),
-    ],
-  ] as const)("converts %s files to PNG attachments", async (extension, bytes) => {
-    const { tool, filePath } = await fileFixture(`pixel.${extension}`, bytes, IMAGE_OPTIONS);
+  it("converts BMP files to PNG attachments", async () => {
+    const { tool, filePath } = await fileFixture("pixel.bmp", ONE_PIXEL_BMP, IMAGE_OPTIONS);
     const result = await executeRead(tool, { path: filePath });
     expect(textContent(result)).toContain("Read image file [image/png]");
-    expect(textContent(result)).toContain(`converted from image/${extension} to image/png`);
+    expect(textContent(result)).toContain("converted from image/bmp to image/png");
     const image = result.content.find((part) => part.type === "image");
     expect(image).toMatchObject({ type: "image", mimeType: "image/png" });
     expect(Buffer.from(image?.type === "image" ? image.data : "", "base64").subarray(0, 8)).toEqual(
