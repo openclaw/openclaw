@@ -4,9 +4,7 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared.ts";
 import { panesOf, setActivePane, setPaneSession } from "./split-layout.ts";
 
-type LeftPane = { undo: () => void; commit?: () => void };
-
-function leavePane(page: SplitPanePage): LeftPane {
+function leavePane(page: SplitPanePage): () => void {
   const layout = page.layout();
   const panes = () => {
     const current = page.layout();
@@ -35,31 +33,19 @@ function leavePane(page: SplitPanePage): LeftPane {
     };
     show(page.sessionKey);
     const left = openPanes();
-    return {
-      undo: () => {
-        if (stayed(left)) {
-          show(page.sourceSessionKey);
-        }
-      },
+    return () => {
+      if (stayed(left)) {
+        show(page.sourceSessionKey);
+      }
     };
   }
   page.close(setActivePane(layout, parentPane.id), page.paneId, false, true);
   const left = openPanes();
-  const commit = () => {
-    if (!panes().some((pane) => pane.id === page.paneId)) {
-      page.discard(page.paneId);
+  return () => {
+    if (stayed(left)) {
+      page.persist(setActivePane(layout, page.paneId));
+      page.navigate(page.sourceSessionKey);
     }
-  };
-  return {
-    undo: () => {
-      if (stayed(left)) {
-        page.persist(setActivePane(layout, page.paneId));
-        page.navigate(page.sourceSessionKey);
-      } else {
-        commit();
-      }
-    },
-    commit,
   };
 }
 
@@ -71,10 +57,10 @@ export function leaveArchivedSideChat(
   if (!isArchiveHeld(key)) {
     return;
   }
-  let left: LeftPane | undefined;
+  let restore: (() => void) | undefined;
   change({
     takeOver: (page) => {
-      left = leavePane(page);
+      restore = leavePane(page);
       return true;
     },
   });
@@ -84,10 +70,8 @@ export function leaveArchivedSideChat(
     }
     stop();
     queueMicrotask(() => {
-      if (sessions.archiveVisibility(key)) {
-        left?.commit?.();
-      } else {
-        left?.undo();
+      if (!sessions.archiveVisibility(key)) {
+        restore?.();
       }
     });
   });

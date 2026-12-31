@@ -611,7 +611,6 @@ export function createChatPageState(
           requestAnimationFrame(() => retainedSessions.findPane(id, key)?.focusComposerInput?.()),
         navigate: (key) => updateRoute(key, true),
         close: closeSplitPane,
-        discard: (id) => retainedSessions.discardPane(id),
       });
     }
     if (
@@ -699,9 +698,7 @@ export function createChatPageState(
     }
     const source = closeFocus.capture(paneId);
     const survivingPane = panesOf(layout).find((candidate) => candidate.id !== paneId);
-    if (!keepStaged) {
-      retainedSessions.discardPane(paneId);
-    }
+    retainedSessions.discardPane(paneId, keepStaged);
     const closing = findPane(layout, paneId)?.pane;
     let next =
       closing && (provisional || paneCreating(closing))

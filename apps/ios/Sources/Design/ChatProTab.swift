@@ -195,6 +195,8 @@ struct ChatProTab: View {
             systemImage: "archivebox",
             action: .undo {
                 Task { @MainActor in
+                    // Restoring a chat the Gateway is still archiving does nothing, and the archive then lands.
+                    await archive?.value
                     guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
                     if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
                     guard self.sideChat == nil, self.sideChatRequest == nil, self.sideChatOwner == owner,
