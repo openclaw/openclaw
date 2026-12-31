@@ -62,7 +62,6 @@ import {
   attachExecApprovalReview,
   buildExecForegroundResult,
   buildExecRunningResult,
-  resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
   canInterruptExec,
@@ -73,6 +72,7 @@ import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
+import { resolveExecReviewerDefaults } from "./exec-reviewer-config.js";
 import {
   createExecToolExecutionTimeoutResolver,
   resolveExecDefaultBackgroundMs,

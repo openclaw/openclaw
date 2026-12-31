@@ -200,6 +200,8 @@ it("uses the exec default for foreground calls that cannot return a process hand
   expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
   expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
   expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(120_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: "true" })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: "120000" })).toBe(120_000);
   expect(tool.getExecutionTimeoutMs?.({ ...args, background: true })).toBeUndefined();
   processToolAvailabilityRef.value = false;
   expect(tool.getExecutionTimeoutMs?.(args)).toBe(300_000);
@@ -216,6 +218,40 @@ it("reserves Gateway approval time before the command or process handoff", () =>
   expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(
     DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 120_000,
   );
+});
+
+it("allows paired-device preparation and approval before a sandbox command runs", () => {
+  const tool = createLazyExecTool({
+    host: "sandbox",
+    mode: "ask",
+    timeoutSec: 300,
+    sandbox: {
+      containerName: "paired",
+      workspaceDir: "/w",
+      containerWorkdir: "/w",
+      placement: true,
+      placementNodeId: "device-a",
+    },
+  });
+  const wait = withEnv({ OPENCLAW_TIMEOUTS: JSON.stringify({ "exec.node-prepare": 45_000 }) }, () =>
+    tool.getExecutionTimeoutMs?.({ command: "echo ready", awaitResults: true }),
+  );
+  expect(wait).toBe(45_000 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 300_000);
+});
+
+it("allows model preparation and review before human approval and a short yield", () => {
+  const tool = createLazyExecTool({
+    host: "gateway",
+    mode: "auto",
+    timeoutSec: 300,
+    reviewer: { timeoutMs: 60_000 },
+  });
+  const args = { command: "echo ready" };
+  const beforeLaunch = 60_000 + 60_000 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(
+    beforeLaunch + 300_000,
+  );
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 5_000 })).toBe(beforeLaunch + 5_000);
 });
 
 describe("foreground node exec wait budgets", () => {

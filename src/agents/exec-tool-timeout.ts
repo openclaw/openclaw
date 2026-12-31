@@ -4,10 +4,16 @@ import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.j
 import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
+import { coerceToolExecutionArguments } from "./agent-tools.execution-validation.js";
 import { MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import { resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import {
+  resolveExecReviewerDefaults,
+  resolveExecReviewerTimeoutMs,
+} from "./exec-reviewer-config.js";
 
 const DEFAULT_EXEC_YIELD_MS = 10_000;
 
@@ -129,13 +135,31 @@ export function resolveNodeExecTimeouts(
   };
 }
 
+function resolveExecPrelaunchMs(host: "gateway" | "sandbox", defaults?: ExecToolDefaults) {
+  const paired =
+    host === "sandbox" && defaults?.sandbox?.placement && defaults.sandbox.placementNodeId;
+  if (host !== "gateway" && !paired) {
+    return 0;
+  }
+  const prepareMs = paired ? resolveNodePrepareTimeoutMs() : 0;
+  const reviewerMs =
+    defaults?.mode === "auto"
+      ? resolveExecReviewerTimeoutMs(
+          resolveExecReviewerDefaults({ defaults, agentId: defaults.agentId })?.timeoutMs,
+        )
+      : 0;
+  return prepareMs + reviewerMs * 2 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
+}
+
 export function createExecToolExecutionTimeoutResolver(
   defaults?: ExecToolDefaults,
 ): (args: unknown) => number | undefined {
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(defaults?.timeoutSec);
   const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   return (args) => {
-    const params = asNonArrayRecord(args);
+    const params = asNonArrayRecord(
+      coerceToolExecutionArguments({ name: "exec" }, execSchema, args),
+    );
     let host;
     try {
       host = resolveExecHost(params, defaults);
@@ -153,14 +177,18 @@ export function createExecToolExecutionTimeoutResolver(
         defaultBackgroundMs,
       );
       const timeoutMs = defaultTimeoutSec * 1_000;
-      if (!required && yieldWindow !== null && yieldWindow <= DEFAULT_EXEC_YIELD_MS) {
+      const prelaunchMs = resolveExecPrelaunchMs(host, defaults);
+      if (
+        !prelaunchMs &&
+        !required &&
+        yieldWindow !== null &&
+        yieldWindow <= DEFAULT_EXEC_YIELD_MS
+      ) {
         return undefined;
       }
       const waitMs =
         required || yieldWindow === null ? timeoutMs : Math.min(timeoutMs, yieldWindow);
-      return host === "gateway"
-        ? addSafeTimeoutDelayGraceMs(waitMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS)
-        : waitMs;
+      return addSafeTimeoutDelayGraceMs(waitMs, prelaunchMs);
     }
     const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
     const { invokeWaitMs } = resolveNodeExecTimeouts(

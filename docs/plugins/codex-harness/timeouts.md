@@ -44,7 +44,7 @@ The maximum is 600 seconds (`600000` ms). These tools have their own limits:
 | `node_exec`                                   | `timeoutSeconds`, otherwise the exec tool's default (1800 seconds). `0` turns off the command timer. Approval in the [Mac app](/platforms/mac/xpc) gets extra time |
 | `autoreview`                                  | The time left in the parent turn. In `/btw`, the ten-minute limit                                                                                                  |
 
-Gateway commands that wait for completion or a long yield also reserve time for approval before launch. Repeated requests for the same running call share its original deadline.
+Gateway and paired-device commands also reserve time for approval before launch. This includes automatic review when enabled and device preparation when needed. Repeated requests for the same running call share its original deadline.
 
 When a tool times out, Codex gets an error and the turn continues. Stop and the turn limit still end any tool.
 

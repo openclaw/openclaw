@@ -1,9 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
-import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ToolsConfig } from "../config/types.tools.js";
 import {
   buildExecAutoReviewFailureDecision,
   defaultExecAutoReviewer,
@@ -19,6 +17,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveAmbientOwnerAgentId } from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { type ExecReviewerConfig, resolveExecReviewerTimeoutMs } from "./exec-reviewer-config.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
@@ -66,7 +65,6 @@ Decision rules:
 
 Output schema: {"decision":"allow|ask","risk":"low|medium|high|unknown","rationale":"one short sentence"}`;
 
-const DEFAULT_EXEC_REVIEWER_TIMEOUT_MS = 30_000;
 const EXEC_REVIEWER_MAX_TOKENS = 1_024;
 const MAX_EXEC_REVIEWER_INPUT_CHARS = 16_000;
 const EXEC_REVIEWER_TIMEOUT = Symbol("exec-reviewer-timeout");
@@ -80,7 +78,7 @@ const execAutoReviewResponseSchema = z
   })
   .strict();
 
-export type ExecReviewerConfig = NonNullable<NonNullable<ToolsConfig["exec"]>["reviewer"]>;
+export type { ExecReviewerConfig } from "./exec-reviewer-config.js";
 
 type ModelAutoReviewInput = ExecAutoReviewInput | BoardWidgetAutoReviewInput;
 
@@ -313,11 +311,7 @@ export function createModelExecAutoReviewer(params: {
   }
   const agentId = params.agentId ?? resolveAmbientOwnerAgentId(cfg);
   const modelRef = coerceToolModelConfig(params.reviewer?.model).primary;
-  const timeoutMs = resolveTimerTimeoutMs(
-    params.reviewer?.timeoutMs,
-    DEFAULT_EXEC_REVIEWER_TIMEOUT_MS,
-    1_000,
-  );
+  const timeoutMs = resolveExecReviewerTimeoutMs(params.reviewer?.timeoutMs);
   return async (input) => {
     let completionController: AbortController | undefined;
     let callerFinished: Deferred | undefined;
