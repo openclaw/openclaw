@@ -1449,6 +1449,7 @@ class NodeRuntime internal constructor(
   private val operatorSession: GatewaySession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = { hello ->
@@ -1945,6 +1946,7 @@ class NodeRuntime internal constructor(
   private val nodeSession =
     GatewaySession(
       scope = scope,
+      isForeground = { _isForeground.value },
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
       onConnected = {

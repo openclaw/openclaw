@@ -819,7 +819,8 @@ export function createDiagnosticsOtelService(
                       ? { traceState: spanContext.traceState?.serialize() }
                       : {}),
                     exportEligible:
-                      spanProcessor !== undefined &&
+                      (spanProcessor !== undefined ||
+                        (purpose === "restart" && sdkPreloaded && !sdkDisabled)) &&
                       traceContext.spanId !== undefined &&
                       diagnosticsTrace
                         .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)

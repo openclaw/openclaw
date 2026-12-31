@@ -69,7 +69,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
     entry.content = indexed ? [] : null;
   }
   if (isRecord(event.data)) {
-    entry.data = pick(event.data, ["restart", "afterEntryId", "resultEntryIds"]);
+    entry.data = pick(event.data, ["restart", "afterEntryId", "resultEntryIds", "omissions"]);
   }
   if (isRecord(event.details)) {
     entry.details = pick(event.details, ["kind"]);

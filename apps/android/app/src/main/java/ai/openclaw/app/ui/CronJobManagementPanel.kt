@@ -84,6 +84,7 @@ internal fun CronJobManagementPanel(
         onDelete()
       },
       onDismiss = { showDeleteConfirmation = false },
+      destructive = true,
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),

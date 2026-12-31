@@ -421,33 +421,41 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   );
 }
 
-async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
-  const { owed } = item;
-  const receipt = withPluginRuntimeGatewayContextResolver(
+export function enqueueOwedTurn(
+  { owed, options }: Pick<OwedWake, "owed" | "options">,
+  target: SessionEventTarget,
+  stored: boolean,
+  abortSignal?: AbortSignal,
+) {
+  return withPluginRuntimeGatewayContextResolver(
     getSharedGatewayContextResolver([target]),
     () =>
       enqueueSessionEventForHost(
         owed.text,
         withExecRequestOwners(
           {
-            ...item.options,
+            ...options,
             agentId: owed.to.agentId,
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
-            execResultStored: true,
+            execResultStored: stored,
             execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
-            abortSignal: item.standIn?.signal,
+            abortSignal,
           },
-          readExecRequestOwners(item.options ?? {}),
+          readExecRequestOwners(options ?? {}),
         ),
       ),
     { inheritRequestScope: false },
   );
+}
+
+async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
+  const receipt = enqueueOwedTurn(item, target, true, item.standIn?.signal);
   item.cancelTurn = receipt.cancel;
   try {
     return await receipt.settled;
