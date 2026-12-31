@@ -262,6 +262,20 @@ it("reduces each history RPC timeout after the system clock jumps backward", asy
   expect(pollTimeouts[1]).toBeLessThan(pollTimeouts[0] ?? 0);
 });
 
+it("reports the queued run ID only when the wait deadline limits a timed-out history poll", async () => {
+  const timeout = new Error("gateway timeout after 1ms");
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  await expect(parse([...RUN_WAIT, "--wait-timeout", "1ms"])).rejects.toThrow(
+    "timed out waiting for cron run manual:job-1:123:0",
+  );
+
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  expect(await parseExit([...RUN_WAIT, "--timeout", "1"])).toBe(1);
+  expectRuntimeErrorContaining(timeout.message);
+});
+
 it("bounds oversized poll intervals by the wait timeout", async () => {
   vi.useFakeTimers();
   mockQueuedRun();
