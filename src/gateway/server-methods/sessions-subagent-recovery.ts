@@ -176,15 +176,14 @@ async function recover(
   const undispatched = failure === "ready" || settling;
   const target = recoveryTarget(run);
   const unresolved = pendingRecoveryCheck(run, input.lastRunId);
+  const currentClaim = unresolved?.view === "current" ? unresolved.check : undefined;
   const pending =
-    action === "inspect" && !input.operation && !input.target ? unresolved : undefined;
+    action === "inspect" && !input.operation && !input.target ? unresolved?.check : undefined;
   const eligible =
     run.recovery &&
     (isRecoverablePause(run) || undispatched) &&
     (!input.target || isDeepStrictEqual(input.target, target));
-  const checking =
-    requestedCheck ??
-    (pending && (!eligible || pending.target.runId === run.runId) ? pending : undefined);
+  const checking = requestedCheck ?? (pending && (!eligible || currentClaim) ? pending : undefined);
   if (!target || (!checking && !eligible)) {
     return refused;
   }
@@ -298,10 +297,8 @@ async function recover(
     return receipt ?? { status: "unconfirmed", actions: [] };
   }
   if (run.recovery === "resuming" || run.recovery === "retrying") {
-    return unresolved?.target.runId === run.runId &&
-      action === unresolved.operation &&
-      selectRun() === run
-      ? reconcileRecovery(run, unresolved.target, unresolved.operation)
+    return currentClaim && action === currentClaim.operation && selectRun() === run
+      ? reconcileRecovery(run, currentClaim.target, currentClaim.operation)
       : refused;
   }
   const prepareOffer = async () => {

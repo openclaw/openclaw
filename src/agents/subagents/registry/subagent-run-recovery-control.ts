@@ -5,7 +5,10 @@ import type {
   SubagentRecoveryResult,
 } from "../../../../packages/gateway-protocol/src/schema/subagent-recovery.js";
 import type { SessionTranscriptBoundedMessageTailPage } from "../../../config/sessions/session-accessor.sqlite-projection-read.js";
-import { selectBySessionId } from "../../../config/sessions/session-entry-view.js";
+import {
+  resolveRecoveryRunView,
+  selectBySessionId,
+} from "../../../config/sessions/session-entry-view.js";
 import { matchTranscriptRun } from "../../../config/sessions/transcript-message-identity.js";
 import { readToolStringParam } from "../../tools/common.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -41,11 +44,11 @@ export function retainedRecoveryReceipts(
   run: SubagentRunRecord,
 ): SubagentRunRecord["recoveryReceipts"] {
   let receipt = settledRecoveryReceipt(run);
-  if (!receipt && run.recoveryAttempt?.successorRunId === run.runId) {
-    const pending = pendingRecoveryAttempt(run);
-    if (pending) {
-      const { runId, generation, createdAt } = pending.target;
-      receipt = [runId, generation, createdAt, pending.operation, "unconfirmed"];
+  if (!receipt && run.recoveryAttempt && !run.recoveryAttempt.admission) {
+    const pending = pendingRecoveryAttempt(run, run.recoveryAttempt);
+    if (pending?.view === "predecessor") {
+      const { runId, generation, createdAt } = pending.check.target;
+      receipt = [runId, generation, createdAt, pending.check.operation, "unconfirmed"];
     }
   }
   return receipt ? [...(run.recoveryReceipts ?? []), receipt] : run.recoveryReceipts;
@@ -348,54 +351,40 @@ export function recoveryTarget(
 }
 
 export function pendingRecoveryCheck(run: SubagentRunRecord, displayedRunId?: string) {
-  if (run.recoveryAttempt && !run.recoveryAttempt.admission) {
-    return pendingRecoveryAttempt(run, displayedRunId);
+  const attempt = run.recoveryAttempt;
+  if (attempt && !attempt.admission) {
+    return pendingRecoveryAttempt(run, attempt, displayedRunId);
   }
   const prior = run.recoveryReceipts?.findLast((receipt) => receipt[4] === "unconfirmed");
-  if (!prior || !run.generation || (displayedRunId && displayedRunId !== run.runId)) {
+  if (!prior) {
     return undefined;
   }
   const [runId, generation, createdAt, operation] = prior;
-  if (runId === run.runId || generation >= run.generation) {
+  const view = resolveRecoveryRunView(run.runId, displayedRunId, { priorRunId: runId });
+  if (!view || !run.generation || generation >= run.generation) {
     return undefined;
   }
   const target = recoveryTarget({ runId, generation, createdAt, taskRunId: run.taskRunId });
-  return target ? { target, operation } : undefined;
+  return target ? { view, check: { target, operation } } : undefined;
 }
 
-function pendingRecoveryAttempt(run: SubagentRunRecord, displayedRunId?: string) {
-  const attempt = run.recoveryAttempt;
-  if (
-    !attempt ||
-    attempt.admission ||
-    !attempt.successorRunId ||
-    attempt.successorRunId === attempt.runId ||
-    (displayedRunId &&
-      displayedRunId !== attempt.runId &&
-      displayedRunId !== attempt.successorRunId)
-  ) {
-    return undefined;
-  }
+function pendingRecoveryAttempt(run: SubagentRunRecord, attempt: Attempt, displayedRunId?: string) {
+  const view = resolveRecoveryRunView(run.runId, displayedRunId, attempt);
   const target = recoveryTarget({ ...attempt, taskRunId: run.taskRunId });
-  if (!target) {
+  if (!view || !target) {
     return undefined;
   }
-  if (attempt.runId === run.runId) {
+  if (view === "current") {
     if (
-      attempt.generation !== run.generation ||
-      attempt.createdAt !== run.createdAt ||
+      !isSameSubagentRun(recoveryTarget(run), target) ||
       run.recovery !== (attempt.action === "resume" ? "resuming" : "retrying")
     ) {
       return undefined;
     }
-  } else if (
-    attempt.successorRunId !== run.runId ||
-    !run.generation ||
-    attempt.generation >= run.generation
-  ) {
+  } else if (!run.generation || attempt.generation >= run.generation) {
     return undefined;
   }
-  return { target, operation: attempt.action };
+  return { view, check: { target, operation: attempt.action } };
 }
 
 export function isRecoverablePause(run: SubagentRunRecord) {

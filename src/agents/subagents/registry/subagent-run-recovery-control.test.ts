@@ -171,20 +171,36 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     expect(restored.get("legacy")?.recovery).toBeUndefined();
     const later = restored.get("later")!;
     expect(pendingRecoveryCheck(later, "later")).toEqual({
-      target: { runId: "original", taskRunId: "original", generation: 1, createdAt: 100 },
-      operation: "retry",
+      view: "predecessor",
+      check: {
+        target: { runId: "original", taskRunId: "original", generation: 1, createdAt: 100 },
+        operation: "retry",
+      },
     });
     expect(pendingRecoveryCheck(later, "unrelated")).toBeUndefined();
     expect(later.recoveryAttempt?.admission).toBe("rejected");
     expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
     const next = restored.get("next")!;
     const claimed = restored.get("claimed")!;
-    expect(pendingRecoveryCheck(claimed, "next")).toEqual(pendingRecoveryCheck(next));
-    expect(pendingRecoveryCheck({ ...claimed, recovery: "resuming" })).toBeUndefined();
-    expect(pendingRecoveryCheck(next, "next")).toEqual({
+    const check = {
       operation: "retry",
       target: { taskRunId: "claimed", runId: "claimed", generation: 1, createdAt: 100 },
-    });
+    };
+    expect(pendingRecoveryCheck(claimed, "next")).toEqual({ view: "current", check });
+    expect(pendingRecoveryCheck(next)).toEqual({ view: "predecessor", check });
+    expect(pendingRecoveryCheck(next, "next")).toEqual({ view: "predecessor", check });
+    expect(pendingRecoveryCheck(next, "claimed")).toEqual({ view: "predecessor", check });
+    expect(pendingRecoveryCheck({ ...claimed, recovery: "resuming" })).toBeUndefined();
+    expect(pendingRecoveryCheck({ ...claimed, generation: 2 })).toBeUndefined();
+    expect(pendingRecoveryCheck({ ...claimed, createdAt: 101 })).toBeUndefined();
+    expect(pendingRecoveryCheck({ ...next, generation: 1 })).toBeUndefined();
+    expect(
+      pendingRecoveryCheck({
+        ...claimed,
+        recoveryAttempt: { ...attempt, successorRunId: "claimed" },
+      }),
+    ).toBeUndefined();
+    expect(pendingRecoveryCheck(claimed, "next ")).toBeUndefined();
     expect(pendingRecoveryCheck(next, "unrelated")).toBeUndefined();
     expect(pendingRecoveryCheck({ ...next, runId: "replacement" })).toBeUndefined();
     expect(
