@@ -284,7 +284,6 @@ async function runLoop(
             scheduling.hasUnobservedAsyncToolResults,
             runtime?.isLocalError,
           ),
-        (assistantMessage) => assistantMessage,
         streamFn,
         runtime,
       );

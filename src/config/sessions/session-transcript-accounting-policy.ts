@@ -2,10 +2,10 @@ import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coer
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { deriveContextPromptTokens, hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
-import {
-  type SessionTranscriptAccountingOptions,
-  type SessionTranscriptAccountingSnapshot,
-  type SessionTranscriptUsageSnapshot,
+import type {
+  SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSnapshot,
+  SessionTranscriptUsageSnapshot,
 } from "./session-transcript-accounting.types.js";
 import {
   scanSessionTranscriptTree,

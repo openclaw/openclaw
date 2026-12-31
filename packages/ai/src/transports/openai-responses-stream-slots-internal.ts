@@ -737,19 +737,10 @@ export function createResponsesOutputTracker(
   options?: Pick<
     ResponsesStreamOptions,
     | "canRetryIdentityConflict"
-    | "onProviderToolResult"
     | "projectSnapshotText"
     | "requestObservation"
   >,
 ) {
-  let observedSearches: Set<string> | undefined;
-  const observeCompletedSearch = (id: string): void => {
-    if (!options?.onProviderToolResult || !id || observedSearches?.has(id)) {
-      return;
-    }
-    (observedSearches ??= new Set()).add(id);
-    options.onProviderToolResult({ toolName: "web_search", resultContentSource: "network" });
-  };
   const outputs = new Map<string | number, ResponsesOutputState>();
   let currentEventType = "unknown";
   let providerToolObserved = false;
@@ -1291,16 +1282,8 @@ export function createResponsesOutputTracker(
         event.type === "response.output_item.done"
       ) {
         providerToolObserved ||= isResponsesProviderTool(event.item);
-        if (
-          event.type === "response.output_item.done" &&
-          event.item.type === "web_search_call" &&
-          event.item.status === "completed"
-        ) {
-          observeCompletedSearch(event.item.id);
-        }
       } else if (event.type === "response.web_search_call.completed") {
         providerToolObserved = true;
-        observeCompletedSearch(event.item_id);
       } else if (
         event.type === "response.completed" ||
         event.type === "response.incomplete" ||
@@ -1309,9 +1292,6 @@ export function createResponsesOutputTracker(
         let terminalHasRefusal = false;
         for (const item of event.response.output ?? []) {
           providerToolObserved ||= isResponsesProviderTool(item);
-          if (item.type === "web_search_call" && item.status === "completed") {
-            observeCompletedSearch(item.id);
-          }
           terminalHasRefusal ||= isRefusalMessageItem(item);
         }
         terminalAllowsRetry =

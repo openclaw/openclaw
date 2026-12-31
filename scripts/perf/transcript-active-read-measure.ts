@@ -206,7 +206,6 @@ const requests = [
       }),
     expected: (_index: number) => ({
       usage: { promptTokens: 20000, outputTokens: 400, trailingMessages: [] },
-      turnTainted: false,
     }),
   },
 ];

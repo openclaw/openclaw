@@ -225,7 +225,13 @@ async function completeCollectorResult(
     return result;
   }
   const preview = entry.completion?.terminalReply;
-  const terminal = preview?.disposition === "visible" && result.result === preview.text;
+  if (
+    preview?.disposition !== "visible" ||
+    result.result !== preview.text ||
+    !preview.text.endsWith("…")
+  ) {
+    return result;
+  }
   const answer =
     entry.execution.outcome?.status === "ok"
       ? await finalAnswerLoader
@@ -239,17 +245,13 @@ async function completeCollectorResult(
           })
       : undefined;
   const bounded = answer && capFrozenResultText(answer.text);
-  let completed = result;
-  if (terminal && preview.text.endsWith("…")) {
-    completed = bounded
-      ? {
-          ...result,
-          result: bounded,
-          ...(bounded !== answer?.text.trim() ? { resultTruncated: true } : {}),
-        }
-      : { ...result, result: result.result + UNAVAILABLE_ANSWER_NOTICE, resultTruncated: true };
-  }
-  return completed;
+  return bounded
+    ? {
+        ...result,
+        result: bounded,
+        ...(bounded !== answer.text.trim() ? { resultTruncated: true } : {}),
+      }
+    : { ...result, result: result.result + UNAVAILABLE_ANSWER_NOTICE, resultTruncated: true };
 }
 
 export async function waitForCollectorCompletion(

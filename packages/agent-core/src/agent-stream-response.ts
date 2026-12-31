@@ -150,7 +150,6 @@ export async function streamAgentResponse(
     emit: AgentEventSink,
     scheduling: AsyncToolBatchScheduling,
   ) => Promise<ExecutedToolCallBatch>,
-  prepareAssistantMessage: (message: AssistantMessage) => AssistantMessage,
   streamFn?: StreamFn,
   runtime?: AgentCoreStreamRuntimeDeps,
 ): Promise<{
@@ -503,7 +502,7 @@ export async function streamAgentResponse(
                   }
                   prefix.stopReason = "toolUse";
                   prefix.usage = createEmptyTransportUsage();
-                  prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
+                  prefix = ensureToolTurnIdentity(prefix);
                   streamedTurnId ??= prefix.turnId;
                   await commitFragment(prefix);
                   enqueueTools(prefix, committedContentCount);
@@ -545,23 +544,21 @@ export async function streamAgentResponse(
             await executions;
           }
           const tail = remainingFragment(result);
-          const finalMessage = prepareAssistantMessage(
-            ensureToolTurnIdentity(
-              removeNonExecutableToolCalls({
-                ...tail,
-                ...(committedContentCount > 0 &&
-                tail.stopReason === "toolUse" &&
-                !tail.content.some((item) => item.type === "toolCall")
-                  ? { stopReason: "stop" as const }
+          const finalMessage = ensureToolTurnIdentity(
+            removeNonExecutableToolCalls({
+              ...tail,
+              ...(committedContentCount > 0 &&
+              tail.stopReason === "toolUse" &&
+              !tail.content.some((item) => item.type === "toolCall")
+                ? { stopReason: "stop" as const }
+                : {}),
+              ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
+              ...(outputLimit && signal?.aborted
+                ? { stopReason: "aborted" }
+                : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
+                  ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
                   : {}),
-                ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
-                ...(outputLimit && signal?.aborted
-                  ? { stopReason: "aborted" }
-                  : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
-                    ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
-                    : {}),
-              }),
-            ),
+            }),
           );
           await commitFragment(finalMessage);
           if (executedIds.size > 0) {

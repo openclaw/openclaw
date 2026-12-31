@@ -315,7 +315,7 @@ describe("scheduled owner authority", () => {
         ...(limit ? { scopeLimit: [...limit] } : {}),
       }),
     );
-    const names = await callableOwnerOnly(await embeddedTools(run, true));
+    const names = await callableOwnerOnly(await embeddedTools(run));
     expect(names.filter((name) => ["gateway", "nodes", "portal"].includes(name))).toEqual(kept);
     if (kept.length > 0) {
       expect(names).toEqual(await callableOwnerOnly(await embeddedTools(run)));

@@ -7,7 +7,6 @@ import {
   installJournalMessageWriteHook,
   createJournalSession,
   emitReplayGroup,
-  event,
   transcriptMessages,
 } from "./attempt-transcript-journal.test-helpers.js";
 import { createAttemptGate } from "./attempt.test-support.js";

@@ -67,7 +67,6 @@ export {
 export {
   acknowledgeInternalToolResult,
   copyInternalToolResultState,
-  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 
 type OpenClawCodingToolsOptions = NonNullable<

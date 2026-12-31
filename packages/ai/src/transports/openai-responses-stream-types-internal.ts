@@ -5,7 +5,6 @@ import type {
 } from "openai/resources/responses/responses.js";
 import type {
   ProviderRequestObservation,
-  ProviderToolResultObserver,
   SnapshotTextProjection,
 } from "../provider-options.js";
 import type {
@@ -42,7 +41,6 @@ export type OpenAIResponsesStreamEvent =
 export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
-  onProviderToolResult?: ProviderToolResultObserver;
   projectSnapshotText?: SnapshotTextProjection;
   requestObservation?: ProviderRequestObservation;
   getResponseHeaders?: () => Headers | undefined;

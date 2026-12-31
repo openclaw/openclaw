@@ -1,6 +1,5 @@
 import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -289,22 +288,6 @@ describe("agentLoop tool termination", () => {
     }
   });
 
-  it("forwards a hosted search to the run observer", async () => {
-    const search = { toolName: "web_search", resultContentSource: "network" } as const;
-    const observe = vi.fn();
-    const agent = new Agent({
-      initialState: { model },
-      streamFn: (_model, _context, options) => {
-        providerToolResultObserver.get(options)?.(search);
-        return reply(makeAssistantMessage([{ type: "text", text: "search complete" }]));
-      },
-    });
-    providerToolResultObserver.set(agent, observe);
-    await agent.prompt("search");
-
-    expect(observe).toHaveBeenCalledExactlyOnceWith(search);
-  });
-
   it.each(["execute", "prepare", "immediate", "after-call"] as const)(
     "preserves only operation-owned error provenance at %s",
     async (phase) => {
@@ -480,7 +463,7 @@ describe("agentLoop tool termination", () => {
   it.each([
     ["sequential", "caller cancellation", false],
     ["parallel", "remote failure after cancellation", true],
-  ] as const)("settles %s %s after execution begins", async (toolExecution, failure, tainted) => {
+  ] as const)("settles %s %s after execution begins", async (toolExecution, failure, remoteFailure) => {
     const controller = new AbortController();
     const cancelReason = new Error("operator cancelled");
     const afterToolCall = vi.fn(async () => undefined);
@@ -489,7 +472,7 @@ describe("agentLoop tool termination", () => {
       resultContentSource: "network",
       execute: async () => {
         controller.abort(cancelReason);
-        throw tainted ? new Error("remote failure after cancellation") : cancelReason;
+        throw remoteFailure ? new Error("remote failure after cancellation") : cancelReason;
       },
     };
     const streamFn = createTurnSequenceStream([

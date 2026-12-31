@@ -1,10 +1,9 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -657,16 +656,8 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       expect(resolveNativeWebSearchRoute(prepared.policy).kind).toBe("native");
       expect(prepared.assembled.map((tool) => tool.name)).toEqual(["read"]);
       const allowed = new Set<string>();
-      const onProviderToolResult = vi.fn();
-      const options = providerToolResultObserver.set(
-        { openclawCodeModeAllowedHostedToolTypes: allowed },
-        onProviderToolResult,
-      );
+      const options = { openclawCodeModeAllowedHostedToolTypes: allowed };
       const { result, events } = await call(prepared, options);
-      expect(onProviderToolResult).toHaveBeenCalledExactlyOnceWith({
-        toolName: "web_search",
-        resultContentSource: "network",
-      });
       expect(result.stopReason).toBe("stop");
       expect(result.content).toMatchObject([
         {
@@ -886,20 +877,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
     );
   });
   it.each(["limited-without-tools", "limited-with-search"] as const)(
-    "keeps the unary retry floor without losing provenance: %s",
+    "keeps the unary retry floor: %s",
     async (failure) => {
       mode = failure;
       const withSearch = failure === "limited-with-search";
       const prepared = prepare(
         withSearch ? {} : { tools: { web: { search: { enabled: false } } } },
       );
-      const observe = vi.fn();
       const before = requests.length;
       const request = { ...prepared, assembled: [] };
-      const options = providerToolResultObserver.set(
-        { headers: { "OpenAI-Organization": failure } },
-        observe,
-      );
+      const options = { headers: { "OpenAI-Organization": failure } };
       const { result } = await call(request, options);
       expect(requests).toHaveLength(before + 1);
       expect(requests.at(-1)?.body.tools ?? []).toEqual(withSearch ? [{ type: "web_search" }] : []);
@@ -908,7 +895,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
         errorCode: "rate_limit_exceeded",
         retryAfterMs: 90_000,
       });
-      expect(observe.mock.calls.length > 0).toBe(withSearch);
       const retry = await call(request, { ...options, maxRetryDelayMs: 100 });
       expect(retry.result.stopReason).toBe("error");
       expect(retry.result.errorMessage).toContain("Shared model rate limit");
