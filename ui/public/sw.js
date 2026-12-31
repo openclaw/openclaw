@@ -434,17 +434,27 @@ async function reportControlUiHttpFailure(event) {
 }
 
 async function fetchControlUiRequest(event, cacheable) {
+  const { request } = event;
   try {
-    let response = await fetch(event.request);
+    let response = await fetch(request);
     if (
       cacheable &&
       response.status === 404 &&
-      event.request.cache === "default" &&
-      /\.(?:js|css)$/u.test(event.request.url) &&
+      request.cache === "default" &&
+      /\.(?:js|css)$/u.test(request.url) &&
+      /(?:^|,)\s*public\s*(?:,|$)/i.test(response.headers.get("Cache-Control") || "") &&
       isPublicAssetResponse(response)
     ) {
+      const refreshed = await fetch(request, {
+        cache: "reload",
+        referrer: request.referrer,
+        referrerPolicy: request.referrerPolicy,
+      }).catch(() => null);
+      if (!refreshed) {
+        return response;
+      }
       void response.body?.cancel().catch(() => {});
-      response = await fetch(event.request, { cache: "reload" });
+      response = refreshed;
     }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
@@ -454,7 +464,7 @@ async function fetchControlUiRequest(event, cacheable) {
       event.waitUntil(
         caches
           .open(CACHE_NAME)
-          .then((cache) => cache.put(event.request.url, clone))
+          .then((cache) => cache.put(request.url, clone))
           .catch(() => {}),
       );
     }
