@@ -74,6 +74,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
 
   let mediaKind = extractMediaKind(messageProjection);
+  const header = messageProjection[0]?.albumMessage;
   const link = extractMediaLink(msg.message ?? undefined, messageProjection, mediaKind);
   if (
     (mediaKind === "image" || mediaKind === "video") &&
@@ -85,7 +86,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind && !params.revoke) {
+  if (!body && !mediaKind && !params.revoke && !header) {
     return null;
   }
   body = body ?? "";
@@ -134,7 +135,7 @@ export async function enrichWhatsAppInboundMessage(params: {
       notice: "[whatsapp attachment unavailable]",
     });
   }
-  if (!mediaPath && !mediaKind && replyContext?.media) {
+  if (!header && !mediaPath && !mediaKind && replyContext?.media) {
     try {
       saveInboundMedia(
         await downloadQuotedInboundMedia(
@@ -181,6 +182,8 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaKind,
     nativeMedia,
     album: link?.album,
+    albumIndex: link?.index,
+    albumHeader: Boolean(header),
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }

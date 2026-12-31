@@ -44,7 +44,7 @@ import {
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
-import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { groupText, inboundMedia, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -471,18 +471,7 @@ export function createWebOnMessageHandler(params: {
             ...(senderIdentity.lid && senderIdentity.e164
               ? { senderE164: senderIdentity.e164 }
               : {}),
-            ...(msg.payload.media
-              ? {
-                  media: [
-                    {
-                      path: msg.payload.media.path,
-                      url: msg.payload.media.url ?? msg.payload.media.path,
-                      contentType: msg.payload.media.type,
-                      kind: msg.payload.media.kind ?? undefined,
-                    },
-                  ],
-                }
-              : {}),
+            media: inboundMedia(msg.payload),
           },
         });
         if (params.groupHistoryLimit > 0) {
