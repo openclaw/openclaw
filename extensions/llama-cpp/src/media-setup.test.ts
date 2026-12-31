@@ -220,12 +220,17 @@ it.each([
   },
 );
 
+async function reopenSavedConfig(config: typeof ctx.config) {
+  const file = path.join(root, "saved-config.json");
+  await fs.writeFile(file, JSON.stringify(config));
+  ctx.config = JSON.parse(await fs.readFile(file, "utf8"));
+}
+
 it.each(["local", "local-media"] as const)(
   "keeps inherited deadlines live after saving and reopening %s setup",
   async (method) => {
     hardware(16, 14);
     const run = method === "local" ? ordinarySetup : setup;
-    const file = path.join(root, "saved-config.json");
     const reopen = async () => {
       const result = await unchangedSetup(ctx, run);
       const generated = result.configPatch?.models?.providers?.["llama-cpp"];
@@ -233,18 +238,15 @@ it.each(["local", "local-media"] as const)(
       expect(generated).not.toHaveProperty("timeoutSeconds");
       expect(generated.localService).not.toHaveProperty("readyTimeoutMs");
       const config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
-      await fs.writeFile(file, JSON.stringify(config));
-      ctx.config = JSON.parse(await fs.readFile(file, "utf8"));
+      await reopenSavedConfig(config);
       const saved = ctx.config.models?.providers?.["llama-cpp"];
       assert(saved?.localService);
       expect(saved).not.toHaveProperty("timeoutSeconds");
       expect(saved.localService).not.toHaveProperty("readyTimeoutMs");
       return saved;
     };
-    ctx.config.timeouts = {
-      "plugin.llama-cpp.inference": 900_000,
-      "plugin.llama-cpp.server-ready": 45_000,
-    };
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    ctx.config.timeouts = { "plugin.llama-cpp.server-ready": 45_000 };
     const saved = await reopen();
     if (method === "local-media") {
       expect(
@@ -276,6 +278,13 @@ it.each(["local", "local-media"] as const)(
         config: ctx.config,
         phase: "configured",
       });
+    const expectManagedDefault = () => {
+      const resolved = normalizedModel();
+      expect(resolved).toHaveProperty("firstEventTimeoutMs", 600_000);
+      expect(resolved).not.toHaveProperty("requestTimeoutMs");
+    };
+    expectManagedDefault();
+    ctx.config.timeouts["plugin.llama-cpp.inference"] = 900_000;
     expect(normalizedModel()?.requestTimeoutMs).toBe(900_000);
     ctx.config.timeouts = {
       "plugin.llama-cpp.inference": 1_200_000,
@@ -297,7 +306,7 @@ it.each(["local", "local-media"] as const)(
     expect(timeout).toHaveBeenCalledWith(1_200_000);
     timeout.mockRestore();
     delete ctx.config.timeouts;
-    expect(normalizedModel() ?? model).not.toHaveProperty("requestTimeoutMs");
+    expectManagedDefault();
   },
 );
 
@@ -321,7 +330,8 @@ it.each([
         "plugin.llama-cpp.server-ready": readiness,
       };
       const result = await unchangedSetup(ctx);
-      ctx.config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+      const config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+      await reopenSavedConfig(config);
       expect(ctx.config.models?.providers?.["llama-cpp"]).toMatchObject({
         timeoutSeconds: seconds,
         localService: { readyTimeoutMs: ready },

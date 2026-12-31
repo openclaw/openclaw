@@ -335,6 +335,7 @@ export function installEmbeddedAttemptStreamGuards(
     cfg: attempt.config,
     runTimeoutMs: resolvedRunTimeoutMs,
     modelRequestTimeoutMs: attempt.model.requestTimeoutMs,
+    modelFirstEventTimeoutMs: attempt.model.firstEventTimeoutMs,
     model: { baseUrl: attempt.model.baseUrl, id: attempt.modelId, provider: attempt.provider },
   };
   const idleTimeoutMs = resolveLlmIdleTimeoutMs({ ...timeoutOptions, trigger: attempt.trigger });

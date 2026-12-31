@@ -79,6 +79,28 @@ describe("LLM watchdog policy", () => {
     }
   });
 
+  it.each([
+    [600_000, undefined, 900_000, 900_000, 600_000],
+    [600_000, undefined, 240_000, 240_000, 240_000],
+    [600_000, 817_000, 900_000, 817_000, 817_000],
+    [600_000, 12_000, 900_000, 12_000, 12_000],
+    [0, undefined, 900_000, 900_000, 300_000],
+  ])(
+    "separates a %s ms first-event default from a %s ms request within a %s ms run",
+    (modelFirstEventTimeoutMs, modelRequestTimeoutMs, runTimeoutMs, idle, first) => {
+      expectBudgets(
+        {
+          model: { baseUrl: "http://127.0.0.1:8123/v1" },
+          modelFirstEventTimeoutMs,
+          modelRequestTimeoutMs,
+          runTimeoutMs,
+        },
+        idle,
+        first,
+      );
+    },
+  );
+
   it("keeps explicit provider timeoutSeconds ahead of the remote hint", () => {
     const params = {
       ...configured({ relay: "synthetic-remote" }, "relay", { remote: true }),

@@ -99,19 +99,28 @@ it("submits async Wan generation, polls task status, and downloads the resulting
   }
 });
 
-it.each([
-  { installed: 240_000, map: undefined, env: undefined, caller: undefined, expected: 120_000 },
-  { installed: 240_000, map: 30_000, env: 15_000, caller: undefined, expected: 30_000 },
-  { installed: 240_000, map: -1, env: 15_000, caller: undefined, expected: 15_000 },
-  { installed: undefined, map: 30_000, env: 30_000, caller: 120_000, expected: 120_000 },
-  { installed: undefined, map: 120_000, env: 120_000, caller: 30_000, expected: 30_000 },
-  { installed: undefined, map: undefined, env: 30_000, caller: undefined, expected: 30_000 },
-  { installed: undefined, map: 45_000, env: 30_000, caller: undefined, expected: 45_000 },
-  { installed: undefined, map: 30_000, env: 30_000, caller: 0, expected: 30_000 },
-  { installed: undefined, map: undefined, env: undefined, caller: 180_000, expected: 180_000 },
-])(
+it.each(
+  [
+    [240_000, undefined, undefined, undefined, 120_000, 119_000],
+    [240_000, 30_000, 15_000, undefined, 30_000, 29_000],
+    [240_000, -1, 15_000, undefined, 15_000, 14_000],
+    [undefined, 30_000, 30_000, 120_000, 30_000, 30_000],
+    [undefined, 120_000, 120_000, 30_000, 30_000, 29_000],
+    [undefined, undefined, 30_000, undefined, 30_000, 29_000],
+    [undefined, 45_000, 30_000, undefined, 45_000, 44_000],
+    [undefined, 30_000, 30_000, 0, 30_000, 29_000],
+    [undefined, undefined, undefined, 180_000, 120_000, 120_000],
+  ].map(([installed, map, env, caller, submit, next]) => ({
+    installed,
+    map,
+    env,
+    caller,
+    submit,
+    next,
+  })),
+)(
   "shares a Wan deadline across stages (caller $caller, map $map, installed $installed, env $env)",
-  async ({ installed, map, env, caller, expected }) => {
+  async ({ installed, map, env, caller, submit, next }) => {
     vi.useFakeTimers();
     const previous = getRuntimeConfigSnapshot();
     try {
@@ -133,11 +142,8 @@ it.each([
       const result = await generateVideo({ timeoutMs: caller, cfg: { timeouts } });
       expectSuccessfulDashscopeVideoResult(result);
       expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
-      expect(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: expected });
-      expect(fetchWithTimeoutMock.mock.calls.map((call) => call[2])).toEqual([
-        expected - 1_000,
-        expected - 1_000,
-      ]);
+      expect.soft(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: submit });
+      expect(fetchWithTimeoutMock.mock.calls.map((call) => call[2])).toEqual([next, next]);
     } finally {
       if (installed) {
         if (previous) {

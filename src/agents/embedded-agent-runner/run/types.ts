@@ -9,6 +9,7 @@ import type { ContextEngine, ContextEnginePromptCacheInfo } from "../../../conte
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
+import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AccessProgramFallback } from "../../../shared/access-program-notice.js";
 import type { ToolGrantOptions } from "../../../shared/tool-grant.js";
@@ -232,7 +233,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
     recordApplied: (mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null) => void;
   };
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
-  model: Model & { requestTimeoutMs?: number };
+  model: Model & Pick<ProviderRuntimeModel, "requestTimeoutMs" | "firstEventTimeoutMs">;
   authStorage: AuthStorage;
   authProfileStore: AuthProfileStore;
   toolAuthProfileStore?: AuthProfileStore;

@@ -76,11 +76,11 @@ is needed. Confirm the host, backend, model, and download size. Setup tests a
 reply and a tool call (90 seconds each by default). Failure or cancellation keeps
 your previous default and completed downloads.
 
-Managed chat inherits the agent’s first-event and idle limits. Set
-`plugin.llama-cpp.inference` in [operation timeouts](/gateway/configuration-reference#operation-timeouts)
-to override both in milliseconds, within the run limit. Remove any saved
-`models.providers.llama-cpp.timeoutSeconds` first: it takes precedence, including
-`600` from older setups.
+Managed chat allows 600 seconds for the first event, then uses the agent’s idle
+limit. Set `plugin.llama-cpp.inference` in [operation timeouts](/gateway/configuration-reference#operation-timeouts)
+to override both in milliseconds, within the run limit. Saved
+`models.providers.llama-cpp.timeoutSeconds` takes precedence, including `600`
+from older setups.
 
 Startup (`plugin.llama-cpp.server-ready`) defaults to 120000 ms, or 30000 ms for
 media setup verification. Saved `localService.readyTimeoutMs` takes precedence.

@@ -148,9 +148,12 @@ export function buildDashscopeVideoGenerationProvider(
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
-        defaultTimeoutMs:
-          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_VIDEO_GENERATION_TIMEOUT_MS, req.cfg),
+        timeoutMs: clampPositiveTimerTimeoutMs(req.timeoutMs),
+        defaultTimeoutMs: resolveTimeoutMs(
+          VIDEO_TIMEOUT_KEY,
+          DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+          req.cfg,
+        ),
       });
     },
   };

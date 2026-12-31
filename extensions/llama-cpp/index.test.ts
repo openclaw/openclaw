@@ -234,12 +234,13 @@ describe("llama.cpp provider plugin", () => {
     { map?: number; installed?: number; env?: number; providerSeconds?: number; modelMs?: number },
     number | undefined,
   ][] = [
-    ["inherits runner timing", {}, undefined],
+    ["inherits idle timing with a ten-minute first event", {}, undefined],
     ["ignores invalid limits", { map: 0, installed: -1, env: 2_147_000_001 }, undefined],
     ["honors a shorter limit", { map: 12_000 }, 12_000],
     ["honors an explicit ten minutes", { map: 600_000 }, 600_000],
     ["prefers a longer request map", { map: 1_200_000, installed: 90_000, env: 8_000 }, 1_200_000],
-    ["uses the installed map", { installed: 90_000, env: 8_000 }, 90_000],
+    ["ignores a newly published limit", { installed: 90_000 }, undefined],
+    ["uses the environment over a newly published limit", { installed: 90_000, env: 8_000 }, 8_000],
     ["uses the environment", { env: 8_000 }, 8_000],
     ["leaves provider timing to the host", { providerSeconds: 600, map: 12_000 }, undefined],
     [
@@ -287,6 +288,11 @@ describe("llama.cpp provider plugin", () => {
       parameterCount: 7_518_069_290,
       params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
     });
+    if (expected === undefined && limits.providerSeconds === undefined) {
+      expect(resolved).toHaveProperty("firstEventTimeoutMs", 600_000);
+    } else {
+      expect(resolved).not.toHaveProperty("firstEventTimeoutMs");
+    }
     if (expected === undefined) {
       expect(resolved).not.toHaveProperty("requestTimeoutMs");
     } else {
@@ -352,6 +358,13 @@ describe("llama.cpp provider plugin", () => {
     expect(count()).toBeUndefined();
     delete providerConfig.localService;
     expect(count()).toBeUndefined();
+    expect(
+      normalize({
+        ...configured,
+        config: { ...config, timeouts: { [timeoutKey]: 12_000 } },
+        model: { ...selected, requestTimeoutMs: undefined },
+      }),
+    ).toBeUndefined();
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.ensureChat).not.toHaveBeenCalled();
     expect(mocks.discoverServer).not.toHaveBeenCalled();
