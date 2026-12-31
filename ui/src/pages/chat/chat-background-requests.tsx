@@ -8,7 +8,7 @@ import { registerProcessesEnglish } from "../../i18n/locales/en-processes.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import type { BackgroundRequestControls } from "./chat-state-host.ts";
+import type { BackgroundRequestControls } from "./chat-background-request-controls.ts";
 import { createProcessesPresentation } from "./components/chat-processes-presentation.ts";
 import type { ProcessesPanelData } from "./processes-panel-data.ts";
 

@@ -53,15 +53,6 @@ export type ChatPageElement = {
   transcriptLoadingChanged?: () => void;
 };
 
-export type BackgroundRequestControls = {
-  moveRunId: string;
-  state: ChatPageHost;
-  sessionId?: string;
-  agentId?: string;
-  ownsActionTarget: () => boolean;
-  onDenied: (reason: string) => void;
-};
-
 export type ChatPageHost = ChatHost &
   ChatErrorState &
   ChatRealtimeState &

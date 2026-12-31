@@ -36,7 +36,7 @@ function prepare() {
     setCommandHandoff(command, () => {
       command.backgrounded = true;
     });
-  return { background, command, yieldTurn, startHandoff };
+  return { background, command, tools, yieldTurn, startHandoff };
 }
 
 const workflow = (enabled: boolean) =>
@@ -93,5 +93,24 @@ it("keeps the turn when the command is already finishing", async () => {
   await expect(background.move({ label: "Which orders are late?" })).resolves.toBe(false);
   expect(yieldTurn).not.toHaveBeenCalled();
   expect(command.request).toBeUndefined();
+  background.dispose();
+});
+
+it("doesn't move a workflow's commands while two of them run at once", async () => {
+  const { background, tools, yieldTurn, startHandoff } = prepare();
+  startHandoff();
+  workflow(true);
+  const second = Object.assign(createProcessSessionFixture({ id: "returns" }), chat, {
+    startedByRunId: runId,
+  });
+  addSession(second);
+  setCommandHandoff(second, () => {
+    second.backgrounded = true;
+  });
+  tools.register({ id: "second-call", name: "exec" }, true).ready(true, { command: "check-returns" });
+  expect(background.available()).toBe(false);
+  await expect(background.move({ label: "Which orders are late?" })).resolves.toBe(false);
+  expect(yieldTurn).not.toHaveBeenCalled();
+  expect(second.backgrounded).toBe(false);
   background.dispose();
 });

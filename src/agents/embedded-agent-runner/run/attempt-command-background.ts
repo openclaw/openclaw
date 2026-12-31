@@ -27,11 +27,14 @@ export function createCommandBackground(params: {
     const { interruptible, blocked } = agent.getToolInterruptionStatus();
     const tools = [...interruptible, ...blocked];
     const commands = listForegroundCommandsFromRun(runId);
+    const [tool] = tools;
+    const [command] = commands;
     return (
-      commands.length > 0 &&
-      tools.length === commands.length &&
-      tools.every((tool) => tool.toolName === "exec") &&
-      commands.every(hasExitWake)
+      tools.length === 1 &&
+      commands.length === 1 &&
+      tool?.toolName === "exec" &&
+      command !== undefined &&
+      hasExitWake(command)
     );
   };
   let announced = false;

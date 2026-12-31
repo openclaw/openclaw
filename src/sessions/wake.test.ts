@@ -391,6 +391,27 @@ test("a restart right after Stop does not bring the result back", async () => {
   expect([...rows.keys()]).toEqual([]);
 });
 
+test.each([
+  { stop: "a later reply's Stop", options: undefined, withheld: [] },
+  { stop: "access loss", options: { includeIndependentServices: true }, withheld: ["a"] },
+])("$stop on a moved request's recovered result withholds $withheld", async (stop) => {
+  const admit = async () => {
+    throw new Error("not ready");
+  };
+  const result = owed("a", { admit, sourceRunId: "before-restart", replyToId: "question" });
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  const cancellation = captureExecRequestCancellation(
+    { agentId: "main", sessionKey },
+    () => true,
+    stop.options,
+  );
+  cancellation.cancel();
+  await cancellation.settle();
+  expect(withheld.map(([id]) => id)).toEqual(stop.withheld);
+  result.withdraw();
+});
+
 test("Stop also ends the result of a command that is still finishing", async () => {
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const finishing = createDeferredCore();

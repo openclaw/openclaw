@@ -26,6 +26,7 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   createExecRequestOwner,
+  createMovedRequestOwner,
   holdExecRequestOwners,
   readExecRequestOwners,
   withExecRequestOwners,
@@ -153,9 +154,12 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     const { agentId, storePath, sessionKey } = wake.owed.to;
     const runId = wake.owed.originFacts?.sourceRunId;
     const owners = readExecRequestOwners(wake.options ?? {});
+    const createStandIn = wake.owed.originFacts?.replyToId
+      ? createMovedRequestOwner
+      : createExecRequestOwner;
     const standIn = owners?.length
       ? undefined
-      : createExecRequestOwner({
+      : createStandIn({
           agentId,
           storePath,
           sessionKey,

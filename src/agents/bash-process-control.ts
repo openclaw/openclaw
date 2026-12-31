@@ -3,7 +3,7 @@ import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
   execRequestMatches,
-  isForkedProcessOwner,
+  isMovedRequestOwner,
   readExecRequestOwners,
   waitingExecRequestOwners,
   withholdWaitingResults,
@@ -390,7 +390,7 @@ function collectExecRequestOwners(
     (owner) =>
       execRequestMatches(owner, target) &&
       accept(owner.identity) &&
-      (options?.includeIndependentServices === true || !isForkedProcessOwner(owner)),
+      (options?.includeIndependentServices === true || !isMovedRequestOwner(owner)),
   );
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };

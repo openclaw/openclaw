@@ -1,6 +1,6 @@
 import { lazy, Show, type Element } from "solid-js";
 import { parseYouTubeVideoUrl } from "../../../lib/chat/youtube-video.ts";
-import type { BackgroundRequestControls } from "../chat-state-host.ts";
+import type { BackgroundRequestControls } from "../chat-background-request-controls.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { ToolCardContentProps } from "./chat-tool-card-types.ts";
 import { widgetPreviewHeight } from "./widget-preview-layout.ts";

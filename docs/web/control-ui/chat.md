@@ -533,8 +533,8 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ## Stop and abort
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- **Run in background** beside a workflow skill’s command frees the chat; its answer links to your question. Stop it in **Details**.
-- You can stop your own work from any device. Owning or joining a conversation doesn't let you stop someone else's work.
+- **Run in background** beside a workflow skill’s command frees the chat; its answer links to your question. Stop it in **Details**. A Gateway restart stops it.
+- Stop your own work from any device. Owning or joining a conversation doesn't let you stop others' work.
 - **Queue paused** covers this pane’s unsent messages (**Resume** or **Clear paused**). Accepted messages can run.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 

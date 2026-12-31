@@ -393,10 +393,16 @@ export function retainExecRequestProcess(
   return release;
 }
 
-const processForks = new WeakSet<ExecRequestOwner>();
+const movedRequestOwners = new WeakSet<ExecRequestOwner>();
 
-export function isForkedProcessOwner(owner: ExecRequestOwner): boolean {
-  return processForks.has(owner);
+export function isMovedRequestOwner(owner: ExecRequestOwner): boolean {
+  return movedRequestOwners.has(owner);
+}
+
+export function createMovedRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+  const owner = createExecRequestOwner(identity);
+  movedRequestOwners.add(owner);
+  return owner;
 }
 
 export function forkExecRequestProcess(
@@ -405,7 +411,7 @@ export function forkExecRequestProcess(
 ): readonly ExecRequestOwner[] | undefined {
   const forked = forkExecRequestOwners(owners);
   for (const owner of forked ?? []) {
-    processForks.add(owner);
+    movedRequestOwners.add(owner);
   }
   Object.assign(process, { [EVENT_OWNERS]: forked });
   return forked;
