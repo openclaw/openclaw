@@ -1193,6 +1193,67 @@ it("references the streamed Claude row in history without consuming an equal lat
   expect(page(messages, exactBytes)?.text).toBe(text + "\n\n" + text);
 });
 
+it("shows each text after a Claude note once when the history is read during the run", async () => {
+  const context = claudeJsonlContext();
+  const { runId } = context.params;
+  const chatRunState = createChatRunState();
+  onTestFinished(
+    onAgentRuntimeEvent((event) => {
+      const input =
+        event.runId === runId &&
+        event.stream === "assistant" &&
+        resolveAssistantTextInput(event.data);
+      if (input) {
+        chatRunState.updateBuffer(runId, input, event.assistantSource);
+      }
+    }),
+  );
+  const event = (data: unknown) => jsonl({ type: "stream_event", event: data });
+  const replies = ["Videos included.", "Running 2023 next.", "Running 2024 now."];
+  const frames = replies.flatMap((text, index) => {
+    const note = index === 0;
+    const block = note
+      ? { type: "thinking", thinking: `${text}\n\n`, signature: "Eg0KC0IJbmFycmF0aW9u" }
+      : { type: "text", text };
+    const tool = { type: "tool_use", id: `tool-${index}`, name: "Read", input: {} };
+    const row = (uuid: string, content: unknown) =>
+      jsonl({
+        type: "assistant",
+        uuid,
+        session_id: "native",
+        message: { id: `msg-${index}`, role: "assistant", stop_reason: null, content: [content] },
+      });
+    return [
+      event({ type: "message_start", message: { id: `msg-${index}` } }),
+      ...(note ? [] : [streamDelta({ type: "text_delta", text })]),
+      row(`reply-${index}`, block),
+      event({ type: "content_block_start", index: 1, content_block: tool }),
+      row(`tool-${index}`, tool),
+    ];
+  });
+  mockOutput([
+    jsonl({ type: "system", subtype: "init", session_id: "native" }),
+    ...frames,
+    terminal("Running 2024 now.", "native"),
+  ]);
+  await executePreparedCliRun(context);
+  const messages = replies.map((text, index) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content: [{ type: "text", text }],
+    __openclaw: {
+      importedFrom: "claude-cli",
+      externalId: `reply-${index}`,
+      cliSessionId: "native",
+    },
+  }));
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId });
+  expect(snapshot?.text).toBe(replies.join("\n\n"));
+  expect(
+    boundInFlightRunSnapshotForChatHistory({ snapshot, messages, maxBytes: 4096 }),
+  ).toMatchObject({ textFromMessage: [0, 1, 2], text: "" });
+});
+
 it.for([false, true])(
   "streams native thinking snapshots and text with supervisor capture disabled (submitted=%s)",
   async (submitted) => {

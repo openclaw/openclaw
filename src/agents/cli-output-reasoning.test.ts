@@ -481,37 +481,11 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         thinking: note,
       });
       expect(runToolTurn(labels, narration, { commentaryLane: false })).toEqual({
-        assistant: [`${note}\n\n`, "The backup is complete."],
+        assistant: [note, "\n\nThe backup is complete."],
         commentary: [],
         replies,
         thinking: note,
       });
-    });
-
-    it("leaves nothing unsaved when a note follows text without a line break", () => {
-      const tool = { type: "tool_use", id: "tool-1", name: "Read", input: {} };
-      const row = (uuid: string, id: string, block: unknown) => ({
-        type: "assistant",
-        uuid,
-        session_id: "native",
-        message: { id, stop_reason: null, content: [block] },
-      });
-      const { parser } = createClaudeTaggedReasoningHarness({ onNativeReply: () => {} });
-      finishCliFrames(
-        parser,
-        claudeMessageStart("msg-1"),
-        claudeBlockStart({ type: "text", text: "" }, 0),
-        claudeTextDelta("Checking.", 0),
-        row("text", "msg-1", { type: "text", text: "Checking." }),
-        row("note", "msg-1", thought(note, narration)),
-        claudeBlockStart(tool, 2),
-        row("tool", "msg-1", tool),
-        row("answer", "msg-2", { type: "text", text: "Done." }),
-        { type: "result", subtype: "success", result: "Done." },
-      );
-      const output = parser.getOutput();
-      expect(output?.text).toBe(`Checking.\n\n${note}\n\nDone.`);
-      expect(output?.preToolText).toBeUndefined();
     });
 
     it("shows a note that quotes the cut-off sentence among other words", () => {
@@ -521,105 +495,36 @@ describe("createCliJsonlStreamingParser reasoning", () => {
       ).toEqual([noteText]);
     });
 
-    it.each([
-      {
-        name: "a snapshot that adds a note to streamed text",
-        rows: [
-          ["one", "text", "note"],
-          ["one", "text", "note"],
-        ],
-        shown: ["Checking.", "\n\nFirst.\n\n"],
-      },
-      {
-        name: "snapshots that grow by a note",
-        rows: [
-          ["one", "text"],
-          ["two", "text", "note"],
-          ["three", "text", "note", "second"],
-        ],
-        shown: ["Checking.", "\n\nFirst.\n\n", "Second.\n\n"],
-      },
-      {
-        name: "rows that hold only a note",
-        rows: [
-          ["one", "note"],
-          ["one", "note"],
-          ["two", "second"],
-        ],
-        shown: ["Checking.", "\n\nFirst.\n\n", "Second.\n\n"],
-      },
-      {
-        name: "a note of a response fetched without streaming",
-        rows: [["one", "note"]],
-        stopReason: "tool_use",
-        shown: ["Checking.", "\n\nFirst.\n\n"],
-      },
-      {
-        name: "text rows that follow a note",
-        streamed: "",
-        rows: [
-          ["one", "note"],
-          ["two", "text"],
-        ],
-        shown: ["First.\n\n", "Checking."],
-      },
-      {
-        name: "tagged reasoning that follows a note",
-        streamed: "",
-        rows: [
-          ["one", "note"],
-          ["two", "tagged"],
-        ],
-        shown: ["First.\n\n", "Checking."],
-      },
-      {
-        name: "a note that starts with tagged reasoning",
-        rows: [["one", "taggedNote"]],
-        shown: ["Checking.", "\n\nFirst.\n\n"],
-      },
-      {
-        name: "a note that a second row repeats",
-        rows: [
-          ["one", "note"],
-          ["two", "note"],
-        ],
-        shown: ["Checking.", "\n\nFirst.\n\n", "First.\n\n"],
-      },
-      {
-        name: "a second message with the same text and note",
-        rows: [
-          ["one", "text", "note"],
-          ["two", "text", "note"],
-        ],
-        secondMessage: true,
-        shown: ["Checking.", "\n\nFirst.\n\n", "Checking.", "\n\nFirst.\n\n"],
-      },
-    ])("sends only unseen text for $name", (testCase) => {
-      const { rows, stopReason = null, streamed = "Checking.", secondMessage, shown } = testCase;
-      const blocks: Record<string, unknown> = {
-        text: { type: "text", text: "Checking." },
-        tagged: { type: "text", text: "<think>Private.</think>Checking." },
-        note: thought("First.", narration),
-        second: thought("Second.", narration),
-        taggedNote: thought("<think>Private.</think>First.", narration),
-      };
-      const { assistant, parser } = createClaudeTaggedReasoningHarness();
+    it("keeps notes apart from the text around them and leaves nothing unsaved", () => {
+      const tool = { type: "tool_use", id: "tool-1", name: "Read", input: {} };
+      const row = (uuid: string, id: string, block: unknown) => ({
+        type: "assistant",
+        uuid,
+        session_id: "native",
+        message: { id, stop_reason: null, content: [block] },
+      });
+      const { assistant, parser } = createClaudeTaggedReasoningHarness({ onNativeReply: () => {} });
+      const noteRow = row("note", "msg-1", thought(`${note}\n\n`, narration));
       finishCliFrames(
         parser,
         claudeMessageStart("msg-1"),
         claudeBlockStart({ type: "text", text: "" }, 0),
-        claudeTextDelta(streamed, 0),
-        ...rows.map(([uuid, ...kinds], index) => ({
-          type: "assistant",
-          uuid,
-          message: {
-            id: secondMessage && index ? "msg-2" : "msg-1",
-            stop_reason: stopReason,
-            content: kinds.map((kind) => blocks[kind]),
-          },
-        })),
+        claudeTextDelta("Checking.", 0),
+        row("text", "msg-1", { type: "text", text: "Checking." }),
+        noteRow,
+        noteRow,
+        claudeBlockStart(tool, 2),
+        row("tool", "msg-1", tool),
+        claudeMessageStart("msg-2"),
+        row("next", "msg-2", thought("Next.", narration)),
+        claudeBlockStart({ type: "text", text: "" }, 1),
+        claudeTextDelta("<think>Private.</think>Done.", 1),
+        row("answer", "msg-2", { type: "text", text: "<think>Private.</think>Done." }),
+        { type: "result", subtype: "success", result: "<think>Private.</think>Done." },
       );
-      expect(assistant.map(({ delta }) => delta)).toEqual(shown);
+      const output = parser.getOutput();
+      expect(assistant.at(-1)?.text).toBe(`Checking.\n\n${note}\n\nNext.\n\nDone.`);
+      expect(output?.preToolText).toBeUndefined();
     });
 
     it.each([

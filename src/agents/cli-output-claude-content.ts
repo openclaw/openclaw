@@ -6,49 +6,31 @@ import { isThinkingLikeBlock } from "./thinking-block.js";
 
 const CUT_OFF_STAND_IN = "This part of the response was interrupted before it finished.";
 
-export const claudeNoteGap = (text: string) => (/\S$/u.test(text) ? "\n\n" : "");
-
 /**
- * Claude Code sends notes written for the user as thinking blocks. Only the signature tells them
- * from reasoning: the display label repeats the request, which a model can ignore. Anthropic's
- * stand-in for a cut-off response stays thinking.
+ * Claude Code sends notes written for the user as thinking blocks, each in a row of its own. Only
+ * the signature tells them from reasoning: the display label repeats the request, which a model can
+ * ignore. Anthropic's stand-in for a cut-off response stays thinking.
  */
-export function readClaudeNote(block: unknown): string | undefined {
-  if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
-    return undefined;
+export function projectClaudeNote<T extends Record<string, unknown>>(record: T): T {
+  const message = isRecord(record.message) ? record.message : {};
+  const content: unknown[] = Array.isArray(message.content) ? message.content : [];
+  const block = content.length === 1 ? content[0] : undefined;
+  if (
+    record.type !== "assistant" ||
+    isClaudeSubagentRecord(record) ||
+    !isRecord(block) ||
+    block.type !== "thinking" ||
+    typeof block.thinking !== "string"
+  ) {
+    return record;
   }
   const { thinking, signature } = block;
   const thinkingSignature = typeof signature === "string" ? signature : undefined;
   const note = toAnthropicProgressUpdateText({ thinking, thinkingSignature })?.text;
-  const visible = note && claudeVisibleText(note);
-  return visible && visible.trim() !== CUT_OFF_STAND_IN
-    ? visible + (note.slice(note.trimEnd().length) || claudeNoteGap(visible))
-    : undefined;
-}
-
-export function projectClaudeNotes<T extends Record<string, unknown>>(record: T): T {
-  const { message } = record;
-  if (
-    record.type !== "assistant" ||
-    isClaudeSubagentRecord(record) ||
-    !isRecord(message) ||
-    !Array.isArray(message.content) ||
-    !message.content.some(readClaudeNote)
-  ) {
-    return record;
-  }
-  let previous: Record<string, unknown> & { text: string } = { text: "" };
-  const content = message.content.map((block: unknown) => {
-    const note = readClaudeNote(block);
-    if (note) {
-      previous.text += claudeNoteGap(previous.text);
-      return (previous = { type: "text", text: note });
-    }
-    return isRecord(block) && typeof block.text === "string" && block.text
-      ? (previous = { ...block, text: block.text })
-      : block;
-  });
-  return { ...record, message: { ...message, content } };
+  const text = note && claudeVisibleText(note);
+  return text && text.trim() !== CUT_OFF_STAND_IN
+    ? { ...record, message: { ...message, content: [{ type: "text", text }] } }
+    : record;
 }
 
 export function readClaudeReplyContent(content: unknown) {

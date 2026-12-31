@@ -5,7 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { claudeNoteGap, projectClaudeNotes, readClaudeNote } from "./cli-output-claude-content.js";
+import { projectClaudeNote, readClaudeReplyContent } from "./cli-output-claude-content.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -72,8 +72,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
-  let streamedClaudeText = "";
-  const shownNotes = new Set<string>();
+  let shownNoteId: unknown = null;
   let pendingNativeText: string | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
@@ -205,8 +204,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
-    streamedClaudeText = "";
-    shownNotes.clear();
+    shownNoteId = null;
   };
 
   const finalStreamedMessageText = () =>
@@ -343,7 +341,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parseErrorText) {
       return;
     }
-    const parsed = claudeStreamJson ? projectClaudeNotes(record) : record;
+    const parsed = claudeStreamJson ? projectClaudeNote(record) : record;
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);
@@ -600,14 +598,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
     }
 
+    if (assistant && parsed !== record && parsed.uuid !== shownNoteId) {
+      shownNoteId = parsed.uuid;
+      sawToolUseSinceText = true;
+      emitClaudeVisibleText(readClaudeReplyContent(assistant.content).text);
+      sawToolUseSinceText = true;
+    }
+
     const delta = parseClaudeCliStreamingDelta({
       backend,
       providerId,
       parsed: record,
-      previousText: streamedClaudeText,
+      previousText: currentClaudeMessageText,
     });
     if (delta) {
-      streamedClaudeText += delta;
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {
         if (streamEvent) {
@@ -622,21 +626,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
 
-    const source = parsed !== record && isRecord(record.message) && record.message.content;
-    const blocks: unknown[] = Array.isArray(source) ? source : [];
-    for (const block of blocks) {
-      const note = readClaudeNote(block);
-      const key = blocks.length === 1 && typeof record.uuid === "string" ? record.uuid : note;
-      if (note && key && !shownNotes.has(key)) {
-        shownNotes.add(key).add(note);
-        const gap = claudeNoteGap(currentClaudeMessageText);
-        coveredThrough += coveredThrough === assistantText.length ? gap.length : 0;
-        currentClaudeMessageText += gap + note;
-        emitClaudeVisibleText(gap + note);
-      }
-    }
-
-    if (trackMissingText && nativeSource && currentClaudeMessageText) {
+    const messageHasText = currentClaudeMessageText || shownNoteId !== null;
+    if (trackMissingText && nativeSource && messageHasText) {
       const previousEnd = coveredThrough;
       if (nativeSource === currentClaudeMessageText) {
         coveredThrough = assistantText.length;
@@ -679,17 +670,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               line: rawLines,
               tainted: params.turnTaint?.observed,
               timestamp: parseDateStringTimestampMs(parsed.timestamp) ?? Date.now(),
-              messageId: currentClaudeMessageText ? currentClaudeMessageId : undefined,
+              messageId: messageHasText ? currentClaudeMessageId : undefined,
             });
           }
           coveredThrough = assistantText.length;
           nativeReplies.startSegment();
         }
         const followsText =
-          atToolBoundary &&
-          !classifyClaudeCommentary &&
-          !pendingMessageSeparator &&
-          currentClaudeMessageText;
+          atToolBoundary && !classifyClaudeCommentary && !pendingMessageSeparator && messageHasText;
         params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
       };
       dispatchClaudeCliStreamingToolEvent({

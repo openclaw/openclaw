@@ -124,29 +124,6 @@ function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliPro
   };
 }
 
-function splitProgressUpdates(message: Message, source: unknown): Message[] {
-  const { usage: _usage, content, ...rest } = message;
-  if (!Array.isArray(content) || !Array.isArray(source)) {
-    return [message];
-  }
-  const texts = [...content.keys()].filter((i) => asOptionalRecord(content[i])?.type === "text");
-  const replies = texts.filter((i) => asOptionalRecord(source[i])?.type === "text");
-  if (texts.length < 2 || replies.length === texts.length) {
-    return [message];
-  }
-  const meta = asOptionalRecord(message["__openclaw"]);
-  const messages: Message[] = [];
-  for (const [index, block] of content.entries()) {
-    const id = `${String(meta?.id)}:${index}`;
-    messages.push(
-      index === (replies[0] ?? texts[0])
-        ? { ...message, content: [block] }
-        : { ...rest, content: [block], __openclaw: { ...meta, id, externalId: id } },
-    );
-  }
-  return messages;
-}
-
 export async function resolveClaudeCliHistorySource(
   params: ClaudeCliHistoryParams,
 ): Promise<readonly [filePath: string, cacheKey: string, byteLength: number] | undefined> {
@@ -189,7 +166,7 @@ export async function visitClaudeCliSessionEntries(
     filePath,
     params.throughCheckpointId,
     (decoded, lineNumber, lineChars) => {
-      let messages: Message[] = [];
+      let parsedMessage: Message | null = null;
       try {
         let entry =
           lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
@@ -238,7 +215,7 @@ export async function visitClaudeCliSessionEntries(
             };
           }
         }
-        const parsedMessage = parseClaudeCliHistoryEntry(
+        parsedMessage = parseClaudeCliHistoryEntry(
           entry,
           params.cliSessionId,
           lineNumber,
@@ -255,11 +232,10 @@ export async function visitClaudeCliSessionEntries(
         if (meta && typeof turnExternalId === "string") {
           meta.turnExternalId = turnExternalId;
         }
-        messages = parsedMessage ? splitProgressUpdates(parsedMessage, entry.message?.content) : [];
       } catch {}
-      for (const message of messages) {
+      if (parsedMessage) {
         visit(
-          message,
+          parsedMessage,
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
             : undefined,

@@ -162,128 +162,71 @@ describe("cli session history", () => {
     ]);
 
     expect(messages.map((message) => readRecord(message).content)).toEqual([
-      [{ type: "text", text: "note\n\n" }],
-      [{ type: "text", text: "summarized note\n\n" }],
+      [{ type: "text", text: "note" }],
+      [{ type: "text", text: "summarized note" }],
       [{ type: "thinking", thinking: "ignored display", signature: reasoning }],
       [{ type: "thinking", thinking: "no signature" }],
       [{ type: "thinking", thinking: "summary", signature: reasoning }],
-      [{ type: "text", text: "Tagged note\n\n" }],
+      [{ type: "text", text: "Tagged note" }],
       [{ type: "thinking", thinking: cutOff, signature: narration }],
     ]);
   });
 
-  it.each([
-    { name: "a local reply with the saved row's identity", externalId: "row", replyId: "local" },
-    { name: "a local reply with its live identity", externalId: "live-row", replyId: "row" },
-  ])("shows a note once beside $name", async ({ externalId, replyId }) => {
-    const text = "Checking the backup.";
+  it("shows a note once, before its tool call, when the API refused to stream", async () => {
     const timestamp = Date.parse("2026-12-23T10:00:00.000Z");
-    const row = {
+    const row = (uuid: string, second: number, content: unknown[], stop_reason = "tool_use") => ({
       type: "assistant",
-      uuid: "row",
-      timestamp: new Date(timestamp + 2).toISOString(),
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text },
-          { type: "thinking", thinking: "Videos included.", signature: "Eg0KC0IJbmFycmF0aW9u" },
-          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
-        ],
-        usage: { input_tokens: 3 },
-      },
-    };
+      uuid,
+      session_id: "native",
+      timestamp: new Date(timestamp + second * 1000).toISOString(),
+      message: { id: `msg-${second}`, role: "assistant", stop_reason, content },
+    });
+    const blocks = [
+      { type: "thinking", thinking: "", signature: "EgwKCkIIdGhpbmtpbmc=" },
+      { type: "thinking", thinking: "Videos included.\n\n", signature: "Eg0KC0IJbmFycmF0aW9u" },
+      { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+    ];
+    const last = row("answer", 9, [{ type: "text", text: "Done." }], "end_turn");
     const { messages: imported } = await readImportedHistory([
       claudeUser("question", { uuid: "ask", timestamp: new Date(timestamp).toISOString() }),
-      row,
+      row("saved-row", 2, blocks),
+      last,
     ]);
     const cliSessionId = asOptionalRecord(readRecord(imported[0])["__openclaw"])?.cliSessionId;
-    const local = {
-      role: "assistant",
-      content: [{ type: "text", text }],
-      timestamp: timestamp + 2,
-      idempotencyKey: "cli-assistant:turn",
-      __openclaw: {
-        id: "local",
-        importedFrom: "claude-cli",
-        externalId,
-        cliSessionId,
+    const saved: unknown[] = [];
+    const parser = createCliJsonlStreamingParser({
+      backend: {
+        command: "claude",
+        output: "jsonl",
+        input: "stdin",
+        jsonlDialect: "claude-stream-json",
+        sessionIdFields: ["session_id"],
       },
-    };
-    const read = () => merge([user("question", timestamp), local], imported).map(readRecord);
-    const shown = read().flatMap(({ role, content, __openclaw }) =>
-      (role === "assistant" && Array.isArray(content) ? content : []).map((block) => [
-        asOptionalRecord(__openclaw)?.id,
-        typeof block.text === "string" ? block.text.trim() : block.type,
-      ]),
-    );
+      providerId: "claude-cli",
+      onAssistantDelta: () => {},
+      onNativeReply: ({ text, externalId, timestamp: recordedAt }) =>
+        saved.push({
+          role: "assistant",
+          content: [{ type: "text", text }],
+          timestamp: recordedAt,
+          idempotencyKey: `cli-assistant:turn:interim:${externalId}`,
+          __openclaw: { id: externalId, importedFrom: "claude-cli", externalId, cliSessionId },
+        }),
+    });
+    const live = blocks.map((block, index) => row(`live-${index}`, 2, [block]));
+    for (const frame of [...live, last]) {
+      parser.push(`${JSON.stringify(frame)}\n`);
+    }
+    parser.finish();
 
-    expect(shown).toEqual([
-      [replyId, text],
-      ["row:1", "Videos included."],
-      ["row:2", "toolcall"],
-    ]);
-    expect(imported.filter((message) => readRecord(message).usage)).toHaveLength(1);
-    expect(read()).toEqual(read());
+    const shown = merge([user("question", timestamp), ...saved], imported)
+      .map(readRecord)
+      .flatMap(({ role, content }) =>
+        role === "assistant" && Array.isArray(content) ? content : [],
+      )
+      .flatMap((block) => (block.type === "thinking" ? [] : [block.text ?? block.type]));
+    expect(shown).toEqual(["Videos included.", "toolcall", "Done."]);
   });
-
-  it.each(["", " ", "\n\n"])(
-    "shows a new text, note and answer once with ending %j",
-    async (end) => {
-      const timestamp = Date.parse("2026-12-23T10:00:00.000Z");
-      const row = (uuid: string, id: string, content: unknown[], stop_reason: string) => ({
-        type: "assistant",
-        uuid,
-        session_id: "native",
-        timestamp: new Date(timestamp + (id === "msg-1" ? 2 : 4)).toISOString(),
-        message: { id, role: "assistant", stop_reason, content },
-      });
-      const mixed = [
-        { type: "text", text: `Checking the backup.${end}` },
-        { type: "thinking", thinking: "Videos included.", signature: "Eg0KC0IJbmFycmF0aW9u" },
-        { type: "tool_use", id: "tool-1", name: "Read", input: {} },
-      ];
-      const last = row("answer", "msg-2", [{ type: "text", text: "Done." }], "end_turn");
-      const { messages: imported } = await readImportedHistory([
-        claudeUser("question", { uuid: "ask", timestamp: new Date(timestamp).toISOString() }),
-        row("saved-row", "msg-1", mixed, "tool_use"),
-        last,
-      ]);
-      const cliSessionId = asOptionalRecord(readRecord(imported[0])["__openclaw"])?.cliSessionId;
-      const saved: unknown[] = [];
-      const parser = createCliJsonlStreamingParser({
-        backend: {
-          command: "claude",
-          output: "jsonl",
-          input: "stdin",
-          jsonlDialect: "claude-stream-json",
-          sessionIdFields: ["session_id"],
-        },
-        providerId: "claude-cli",
-        onAssistantDelta: () => {},
-        onNativeReply: ({ text, externalId, timestamp: recordedAt }) =>
-          saved.push({
-            role: "assistant",
-            content: [{ type: "text", text }],
-            timestamp: recordedAt,
-            idempotencyKey: `cli-assistant:turn:interim:${externalId}`,
-            __openclaw: { id: externalId, importedFrom: "claude-cli", externalId, cliSessionId },
-          }),
-      });
-      for (const frame of [row("live-row", "msg-1", mixed, "tool_use"), last]) {
-        parser.push(`${JSON.stringify(frame)}\n`);
-      }
-      parser.finish();
-
-      expect(saved).toHaveLength(2);
-      const shown = merge([user("question", timestamp), ...saved], imported)
-        .map(readRecord)
-        .flatMap(({ role, content }) =>
-          role === "assistant" && Array.isArray(content) ? content : [],
-        )
-        .flatMap((block) => (typeof block.text === "string" ? [block.text.trim()] : []));
-      expect(shown).toEqual(["Checking the backup.", "Videos included.", "Done."]);
-    },
-  );
 
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
