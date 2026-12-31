@@ -1834,6 +1834,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       "hook with prior reply removal",
       "remove historical user",
       "rewrite historical reply and remove user",
+      "add developer and remove historical user",
+      "normalize draft metadata",
       "lost state",
       "lost with guidance",
       "lost with queued context",
@@ -1859,7 +1861,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, change=$change)",
     async ({ change, pathway, asyncLookup, keepEndTurn }) => {
       const editHistory =
-        change === "remove historical user" ||
+        change.endsWith("remove historical user") ||
         change === "rewrite historical reply and remove user";
       const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
@@ -1893,6 +1895,23 @@ describe("native OpenAI Responses SSE continuation", () => {
                   payload.input[1] = wireMessage("msg_previous", "Normalized.");
                 }
                 payload.input.splice(2, 1);
+                if (change === "add developer and remove historical user") {
+                  payload.input.unshift({ role: "developer", content: "Keep it short." });
+                }
+              }
+              if (change === "normalize draft metadata" && Array.isArray(payload.input)) {
+                for (const item of payload.input) {
+                  if (isRecord(item) && item.role === "assistant") {
+                    delete item.id;
+                    if (Array.isArray(item.content)) {
+                      for (const part of item.content) {
+                        if (isRecord(part)) {
+                          delete part.annotations;
+                        }
+                      }
+                    }
+                  }
+                }
               }
               if (change.startsWith("hook") && Array.isArray(payload.input)) {
                 const callIndex = payload.input.findIndex(
@@ -2079,7 +2098,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
         return;
       }
-      if (change !== "original" && !editHistory) {
+      if (change !== "original" && !editHistory && change !== "normalize draft metadata") {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");
         expect(sseState.requests).toHaveLength(1);
         return;

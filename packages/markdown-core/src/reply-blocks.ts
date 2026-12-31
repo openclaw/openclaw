@@ -90,7 +90,7 @@ type ReplyBlockState = {
 };
 
 const SPLIT_FENCE_LABEL =
-  /^(?:cpp|c\+\+|css|javascript|js|json|markdown|md|rust|rs|typescript|ts|xml|html|yaml|yml|text|txt)$/i;
+  /^(?:cpp|c\+\+|css|javascript|js|json|markdown|md|rust|rs|typescript|ts|xml|html|yaml|yml|text|txt|python|bash|sh)$/i;
 
 export function replyBlockSeparator(
   state: ReplyBlockState,
@@ -341,8 +341,11 @@ export function assembleReplyFences(
   }
   const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) => {
     const previous = parts[index - 1] ?? "";
-    if (source === "history" && !parts[index]?.startsWith(previous.slice(-1))) {
-      return "\n";
+    if (source === "history") {
+      const marker = splitTrailingFenceFragment(previous, true).pendingFenceFragment?.trim();
+      return marker && marker.length < 3 && parts[index]?.startsWith(marker.charAt(0))
+        ? separator
+        : "\n";
     }
     return /[`~]$/.test(previous) ? separator : "\n";
   });

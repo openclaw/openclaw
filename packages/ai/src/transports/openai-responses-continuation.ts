@@ -985,8 +985,12 @@ export class PersistentResponsesTurn {
         .filter(
           (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
         );
-      const history = input.slice(0, start).flatMap((item) => ("role" in item ? [item.role] : []));
-      return { history, items: projectJsonObject(items) };
+      const history = input
+        .slice(0, start)
+        .flatMap((item) =>
+          "role" in item && (item.role === "user" || item.role === "assistant") ? [item.role] : [],
+        );
+      return { history, items: projectJsonObject(normalizeAssistantReplayInput(items)) };
     };
     const original = activeRound(request);
     return (payload: ResponsesContinuationRequest) => {

@@ -1467,6 +1467,11 @@ it.each<{
     delivered: ["Counter B."],
   },
   {
+    text: ["<final>\n```", "python\nprint(42)\n```\n</final>"],
+    recover: false,
+    delivered: ["```python\nprint(42)\n```"],
+  },
+  {
     text: ["<final>\n~~~~~~~~~md\nfirst\n~~~", "~~~", "~~~\n</final>"],
     recover: false,
     delivered: ["~~~~~~~~~md\nfirst\n~~~~~~~~~"],

@@ -1024,6 +1024,24 @@ it("reopens unkeyed provider narration from a settled split only when progress i
   ]);
 });
 
+it("preserves adjacent example fences and first lines of stored commentary", () => {
+  const example = ["~~~~md\n~~~js\nfirst\n~~~", "~~~\nsecond\n~~~\n~~~~"];
+  const note = ["~~~", "text\nstatus=ready\n~~~"];
+  const source = assistant(
+    [
+      ...note.map((part) => phasedText(part, "commentary")),
+      ...example.map((part) => phasedText(part, "final_answer")),
+    ],
+    { stopReason: "stop" },
+  );
+  const [progress, reply] = projectStable([source], { includeCommentaryFallbacks: true });
+  expect.soft(extractProjectedAssistantPhaseText(reply)).toBe(example.join("\n"));
+  expect(progress).toMatchObject({
+    content: note.map((part) => text(part)),
+    openclawStreamFallback: { replacementText: note.join("\n") },
+  });
+});
+
 it("rejoins a split code opener in an ordinary signed final envelope", () => {
   const source = assistant(
     [

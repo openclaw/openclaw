@@ -96,7 +96,7 @@ export function sanitizeAssistantPhasedContentBlocks(
   return changed || filtered.length !== content.length ? filtered : content;
 }
 
-function visibleCommentary(content: Record<string, unknown>[]) {
+function visibleCommentary(content: Record<string, unknown>[], split: boolean) {
   const blocks: Record<string, unknown>[] = [];
   const text: string[] = [];
   let parts: string[] = [];
@@ -104,10 +104,11 @@ function visibleCommentary(content: Record<string, unknown>[]) {
     if (!parts.length) {
       return;
     }
-    const visible = sanitizeAssistantVisibleText(joinReplyBlocks(parts));
+    const saved = parts.join("\n");
+    const visible = sanitizeAssistantVisibleText(split ? joinReplyBlocks(parts) : saved);
     if (visible) {
       text.push(visible);
-      for (const value of visible === parts.join("\n") ? parts : [visible]) {
+      for (const value of visible === saved ? parts : [visible]) {
         blocks.push({ type: "text", text: value });
       }
     }
@@ -234,7 +235,7 @@ export function projectAssistantCommentaryFallbacks(
         commentaryContent.add(block);
         projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
       }
-      const visible = visibleCommentary(content);
+      const visible = visibleCommentary(content, entry.openclawSplitAnswer === true);
       if (!visible.blocks.length) {
         return [];
       }
