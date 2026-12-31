@@ -730,11 +730,12 @@ it("keeps a pending dictation send bound to the action that started it", async (
 it("keeps Enter and Send from submitting the old text while a recalled message loads", async () => {
   const recall = createDeferred<boolean>();
   const onSend = vi.fn();
+  const onAbort = vi.fn();
   const { view, input, enter } = mountOwnedComposer({
     onSend,
     canAbort: true,
     stream: "A reply in progress",
-    onAbort: vi.fn(),
+    onAbort,
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
@@ -748,7 +749,9 @@ it("keeps Enter and Send from submitting the old text while a recalled message l
   findPrimaryButton(view.container).click();
   expect(onSend).not.toHaveBeenCalled();
   await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
-  expect(view.query(".chat-send-btn--stop")).toBeNull();
+  expect(findPrimaryButton(view.container)).toBe(view.query(".chat-send-btn--send"));
+  expect(view.query<HTMLButtonElement>(".chat-send-btn--stop")?.disabled).toBe(false);
+  expect(onAbort).not.toHaveBeenCalled();
   recall.resolve(true);
   await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   enter();

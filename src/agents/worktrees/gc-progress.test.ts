@@ -77,6 +77,9 @@ it("keeps new failures visible when retained creations fill the report", () => {
     "snapshot",
   ]);
   expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
+  expect(formatWorktreeGcResult(progress.result, "health")).toContain(
+    "interrupted creations awaiting manual recovery: 67",
+  );
 });
 
 it("groups retained creations by cause while keeping each path in the cleanup report", () => {
@@ -106,6 +109,9 @@ it("groups retained creations by cause while keeping each path in the cleanup re
   expect(warning).toContain("based on 64 of 68 issues");
   expect(warning).toContain("sample: held-0");
   expect(warning).not.toContain("/w/");
+  expect(formatWorktreeGcResult(progress.result, "health")).toContain(
+    "interrupted creations awaiting manual recovery: 67",
+  );
   expect(JSON.stringify(progress.result)).toBe(before);
   expect(formatWorktreeGcResult(progress.result)).toContain("preserved checkout: /w/checkout-66");
   expect(progress.result.issues.at(-1)?.id).toBe("other");
@@ -178,18 +184,27 @@ it("reports retired backlog growth separately from a later reclamation stall", (
   expect(growth).toHaveLength(1);
 });
 
-it("detects an actionable deferral hidden behind 64 live protections", () => {
+it("ignores Git maintenance deferrals past the issue cap but still detects blocked cleanup", () => {
   const monitor = createWorktreeGcStallMonitor();
-  const pass = () => {
+  const pass = (blocked = false) => {
     const progress = new WorktreeGcProgress();
     for (let index = 0; index < 64; index++) {
       progress.protect("idle", `/w/live-${index}`, "owner is active");
     }
-    progress.protect("idle", "/w/preserved", "nested-repository");
+    if (blocked) {
+      progress.protect("idle", "/w/preserved", "nested-repository");
+    }
+    progress.record("git-maintenance", "deferred", "busy", "/repo");
+    progress.record("git-maintenance", "deferred", "busy", "/other");
     return progress.result;
   };
-  expect(monitor(pass(), 0)).toBeUndefined();
-  expect(monitor(pass(), 1)).toContain("stalled for 2 passes");
+  const live = pass();
+  expect(live.issues).toHaveLength(64);
+  expect(live.deferredCount).toBe(66);
+  expect(monitor(live, 0)).toBeUndefined();
+  expect(monitor(pass(), 1)).toBeUndefined();
+  expect(monitor(pass(true), 2)).toBeUndefined();
+  expect(monitor(pass(true), 3)).toContain("stalled for 2 passes");
 });
 
 it("ignores incomplete backlog counts when tracking growth", () => {

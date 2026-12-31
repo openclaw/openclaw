@@ -7,6 +7,8 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.ty
 import { preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
@@ -39,7 +41,10 @@ const row: ModelCatalogEntry = {
 const cold: ModelCatalogSnapshot = { entries: [], routeVariants: [] };
 const load = vi.fn<() => Promise<ModelCatalogSnapshot>>();
 
-function registerOwner(overrides: Partial<Parameters<typeof harnessRegistry>[1]> = {}) {
+function registerOwner(
+  overrides: Partial<Parameters<typeof harnessRegistry>[1]> = {},
+  isCurrent = () => true,
+) {
   const registry = harnessRegistry(provider, {
     authBootstrap: "harness",
     modelCatalogProviderIds: [provider],
@@ -49,7 +54,7 @@ function registerOwner(overrides: Partial<Parameters<typeof harnessRegistry>[1]>
   });
   setActivePluginRegistry(registry);
   const owner = {
-    ...createModelRuntimeChoiceOwnerFixture({}, () => true, {
+    ...createModelRuntimeChoiceOwnerFixture({}, isCurrent, {
       pluginRegistry: registry,
       modelCatalog: cold,
     }),
@@ -194,6 +199,53 @@ it("stops after one retry when the owner keeps changing", async () => {
     status: "rejected",
     message: expect.stringContaining("Refresh the model catalog"),
   });
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])(
+  "recovers supersession only for a recorded replacement (%s)",
+  async (recorded) => {
+    let current = true;
+    registerOwner({}, () => current);
+    const retired = published.owner!;
+    const superseded = new PreparedModelRuntimePublicationSupersededError(
+      "native discovery superseded",
+    );
+    load.mockImplementationOnce(async () => {
+      current = false;
+      registerOwner();
+      if (recorded) {
+        recordPreparedModelCatalogReplacement(retired, published.owner!);
+      }
+      throw superseded;
+    });
+    load.mockResolvedValue({ entries: [row], routeVariants: [row] });
+    if (recorded) {
+      await expect(select(true)).resolves.toMatchObject({
+        status: "ready",
+        runtime: { kind: "set", runtime: provider },
+      });
+    } else {
+      await expect(select(true)).rejects.toBe(superseded);
+    }
+    expect(load).toHaveBeenCalledTimes(recorded ? 2 : 1);
+  },
+);
+
+it("stops supersession after one replacement retry", async () => {
+  const superseded = new PreparedModelRuntimePublicationSupersededError(
+    "native discovery superseded",
+  );
+  let generation = 0;
+  registerOwner({}, () => generation === 0);
+  load.mockImplementation(async () => {
+    const retired = published.owner!;
+    const replacementGeneration = ++generation;
+    registerOwner({}, () => generation === replacementGeneration);
+    recordPreparedModelCatalogReplacement(retired, published.owner!);
+    throw superseded;
+  });
+  await expect(select(true)).rejects.toBe(superseded);
   expect(load).toHaveBeenCalledTimes(2);
 });
 

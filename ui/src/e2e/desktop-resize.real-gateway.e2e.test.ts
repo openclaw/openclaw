@@ -457,6 +457,14 @@ suite.define(() => {
             ["06-landscape", 900, 500],
           ] as const) {
             await observer.setViewportSize({ width, height });
+            // The desktop document is capped by the shell's next-frame visual viewport update.
+            // Do not freeze the previous height as the guest and framebuffer target.
+            await observer.waitForFunction(
+              (requestedHeight) =>
+                document.documentElement.style.getPropertyValue("--shell-viewport-height") ===
+                `${requestedHeight}px`,
+              height,
+            );
             await verifyMatch(stage, observerCanvas);
           }
           const colorCount = await sampledFramebufferColors(observerCanvas);

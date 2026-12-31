@@ -207,7 +207,9 @@ suite.define(() => {
         await writeFile(file, frame.png);
         console.log(`Screenshot: ${file}`);
       }
-      expect(await thread.locator(".chat-group.assistant").count()).toBe(2);
+      expect(
+        await thread.locator(".chat-group.assistant:not(.chat-group--continued)").count(),
+      ).toBe(2);
       const agent = thread.locator(".chat-tool-row--subagent", { hasText: "An agent finished" });
       expect(await agent.count()).toBe(1);
       expect(await agent.locator(".chat-tool-row__detail").textContent()).toContain("4m 39s later");
@@ -234,7 +236,9 @@ suite.define(() => {
       await agent.waitFor();
       expect(await agent.count()).toBe(1);
       expect(await agent.locator(".chat-tool-row__detail").textContent()).toContain("4m 39s later");
-      expect(await thread.locator(".chat-group.assistant").count()).toBe(2);
+      expect(
+        await thread.locator(".chat-group.assistant:not(.chat-group--continued)").count(),
+      ).toBe(2);
     });
   });
 });

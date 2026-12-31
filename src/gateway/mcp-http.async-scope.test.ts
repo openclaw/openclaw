@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  formatDiagnosticTraceparent,
+  getActiveDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { PreparedAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -15,9 +20,19 @@ import {
   withGatewayToolCallerIdentity as withToolCaller,
 } from "../agents/tools/gateway-caller-context.js";
 import {
+  getGroupThreadTurn,
+  recordGroupThreadReply,
+  withGroupThreadTurn,
+} from "../auto-reply/group-thread-context.js";
+import {
   resolveSessionTranscriptReadFence as readTranscriptFence,
   runWithSessionTranscriptReadFence as withTranscriptFence,
 } from "../config/sessions/session-transcript-read-fence.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  captureMcpTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import {
@@ -42,7 +57,11 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
 vi.mock("./tool-resolution.js", () => ({ resolveGatewayScopedTools: resolveTools }));
 
 import { consumeCronCreatorAuthorityGrant } from "./cron-creator-authority-grant.js";
-import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
+import {
+  activateMcpLoopbackClientGrantCapture,
+  revokeMcpLoopbackClientGrant,
+  transferMcpLoopbackClientGrant,
+} from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
@@ -331,6 +350,25 @@ describe("MCP HTTP keepalive", () => {
 
   const toolCall = mcp.toolCall("wait_probe");
   const heartbeatResult = { content: [{ type: "text", text: "completed once" }] };
+  async function streamClient(modelProvider = "acp-antigravity") {
+    const runId = "mcp-keepalive";
+    const admission = mcp.prepareAdmission(runId, "mcp-keepalive");
+    admissions.push(admission);
+    const grant = mcp.captureGrant(
+      {
+        context: { sessionKey: "agent:main:keepalive", runId, modelProvider, senderIsOwner: false },
+        runtimeOwnerToken: mcp.runtime().ownerToken,
+        admittedRunContext: await admission.admit("gateway", runId),
+        toolPolicyConfig: {},
+      },
+      "keepalive-capture",
+    );
+    return {
+      ...grant,
+      accept: "application/json, text/event-stream",
+      protocolVersion: "2025-03-26",
+    };
+  }
   const decoder = new TextDecoder();
   const readText = async (reader: ReadableStreamDefaultReader<Uint8Array>) =>
     decoder.decode((await within(reader.read())).value);
@@ -419,6 +457,89 @@ describe("MCP HTTP keepalive", () => {
       }
     },
   );
+
+  it.each(["success", "serialization-error", "oversize"])(
+    "finishes a slow Antigravity POST with a single SSE event: %s",
+    async (outcome) => {
+      const client = await streamClient();
+      const acknowledged = vi.fn();
+      execute.mockImplementation(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+        const block = {
+          type: "text",
+          text: outcome === "oversize" ? "é".repeat(8 * 1024 * 1024) : "completed once",
+          ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
+        };
+        return attachInternalToolResultAcknowledgement({ content: [block] }, acknowledged);
+      });
+      const response = await mcp.request(mcp.runtime(), toolCall, client);
+      expect(response.headers.get("content-type")).toBe("text/event-stream");
+      const event = /^:\n\ndata: ([^\n]+)\n\n$/u.exec(await response.text());
+      const body = JSON.parse(expectDefined(event?.[1], "SSE data"));
+      expect(body).toMatchObject({ jsonrpc: "2.0", id: 1 });
+      if (outcome === "success") {
+        expect(body.result).toEqual({ ...heartbeatResult, isError: false });
+        expect(acknowledged).toHaveBeenCalledOnce();
+      } else {
+        expect(body.error.code).toBe(outcome === "oversize" ? -32000 : -32603);
+        expect(acknowledged).not.toHaveBeenCalled();
+      }
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { name: "another grant", modelProvider: "acp-claude" },
+    { name: "a batch", batch: true },
+    { name: "legacy MCP", protocolVersion: "2024-11-05" },
+    { name: "JSON only", accept: "application/json" },
+    { name: "disabled SSE", accept: "*/*, text/event-stream;q=0" },
+  ])("keeps delayed JSON for $name", async ({ modelProvider, batch, ...headers }) => {
+    const client = await streamClient(modelProvider);
+    execute.mockImplementation(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+      return heartbeatResult;
+    });
+    const response = await mcp.request(mcp.runtime(), batch ? [toolCall] : toolCall, {
+      ...client,
+      ...headers,
+    });
+    expect(response.headers.get("content-type")).toBe("application/json");
+    const result = { jsonrpc: "2.0", id: 1, result: { ...heartbeatResult, isError: false } };
+    expect(await response.json()).toEqual(batch ? [result] : result);
+  });
+
+  it("cancels a disconnected SSE call and serves the next distinct call as fast JSON", async () => {
+    const client = await streamClient();
+    const cancelled = createDeferred();
+    const gate = createEnteredGate();
+    const acknowledged = vi.fn();
+    execute
+      .mockImplementationOnce(async (_id, _args, signal: AbortSignal) => {
+        signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        await gate.hold();
+        return attachInternalToolResultAcknowledgement({ ...heartbeatResult }, acknowledged);
+      })
+      .mockResolvedValue(heartbeatResult);
+    const timers = vi.getTimerCount();
+    const pending = mcp.request(mcp.runtime(), toolCall, client);
+    try {
+      await within(gate.entered);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const response = await within(pending);
+      expect(response.headers.get("content-type")).toBe("text/event-stream");
+      await response.body?.cancel();
+      await within(cancelled.promise);
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      gate.release();
+    }
+    const next = await mcp.request(mcp.runtime(), { ...toolCall, id: 2 }, client);
+    expect(next.headers.get("content-type")).toBe("application/json");
+    expect(await next.json()).toMatchObject({ id: 2, result: { isError: false } });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(acknowledged).not.toHaveBeenCalled();
+  });
 
   it("keeps a GET notification stream alive and releases it during shutdown", async () => {
     const response = await send("GET");
@@ -563,4 +684,135 @@ it("cancels only the originating CLI grant's already-started tool", async () => 
     gates.forEach((gate) => gate.resolve());
     await Promise.allSettled(turns.map((turn) => turn.pending));
   }
+});
+
+describe("group turn of a command-line agent", () => {
+  async function setup() {
+    await ensureMcpLoopbackServer();
+    const { ownerToken: runtimeOwnerToken } = mcp.runtime();
+    const recorded: Record<string, Array<string | undefined>> = {};
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      const messageId = getGroupThreadTurn()?.messageId;
+      recordGroupThreadReply({ text: `answer in ${messageId}` });
+      return { content: [{ type: "text", text: messageId ?? "no group turn" }] };
+    });
+    return {
+      recorded,
+      inTurn: <T>(messageId: string, run: () => Promise<T>) =>
+        withGroupThreadTurn(
+          {
+            turn: { agentId: "reviewer", name: "Reviewer", round: 1, messageId },
+            recordReply: ({ text }) => (recorded[messageId] ??= []).push(text),
+          },
+          run,
+        ),
+      grant: async (runId: string) => {
+        const admission = mcp.prepareAdmission(runId, "mcp-scope-proof");
+        admissions.push(admission);
+        return mcp.captureGrant(
+          {
+            context: { sessionKey: "agent:main:scope-proof", senderIsOwner: true },
+            runtimeOwnerToken,
+            admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
+            toolPolicyConfig: {},
+          },
+          `capture-${runId}`,
+        );
+      },
+      reuse: (session: { token: string }, next: { token: string; captureKey: string }) => {
+        const reused = { token: session.token, captureKey: `${next.captureKey}-reused` };
+        expect(
+          transferMcpLoopbackClientGrant({
+            sourceToken: next.token,
+            targetToken: session.token,
+            runtimeOwnerToken,
+          }),
+        ).toBe(true);
+        expect(
+          activateMcpLoopbackClientGrantCapture({ ...reused, runtimeOwnerToken }),
+        ).toBeTruthy();
+        return reused;
+      },
+    };
+  }
+  const answered = (text: string) => ({ result: { content: [{ text }], isError: false } });
+
+  it("exposes only the active turn's exported traceparent inside a bridged plugin handler", async () => {
+    const { grant, reuse } = await setup();
+    const observed: Array<string | undefined> = [];
+    const legacy: unknown[] = [];
+    const optedIn: unknown[] = [];
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: (active) =>
+          active.spanId === trace.spanId
+            ? {
+                ...active,
+                spanId: "3".repeat(16),
+                traceFlags: "01",
+                exportEligible: true,
+                traceState: "vendor=value",
+              }
+            : undefined,
+      }),
+    );
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      observed.push(formatDiagnosticTraceparent(getActiveDiagnosticTraceContext()));
+      legacy.push(captureMcpTrace(false));
+      optedIn.push(captureMcpTrace(true));
+      return completed;
+    });
+    const traced = await runWithDiagnosticTraceContext(trace, () => grant("traced"));
+    expect(await callTool(traced)).toMatchObject({ result: { ...completed, isError: false } });
+    const untraced = reuse(traced, await grant("untraced"));
+    expect(await callTool(untraced)).toMatchObject({ result: { ...completed, isError: false } });
+    const traceparent = "00-11111111111111111111111111111111-3333333333333333-01";
+    expect(observed).toEqual([traceparent, undefined]);
+    expect(legacy).toEqual([undefined, undefined]);
+    expect(optedIn).toEqual([{ traceparent, tracestate: "vendor=value" }, undefined]);
+  });
+
+  it("records each answer in its own group, also when the next turn reuses the session", async () => {
+    const { recorded, inTurn, grant, reuse } = await setup();
+    const both = createDeferred();
+    let ready = 0;
+    const answerTogether = (id: string) =>
+      inTurn(id, async () => {
+        const session = await grant(id);
+        if (++ready === 2) {
+          both.resolve();
+        }
+        await both.promise;
+        expect(await callTool(session)).toMatchObject(answered(id));
+        return session;
+      });
+    const [session] = await Promise.all([answerTogether("group-a"), answerTogether("group-b")]);
+
+    await inTurn("group-a-next", async () => {
+      const reused = reuse(session, await grant("group-a-next"));
+      expect(await callTool(reused)).toMatchObject(answered("group-a-next"));
+    });
+    const direct = reuse(session, await grant("direct"));
+    expect(await callTool(direct)).toMatchObject(answered("no group turn"));
+
+    expect(recorded).toEqual({
+      "group-a": ["answer in group-a"],
+      "group-b": ["answer in group-b"],
+      "group-a-next": ["answer in group-a-next"],
+    });
+  });
+
+  it("runs a late tool call without recording an answer in the ended or the next turn", async () => {
+    const { recorded, inTurn, grant } = await setup();
+    const late = await inTurn("ended", () => grant("ended"));
+
+    await inTurn("next", async () => {
+      expect(await callTool(late)).toMatchObject(answered("no group turn"));
+    });
+
+    expect(recorded).toEqual({});
+  });
 });

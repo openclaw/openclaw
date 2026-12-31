@@ -390,6 +390,9 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    selectedStore(locator: string, agentId: string) {
+      return preparedPaths.get(locator)?.byAgent.get(agentId)?.[0];
+    },
     singleAgentStore(agentId: string) {
       const store = sharingStores.get(agentId);
       const scope = agents.get(agentId);

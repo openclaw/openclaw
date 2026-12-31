@@ -158,10 +158,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       : aliased;
   }
   if (normalizedProvider === "huggingface") {
-    const prefix = "huggingface/";
-    return normalizeLowercaseStringOrEmpty(model).startsWith(prefix)
-      ? model.slice(prefix.length)
-      : model;
+    return stripSelfProviderModelPrefix(normalizedProvider, model);
   }
   if (normalizedProvider === "xai") {
     const xaiAliases: Record<string, string> = {

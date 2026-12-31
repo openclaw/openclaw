@@ -58,7 +58,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     sessions_spawn: acpSpawnRuntimeEnabled
       ? `Spawn subagent/ACP (ACP ids from acp.allowedAgents${availableTools.has("agents_list") ? ", not agents_list" : ""})`
       : "Spawn subagent",
-    sessions_yield: "End turn; await subagent events",
+    sessions_yield: "End turn; await child/exec wake",
     subagents: "Subagent status/cancel",
     session_status: "Session/model/usage/time/status; model override",
     skill_workshop: "Author reusable skills",
@@ -90,6 +90,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
+  controlUiLinkBase?: string | null;
   mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
@@ -134,7 +135,9 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          "`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.",
+          params.controlUiLinkBase === null
+            ? "`web_search` is unavailable until web search is configured. If the user needs search, direct them to run `openclaw configure --section web`."
+            : `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page${params.controlUiLinkBase ? ` (${params.controlUiLinkBase}/plugins?category=web&capabilities=web-search)` : ""} to choose a web search plugin. For this setup suggestion, do not recommend a specific plugin or offer an install card. If the user explicitly asks to install a named plugin, follow the normal install flow. Terminal alternative: \`openclaw configure --section web\`.`,
         ]
       : []),
   ];

@@ -42,6 +42,7 @@ import {
   withPluginLifecycleLease,
 } from "../plugins/plugin-lifecycle-lease.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { displayPath } from "../utils.js";
 import { resolveClawHubInstallConfirmation } from "./clawhub-install-confirmation.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
@@ -589,6 +590,7 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
   }
   if (
     !hookSource ||
+    getAsyncWorkSignal()?.aborted ||
     [
       PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET,
       PLUGIN_INSTALL_ERROR_CODE.SECURITY_SCAN_BLOCKED,

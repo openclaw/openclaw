@@ -186,7 +186,24 @@ type ControlUiNoticeView = {
   }>;
 };
 
+type ControlUiFilePreviewRenderer = {
+  id: string;
+  extensions: readonly string[];
+  mount: (
+    container: HTMLElement,
+    file: {
+      name: string;
+      bytes: Uint8Array;
+      signal: AbortSignal;
+      reportError?: (error: unknown) => void;
+    },
+  ) => ControlUiDisposer;
+};
+
 export type ControlUiPanel = {
+  openReference?: (
+    reference: BoardGetParams & { detail: Readonly<Record<string, string>> },
+  ) => boolean;
   id: string;
   label: string;
   icon?: string;
@@ -234,11 +251,13 @@ export type ControlUiComposerHandle = {
 export type ControlUiAction = {
   id: string;
   label: string;
-  placement: "composer" | "header" | "session" | "memory";
+  placement: "composer" | "header" | "session" | "memory" | "message";
   icon?: string;
   resolve?: (
     context: BoardGetParams & {
       session?: ControlUiSession;
+      /** Persisted assistant entry ID for the message placement only. */
+      messageId?: string;
       draft?: string;
     },
   ) => {
@@ -251,6 +270,8 @@ export type ControlUiAction = {
       session?: ControlUiSession;
       host: ControlUiHost;
       signal: AbortSignal;
+      /** Persisted assistant entry ID for the message placement only. */
+      messageId?: string;
       composer?: ControlUiComposerHandle;
     },
   ) => void | Promise<void>;
@@ -367,6 +388,7 @@ export type ControlUiHost = {
     registerWidget: (widget: ControlUiWidget) => ControlUiDisposer;
     registerInlineView: (view: ControlUiInlineView) => ControlUiDisposer;
     registerNoticeView: (view: ControlUiNoticeView) => ControlUiDisposer;
+    registerFilePreviewRenderer?: (renderer: ControlUiFilePreviewRenderer) => ControlUiDisposer;
     registerReplacement: (replacement: ControlUiReplacement) => ControlUiDisposer;
     selectReplacement: (surface: ControlUiSurface, id: string | null) => void;
   };

@@ -190,6 +190,7 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -216,12 +217,20 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        options.onSessionLabelCommitted?.();
         if (archive.caller) {
           assertCurrent();
           archive.caller.assertCurrent();
         }
         diagnostics?.scope("response");
-        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
+        respond(
+          true,
+          {
+            ...projectSessionPatchManyResult(targets, executed.outcomes),
+            ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+          },
+          undefined,
+        );
         return;
       }
       const outcome = executed.outcomes[0]!;
@@ -297,9 +306,11 @@ function createSessionPatchHandler(
       }
       respond(
         true,
-        outcome.archiveUndoToken
-          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
-          : result,
+        {
+          ...result,
+          ...(outcome.archiveUndoToken ? { archiveUndoToken: outcome.archiveUndoToken } : {}),
+          ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+        },
         undefined,
       );
     } finally {

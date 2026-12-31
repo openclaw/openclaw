@@ -2,6 +2,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { shouldHandleTextCommands } from "../auto-reply/commands-text-routing.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
 import { resolveNativeCommandsEnabled } from "../config/commands.js";
+import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
@@ -71,6 +72,15 @@ async function resolveConfiguredRenderParams(
   }
   if (!config) {
     return renderParams;
+  }
+  if (renderParams.webSearchUnconfigured) {
+    const base = resolveControlUiSessionLinkBase(config);
+    renderParams.controlUiLinkBase =
+      config.gateway?.controlUi?.enabled === false
+        ? null
+        : base?.startsWith("https://")
+          ? base
+          : undefined;
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =

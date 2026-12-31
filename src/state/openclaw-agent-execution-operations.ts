@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.types.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
@@ -16,7 +17,6 @@ import {
   initializeReplacementTranscript,
   loadAgentTranscriptOperations,
   loadAgentTranscriptReadOperations,
-  type TranscriptInitialization,
 } from "./openclaw-agent-execution-transcript.worker.js";
 import { loadUsageCacheOperations } from "./openclaw-agent-execution-usage.worker.js";
 import { loadAgentVoiceSessionOperations } from "./openclaw-agent-execution-voice-operations.js";
@@ -191,6 +191,7 @@ async function loadAgentTurnOperations() {
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
+    "session.turn.commitGroup": turn.commitSessionTurnGroup,
   } satisfies Handlers;
 }
 
@@ -377,6 +378,36 @@ async function loadSessionColdOperations() {
         return deleted;
       });
       return { ...rows, elapsedMs: performance.now() - startedAt };
+    },
+  } satisfies Handlers;
+}
+
+async function loadSessionDeletedStateOperations() {
+  const { deleteDetachedSessionStateUnitInTransaction } =
+    await import("../config/sessions/session-deleted-state.kernel.js");
+  return {
+    "session.deletedState.sweep": (
+      input: Parameters<typeof deleteDetachedSessionStateUnitInTransaction>[1],
+      { open, writeTransaction, admit },
+    ) => {
+      const startedAt = performance.now();
+      const progress = writeTransaction(
+        "session.deleted-state.sweep",
+        "Deleted session cleanup",
+        (database) => {
+          const deleted = deleteDetachedSessionStateUnitInTransaction(database, input);
+          admit("commit");
+          return deleted;
+        },
+      );
+      if (progress.rows > 0) {
+        open().walMaintenance.reclaimFreePages({
+          checkpointMode: "PASSIVE",
+          maxPages: 0,
+          beforeMutation: () => admit("transaction"),
+        });
+      }
+      return { ...progress, elapsedMs: performance.now() - startedAt };
     },
   } satisfies Handlers;
 }
@@ -575,6 +606,7 @@ export function createAgentWorkerOperationLoaders(
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
     "session.turn.prepare": loadAgentTurnOperations,
     "session.turn.commit": loadAgentTurnOperations,
+    "session.turn.commitGroup": loadAgentTurnOperations,
     "session.lifecycle.reset": async () => ({
       "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
         .commitSessionReset,
@@ -600,6 +632,7 @@ export function createAgentWorkerOperationLoaders(
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
     "session.cold.sweep": loadSessionColdOperations,
+    "session.deletedState.sweep": loadSessionDeletedStateOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,
     "session.transcript.watermark.read": loadAgentTranscriptReadOperations,
@@ -632,6 +665,7 @@ export function createAgentWorkerOperationLoaders(
     "toolUsage.firstSeen": loadAgentToolUsageOperations,
     "toolUsage.reset": loadAgentToolUsageOperations,
     "toolUsage.import": loadAgentToolUsageOperations,
+    "usageCache.claimMoved": loadUsageCacheOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,
     "usageCache.writeQuarters": loadUsageCacheOperations,
     "usageCache.prune": loadUsageCacheOperations,

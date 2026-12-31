@@ -54,6 +54,7 @@ import {
   projectRecordedModelPrompt,
   readModelPromptProjection,
 } from "./user-turn-transcript.message.js";
+import * as transcriptPersistence from "./user-turn-transcript.persistence.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -155,27 +156,33 @@ describe("user turn transcript persistence", () => {
   );
 
   it.each([
+    { accepted: true, reset: true, expected: { state: "cancelled", endCause: "reset" } },
     { accepted: true, expected: { state: "queued", endCause: undefined } },
     { accepted: false, expected: { state: "cancelled", endCause: "restart-unrecoverable" } },
-  ])("hands an unconsumed input to restart replay only once accepted=$accepted", async (row) => {
-    const target = makeTarget();
-    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const recorder = record(userInput("acked input", `restart-${row.accepted}:user`), target);
-    await recorder.stageApproved!({ runId: `restart-${row.accepted}`, assertCurrent: () => {} });
-    const restart = createAgentRunRestartAbortError();
-    await settleUserTurnPendingInput(
-      recorder,
-      AbortSignal.abort(restart),
-      restart,
-      false,
-      "cancelled",
-      row.accepted,
-    );
-    const { items } = await listSessionPendingInputs(target);
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ state: row.expected.state });
-    expect(items[0]?.endCause).toBe(row.expected.endCause);
-  });
+  ])(
+    "settles unconsumed input after backend shutdown (accepted=$accepted, reset=$reset)",
+    async (row) => {
+      const target = makeTarget();
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const recorder = record(userInput("acked input", `restart-${row.accepted}:user`), target);
+      await recorder.stageApproved!({ runId: `restart-${row.accepted}`, assertCurrent: () => {} });
+      const restart = row.reset
+        ? Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" })
+        : createAgentRunRestartAbortError();
+      await settleUserTurnPendingInput(
+        recorder,
+        AbortSignal.abort(restart),
+        restart,
+        false,
+        "cancelled",
+        row.accepted,
+      );
+      const { items } = await listSessionPendingInputs(target);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ state: row.expected.state });
+      expect(items[0]?.endCause).toBe(row.expected.endCause);
+    },
+  );
 
   describe("trusted human transcript ownership", () => {
     it("keeps producer requester custody through staging and live collection", async () => {
@@ -673,6 +680,45 @@ describe("user turn transcript persistence", () => {
           recorder.markBlocked();
         }
         expect(readPendingUserTurnTranscriptAdmission(recorder)).toBeUndefined();
+      },
+    );
+
+    it.each(["missing", "failed"] as const)(
+      "does not replay a committed runtime message after a %s anchor lookup",
+      async (kind) => {
+        const target = makeTarget();
+        const input = userInput("already saved", "saved:user");
+        const onPersistenceError = vi.fn();
+        const onOriginalInputCommitted = vi.fn();
+        const recorder = record(input, target, { onPersistenceError, onOriginalInputCommitted });
+        const saved = expectDefined(
+          await persistUserTurnTranscript({ ...target, input }),
+          "saved runtime input",
+        );
+        const failure = new Error("anchor read failed");
+        using lookup = vi.spyOn(transcriptPersistence, "resolveCommittedUserTurnTranscript");
+        if (kind === "failed") {
+          lookup.mockRejectedValueOnce(failure);
+        } else {
+          lookup.mockResolvedValueOnce(undefined);
+        }
+        recorder.markRuntimePersisted(saved.message, undefined, {
+          appended: true,
+          committed: { entryId: saved.messageId, target },
+        });
+        if (kind === "failed") {
+          await expect(recorder.waitForRuntimePersistence()).rejects.toBe(failure);
+          await expect(recorder.persistFallback()).rejects.toBe(failure);
+          expect(onPersistenceError).toHaveBeenCalledWith(failure);
+        } else {
+          await recorder.waitForRuntimePersistence();
+          await recorder.persistFallback();
+          expect(onPersistenceError).not.toHaveBeenCalled();
+        }
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(recorder.getAdmissionReceipt()).toBeUndefined();
+        expect(onOriginalInputCommitted).not.toHaveBeenCalled();
+        await expectStored(target, { content: "already saved" });
       },
     );
 

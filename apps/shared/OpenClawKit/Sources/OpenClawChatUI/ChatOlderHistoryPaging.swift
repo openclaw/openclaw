@@ -35,6 +35,7 @@ extension View {
         } action: { _, topDistance in
             // A failed read stays manual until "Try again" succeeds (web `chat-pane-history.ts:332-337`).
             guard reader.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
+                  !scroll.omitsOlderRows || scroll.fullyListedSession == viewModel.currentSessionTarget,
                   viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
                   !viewModel.olderHistoryLoadFailed else { return }
             load()

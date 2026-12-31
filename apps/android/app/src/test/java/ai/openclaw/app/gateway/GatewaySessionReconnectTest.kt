@@ -20,7 +20,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
@@ -50,6 +52,7 @@ import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +68,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 
@@ -304,6 +308,79 @@ class GatewaySessionReconnectTest {
       } finally {
         connected.close()
         shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun foregroundCheckYieldsToNetworkChecksAndSkipsUnfinishedUploads() =
+    runBlocking {
+      for (networkCheckRunning in listOf(false, true)) {
+        val dispatcher = ReconnectTestDispatcher()
+        val ready = Channel<Unit>(Channel.UNLIMITED)
+        val health = CompletableDeferred<Unit>()
+        val unsentBytes = AtomicLong(1_000L)
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            when (method) {
+              "connect" -> socket.send(connectResponseFrame(id))
+              "health" -> health.complete(Unit)
+            }
+          }
+        val harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { ready.trySend(Unit) },
+            webSocketFactory = { client, request, listener ->
+              object : WebSocket by client.newWebSocket(request, listener) {
+                override fun queueSize(): Long = unsentBytes.get()
+              }
+            },
+          )
+        try {
+          connectSession(harness.session, server.port)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { ready.receive() }
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val writeLock = readField<Mutex>(harness.session, "writeLock")
+          for (queuedAtEntry in listOf(1_000_000L, 1_000L)) {
+            val check =
+              writeLock.withLock {
+                unsentBytes.set(queuedAtEntry)
+                harness.session.checkConnectionOnForeground()
+                unsentBytes.set(1_000_000L)
+                readField<Job?>(connection, "networkRestoreProbe")
+              } ?: continue
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+              select<Unit> {
+                health.onAwait { error("Foreground check was queued behind an unfinished upload") }
+                check.onJoin {}
+              }
+            }
+            assertTrue(harness.session.isReady())
+          }
+          unsentBytes.set(1_000L)
+
+          if (!networkCheckRunning) {
+            harness.session.checkConnectionOnForeground()
+            val foregroundCheck = readField<Job>(connection, "networkRestoreProbe")
+            assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
+            harness.session.checkConnectionOnForeground()
+            assertSame(foregroundCheck, readField<Job>(connection, "networkRestoreProbe"))
+            harness.session.retryAfterNetworkRestore()
+            assertTrue(foregroundCheck.isCancelled)
+          } else {
+            harness.session.retryAfterNetworkRestore()
+          }
+          val networkCheck = readField<Job>(connection, "networkRestoreProbe")
+          assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
+          harness.session.checkConnectionOnForeground()
+          harness.session.retryAfterNetworkRestore()
+          assertSame(networkCheck, readField<Job>(connection, "networkRestoreProbe"))
+          assertTrue(networkCheck.isActive)
+          assertTrue(harness.session.isReady())
+          assertEquals(1, server.requestCount)
+        } finally {
+          shutdownReconnectHarness(harness, server)
+        }
       }
     }
 
@@ -674,8 +751,19 @@ class GatewaySessionReconnectTest {
         checkNotNull(server.sockets.lastOrNull()).send("""{"type":"event","event":"$event","payload":$payload}""")
       }
       try {
-        connectSession(harness.session, server.port)
+        val refs = "session-event-field-refs"
+        connectSession(harness.session, server.port, caps = listOf(refs, "session-row-deltas"))
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
+        val patch = """{"session":{"key":"main","version":2,"base":1,"set":{},"remove":[]},"sessionFieldRefs":[11,35,46]}"""
+        send("session.message", patch)
+        assertEquals("session.message" to patch, nextEvent())
+        connectSession(harness.session, server.port, caps = listOf(refs))
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
+        send("sessions.changed", """{"session":{"label":"Notes","key":"main","color":null},"sessionFieldRefs":[0,2]}""")
+        val update = json.parseToJsonElement(checkNotNull(nextEvent().second)).jsonObject
+        assertEquals("Notes", update.getValue("label").jsonPrimitive.content)
+        assertEquals(kotlinx.serialization.json.JsonNull, update.getValue("color"))
+        assertFalse("sessionFieldRefs" in update)
         send("chat", """{"runId":"run","sessionKey":"main","state":"delta","deltaText":"Hello","message":{"role":"assistant","content":[{"type":"text","text":"Hello"}]}}""")
         nextEvent()
         send("agent", """{"runId":"run","sessionKey":"main","stream":"assistant","data":{"text":"Item","delta":"Item"}}""")
@@ -3222,6 +3310,7 @@ class GatewaySessionReconnectTest {
     onReady: (() -> Unit)? = null,
     role: String = "node",
     scopes: List<String> = listOf("node:invoke"),
+    caps: List<String> = emptyList(),
   ) {
     session.connect(
       endpoint =
@@ -3239,7 +3328,7 @@ class GatewaySessionReconnectTest {
         GatewayConnectOptions(
           role = role,
           scopes = scopes,
-          caps = emptyList(),
+          caps = caps,
           commands = emptyList(),
           permissions = emptyMap(),
           client =

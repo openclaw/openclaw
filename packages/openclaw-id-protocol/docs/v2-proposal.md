@@ -702,7 +702,13 @@ The Gateway's `clientRecovery` operations use the existing serialized claw write
 trusted setup owner supplies an independently approved public registration and root pin;
 `register` accepts only an account selector. Authentication and live grant lookup are
 owner dependencies, not proof fields. One pending request per account survives restart;
-a new one replaces it. Changing membership invalidates all requests at that predecessor.
+a new one replaces it. A membership change keeps other accounts' waiting requests, with the
+same code. A request is invalid once its own account is removed or its grant, role,
+recovery key or devices change, and after a reset, unlink, upgrade or new binding. The
+request's predecessor revision and digest record the state it was issued against;
+completion checks the live grant, scope and binding and commits against the current
+revision. A signed approval still names the current revision and digest, so an approver
+must sign again if membership changes first.
 A rejoined member needs a newly approved key matching the new live grant. Replacing
 the old registration drops that incarnation’s devices and pending request atomically.
 `complete` stores the pair, consumes the request and queues a `kit_used` owner notice
@@ -761,7 +767,7 @@ Require normal channel admission separately. Client recovery cannot claim an act
 `nativeRecoveryMlDsa87` requires WebCrypto ML-DSA-87 `raw-seed` import, non-extractable
 signing, `getPublicKey` and public JWK export.
 For software recovery, pass `softwareRecoveryMlDsa87(ml_dsa87)` a trusted implementation
-whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
+(this package ships [libcrux](../libcrux/README.md)) whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
 against the member fixture before selecting a provider. The adapter wraps the expanded
 key in memory for the operation and clears its temporary key bytes. Do not persist the
 recovery signer. Stop if seeded derivation is unavailable; never substitute random keys

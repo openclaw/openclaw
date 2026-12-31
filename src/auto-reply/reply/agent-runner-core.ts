@@ -361,10 +361,7 @@ export async function handleReplyAgentRunError(
   if (isReplyOperationSuperseded(replyOperation)) {
     return {};
   }
-  if (
-    replyOperation.result?.kind === "aborted" &&
-    replyOperation.result.code === "aborted_by_user"
-  ) {
+  if (replyOperation.result?.kind === "aborted") {
     return returnWithQueuedFollowupDrain({});
   }
   if (resolveReplyOperationAbortReason(replyOperation, error) === "restart") {

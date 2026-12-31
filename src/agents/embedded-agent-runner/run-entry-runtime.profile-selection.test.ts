@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { prepareThinkingAttemptFixture } from "../model-profile-thinking.test-support.js";
 import { resolveExtraParams } from "./extra-params.js";
 import { createRunEntryCandidatePlanner } from "./run-entry-runtime.js";
 
@@ -16,7 +17,7 @@ describe("central candidate planner profile selection", () => {
   it.each(["glm-5.2", "GLM-5.2"])(
     "preserves named thinking through the admitted wire row for %s",
     async (modelId) => {
-      const { resolveInitialThinkLevel } = await import("./run/runtime-resolution.js");
+      const { resolveAttemptThinkLevel } = await import("./run/runtime-resolution.js");
       const provider = "zai";
       const cfg = { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } };
       const row = { provider, id: "glm-5.2", reasoning: true };
@@ -39,8 +40,15 @@ describe("central candidate planner profile selection", () => {
         agentRuntime: "openclaw",
         preparedModelProfile: result.preparedModelProfile,
       };
-      expect(resolveInitialThinkLevel(input)).toBe("max");
-      expect(resolveInitialThinkLevel({ ...input, requested: "low" })).toBe("low");
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...input, admittedLevel: result.thinkLevel }),
+        ),
+      ).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "low" })),
+      ).toBe("low");
       expect(result.thinkLevel).toBe("max");
     },
   );
@@ -208,5 +216,63 @@ describe("central candidate planner profile selection", () => {
         "openclaw",
       ),
     ).rejects.toThrow("Unknown profile: unknown/missing");
+  });
+
+  it("marks thinkingTurnExplicit only for the selected model when set for this turn", async () => {
+    const fallback = { provider: "acp-antigravity", model: "gemini-4-neon" };
+    const turnExplicitPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "off",
+        selected: {
+          provider: requested.provider,
+          model: requested.model,
+          level: "off",
+          explicit: true,
+          turnExplicit: true,
+        },
+      },
+    });
+    expect(
+      (await turnExplicitPlan(requested.provider, requested.model, "openclaw"))
+        .thinkingTurnExplicit,
+    ).toBe(true);
+    expect(
+      (await turnExplicitPlan(fallback.provider, fallback.model, "acp-antigravity"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
+
+    const sessionExplicitPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "off",
+        selected: {
+          provider: requested.provider,
+          model: requested.model,
+          level: "off",
+          explicit: true,
+          turnExplicit: false,
+        },
+      },
+    });
+    expect(
+      (await sessionExplicitPlan(requested.provider, requested.model, "openclaw"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
+
+    const unselectedPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: { pinnedLevel: "off" },
+    });
+    expect(
+      (await unselectedPlan(fallback.provider, fallback.model, "acp-antigravity"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import {
   NAVIGATION_AUTO_COLLAPSE_IDLE,
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
+import { shellViewport } from "./shell-viewport.ts";
 
 export abstract class ShellPresentation {
   mobileGatewayStatus: GatewayStatusProps | null = null;
@@ -45,6 +46,7 @@ export abstract class ShellPresentation {
       return;
     }
     this.currentNavDrawerOpen = value;
+    shellViewport.setNavDrawerOpen(value);
     if (!this.disposed) {
       this.requestCommit();
       this.navigation[1]((revision) => revision + 1);

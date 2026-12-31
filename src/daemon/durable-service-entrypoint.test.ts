@@ -2,16 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setEntrypoint } from "../commands/onboard-entrypoint.test-support.js";
 import type { FileLockOptions } from "../infra/file-lock.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { VERSION } from "../version.js";
 import {
+  formatUserRecoveryCliCommand,
   installDurableServiceCli,
   resolveDurableServiceCli,
 } from "./durable-service-entrypoint.js";
 import { resolveGatewayProgramArguments, resolveNodeProgramArguments } from "./program-args.js";
+import { readGatewayServiceCommandLocation } from "./service-command.js";
 import { withGatewayServiceInstallationRecovery } from "./service-update-authority.js";
 
 const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoisted(() => ({
@@ -34,6 +39,10 @@ const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoi
   packageLock: { onAttempt: () => {} },
 }));
 
+vi.mock("./service-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./service-command.js")>()),
+  readGatewayServiceCommandLocation: vi.fn(async () => null),
+}));
 // mock-isolation: record the npm install steps instead of running npm on the test host.
 vi.mock("../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: the fixture copy has no packed dist inventory to verify.
@@ -221,6 +230,25 @@ describe("resolveDurableServiceCli", () => {
     (await resolveDurableServiceCli(stateEnv(), { install: true, service }, npxEntrypoint(version)))
       ?.replacement;
 
+  it("leaves the Gateway's copy unchanged when a node install needs another version", async () => {
+    const liveVersion = liveCopy();
+    const gateway = await plan("1.0.0", "gateway");
+    vi.mocked(readGatewayServiceCommandLocation).mockResolvedValueOnce({
+      programArguments: [process.execPath, gateway!.entrypoint, "gateway"],
+    });
+
+    await expect(
+      installDurableServiceCli({
+        env: stateEnv(),
+        replacement: await plan("2.0.0", "node"),
+        install: async (beforeMutation) => await beforeMutation?.(),
+        verify: async () => true,
+        warn: vi.fn(),
+      }),
+    ).rejects.toThrow("update the Gateway first");
+    expect(liveVersion()).toBe("1.0.0");
+  });
+
   async function raceFailedGatewayInstall(nodeVersion: string) {
     const gatewaySwapped = createDeferredCore();
     const gatewayFails = createDeferredCore();
@@ -318,5 +346,35 @@ describe("resolveDurableServiceCli", () => {
         expect.stringContaining("without a settled service recovery"),
       );
     }
+  });
+});
+
+describe("formatUserRecoveryCliCommand", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const dir of roots.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["durable", undefined, "openclaw gateway install"],
+    ["durable", "default", "openclaw --profile default gateway install"],
+    ["durable", "work", "openclaw --profile work gateway install"],
+    ["npx", "default", `npx openclaw@${VERSION} --profile default gateway install`],
+    ["npx", "work", `npx openclaw@${VERSION} --profile work gateway install`],
+  ] as const)("formats %s entrypoint with OPENCLAW_PROFILE=%s", async (kind, profile, expected) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "recovery-cmd-")));
+    roots.push(dir);
+    await withEnvAsync(
+      {
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_CONTAINER_HINT: undefined,
+      },
+      async () => {
+        await setEntrypoint(dir, kind);
+        expect(await formatUserRecoveryCliCommand("gateway install")).toBe(expected);
+      },
+    );
   });
 });

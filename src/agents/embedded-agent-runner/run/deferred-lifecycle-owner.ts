@@ -233,6 +233,7 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
         startedAtMs,
         diagnosticOwner,
         closeDiagnostics: () => closeDiagnosticEmbeddedRunOwner(diagnosticOwner),
+        supportsTranscriptCommitWait: false,
         queueMessage: async () => {
           throw new Error("active run is switching runtimes");
         },

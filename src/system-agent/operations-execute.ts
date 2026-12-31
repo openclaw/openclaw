@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBoundGateway } from "../tui/tui-types.js";
@@ -18,7 +19,6 @@ import {
   createNoExitRuntime,
   executeSetDefaultModel,
   executeSetup,
-  formatChannelDocsUrl,
   formatConfigValidationLine,
   formatGatewayStatusLine,
   getRegularAgentSetupNotice,
@@ -281,7 +281,7 @@ export async function executeSystemAgentOperation(
           entry.meta.blurb,
           `Configured: ${isConfigured(cfg, entry.id) ? "yes" : "no"}`,
           `Installed: ${installed ? "yes" : "no"}`,
-          `Docs: ${formatChannelDocsUrl(entry.meta.docsPath)}`,
+          `Docs: ${formatDocsLink(entry.meta.docsPath, undefined, { force: false })}`,
           "",
           `Say \`connect ${entry.id}\` to set it up here, or \`open channel wizard for ${entry.id}\` for the masked terminal wizard.`,
         ].join("\n"),
@@ -303,11 +303,11 @@ export async function executeSystemAgentOperation(
     case "memory-import":
       runtime.log(INTERACTIVE_SETUP_GUIDANCE[operation.kind].join("\n"));
       return { applied: false };
-    case "model-setup":
-      runtime.log(
-        "Open Settings → Models → Connect provider. Check the connected Gateway and the selected System or agent scope in Settings before signing in. Connecting another provider does not select it as the active model or require stopping the host. Model selection is separate; replacing credentials for a provider already in use can affect current work. Nothing has changed.",
-      );
+    case "model-setup": {
+      const { formatModelProviderSetup } = await import("./model-provider-setup.js");
+      runtime.log(formatModelProviderSetup(operation.provider));
       return { applied: false };
+    }
     case "model-accounts":
       runtime.log(
         "Manage your personal accounts in Settings → Profile → Connected accounts, or run `openclaw models accounts list` / `openclaw models accounts login <provider>`. Check the Gateway, person, and Personal scope before signing in. Nothing has changed.",
@@ -578,7 +578,7 @@ export async function executeSystemAgentOperation(
         }
         const result = await ctx.commit(() => runGatewayLifecycle(action));
         if (result === false) {
-          throw new Error("Gateway restart did not complete");
+          throw new Error(`Gateway ${action} did not complete`);
         }
         return {
           summary:
