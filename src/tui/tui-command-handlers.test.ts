@@ -1,6 +1,7 @@
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import { createSessionProjection } from "../../packages/gateway-client/src/session-projection.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -944,6 +945,25 @@ describe("tui command handlers", () => {
     expect(harness.applySessionMutationResult).not.toHaveBeenCalled();
     expect(harness.addSystem).toHaveBeenCalledWith("reset failed: reset unavailable");
   });
+
+  it.each([true, false])(
+    "reports whether a timed-out setting was sent (%s)",
+    async (requestSent) => {
+      const timeout = new GatewayClientRequestTimeoutError({
+        method: "sessions.patch",
+        timeoutMs: 30_000,
+        requestSent,
+      });
+      const h = createHarness({ patchSession: vi.fn().mockRejectedValue(timeout) });
+      await h.handleCommand("/fast on");
+      expect(h.addSystem).toHaveBeenCalledExactlyOnceWith(
+        requestSent
+          ? "Timed out waiting for the Gateway. The change may still be saved. You can run the command again."
+          : "fast failed: gateway request timeout for sessions.patch",
+      );
+      expect(h.patchSession).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each<[string, object, SettingOptions?]>([
     [

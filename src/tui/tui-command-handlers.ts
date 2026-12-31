@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tui";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
@@ -244,6 +245,16 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const reportCurrentSessionError = (isCurrent: () => boolean, failure: string, error: unknown) => {
     if (isCurrent()) {
+      if (
+        error instanceof GatewayClientRequestTimeoutError &&
+        error.method === "sessions.patch" &&
+        error.requestSent
+      ) {
+        chatLog.addSystem(
+          "Timed out waiting for the Gateway. The change may still be saved. You can run the command again.",
+        );
+        return;
+      }
       chatLog.addSystem(`${failure}: ${formatTuiErrorMessage(error)}`);
     }
   };
