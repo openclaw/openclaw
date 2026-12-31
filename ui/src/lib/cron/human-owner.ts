@@ -94,9 +94,10 @@ export function cronLostAccess(
     case "automation-owner-removed":
       return "removed";
     case "requester-access-ended":
-      return stream ? "stopped" : "access";
+      return "access";
     case "role-denies":
     case "agent-not-in-role":
+      return "role";
     case "automation-host-sandbox-required":
       return stream ? "stopped" : "role";
     default:
