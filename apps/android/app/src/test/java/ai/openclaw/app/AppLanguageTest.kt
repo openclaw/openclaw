@@ -9,7 +9,6 @@ import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
 import ai.openclaw.app.ui.formatApprovalDuration
-import ai.openclaw.app.ui.formatUsageUpdated
 import android.content.res.Configuration
 import android.os.Build
 import androidx.appcompat.app.AppCompatActivity
@@ -138,7 +137,6 @@ class AppLanguageTest {
         gatewayExecApprovalTextForDisplay("Could not load approvals."),
       )
       assertEquals("1 min", formatApprovalDuration(60_000))
-      assertEquals("2 min", formatUsageUpdated(updatedAtMs = 0, nowMs = 120_000))
     } finally {
       setAppLanguage(previous)
       activity.destroy()

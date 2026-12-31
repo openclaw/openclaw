@@ -216,6 +216,7 @@ private const val CRON_RUN_TRACKING_POLL_MS = 2_000L
 private const val MIC_LIVE_TEXT_WAIT_MS = 1_000L
 private const val CRON_JOBS_PAGE_SIZE = 200
 private const val CRON_RUNS_PAGE_SIZE = 20
+private const val USAGE_REPORT_TIMEOUT_MS = 60_000L
 private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
 private const val USAGE_INCOMPLETE_RETRY_DELAY_MS = 5_000L
@@ -1293,6 +1294,8 @@ class NodeRuntime internal constructor(
   private val usageSummary = GatewaySummaryOwner<GatewayUsageSummary>()
   val usageState: StateFlow<GatewaySummaryState<GatewayUsageSummary>> = usageSummary.state
   private var usageIncompleteRetryJob: Job? = null
+  private val usageReportLoader = UsageReportLoader(scope, ::requestUsageReport)
+  val usageReportState: StateFlow<UsageReportState> = usageReportLoader.state
   private val skillsSummary = GatewaySummaryOwner<List<GatewaySkillSummary>>()
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
   private val _sessionCatalogAvailable = MutableStateFlow(false)
@@ -1888,6 +1891,7 @@ class NodeRuntime internal constructor(
       usageIncompleteRetryJob?.cancel()
       usageIncompleteRetryJob = null
       usageSummary.reset()
+      usageReportLoader.reset()
     }
     skillsSummary.reset()
     synchronized(gatewayDataScopeLock) {
@@ -2760,6 +2764,13 @@ class NodeRuntime internal constructor(
   }
 
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
+
+  fun loadUsageReport(query: UsageQuery) = usageReportLoader.load(query)
+
+  private suspend fun requestUsageReport(paramsJson: String): JsonObject? {
+    val gatewayScope = requireNotNull(captureGatewayDataScope())
+    return json.parseToJsonElement(requestGatewayData(gatewayScope, "sessions.usage", paramsJson, USAGE_REPORT_TIMEOUT_MS)).asObjectOrNull()
+  }
 
   fun refreshSkills() = launchGatewayRefresh { refreshSkillsFromGateway() }
 
@@ -9320,10 +9331,13 @@ class NodeRuntime internal constructor(
       .mapObjects { obj ->
         val displayName = obj.nonBlankString("displayName") ?: return@mapObjects null
         GatewayUsageProviderSummary(
+          provider = obj.nonBlankString("provider") ?: displayName,
           displayName = displayName,
           plan = obj.nonBlankString("plan"),
           error = obj.nonBlankString("error"),
           windows = parseUsageWindows(obj["windows"] as? JsonArray),
+          billing = parseUsageBilling(obj["billing"] as? JsonArray),
+          account = obj.nonBlankString("accountEmail"),
         )
       }
 
@@ -9333,7 +9347,7 @@ class NodeRuntime internal constructor(
         val label = obj.nonBlankString("label") ?: return@mapObjects null
         GatewayUsageWindowSummary(
           label = label,
-          usedPercent = obj.double("usedPercent") ?: 0.0,
+          usedPercent = obj.double("usedPercent"),
           resetAtMs = obj.long("resetAt"),
         )
       }
@@ -9585,15 +9599,18 @@ data class GatewayUsageSummary(
 )
 
 data class GatewayUsageProviderSummary(
+  val provider: String,
   val displayName: String,
   val plan: String?,
   val error: String?,
   val windows: List<GatewayUsageWindowSummary>,
+  val billing: List<GatewayUsageBilling> = emptyList(),
+  val account: String? = null,
 )
 
 data class GatewayUsageWindowSummary(
   val label: String,
-  val usedPercent: Double,
+  val usedPercent: Double?,
   val resetAtMs: Long?,
 )
 
@@ -9791,8 +9808,6 @@ internal fun sanitizeGatewayLogText(value: String): String =
     .replace(gatewayAnsiControlPattern, "")
     .replace(gatewayEscapedAnsiControlPattern, "")
     .replace(gatewayVisibleSgrPattern, "")
-
-private fun JsonObject?.double(key: String): Double? = (this?.get(key) as? JsonPrimitive)?.content?.trim()?.toDoubleOrNull()
 
 private fun parseGatewayStringArray(items: JsonArray?): List<String> =
   items

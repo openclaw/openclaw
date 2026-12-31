@@ -88,12 +88,12 @@ class CommandPaletteLogicTest {
   @Test
   fun workspacePageRemainsReachableThroughPagesMenuAndSearchWithBackToOrigin() {
     val page = nativeString("Usage")
-    val pageDescription = nativeString("Provider limits and quota health.")
+    val pageTab = nativeString("Plan limits")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
       composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
       composeRule.onNodeWithText(page).performScrollTo().performClick()
-      composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
+      composeRule.onNodeWithText(pageTab).assertIsDisplayed()
       assertRuntimeUnchanged()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
@@ -105,8 +105,8 @@ class CommandPaletteLogicTest {
         .onNode(hasText(page) and hasClickAction() and hasSetTextAction().not() and hasAnyAncestor(searchResults))
         .performScrollTo()
         .performClick()
-      composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
-      composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
+      composeRule.onNodeWithText(pageTab).assertIsDisplayed()
+      composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
       assertRuntimeUnchanged()
     }
