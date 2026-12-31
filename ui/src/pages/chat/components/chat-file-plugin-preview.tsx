@@ -40,7 +40,7 @@ export function FilePluginPreview(props: {
   name: string;
   source?: FilePreviewSource | FileSidebarContent | string;
   active?: boolean;
-  onFailure?: () => void;
+  present?: (preview: Element) => Element;
   children?: Element;
 }) {
   const source = createMemo(
@@ -60,10 +60,7 @@ export function FilePluginPreview(props: {
       {({ file, renderer }) => {
         const [bytes, setBytes] = createSignal<Uint8Array>();
         const [failed, setFailed] = createSignal(false);
-        const fail = () => {
-          setFailed(true);
-          props.onFailure?.();
-        };
+        const fail = () => setFailed(true);
         onSettled(() => {
           if (typeof file !== "string" && "content" in file) {
             const encoded = new TextEncoder().encode(file.content);
@@ -93,21 +90,24 @@ export function FilePluginPreview(props: {
           );
           return () => controller.abort();
         });
+        const preview = () => (
+          <Show when={bytes()} fallback={<AttachmentPreviewSkeleton />}>
+            {(value) => (
+              <PluginView
+                kind="filePreviewRenderers"
+                contributionKey={renderer.key}
+                props={{ name: pathDisplayName(props.name), bytes: value() }}
+                mountDefaultView={() => {
+                  fail();
+                  return () => {};
+                }}
+              />
+            )}
+          </Show>
+        );
         return (
           <Show when={!failed()} fallback={props.children}>
-            <Show when={bytes()} fallback={<AttachmentPreviewSkeleton />}>
-              {(value) => (
-                <PluginView
-                  kind="filePreviewRenderers"
-                  contributionKey={renderer.key}
-                  props={{ name: pathDisplayName(props.name), bytes: value() }}
-                  mountDefaultView={() => {
-                    fail();
-                    return () => {};
-                  }}
-                />
-              )}
-            </Show>
+            {props.present ? props.present(preview()) : preview()}
           </Show>
         );
       }}
@@ -120,34 +120,36 @@ export function InlinePluginAttachmentPreview(props: {
   label: string;
   mimeType?: string;
   sizeBytes?: number;
-  source: string;
+  source?: string;
   downloadHref?: string;
   onExpand?: () => void;
-  onFailure: () => void;
+  fallback: Element;
   onLoaded?: () => void;
 }): Element {
   onSettled(() => {
     props.onLoaded?.();
   });
   return (
-    <div class="chat-assistant-attachment-card chat-assistant-attachment-card--document chat-assistant-attachment-card--plugin-preview">
-      <AttachmentCardHeader
-        kind="document"
-        label={props.label}
-        mimeType={props.mimeType}
-        sizeBytes={props.sizeBytes}
-        downloadHref={props.downloadHref}
-        onExpand={props.onExpand}
-        visualMode="preview-with-favicon"
-      />
-      <div class="chat-assistant-attachment-card__plugin-stage">
-        <FilePluginPreview
-          renderer={props.renderer}
-          name={props.label}
-          source={props.source}
-          onFailure={props.onFailure}
-        />
-      </div>
-    </div>
+    <FilePluginPreview
+      renderer={props.renderer}
+      name={props.label}
+      source={props.source}
+      present={(preview) => (
+        <div class="chat-assistant-attachment-card chat-assistant-attachment-card--document chat-assistant-attachment-card--plugin-preview">
+          <AttachmentCardHeader
+            kind="document"
+            label={props.label}
+            mimeType={props.mimeType}
+            sizeBytes={props.sizeBytes}
+            downloadHref={props.downloadHref}
+            onExpand={props.onExpand}
+            visualMode="preview-with-favicon"
+          />
+          <div class="chat-assistant-attachment-card__plugin-stage">{preview}</div>
+        </div>
+      )}
+    >
+      {props.fallback}
+    </FilePluginPreview>
   );
 }

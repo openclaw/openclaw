@@ -1,15 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import {
-  For,
-  Match,
-  Show,
-  Switch,
-  createMemo,
-  createSignal,
-  lazy,
-  onCleanup,
-  refresh,
-} from "solid-js";
+import { For, Match, Show, Switch, createMemo, lazy, onCleanup, refresh } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
@@ -441,14 +431,15 @@ function AttachmentContent(
       props.options.policyKey,
     ]);
   const title = () => attachment().label.trim() || t("chat.imageLightbox.untitled");
-  const pastedTextSource = () => {
+  const previewSource = () => {
     const sourceUrl = model().safeAttachmentUrl;
     return sourceUrl && !isCrossOriginHttpSource(sourceUrl) ? sourceUrl : undefined;
   };
   const ready = () => !props.admission || Boolean(model().media);
-  const [failedPluginSource, setFailedPluginSource] = createSignal<string | undefined>(undefined);
   const pluginPreviewRenderer = createFilePreviewRendererForName(() => {
     if (
+      !ready() ||
+      !previewSource() ||
       (props.presentation ?? "inline") !== "inline" ||
       attachment().kind !== "document" ||
       model().pastedText ||
@@ -462,26 +453,6 @@ function AttachmentContent(
     }
     return { name: attachment().label, mimeType: attachment().mimeType };
   });
-  const inlinePluginPreview = createMemo(
-    () => {
-      if (!ready()) {
-        return undefined;
-      }
-      const renderer = pluginPreviewRenderer();
-      const src = model().safeAttachmentUrl;
-      const source = src && !isCrossOriginHttpSource(src) ? src : undefined;
-      if (!renderer || !source || failedPluginSource() === source) {
-        return undefined;
-      }
-      return { renderer, source };
-    },
-    {
-      equals: (a, b) =>
-        a?.source === b?.source &&
-        a?.renderer.key === b?.renderer.key &&
-        a?.renderer.signal === b?.renderer.signal,
-    },
-  );
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
     scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
@@ -603,7 +574,7 @@ function AttachmentContent(
       </Match>
       <Match when={model().pastedText}>
         <ChatPastedText
-          src={pastedTextSource()}
+          src={previewSource()}
           sizeBytes={model().media?.sizeBytes ?? attachment().sizeBytes}
           scope={scope(attachment().url)}
           onOpen={model().openAttachmentSidebar}
@@ -687,18 +658,18 @@ function AttachmentContent(
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />
       </Match>
-      <Match when={inlinePluginPreview()}>
-        {(inlinePreview) => (
+      <Match when={pluginPreviewRenderer()}>
+        {(renderer) => (
           <ChatLazyBoundary fallback={card()}>
             <LazyInlinePluginAttachmentPreview
-              renderer={inlinePreview().renderer}
+              renderer={renderer()}
               label={attachment().label}
               mimeType={attachment().mimeType}
               sizeBytes={model().media?.sizeBytes ?? attachment().sizeBytes}
-              source={inlinePreview().source}
+              source={previewSource()}
               downloadHref={model().safeAttachmentUrl}
               onExpand={model().openAttachmentSidebar}
-              onFailure={() => setFailedPluginSource(inlinePreview().source)}
+              fallback={card()}
               onLoaded={props.onAssistantAttachmentLoaded}
             />
           </ChatLazyBoundary>
