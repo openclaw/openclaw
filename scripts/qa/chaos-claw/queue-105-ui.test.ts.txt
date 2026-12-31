@@ -249,7 +249,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     user:number;answer:number;prompt:number;text:number;userKey:string;answerRun:string;ordered:boolean;pair:boolean};
   const freshMethod=()=>({sent:0,received:0,shape:null as ReadShape|null});
   const freshProbe={startup:freshMethod(),history:freshMethod(),subscription:freshMethod(),
-    frame:{state:"unobserved",samples:0,dom:0,peak:0,last:0,stable:0,loss:false,reversed:false,dropped:false,orderUnknown:false,everOrdered:false,user:false,answer:false},
+    frame:{state:"unobserved",gap:"none",gapAt:"none",sampleAt:"none",samples:0,dom:0,peak:0,last:0,stable:0,loss:false,reversed:false,dropped:false,orderUnknown:false,everOrdered:false,user:false,answer:false},
     viewer:{account:null as boolean|null,distinct:null as boolean|null,route:null as boolean|null,navigations:0},wire:0};
   let waiting="entry",beforeTeardown=false,previous="";
   // Persist before waits, and on observations that can arrive while blocked. Atomic replacement
@@ -675,7 +675,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     mark("fresh-observer");await fresh.addInitScript(({tag,uid,aid,up,bp,aa,ba})=>{
       if(window!==window.top)return;
       const state={tag,frames:0,peak:0,last:0,drops:0,duplicates:0,reversed:0,stable:0,everMatched:false,firstBlueMs:0,domBlueCount:0,wrongOrder:[] as number[],
-        userId:"",answerId:"",unknownOrder:0,lost:false};
+        userId:"",answerId:"",unknownOrder:0,lost:false,fault:false};
       Object.defineProperty(window,"__queueRecoverySample",{value:state});
       const hidden=()=>{if(document.visibilityState!=="visible")state.lost=true;};
       document.addEventListener("visibilitychange",hidden);window.addEventListener("pagehide",()=>{state.lost=true;});
@@ -726,22 +726,61 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
           }
         }
         state.everMatched ||= ordered;state.stable=ordered?state.stable+1:0;
-        requestAnimationFrame(sample);
       };
-      requestAnimationFrame(sample);
+      const next=()=>{
+        try{sample();requestAnimationFrame(next);}
+        catch{state.fault=true;state.lost=true;} // Never reinstall or erase missed frames.
+      };
+      requestAnimationFrame(next);
     },{tag:docTag,uid:diskPair.user,aid:diskPair.answer,up:prompts[0]!,bp:prompts[1]!,aa:answers[0]!,ba:answers[1]!});
-    const readScreen=()=>fresh.evaluate(()=>(window as unknown as {__queueRecoverySample:{
-      tag:string;frames:number;peak:number;last:number;drops:number;duplicates:number;reversed:number;stable:number;
-      everMatched:boolean;firstBlueMs:number;domBlueCount:number;wrongOrder:number[];userId:string;answerId:string;unknownOrder:number;lost:boolean}}).__queueRecoverySample);
-    const observeScreen=async()=>{
+    type Screen={tag:string;frames:number;peak:number;last:number;drops:number;duplicates:number;reversed:number;stable:number;
+      everMatched:boolean;firstBlueMs:number;domBlueCount:number;wrongOrder:number[];userId:string;answerId:string;unknownOrder:number;lost:boolean;fault:boolean};
+    // Send no host closure and return no live page object. The installed sampler owns
+    // its rAF accumulator; this bridge reads it without taking an extra frame sample.
+    const snapshotExpression=`(() => {
+      const s=window.__queueRecoverySample;
+      if(s===undefined)return "missing";
+      if(!s || typeof s!=="object")return "invalid";
       try{
-        const s=await readScreen();
-        if(s?.tag!==docTag){freshProbe.frame.state=s?"wrong-document":"unobserved";save();return;}
-        Object.assign(freshProbe.frame,{state:"sampled",samples:cap8(s.frames),dom:cap8(s.domBlueCount),peak:cap8(s.peak),
-          last:cap8(s.last),stable:cap8(s.stable),loss:s.lost,reversed:s.reversed>0,dropped:s.drops>0,
-          orderUnknown:s.unknownOrder>0,everOrdered:s.everMatched,user:s.userId===diskPair.user,answer:s.answerId===diskPair.answer});
-        save();return s;
-      }catch(error){freshProbe.frame.state="unavailable";save();throw error;}
+        const keys="tag frames peak last drops duplicates reversed stable everMatched firstBlueMs domBlueCount wrongOrder userId answerId unknownOrder lost fault".split(" ");
+        const raw=JSON.stringify(Object.fromEntries(keys.map(k=>[k,s[k]])));
+        return raw.length<=2048?raw:"large";
+      }catch{return "invalid";}
+    })()`;
+    const frame=freshProbe.frame;
+    const noteGap=(kind:string)=>{
+      if(frame.gap==="none"){frame.gap=kind;frame.gapAt=waiting;}
+    };
+    const observeScreen=async():Promise<Screen|undefined>=>{
+      // A failed read is never retried within its checkpoint. The normal next checkpoint
+      // may capture more diagnostics but can never restore grading eligibility.
+      if(frame.gap!=="none" && frame.sampleAt===waiting)return;
+      frame.sampleAt=waiting;
+      const miss=(kind:string,state="unavailable")=>{frame.state=state;noteGap(kind);save();return undefined;};
+      let raw:unknown;
+      try{raw=await fresh.evaluate(snapshotExpression);}catch(error){
+        const message=error instanceof Error?error.message:"";
+        return miss(fresh.isClosed()?"closed":message.includes("Execution context was destroyed")?"context-destroyed":
+          message.includes("ReferenceError:")?"page-reference":"evaluate");
+      }
+      if(raw==="missing")return miss("missing","unobserved");
+      if(raw==="large")return miss("snapshot-size");
+      if(typeof raw!=="string" || raw==="invalid" || raw.length>2048)return miss("serialization");
+      let s:Screen;
+      try{s=JSON.parse(raw) as Screen;}catch{return miss("serialization");}
+      if(!s || typeof s!=="object")return miss("shape");
+      if(s.tag!==docTag)return miss("document","wrong-document");
+      const count=(x:unknown)=>typeof x==="number" && Number.isSafeInteger(x) && x>=0;
+      if(![s.frames,s.peak,s.last,s.drops,s.duplicates,s.reversed,s.stable,s.firstBlueMs,s.domBlueCount,s.unknownOrder].every(count) ||
+         ![s.everMatched,s.lost,s.fault].every(x=>typeof x==="boolean") || !Array.isArray(s.wrongOrder) ||
+         ![0,4].includes(s.wrongOrder.length) || !s.wrongOrder.every(count) ||
+         !["",diskPair.user].includes(s.userId) || !["",diskPair.answer].includes(s.answerId))return miss("shape");
+      if(s.fault || s.lost)noteGap(s.fault?"sampler":"continuity");
+      Object.assign(frame,{state:"sampled",samples:cap8(s.frames),dom:cap8(s.domBlueCount),peak:cap8(s.peak),
+        last:cap8(s.last),stable:cap8(s.stable),loss:s.lost,reversed:s.reversed>0,dropped:s.drops>0,
+        orderUnknown:s.unknownOrder>0,everOrdered:s.everMatched,user:s.userId===diskPair.user,answer:s.answerId===diskPair.answer});
+      // Persistence is a separate fail-closed boundary, not a browser-read exception.
+      save();return s;
     };
     mark("fresh-route");await fresh.goto(url);await observeScreen();
     mark("fresh-ready");await waitForControlUiGatewayReady(fresh);await observeScreen();
@@ -755,19 +794,19 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     mark("fresh-natural-read");const load=await until(async()=>{await observeScreen();return natural;});
     need(load.user===diskPair.user && load.answer===diskPair.answer && load.at>openedAt,"natural-history");
     mark("fresh-render");const renderDeadline=performance.now()+15_000;
-    while(performance.now()<renderDeadline){const s=await observeScreen();if(s && s.stable>=3)break;await delay(50);}
+    while(performance.now()<renderDeadline){const s=await observeScreen();if(frame.gap!=="none" || (s && s.stable>=3))break;await delay(50);}
     // Sender-side round trip plus subsequent paints, not a recipient refresh.
     mark("final-history");const finalHistory=historyPair(await history());mark("final-storage");const finalStorage=joins(await storage());
     mark("fresh-final-frames");await fresh.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
     mark("final-screen");const screen=await observeScreen();need(screen,"fresh-document");mark("final-sender");const still=await who(sender);
     mark("final-fresh");const freshStill=await who(fresh);
-    need(screen.tag===docTag && !screen.lost && navigations===1 && freshStill.conn===freshId.conn && freshStill.user===owner.user &&
+    need(frame.gap==="none" && screen.tag===docTag && !screen.lost && !screen.fault && navigations===1 && freshStill.conn===freshId.conn && freshStill.user===owner.user &&
       still.conn===owner.conn && still.user===owner.user && old.isClosed() && !badWire && finalsOk(),"continuity");
 
     need(finalHistory?.user===diskPair.user && finalHistory.answer===diskPair.answer && finalStorage?.user===diskPair.user &&
       finalStorage.answer===diskPair.answer && sends.sender===2 && sends.original===0 && sends.fresh===0 &&
       accepted.length===2 && calls.length===2 && !providerMismatch && !badWire,"no-additional-send");
-    const {tag,...render}=screen;
+    const {tag,fault,...render}=screen;
     Object.assign(proof,{fresh:freshId.conn,freshAccount:accountTag(freshId.user),sameAccount:freshId.user===oldId.user,newTab:fresh!==old,oldClosed:old.isClosed(),
       navigations,openedAt,natural:load,liveBlueOnFresh,originalSocketClosed:observedClose===1,finalHistory,finalStorage,render,sends:{...sends},endAt:++tick});
     diag.stage="render-observed";

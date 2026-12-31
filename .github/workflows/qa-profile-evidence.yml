@@ -457,7 +457,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "b0151e1adbcb3a78fa324d925e575eb10f643e4e";
+              const parent = "a83ad020fc26565a748abf361d64c0cf2551016a";
+              const managerFirstHead = "b0151e1adbcb3a78fa324d925e575eb10f643e4e";
               const recoveryThirdHead = "958ab76cac2d7eba52b3709c331dda9b75bbbe3a";
               const recoverySecondHead = "bbccf46651d2fb45e04b17a01c9ad1be0623b686";
               const recoveryFirstHead = "48e2b47c0ac1bd4e90fe535f26777b650951870a";
@@ -534,8 +535,8 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 10);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-manager-recovery-attempt", parent, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -636,7 +637,9 @@ jobs:
                 for (const [tag, head, id, authJob, trialJob, zipId, digest] of [
                   ["recovery-attempt", recoveryFirstHead, 52879634238, 163704917261, 163705014705, 18293744282,
                    "5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"],
-                  ["manager-recovery-attempt", parent, 52886206569, 163726908766, 163727031985, 18298205741,
+                  ["manager-second-attempt", parent, 52888705763, 163735187214, 163735301127, 18299000942,
+                   "7b923e8d46443cde87ec5488ec953fcd8d972715a0107a5a801d7ca0233ba934"],
+                  ["manager-recovery-attempt", managerFirstHead, 52886206569, 163726908766, 163727031985, 18298205741,
                    "5a72dab2ecc901e57aff2eaf72b2fe1ca0b42cd91839bade11e4f96d3c377bb7"],
                   ["recovery-third-attempt", recoveryThirdHead, 52884131985, 163719875098, 163719985690, 18297260425,
                    "e8411296aef137c75895ac1cf85cd03412d3e8933c2046528ae85114d8fbe769"],
@@ -3733,7 +3736,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=b0151e1adbcb3a78fa324d925e575eb10f643e4e
+          parent=a83ad020fc26565a748abf361d64c0cf2551016a
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-{run.sh,verify.py} scripts/qa/chaos-claw/queue-105-ui.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3741,9 +3744,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          3dda3656080ac780b6255c06eb2a3bca8215a8540c816ccf28ad4ae7b648a692  scripts/qa/chaos-claw/queue-105-ui-run.sh
-          f900f489551f7dfdfba78118aa7adc23d2dad60e2fbd5b1b2272907edfb3aece  scripts/qa/chaos-claw/queue-105-ui-verify.py
-          53769b7fb0ad99a86ed19a2dcee809364ff00d37ceb5ce7e9bcbd446337e2a19  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
+          6e720cbcc4cdd0f66503617b49169e3926607fcde33158a6b587b41df2860e93  scripts/qa/chaos-claw/queue-105-ui-run.sh
+          b2ab92b0ee0fc8d0d68548de294096030379333b83d8b5f53f31851dbfc6b8bf  scripts/qa/chaos-claw/queue-105-ui-verify.py
+          3c068d44f97f747b308725acc1b4546c8d764d99311015710c59e74a40d94811  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

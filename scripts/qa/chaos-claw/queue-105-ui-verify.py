@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "b0151e1adbcb3a78fa324d925e575eb10f643e4e"
+PARENT = "a83ad020fc26565a748abf361d64c0cf2551016a"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -257,7 +257,12 @@ def fresh_diagnostic(f):
                  all(s[k]==1 for k in nums) and s["receipts"]!="conflict" and (s["query"]!="blue" or s["receipts"]=="consumed") and
                  s["userKey"]!="conflict" and s["answerRun"]!="conflict","fresh source identity")
     r=f["frame"];nums={"samples","dom","peak","last","stable"};flags={"loss","reversed","dropped","orderUnknown","everOrdered","user","answer"}
-    need(type(r) is dict and set(r)=={"state"}|nums|flags and r["state"] in ("unobserved","unavailable","wrong-document","sampled") and
+    phases=("none","fresh-route","fresh-ready","fresh-identity","fresh-natural-read","fresh-render","final-screen")
+    need(type(r) is dict and set(r)=={"state","gap","gapAt","sampleAt"}|nums|flags and r["state"] in ("unobserved","unavailable","wrong-document","sampled") and
+         r["gap"] in ("none","missing","closed","context-destroyed","page-reference","evaluate","snapshot-size","serialization","shape","document","sampler","continuity") and
+         r["gapAt"] in phases and r["sampleAt"] in phases and (r["gap"]=="none")== (r["gapAt"]=="none") and
+         phases.index(r["gapAt"])<=phases.index(r["sampleAt"]) and
+         (r["state"] not in ("unavailable","wrong-document") or r["gap"]!="none") and
          all(count(r[k]) for k in nums) and all(type(r[k]) is bool for k in flags) and r["last"]<=r["peak"],"fresh screen summary")
 
 
@@ -291,7 +296,8 @@ def trial(status):
     result=dict(profile=PROFILE,case="fresh-tab-history-recovery",suite=SUITE,title=TITLE,signedParent=PARENT,
                 harness=build["harness"],product=PRODUCT,tree=TREE,run=build["run"],attempt=1,
                 priorRun="52876054317",priorHead="4ac8376837015e3c54b381b2c39dd4b637e496b7",priorArtifact="18292977369",
-                recoveryManagerAttempt=dict(run="52886206569",head=PARENT,attempt=1,jobs=["163726908766","163727031985"],
+                priorSamplerRun="52888705763",
+                recoveryManagerAttempt=dict(run="52886206569",head="b0151e1adbcb3a78fa324d925e575eb10f643e4e",attempt=1,jobs=["163726908766","163727031985"],
                                             artifact="18298205741",sha256="5a72dab2ecc901e57aff2eaf72b2fe1ca0b42cd91839bade11e4f96d3c377bb7"),
                 recoveryThirdAttempt=dict(run="52884131985",head="958ab76cac2d7eba52b3709c331dda9b75bbbe3a",attempt=1,jobs=["163719875098","163719985690"],
                                           artifact="18297260425",sha256="e8411296aef137c75895ac1cf85cd03412d3e8933c2046528ae85114d8fbe769"),
@@ -392,7 +398,8 @@ def trial(status):
              not (order[0]<order[1] and order[0]<order[2] and order[1]<order[3] and order[2]<order[3]))
              if s["reversed"] else not order),"frame order witness")
         frame=probe["frame"]
-        need(frame["state"]=="sampled" and all(frame[k]==min(8,s[v]) for k,v in
+        need(frame["gap"]==frame["gapAt"]=="none" and frame["sampleAt"]=="final-screen" and frame["state"]=="sampled" and
+             all(frame[k]==min(8,s[v]) for k,v in
              (("samples","frames"),("dom","domBlueCount"),("peak","peak"),("last","last"),("stable","stable"))) and
              frame["loss"]==s["lost"] and frame["reversed"]==(s["reversed"]>0) and frame["dropped"]==(s["drops"]>0) and
              frame["orderUnknown"]==(s["unknownOrder"]>0) and frame["everOrdered"]==s["everMatched"] and
