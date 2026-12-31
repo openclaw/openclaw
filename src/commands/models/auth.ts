@@ -160,6 +160,7 @@ async function runProviderAuthMethod(
     assertCurrent: params.assertCurrent,
     env: params.env ?? process.env,
     agentDir: params.agentDir,
+    agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     prompter: params.prompter,
     runtime: params.runtime,

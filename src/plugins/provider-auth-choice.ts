@@ -187,6 +187,7 @@ async function prepareProviderPluginAuthMethod(
     prompter: params.prompter,
     method: params.method,
     agentDir,
+    agentId,
     workspaceDir,
     ...(params.signal ? { signal: params.signal } : {}),
     assertCurrent: params.assertCurrent,

@@ -103,6 +103,26 @@ describe("discovery request authority and proxy routing", () => {
       expect.objectContaining({ dispatcher: expect.any(EnvHttpProxyAgent) }),
     );
   });
+
+  it.each([
+    { name: "the server", location: undefined, sent: { credentialSent: true } },
+    {
+      name: "a redirect to another port",
+      location: "http://local-provider.example:8082/v1/models",
+      sent: {},
+    },
+  ])("reports whether $name received the refused credential", async ({ location, sent }) => {
+    const fetch = stubFetch(async () => new Response(null, { status: 401 }), "93.184.216.34");
+    if (location) {
+      fetch.mockResolvedValueOnce(new Response(null, { status: 307, headers: { location } }));
+    }
+    await expect(discover({ apiKey: "fixture-key" })).resolves.toEqual({
+      kind: "http-error",
+      path: "/v1/models",
+      status: 401,
+      ...sent,
+    });
+  });
 });
 
 type DiscoveryOptions = Partial<

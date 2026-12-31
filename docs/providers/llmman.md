@@ -46,9 +46,12 @@ hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 
 ## Getting started
 
-In the Control UI, you can pick **llmman** under **Models** → **Add provider**
-and enter `llmman-local` (or a key from `LLMMAN_API_KEYS`). For a server on
-another host, use the manual config below.
+In the Control UI, a running server appears as **llmman local server** under
+**Available models**; choose **Test & use**. Setup picks a chat model that your
+`modelPolicy.allow` list permits, and the model list then
+[follows the server](#model-discovery). It asks for a key only if the server
+needs one. To enter the key yourself, pick **llmman** under
+**I have an API key**. For a server on another host, use the manual config below.
 
 <Steps>
   <Step title="Install llmman">
@@ -169,6 +172,11 @@ llmman show qwen3.8
 llmman pull qwen3.5:9b
 openclaw models list --provider llmman
 ```
+
+Replies use the saved model list and never wait for the server. If a model you
+just pulled gives `Unknown model`, run
+`openclaw models list --refresh --provider llmman` and try again. The first reply
+with `--local`, or on a Gateway with less than 8 GiB of memory, can need the same.
 
 ### Pull a model from the Control UI
 

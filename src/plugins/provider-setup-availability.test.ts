@@ -7,7 +7,7 @@ const loadManifestMetadataSnapshot = vi.hoisted(() =>
 const resolveManifestProviderAuthChoices = vi.hoisted(() => vi.fn());
 const enablePluginInConfig = vi.hoisted(() => vi.fn());
 const enablePluginWithCapabilityConsent = vi.hoisted(() => vi.fn());
-const resolvePluginProvidersCore = vi.hoisted(() => vi.fn(() => []));
+const resolvePluginProvidersCore = vi.hoisted(() => vi.fn((): unknown[] => []));
 
 // mock-isolation: The fixture supplies the inventory instead of discovering installed plugins.
 vi.mock("./manifest-contract-eligibility.js", () => ({ loadManifestMetadataSnapshot }));
@@ -45,4 +45,18 @@ it("does not execute a discovery runtime that needs capability consent", async (
 it("omits a setup choice whose runtime provider is missing", async () => {
   await expect(detectAvailableSetupProviderIds({ config: {} })).resolves.toEqual(new Set());
   expect(resolvePluginProvidersCore).toHaveBeenCalledOnce();
+});
+
+it("looks for a provider as the agent that is being set up", async () => {
+  const detectAvailability = async ({ agentId }: { agentId?: string }) => agentId === "helper";
+  resolvePluginProvidersCore.mockReturnValue([
+    {
+      id: "ollama",
+      pluginId: "ollama",
+      auth: [{ id: "local", appGuidedSetup: { detectAvailability } }],
+    },
+  ]);
+  const detect = (agentId: string) => detectAvailableSetupProviderIds({ config: {}, agentId });
+  await expect(detect("main")).resolves.toEqual(new Set());
+  await expect(detect("helper")).resolves.toEqual(new Set(["ollama"]));
 });

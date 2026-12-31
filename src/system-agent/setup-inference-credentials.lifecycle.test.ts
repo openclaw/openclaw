@@ -56,7 +56,10 @@ import {
   activateSavedSetupCredential,
   type SetupCredentialActivationReceipt,
 } from "./setup-inference-credential-access.js";
-import { stageProviderAuthCandidate } from "./setup-inference-credentials.js";
+import {
+  stageProviderAuthCandidate,
+  stageProviderAutoCandidate,
+} from "./setup-inference-credentials.js";
 import { withSetupProviderAuthMethod } from "./setup-provider-method.js";
 
 const installRuntime = vi.hoisted(() =>
@@ -134,6 +137,101 @@ describe("setup inference credential provider lifetime", () => {
         clearPluginMetadataLifecycleCaches();
         vi.unstubAllEnvs();
       }
+    });
+  });
+
+  it("tells guided setup the target agent and reuses the model that its sign-in returned", async () => {
+    await withOpenClawTestState({ label: "setup-provider-guided-context" }, async (state) => {
+      const id = "guided-context";
+      const pluginDir = state.path(id);
+      const pluginPath = path.relative(state.stateDir, pluginDir);
+      await state.writeJson(`${pluginPath}/package.json`, {
+        name: `@example/${id}`,
+        version: "1.0.0",
+        type: "commonjs",
+        openclaw: { extensions: ["./index.cjs"], setupEntry: "./index.cjs" },
+      });
+      await state.writeJson(`${pluginPath}/openclaw.plugin.json`, {
+        id,
+        providers: [id],
+        configSchema: { type: "object", properties: {} },
+        setup: { requiresRuntime: true, providers: [{ id }] },
+        providerAuthChoices: [
+          {
+            provider: id,
+            method: "local",
+            choiceId: id,
+            choiceLabel: "Guided context",
+            appGuidedDiscovery: true,
+          },
+        ],
+      });
+      await state.writeText(
+        `${pluginPath}/index.cjs`,
+        `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+          const seen = (ctx) => { throw new Error(JSON.stringify({
+            agentId: ctx.agentId, modelRef: ctx.modelRef,
+          })); };
+          api.registerProvider({ id: ${JSON.stringify(id)}, label: "Guided context", auth: [{
+            id: "local", label: "Local", kind: "custom", wizard: { choiceId: ${JSON.stringify(id)} },
+            run: async (ctx) => ({
+              profiles: [{ profileId: "guided-context:default", credential: {
+                type: "api_key", provider: "guided-context", key: ctx.agentId + "-key",
+              } }],
+              ...(ctx.agentId === "ready" ? { defaultModel: "guided-context/ready" } : {}),
+            }),
+            appGuidedSetup: {
+              detect: async (ctx) => ({ modelRef: "guided-context/" + ctx.agentId }), prepare: async (ctx) => seen(ctx) },
+          }] });
+        } };`,
+      );
+      const cfg: OpenClawConfig = {
+        plugins: {
+          allow: [id],
+          load: { paths: [pluginDir] },
+          entries: { [id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      };
+      await state.writeConfig(cfg);
+      const context = {
+        cfg,
+        snapshot: await readConfigFileSnapshot(),
+        routeAgentId: "helper",
+        workspace: state.workspaceDir,
+        agentDir: state.agentDir(),
+        effects: { credentialsSaved: false, configPersisted: false },
+        beforePersistentEffect: async () => {},
+      };
+      const shared = { surface: "gateway" as const, runtime: createNonExitingRuntime() };
+      const signIn = (routeAgentId: string) =>
+        stageProviderAuthCandidate(
+          {
+            ...context,
+            routeAgentId,
+            params: {
+              ...shared,
+              kind: "provider-auth",
+              authChoice: id,
+              isRemoteProviderAuth: true,
+              prompter: createWizardPrompter({}),
+            },
+          },
+          true,
+        );
+      await expect(signIn("helper")).resolves.toMatchObject({
+        error: expect.stringContaining('{"agentId":"helper","modelRef":"guided-context/helper"}'),
+      });
+      await expect(signIn("ready")).resolves.toMatchObject({ modelRef: "guided-context/ready" });
+      await expect(
+        stageProviderAutoCandidate(
+          {
+            ...context,
+            params: { ...shared, kind: `provider-auto:${id}`, modelRef: `${id}/helper` },
+          },
+          id,
+        ),
+      ).resolves.toEqual({ error: '{"agentId":"helper","modelRef":"guided-context/helper"}' });
     });
   });
 

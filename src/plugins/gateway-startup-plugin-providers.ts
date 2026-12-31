@@ -53,6 +53,7 @@ function collectModelProviderIds(value: unknown): ReadonlySet<string> {
 
 type ManifestModelProviderLookup = {
   modelApis: ReadonlyMap<string, string>;
+  rowlessProviderApis: ReadonlyMap<string, string>;
   providerIds: ReadonlySet<string>;
   cliBackendIds: ReadonlySet<string>;
 };
@@ -76,8 +77,18 @@ function buildManifestModelProviderLookup(
       mergeKeyFilter,
     }).rows.flatMap((row) => (row.api ? [[row.mergeKey, row.api] as const] : [])),
   );
+  const rowlessProviderApis = new Map(
+    manifestRegistry.plugins.flatMap((plugin) =>
+      Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([providerId, provider]) =>
+        provider.api && provider.models.length === 0
+          ? [[normalizeProviderId(providerId), provider.api] as const]
+          : [],
+      ),
+    ),
+  );
   return {
     modelApis,
+    rowlessProviderApis,
     cliBackendIds: new Set(
       manifestRegistry.plugins.flatMap((plugin) => plugin.cliBackends.map(normalizeProviderId)),
     ),
@@ -160,14 +171,18 @@ function configuredModelProviderNeedsRuntimePlugin(params: {
   if (params.manifestModelProviders.cliBackendIds.has(params.providerId)) {
     return true;
   }
-  const providerConfig = params.config.models?.providers?.[params.providerId];
+  const providerConfig = findNormalizedProviderValue(
+    params.config.models?.providers,
+    params.providerId,
+  );
   const configuredModel = providerConfig?.models?.find((model) => model.id === params.modelId);
   const modelApi =
     configuredModel?.api ??
     providerConfig?.api ??
     params.manifestModelProviders.modelApis.get(
       buildModelCatalogMergeKey(params.providerId, params.modelId),
-    );
+    ) ??
+    params.manifestModelProviders.rowlessProviderApis.get(params.providerId);
   if (typeof modelApi === "string") {
     return !CORE_BUILT_IN_MODEL_APIS.has(modelApi);
   }

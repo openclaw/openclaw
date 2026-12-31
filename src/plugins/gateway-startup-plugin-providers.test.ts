@@ -191,6 +191,41 @@ describe("configured Gateway model provider ownership", () => {
     );
   });
 
+  it("needs no runtime plugin for a provider whose saved or declared API is built in", () => {
+    const models = [{ id: "listed" }];
+    const registry = createManifestRegistry([
+      { id: "saved" },
+      loadBundledManifest("llmman"),
+      loadBundledManifest("vercel-ai-gateway"),
+      catalog("rowless-native", { api: "ollama", authScope: "agent", models: [] }),
+      catalog("listing", { api: "openai-completions", models }),
+    ]);
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: {
+            primary: "SAVED/any",
+            fallbacks: [
+              "llmman/any",
+              "vercel-ai-gateway/any",
+              "rowless-native/any",
+              "listing/listed",
+              "listing/any",
+            ],
+          },
+        },
+      },
+      models: {
+        providers: {
+          SAVED: { baseUrl: "http://127.0.0.1/v1", api: "openai-completions", models: [] },
+        },
+      },
+    };
+    expect(collectConfiguredAgentModelProviderIds(config, registry)).toEqual(
+      new Set(["vercel-ai-gateway", "rowless-native", "listing"]),
+    );
+  });
+
   it("does not normalize unrelated rows in a large catalog", () => {
     let unrelatedNormalizationReads = 0;
     const unrelatedModels = Array.from({ length: 10_000 }, (_, index) => ({

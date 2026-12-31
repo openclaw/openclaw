@@ -91,6 +91,7 @@ export async function probeSetupProviderChoices<T>(
 
 export async function detectAvailableSetupProviderIds(params: {
   config: OpenClawConfig;
+  agentId?: string;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<ReadonlySet<string>> {
@@ -117,7 +118,10 @@ export async function detectAvailableSetupProviderIds(params: {
         return undefined;
       }
       try {
-        return (await method.appGuidedSetup.detectAvailability(context))
+        return (await method.appGuidedSetup.detectAvailability({
+          ...context,
+          agentId: params.agentId,
+        }))
           ? choice.providerId
           : undefined;
       } catch (error) {
