@@ -38,6 +38,7 @@ async function run(
   signal?: AbortSignal,
   provider = "telegram",
   mediaMaxMb?: number,
+  timeoutSeconds?: number,
 ) {
   return await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
     withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
@@ -62,7 +63,15 @@ async function run(
       };
       const cfg: OpenClawConfig = {
         ...(mediaMaxMb ? { agents: { defaults: { mediaMaxMb } } } : {}),
-        tools: { media: { audio: { native, ...(scope ? { scope: { default: scope } } : {}) } } },
+        tools: {
+          media: {
+            audio: {
+              native,
+              ...(scope ? { scope: { default: scope } } : {}),
+              ...(timeoutSeconds ? { timeoutSeconds } : {}),
+            },
+          },
+        },
       };
       await attachNativeAudio({ ctx, cfg, signal });
       return ctx.media ?? [];
@@ -73,6 +82,16 @@ async function run(
 describe("attachNativeAudio", () => {
   beforeEach(() => {
     transcode.mockReset().mockResolvedValue({ buffer: mp3, contentType: "audio/mpeg" });
+  });
+
+  it.each([
+    { timeoutSeconds: undefined, timeoutMs: 60_000 },
+    { timeoutSeconds: 240, timeoutMs: 240_000 },
+  ])("converts within the configured time limit: $timeoutMs ms", async (testCase) => {
+    await run("all", undefined, true, undefined, "telegram", undefined, testCase.timeoutSeconds);
+    expect(transcode).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: testCase.timeoutMs }),
+    );
   });
 
   it("attaches every inbound recording and keeps its transcription state", async () => {

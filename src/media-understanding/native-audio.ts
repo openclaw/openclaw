@@ -16,13 +16,12 @@ import {
   type MediaFact,
 } from "../media/media-facts.js";
 import { saveMediaBuffer } from "../media/store.js";
-import { resolveScopeDecision } from "./resolve.js";
+import { MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
+import { resolveScopeDecision, resolveTimeoutMs } from "./resolve.js";
 import {
   createScopedMediaAttachmentCache,
   normalizeMediaAttachments,
 } from "./runner.attachments.js";
-
-const NATIVE_AUDIO_LOAD_TIMEOUT_MS = 60_000;
 
 export async function attachNativeAudio(params: {
   ctx: MsgContext;
@@ -50,6 +49,10 @@ export async function attachNativeAudio(params: {
   if (attachments.length === 0) {
     return;
   }
+  const timeoutMs = resolveTimeoutMs(
+    audio.timeoutSeconds,
+    MEDIA_CAPABILITY_DEFAULTS.audio.timeoutSeconds,
+  );
   const cache = createScopedMediaAttachmentCache(attachments, params);
   let remaining = MAX_CONVERTED_AUDIO_BYTES;
   for (const fact of facts) {
@@ -69,7 +72,7 @@ export async function attachNativeAudio(params: {
       const source = await cache.getBuffer({
         attachmentIndex: index,
         maxBytes: MAX_AUDIO_BYTES,
-        timeoutMs: NATIVE_AUDIO_LOAD_TIMEOUT_MS,
+        timeoutMs,
         signal,
       });
       const limit = Math.max(0, Math.min(remaining, clipLimit));
@@ -84,6 +87,7 @@ export async function attachNativeAudio(params: {
         : await transcodeAudioBufferForModel({
             audioBuffer: source.buffer,
             maxBytes: limit,
+            timeoutMs,
             signal,
           });
       signal?.throwIfAborted();

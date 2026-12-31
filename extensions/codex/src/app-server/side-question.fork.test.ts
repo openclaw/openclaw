@@ -351,7 +351,11 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       readCodexAppServerBindingMock.mockReturnValue(marked);
       return client;
     });
-    await expect(start()).rejects.toThrow("cannot reuse audio history");
+    await expect(start()).rejects.toMatchObject({
+      code: "SIDE_QUESTION_UNAVAILABLE",
+      message: expect.stringContaining("cannot reuse audio history"),
+      userMessage: expect.stringContaining("Send a normal message first"),
+    });
     expect(client.request.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
   });
 

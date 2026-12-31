@@ -209,8 +209,12 @@ export async function runCodexAppServerSideQuestion(
   });
   const assertAudioHistoryAllowed = (fingerprint: string | undefined) => {
     if (!canReuseNativeAudioHistory(fingerprint, { ...params, config: params.cfg })) {
-      throw new Error(
-        "Codex /btw cannot reuse audio history under the current policy. Send a normal message first.",
+      throw new CodexSideQuestionUnavailableError(
+        "Codex /btw cannot reuse audio history under the current policy.",
+        {
+          userMessage:
+            "Codex can't answer side questions here yet, because its thread contains recordings that this chat may not reuse. Send a normal message first.",
+        },
       );
     }
   };
