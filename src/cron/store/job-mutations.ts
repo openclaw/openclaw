@@ -129,6 +129,7 @@ const PREVIOUS_OWNER_REFUSALS: ReadonlySet<string> = new Set([
   "automation-host-sandbox-required",
   "invitation-ended",
   "automation-owner-removed",
+  "automation-owner-unrecorded",
 ]);
 
 export function planCronJobMutation(

@@ -369,6 +369,10 @@ it.each([true, false])("a script taken over keeps its setting (on: %s)", async (
 it.each([
   { failure: operatorRefusalText("requester-access-ended", "run this automation"), kept: false },
   {
+    failure: operatorRefusalText("automation-owner-unrecorded", "run this automation"),
+    kept: false,
+  },
+  {
     failure:
       "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.",
     kept: false,
