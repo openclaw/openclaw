@@ -2003,9 +2003,14 @@ describe("talk realtime gateway relay", () => {
         const closed = submitToolResult.mock.calls.filter(
           ([id, , options]) => id !== "native" && !options?.willContinue,
         );
-        expect(closed.map(([id, result]) => [id, result.reason])).toEqual([
-          ["older", "steered_follow_up"],
-          ["newest", "steered_follow_up"],
+        expect(
+          closed.map(([id, result, options]) => [
+            id,
+            suppression ? options?.suppressResponse : result.reason === "steered_follow_up",
+          ]),
+        ).toEqual([
+          ["older", true],
+          ["newest", true],
         ]);
       },
     );

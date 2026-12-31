@@ -756,6 +756,7 @@ it.each([
         bridge.sendUserMessage.mock.calls.filter(([text]) =>
           text.includes("OpenClaw stopped before finishing."),
         );
+      request?.onResponseDone?.({ status: "completed" });
       await vi.waitFor(() => expect(notices()).toHaveLength(failed ? 1 : 0));
       if (mode === "spoken with a command pending") {
         await submit("storage", "OpenClaw finished with no text.");
