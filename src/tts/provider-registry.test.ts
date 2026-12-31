@@ -121,6 +121,39 @@ describe("speech provider registry", () => {
       await resolveTtsProviderAsync(resolveTtsConfig(personaConfig), "/unused", registry, {}),
     ).toBe("fallback");
     expect(await select(personaConfig, {}, availableProviders)).toBe("fallback");
+    for (const [binding, expected] of [
+      [undefined, "fallback"],
+      [{}, "first"],
+    ] as const) {
+      const strictPersona = resolveTtsConfig({
+        ...fallbackOnly.sourceConfig,
+        tts: {
+          persona: "narrator",
+          personas: {
+            narrator: {
+              fallbackPolicy: "fail",
+              providers: { fallback: {}, ...(binding ? { first: binding } : {}) },
+            },
+          },
+        },
+      });
+      expect
+        .soft(await resolveTtsProviderAsync(strictPersona, "/unused", registry, {}))
+        .toBe(expected);
+      await expect
+        .soft(
+          resolvePreparedTtsProvider({
+            config: strictPersona,
+            prefs: {},
+            providers: availableProviders,
+            configuredByProvider: new Map([
+              ["first", true],
+              ["fallback", true],
+            ]),
+          }),
+        )
+        .resolves.toBe(expected);
+    }
     const explicit = resolveTtsConfig({
       agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
     });

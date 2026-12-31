@@ -419,6 +419,13 @@ function* ttsProviderChoices(
     return;
   }
   const candidates = new Set(providers);
+  if (activePersona?.fallbackPolicy === "fail") {
+    for (const provider of candidates) {
+      if (!resolvePersonaProviderConfig(activePersona, provider)) {
+        candidates.delete(provider);
+      }
+    }
+  }
   const voiceRefs = resolveSupportedVoiceModelRefs({ config: voiceModel, providers });
   for (const ref of voiceRefs) {
     const candidate = findInventoryProvider(providers, ref.provider);
