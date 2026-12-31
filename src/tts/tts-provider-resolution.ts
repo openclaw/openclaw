@@ -697,7 +697,9 @@ function resolveSpeechProviderConfiguration(
     return undefined;
   }
   const chosenProvider = resolveChosenTtsProvider(config, selection?.prefs, registry);
-  const persona = resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {});
+  const persona = chosenProvider
+    ? resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {})
+    : undefined;
   return {
     provider: resolvedProvider,
     allowSavedKey:

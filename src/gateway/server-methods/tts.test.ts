@@ -141,6 +141,7 @@ describe("ttsHandlers", () => {
       (
         [
           [false, undefined, false, true, false],
+          [false, "present", false, true, false],
           [true, undefined, false, true, false],
           [true, "missing", false, false, false],
           [true, "present", false, true, false],
@@ -163,7 +164,12 @@ describe("ttsHandlers", () => {
         provider === "elevenlabs" ? "saved-key" : undefined,
       );
       const providers = [
-        makeProvider("openai", "OpenAI", false, 1),
+        {
+          ...makeProvider("openai", "OpenAI", false, 1),
+          isConfigured: vi.fn(({ providerConfig }: SpeechProviderConfiguredContext) =>
+            Boolean(providerConfig.apiKey),
+          ),
+        },
         {
           ...makeProvider("elevenlabs", "ElevenLabs", false, 2),
           isConfigured: vi.fn(
@@ -189,7 +195,10 @@ describe("ttsHandlers", () => {
           personas: {
             narrator: {
               fallbackPolicy: "fail",
-              providers: { openai: {}, ...(binding === "present" ? { elevenlabs: {} } : {}) },
+              providers: {
+                openai: configuredFallback ? {} : { apiKey: "persona-key" },
+                ...(binding === "present" ? { elevenlabs: {} } : {}),
+              },
             },
           },
         };
