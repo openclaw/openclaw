@@ -445,7 +445,8 @@ internal fun ChatScreen(
   val filePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
-  val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey)
+  var reopenAdd by remember(composerOwner) { mutableStateOf(false) }
+  val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey, onBack = { reopenAdd = true })
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -536,6 +537,26 @@ internal fun ChatScreen(
       return false
     }
     return true
+  }
+
+  LaunchedEffect(reopenAdd, foreground) {
+    if (!reopenAdd || !foreground) return@LaunchedEffect
+    reopenAdd = false
+    attachmentPicker.open(composerOwner, sessionKey)
+  }
+
+  fun openBranches() {
+    if (!viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) return
+    val previous = branchPicker.visible
+    branchPicker.open(composerOwner, sessionKey)
+    branchPicker.visible?.takeIf { it !== previous && !it.geometry.revoked }?.let { session ->
+      val opening = ChatBranchOpening(session, selectionGeneration)
+      branchOpening = opening
+      // Reads can start before placement; admitted operations outlive the keyed sheet.
+      scope.launch {
+        if (isCurrentBranchOpening(opening)) viewModel.refreshChatSessionBranches()
+      }
+    }
   }
 
   val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
@@ -828,18 +849,7 @@ internal fun ChatScreen(
       },
       onOpenBranchSwitcher = {
         dismissDetails()
-        if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) {
-          val previous = branchPicker.visible
-          branchPicker.open(composerOwner, sessionKey)
-          branchPicker.visible?.takeIf { it !== previous && !it.geometry.revoked }?.let { session ->
-            val opening = ChatBranchOpening(session, selectionGeneration)
-            branchOpening = opening
-            // Reads can start before placement; admitted operations outlive the keyed sheet.
-            scope.launch {
-              if (isCurrentBranchOpening(opening)) viewModel.refreshChatSessionBranches()
-            }
-          }
-        }
+        openBranches()
       },
     )
   }
@@ -1200,26 +1210,25 @@ internal fun ChatScreen(
       attachmentPicker.retire(opening)
     }
     key(opening) {
-      ChatAttachmentMenu(
+      ChatAddSheet(
         opening = opening,
-        composerAnchor = composerAnchor,
         admit = { attachmentPicker.admit(opening) },
         onDismiss = { attachmentPicker.retire(opening) },
-        permissionMode = activeSession?.permissionMode,
-        permissionModePending = permissionModePending,
-        permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
         onOpenCamera = {
           if (attachmentPicker.admit(opening)) {
             captureCamera()
             attachmentPicker.retire(opening)
           }
         },
-        onOpenPermissions = {
-          if (attachmentPicker.admit(opening)) {
-            attachmentPicker.retire(opening)
-            accessPicker.open(composerOwner, sessionKey)
-          }
-        },
+        onOpenBranches =
+          if (sessionBranches.size > 1) {
+            {
+              attachmentPicker.retire(opening)
+              openBranches()
+            }
+          } else {
+            null
+          },
         onBrowseGallery = {
           pickAttachment(imagePickerOwnerCheckpoint) {
             pickImages.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
