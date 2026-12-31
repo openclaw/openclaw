@@ -3,17 +3,19 @@ import SwiftUI
 enum ChatPeerAuthor: Hashable {
     case person(ChatMessageSender, hue: Int)
     case awaitingViewer(ChatMessageSender)
+    case agent(id: String, name: String)
     case unattributed
 
     var sender: ChatMessageSender? {
         switch self {
         case let .person(sender, _), let .awaitingViewer(sender): sender
-        case .unattributed: nil
+        case .agent, .unattributed: nil
         }
     }
 
     var name: String {
-        self.sender?.name ?? String(localized: "Message")
+        if case let .agent(_, name) = self { return name }
+        return self.sender?.name ?? String(localized: "Message")
     }
 }
 
@@ -32,6 +34,7 @@ enum ChatPeerAuthorship {
     static func placements(
         in rows: [ChatTranscriptRow],
         viewerProfileID: String?,
+        agentName: (String) -> String = { $0 },
         isLocalSend: (UUID) -> Bool = { _ in false }) -> [UUID: ChatPeerPlacement]
     {
         let viewerKey = viewerProfileID.map { "profile:\($0)" }
@@ -39,6 +42,12 @@ enum ChatPeerAuthorship {
         var placements: [UUID: ChatPeerPlacement] = [:]
         for row in rows {
             guard case let .message(message) = row, message.role.lowercased() == "user" else {
+                previousKey = nil
+                continue
+            }
+            if let id = message.openingAgentID {
+                placements[message.presentationID] = ChatPeerPlacement(
+                    author: .agent(id: id, name: agentName(id)), showsAuthor: true)
                 previousKey = nil
                 continue
             }
@@ -68,6 +77,21 @@ enum ChatPeerAuthorship {
 }
 
 #if os(iOS)
+struct ChatOpeningAgentAvatar: View {
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
+    let id: String
+    let size: CGFloat
+
+    var body: some View {
+        if let image = self.model?.agentPresentation?(self.id)?.image {
+            ChatAgentAvatar(text: nil, name: nil, tint: nil, size: self.size, image: image)
+                .accessibilityHidden(true)
+        } else {
+            OpenClawSubagentAvatar(key: self.id, size: self.size)
+        }
+    }
+}
+
 /// Space between list cells (iOS): 18 pt when the author changes, 3 pt between one author's
 /// messages, and the native spacing everywhere else.
 struct ChatRowSpacing {
@@ -155,7 +179,15 @@ struct ChatPeerRow: ViewModifier {
     func body(content: Content) -> some View {
         if let placement {
             VStack(alignment: .leading, spacing: 4) {
-                if placement.showsAuthor, case let .person(sender, hue) = placement.author {
+                if case let .agent(id, name) = placement.author {
+                    HStack(spacing: 6) {
+                        ChatOpeningAgentAvatar(id: id, size: self.avatarSize)
+                        Text(verbatim: name)
+                            .font(OpenClawChatTypography.footnoteSemiBold)
+                            .foregroundStyle(OpenClawChatTheme.muted)
+                            .lineLimit(1)
+                    }
+                } else if placement.showsAuthor, case let .person(sender, hue) = placement.author {
                     HStack(spacing: 6) {
                         OpenClawChatPersonInitials(
                             name: sender.name,
@@ -199,6 +231,7 @@ extension ChatPeerAuthorship {
         return self.placements(
             in: rows,
             viewerProfileID: model.transcriptViewerProfileID,
+            agentName: model.openingAgentName,
             isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]

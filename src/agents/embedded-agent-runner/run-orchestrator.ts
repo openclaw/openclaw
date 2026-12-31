@@ -713,7 +713,7 @@ async function runEmbeddedAgentForSession(
         }
         const error = result.meta.error?.message ?? terminal?.getDeferredError();
         terminal?.emit(error ? "error" : "end", error ? new Error(error) : result, {
-          ...resolveAgentLifecycleTerminalMetadata(result.meta),
+          ...resolveAgentLifecycleTerminalMetadata(result.meta, terminal),
           ...(result.meta.agentMeta?.terminalReceipt
             ? {
                 assistantTranscriptIdempotencyKey:

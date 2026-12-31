@@ -105,6 +105,7 @@ import {
   resolveBoundAcpSessionForCommandReset,
 } from "./session-conversation-binding.js";
 import {
+  dropSessionKeyDeliveryTarget,
   maybeRetireLegacyMainDeliveryRoute,
   resolveSessionDeliveryRoute,
 } from "./session-delivery.js";
@@ -667,6 +668,9 @@ async function initSessionStateAttemptLocked(
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
+  }
+  if (!keepDeliveryRoute) {
+    sessionEntry.delivery = dropSessionKeyDeliveryTarget(sessionEntry.delivery);
   }
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);

@@ -11,7 +11,7 @@ import {
   getSubagentRunByRunId as getRun,
   resetSubagentRegistryForTests,
 } from "./subagents/registry/subagent-registry.test-helpers.js";
-import { consumeSwarmStructuredOutput } from "./tools/structured-output-tool.js";
+import { consumeSwarmStructuredOutput } from "./subagents/swarm/swarm-structured-output.js";
 
 const runId = "collector-tool-contract";
 const sessionKey = "agent:main:subagent:collector-contract";

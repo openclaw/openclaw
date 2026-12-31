@@ -259,11 +259,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.outboxHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
-                    cursor: nil,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     route: route)
             },
@@ -1094,7 +1094,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
         // Keep the former window when the cap clips live text, a complete display group, or unpageable rows.
-        payload.inFlightRun != nil || self.clipsUnpageableHistory(payload)
+        guard payload.inFlightRun != nil else { return self.clipsUnpageableHistory(payload) }
+        return payload.inFlightRunUnclipped != true || payload.hasMore != false ||
+            payload.olderCursor != nil || payload.deltaCursor == nil || payload.windowReset == true ||
+            self.clipsUnpageableHistory(payload)
     }
 
     static func clipsUnpageableHistory(_ payload: OpenClawChatHistoryPayload) -> Bool {
@@ -1104,7 +1107,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         } == true
     }
 
-    private static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
+    static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
         guard let error = error as? GatewayResponseError,
               error.method == "chat.history", error.code == "INVALID_REQUEST" else { return false }
         return error.message == "invalid chat.history params: at root: unexpected property 'maxBytes'"

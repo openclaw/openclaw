@@ -118,6 +118,7 @@ struct ChatTranscriptPresentation {
     let metadata: [UUID: ChatMessageMetadata]
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
+    var actionSources: [OpenClawChatMessage] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
     var activeTurnStart: (run: String, row: Int, inspectionRow: Int)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
@@ -172,6 +173,13 @@ struct ChatTranscriptPresentation {
         #endif
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
+
+        func previousMessages(for model: OpenClawChatViewModel) -> [OpenClawChatMessage]? {
+            guard let history = self.last?.inputs.history, history.owner == ObjectIdentifier(model),
+                  history.session == model.currentSessionTarget, history.sessionID == model.sessionId
+            else { return nil }
+            return history.messages
+        }
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             var appended = false
@@ -286,6 +294,7 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
+                actionSources: inputs.history.messages,
                 narratedStretch: projected.narratedStretch,
                 activeTurnStart: inputs.state.narratedRunID.map { ($0, prefix.rows.count, cut) })
         }
@@ -566,6 +575,7 @@ extension ChatTranscriptPresentation.Inputs {
             metadata: metadata,
             repeats: prepared.repeats,
             inspectionRows: inspectionRows,
+            actionSources: self.history.messages,
             narratedStretch: narratedStretch)
     }
 }
