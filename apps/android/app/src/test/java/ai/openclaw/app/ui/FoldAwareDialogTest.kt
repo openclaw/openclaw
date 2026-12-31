@@ -316,7 +316,7 @@ class FoldAwareDialogTest {
     }
     val dialog = latestDialog()
     val textLayouts = mutableListOf<TextLayoutResult>()
-    composeRule.onNodeWithText("Trust this Gateway?").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+    composeRule.onNodeWithText("Certificate changed").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
       assertTrue(it(textLayouts))
     }
     assertEquals(
@@ -329,17 +329,17 @@ class FoldAwareDialogTest {
     emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
     val scroll = composeRule.onNode(hasScrollAction())
     val message = composeRule.onNodeWithText("Saved SHA-256")
-    composeRule.onNodeWithText("Trust this Gateway?").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Certificate changed").performScrollTo().assertIsDisplayed()
     val before = message.getUnclippedBoundsInRoot()
     scroll.performTouchInput { swipeUp() }
     assertTrue("A real swipe must move the certificate content", message.getUnclippedBoundsInRoot().top < before.top)
-    for (label in listOf("Connect", "Cancel", "Trust only this certificate", "Connect")) {
+    for (label in listOf("Use Android system trust", "Connect", "Cancel", "Trust only this certificate", "Connect")) {
       val action = reach(label)
       assertInside(screenBounds(action, dialogView(dialog)), Rect(0, 0, 490, 490))
       action.performClick()
     }
     assertEquals(listOf("system", "decline", "accept:null"), callbacks)
-    composeRule.onNodeWithText("Trust this Gateway?").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Certificate changed").performScrollTo().assertIsDisplayed()
   }
 
   @Test
