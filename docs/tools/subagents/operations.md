@@ -27,12 +27,15 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If the model runtime changes during initial preparation of a native child or a parent continuation,
+If the model runtime changes during initial preparation of a native child,
 OpenClaw can make up to three preparation attempts. These attempts keep the
 original timeout and respect Stop. They do not repeat a turn that has started.
 
-If delivery still fails, OpenClaw saves the result in the requester conversation
-when possible instead of scheduling more delivery retries. New work is not blocked.
+If the parent's turn can't start, OpenClaw keeps the saved result and tries again,
+waiting up to a minute between attempts. It also continues after a Gateway
+restart. New work is not blocked. If the turn starts but ends without an answer,
+the chat is told that the helper has finished and that you can ask for its
+result, unless the result was only meant for the parent.
 
 Use `/subagents info <runId>` to check the result and any error.
 `Completion handling: settled` means OpenClaw finished handling the child’s
