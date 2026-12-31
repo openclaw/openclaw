@@ -13843,7 +13843,6 @@
 ["updates.history.errorOutput","Error output","오류 출력","2026-12-04T22:50:43.923Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","이전 버전으로 돌아가기","2026-12-07T10:17:59.029Z"]
 ["updates.history.facts.installedAs","Installed as","설치 형태","2026-12-07T10:17:59.029Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{branch} 브랜치의 {kind}","2026-12-07T10:17:59.029Z"]
 ["updates.history.facts.typical","Typical update","일반적인 업데이트 시간","2026-12-07T10:17:59.029Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","게이트웨이 오프라인 시간: 약 {downtime}","2026-12-07T14:38:30.285Z"]
 ["updates.history.facts.typicalValue","About {total}","약 {total}","2026-12-07T10:17:59.029Z"]

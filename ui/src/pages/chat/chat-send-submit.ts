@@ -389,12 +389,11 @@ async function submitChat(
       }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
-      const images = deliveredAttachments.filter((item) => item.mimeType.startsWith("image/"));
-      const submitKey = chatSubmitKey(host, "local", message, images);
+      const submitKey = chatSubmitKey(host, "local", message, deliveredAttachments);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        if (images.length) {
-          const sent = await host.openSessionCompanion?.(question, images);
+        if (attachments) {
+          const sent = await host.openSessionCompanion?.(question, attachments);
           if (!sent || !submitGuardOptions.isCurrent()) {
             return;
           }
@@ -402,11 +401,9 @@ async function submitChat(
         const recovery = captureChatCommandComposerRecovery(
           host,
           submitGuardOptions.scope,
-          clearComposer(
-            images.length ? { sentIds: new Set(images.map((image) => image.id)) } : "all",
-          ),
+          clearComposer("annotations"),
         );
-        const opened = images.length > 0 || (await host.openSessionCompanion?.(question));
+        const opened = Boolean(attachments) || (await host.openSessionCompanion?.(question));
         settleChatCommandComposer(
           host,
           recovery,

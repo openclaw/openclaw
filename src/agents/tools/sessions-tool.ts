@@ -440,10 +440,13 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       if (values.model !== undefined && !inProcessGatewayAvailable) {
         return jsonResult({ status: "forbidden", error: "Model patch needs in-process gateway." });
       }
-      const patchGateway: AgentToolGatewayRequestCaller = async (request) =>
-        values.model === undefined
-          ? await gatewayRequest(request)
-          : await withAgentSessionModelPatchOrigin(async () => await gatewayRequest(request));
+      const patchGateway: AgentToolGatewayRequestCaller = async (request) => {
+        const patchRequest =
+          values.archived === false ? { ...request, timeoutMs: null, signal } : request;
+        return values.model === undefined
+          ? await gatewayRequest(patchRequest)
+          : await withAgentSessionModelPatchOrigin(async () => await gatewayRequest(patchRequest));
+      };
       if (params.targets !== undefined) {
         return jsonResult(
           await runSessionsToolPatchMany({
