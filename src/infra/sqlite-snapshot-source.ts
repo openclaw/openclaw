@@ -82,12 +82,12 @@ function snapshotParent(temporary = isTemporaryStateRead()): string {
   if (!temporary) {
     return resolvePrivateSqliteSnapshotStagingRoot();
   }
-  const root = tmpdir();
+  let parent = tmpdir();
   try {
-    const parent =
+    parent =
       process.platform === "win32" || process.platform === "android"
-        ? path.resolve(root)
-        : fs.realpathSync.native(root);
+        ? path.resolve(parent)
+        : fs.realpathSync.native(parent);
     assertSafeTempAncestors(
       path.join(parent, SQLITE_SNAPSHOT_PREFIX),
       { purpose: "worker", requireTrustedOwner: true },
@@ -95,7 +95,7 @@ function snapshotParent(temporary = isTemporaryStateRead()): string {
     );
     return parent;
   } catch (error) {
-    throw sqliteSnapshotStagingError(root, error, true);
+    throw sqliteSnapshotStagingError(parent, error, true);
   }
 }
 

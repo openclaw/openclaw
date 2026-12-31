@@ -376,8 +376,11 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
       return stat;
     }) as typeof lstatSync);
     const ownership = /owned by root or the current user.*set TMPDIR/s;
-    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(ownership);
-    await expect(withArtifactPreservingStateReads(prepare, options)).rejects.toThrow(ownership);
+    for (const preview of [discover, prepare]) {
+      const result = withArtifactPreservingStateReads(() => preview(), options);
+      await expect(result).rejects.toThrow(ownership);
+      await expect(result).rejects.toThrow(`snapshot staging root ${parent}:`);
+    }
     expect(allocate).not.toHaveBeenCalledWith(path.join(parent, SQLITE_SNAPSHOT_PREFIX));
     expect(fs.readdirSync(parent)).toEqual([]);
     expectUnchanged();
