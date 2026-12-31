@@ -23,10 +23,7 @@ import {
 } from "./session-accessor.sqlite-closed-reset-interval.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
-import {
-  findUnindexedActiveTranscriptEntry,
-  iterateUnindexedActiveTranscriptNavigation,
-} from "./session-accessor.sqlite-history-navigation.js";
+import { iterateUnindexedActiveTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
@@ -248,27 +245,7 @@ export function readDisplayableActiveEventMetadataById(
   projection: CurrentTranscriptProjection,
   eventId: string,
 ) {
-  const indexed = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    selectDisplayableActiveEvents(projection).where("identity.event_id", "=", eventId),
-  );
-  assertTranscriptNavigationValid(indexed?.navigation_valid);
-  if (indexed) {
-    return indexed;
-  }
-  const unindexed = findUnindexedActiveTranscriptEntry(projection, eventId);
-  if (
-    !unindexed ||
-    (unindexed.message_position === null && !isVisibleHistoryNonMessageEvent(unindexed.event))
-  ) {
-    return undefined;
-  }
-  return {
-    event_seq: unindexed.event_seq,
-    active_position: unindexed.active_position,
-    message_position: unindexed.message_position,
-    event_type: typeof unindexed.event.type === "string" ? unindexed.event.type : null,
-  };
+  return readDisplayableActiveEventsById(projection, [eventId]).get(eventId);
 }
 
 function countHistoricalDisplayEvents(
