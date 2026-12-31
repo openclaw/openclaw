@@ -336,7 +336,7 @@ it.each([true, false])(
   },
 );
 
-it("warns about Claude MCP time limits longer than the OpenClaw default", async () => {
+it("names dropped Claude MCP time limits longer than the OpenClaw default", async () => {
   const url = "https://mcp.example.com/mcp";
   await writeFile(
     path.join(projectDir, ".mcp.json"),
@@ -363,9 +363,15 @@ it("warns about Claude MCP time limits longer than the OpenClaw default", async 
     notFinite: { url },
     invalid: { url },
   });
-  expect(result.warnings).toEqual([
-    expect.stringContaining('The 600 second Claude time limit for MCP server "remote"'),
-    expect.stringContaining('The 61 second Claude time limit for MCP server "local"'),
+  const notice = (seconds: number) =>
+    ` Its ${seconds} second Claude time limit is not imported, and OpenClaw stops tool calls after 60 seconds by default. To allow more, run openclaw mcp configure <name> --timeout <seconds> after the import. That limit also applies to tool discovery.`;
+  expect(result.items.map((item) => item.message)).toEqual([
+    `Import Claude MCP server "remote" from project .mcp.json.${notice(600)}`,
+    `Import Claude MCP server "local" from project .mcp.json.${notice(61)}`,
+    'Import Claude MCP server "sameAsDefault" from project .mcp.json.',
+    'Import Claude MCP server "short" from project .mcp.json.',
+    'Import Claude MCP server "notFinite" from project .mcp.json.',
+    'Import Claude MCP server "invalid" from project .mcp.json.',
   ]);
 });
 

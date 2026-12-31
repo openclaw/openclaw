@@ -13,7 +13,6 @@ import type {
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
@@ -24,15 +23,12 @@ type MappedMcpSource = {
   sourceLabel: string;
   sourcePath: string;
   servers: Record<string, unknown>;
+  raw: unknown;
 };
 
 const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 60_000;
 
-function mapMcpServers(
-  raw: unknown,
-  sourceLabel: string,
-  warnings: string[],
-): Record<string, unknown> | undefined {
+function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
@@ -59,25 +55,22 @@ function mapMcpServers(
       }
     }
     if (Object.keys(next).length > 0) {
-      if (
-        typeof value.timeout === "number" &&
-        Number.isFinite(value.timeout) &&
-        value.timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
-      ) {
-        warnings.push(
-          `The ${Math.ceil(value.timeout / 1_000)} second Claude time limit for MCP server "${sanitizeTerminalText(name)}" (${sourceLabel}) is not imported. OpenClaw stops its tool calls after 60 seconds by default. To allow more, set a request timeout with openclaw mcp configure --timeout <seconds>. It also applies to tool discovery.`,
-        );
-      }
       mapped[name] = next;
     }
   }
   return Object.keys(mapped).length > 0 ? mapped : undefined;
 }
 
-async function collectMcpSources(
-  source: ClaudeSource,
-  warnings: string[],
-): Promise<MappedMcpSource[]> {
+function describeDroppedTimeLimit(raw: unknown, name: string): string {
+  const { timeout } = asNonArrayRecord(asNonArrayRecord(raw)[name]);
+  return typeof timeout === "number" &&
+    Number.isFinite(timeout) &&
+    timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
+    ? ` Its ${Math.ceil(timeout / 1_000)} second Claude time limit is not imported, and OpenClaw stops tool calls after 60 seconds by default. To allow more, run openclaw mcp configure <name> --timeout <seconds> after the import. That limit also applies to tool discovery.`
+    : "";
+}
+
+async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[]> {
   const sources: MappedMcpSource[] = [];
   const add = (
     sourceId: string,
@@ -85,9 +78,9 @@ async function collectMcpSources(
     sourcePath: string | undefined,
     raw: unknown,
   ) => {
-    const servers = mapMcpServers(raw, sourceLabel, warnings);
+    const servers = mapMcpServers(raw);
     if (servers && sourcePath) {
-      sources.push({ sourceId, sourceLabel, sourcePath, servers });
+      sources.push({ sourceId, sourceLabel, sourcePath, servers, raw });
     }
   };
   const projectMcp = await readJsonObject(source.projectMcpPath);
@@ -153,7 +146,6 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
-  const mcpWarnings: string[] = [];
   const skillWarnings: string[] = [];
   const memoryOnly =
     ctx.itemKinds !== undefined &&
@@ -168,7 +160,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     })),
   );
   if (!memoryOnly) {
-    const mcpSources = await collectMcpSources(source, mcpWarnings);
+    const mcpSources = await collectMcpSources(source);
     const counts = new Map<string, number>();
     for (const mcpSource of mcpSources) {
       for (const name of Object.keys(mcpSource.servers)) {
@@ -190,7 +182,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
             target: `mcp.servers.${name}`,
             path: ["mcp", "servers"],
             value: patch,
-            message: `Import Claude MCP server "${name}" from ${mcpSource.sourceLabel}.`,
+            message: `Import Claude MCP server "${name}" from ${mcpSource.sourceLabel}.${describeDroppedTimeLimit(mcpSource.raw, name)}`,
             conflict,
             reason: duplicate
               ? `multiple Claude MCP sources define "${name}"`
@@ -278,7 +270,6 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
-    ...mcpWarnings,
     ...skillWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [
