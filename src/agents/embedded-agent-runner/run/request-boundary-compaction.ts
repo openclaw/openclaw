@@ -14,8 +14,10 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
+import { getGatewayRestartDrainSignal } from "../../../process/gateway-work-admission.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -33,6 +35,7 @@ import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
+  resolveEarlySummaryLead,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
 import { persistAppliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
@@ -66,6 +69,7 @@ import {
   estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
+import { countImageBytes } from "../../sessions/image-omission.js";
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
@@ -89,6 +93,7 @@ import {
   shouldPreemptivelyCompactBeforePrompt,
   type LlmBoundaryTokenPressure,
 } from "./preemptive-compaction.js";
+import { readAttachedImageBytes } from "./prompt-image-decisions.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -161,6 +166,7 @@ export function createRequestBoundaryCompaction(params: {
   resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   runId?: string;
   isToolBoundarySafe?: () => boolean;
+  imageSessionKey?: string;
   /**
    * The request history is a switch view of the branch: the warm request lacks history the
    * cut would replace, so only the full-source cold summary may commit.
@@ -171,6 +177,7 @@ export function createRequestBoundaryCompaction(params: {
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
   timeoutMs: number;
+  turnSignal?: AbortSignal;
   /** Summarizes a cold return that has no prepared summary, without this model. */
   createLateSummaryWriter?: () => Promise<UtilityCheckpointWriter | undefined>;
   authProfileId?: string;
@@ -209,6 +216,7 @@ export function createRequestBoundaryCompaction(params: {
   let handedOffFailure =
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
+  let earlySummaryStarted = false;
   let guardSummaryFailed = failed;
   let overWindowSummaryFailed = false;
   let liveHistoryDropped = false;
@@ -330,12 +338,22 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    const { imageSessionKey } = params;
     const imageOmissions =
-      historyGuard.shouldCompact &&
       conservativeInputTokens < softTriggerTokens &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true
-        ? params.session.sessionManager.planHistoryGuardImageOmissions(historyLimits)
+        ? ((historyGuard.shouldCompact
+            ? params.session.sessionManager.planHistoryGuardImageOmissions(historyLimits)
+            : undefined) ??
+          (imageSessionKey
+            ? params.session.sessionManager.planRequestImageOmissions(
+                historyLimits,
+                context.messages.reduce((bytes, message) => bytes + countImageBytes(message), 0),
+                (message) =>
+                  message.role === "user" ? readAttachedImageBytes(imageSessionKey, message) : 0,
+              )
+            : undefined))
         : undefined;
     if (imageOmissions) {
       await params.withTranscriptWrite(() =>
@@ -834,6 +852,40 @@ export function createRequestBoundaryCompaction(params: {
         ? Math.ceil(omitted * SAFETY_MARGIN)
         : omitted);
     if (!historyGuard.shouldCompact && !overWindow && retryInputTokens < softTriggerTokens) {
+      const storePath = manager.getSessionTarget()?.storePath;
+      if (
+        !earlySummaryStarted &&
+        !params.discardsHistory &&
+        afterToolResult &&
+        params.isToolBoundarySafe?.() === true &&
+        agentId &&
+        sessionKey &&
+        idleKey &&
+        storePath &&
+        (promptCacheKeepWarmState.nearHistoryGuard.has(idleKey) ||
+          retryInputTokens >= softTriggerTokens - resolveEarlySummaryLead(contextTokens))
+      ) {
+        const signals = [getGatewayRestartDrainSignal(), params.turnSignal];
+        runWithoutOwnedSessionTranscriptWrites(() =>
+          runOutsideAsyncWorkScope(async () => {
+            const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
+            await startEarlySummary(
+              { agentId, sessionKey, storePath },
+              AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+              undefined,
+              {
+                promptTokens: retryInputTokens,
+                contextWindow: contextTokens,
+                onStarted: () => {
+                  earlySummaryStarted = true;
+                },
+              },
+            );
+          }),
+        ).catch((error: unknown) => {
+          log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
+        });
+      }
       return undefined;
     }
     if (

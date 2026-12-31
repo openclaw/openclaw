@@ -199,6 +199,7 @@ export async function handleChatAbortRequestWithLifecycle(
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
         keepQueued: lifecycle.keepQueued,
+        onStopAuthorized: lifecycle.onStopAuthorized,
         onSessionQueueClearApplied: options.onSessionQueueClearApplied,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,

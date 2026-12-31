@@ -314,6 +314,7 @@ struct ChatSideChatSheet: View {
                             .id(self.visit.model.sessionKey)))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
+                .environment(\.openClawChatPane, nil)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

@@ -12,6 +12,8 @@ import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { hasNestedAutomationCreationCall } from "./chat-automation-projection-loader.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
+  type ChatHistoryDelta,
+  createChatHistoryDelta,
   getChatRunProjection,
   getChatSessionProjection,
   readChatSessionProjectionScope,
@@ -24,8 +26,25 @@ import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-i
 import { resetToolStreamRun } from "./tool-stream-state.ts";
 
 type SessionMessageApplySource =
-  | { kind: "history-delta" }
+  | { kind: "history-delta"; delta?: ChatHistoryDelta }
   | { kind: "live"; activeRunId: string | null };
+
+export function applyHistoryDeltaMessages(
+  state: ChatState,
+  payloads: readonly unknown[],
+  runActive: boolean | undefined,
+) {
+  if (!payloads.length) {
+    return getChatSessionProjection(state);
+  }
+  const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
+  const delta = createChatHistoryDelta(state, scope);
+  const source = { kind: "history-delta", delta } as const;
+  for (const payload of payloads) {
+    applySessionMessagePayload(state, payload, runActive, source);
+  }
+  return delta.finish();
+}
 
 export function applySessionMessagePayload(
   state: ChatState,
@@ -33,6 +52,7 @@ export function applySessionMessagePayload(
   runActive: boolean | undefined,
   source: SessionMessageApplySource,
 ): void {
+  const delta = source.kind === "history-delta" ? source.delta : undefined;
   const event = asNonArrayRecord(payload);
   const sourceMessage = event.message;
   const sourceRecord = asNonArrayRecord(sourceMessage);
@@ -42,14 +62,18 @@ export function applySessionMessagePayload(
     return;
   }
   const isAssistant = incoming.role === "assistant";
-  const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
+  const scope =
+    delta?.scope ?? readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
   const producerRunId =
     incoming.runId === normalizeSessionProjectionRunId(event.runId ?? sourceMetadata.runId)
       ? incoming.runId
       : null;
   let assistantOwnerRunId: string | null = null;
-  const isLiveNotice = incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord);
-  if (source.kind === "live" && incoming.role !== "user" && !isLiveNotice) {
+  if (
+    source.kind === "live" &&
+    incoming.role !== "user" &&
+    !(incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord))
+  ) {
     const isPreviousRunAssistant =
       isAssistant &&
       incoming.sequence !== null &&
@@ -122,16 +146,19 @@ export function applySessionMessagePayload(
       ...(producerRunId ? { runId: producerRunId } : {}),
     },
   };
-  const projection = reduceChatSessionProjection(
-    state,
-    {
-      type: "messagePersisted",
-      message,
-      envelope: assistantOwnerRunId ? { ...event, runId: assistantOwnerRunId } : event,
-    },
-    { scope, runActive },
-  );
-  if (isAssistant && projection.messages.includes(message)) {
+  const envelope = assistantOwnerRunId ? { ...event, runId: assistantOwnerRunId } : event;
+  let accepted: boolean;
+  if (delta) {
+    accepted = delta.apply(message, envelope);
+  } else {
+    const projection = reduceChatSessionProjection(
+      state,
+      { type: "messagePersisted", message, envelope },
+      { scope, runActive },
+    );
+    accepted = isAssistant && projection.messages.includes(message);
+  }
+  if (isAssistant && accepted) {
     prunePersistedAssistantStreamSegments(state, message);
     const committedPreamble =
       assistantOwnerRunId &&
