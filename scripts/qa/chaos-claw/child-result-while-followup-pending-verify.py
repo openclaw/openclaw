@@ -9,13 +9,18 @@ import time
 from pathlib import Path
 
 PROFILE = "child-result-while-followup-pending"
-PARENT = "9519c1fa3916219df6ce3f7a153c958a7a61f161"
+PARENT = "152514b633469257ef49a486894b3bc9da9b5c42"
 PRODUCT = "3b096816dea3710a11b119de3a96edfe5c407aa0"
 TREE = "ecbca4d8e3c08d0fb305e09e367268f89a513270"
 SUITE = "src/gateway/server.child-result-while-followup-pending.product.test.ts"
 TITLE = "consumes the yielded helper's current result before answering the admitted follow-up"
-PRIOR = {"run":"52905979096","head":PARENT,"attempt":1,"jobs":["163791775106","163791935363"],
+PRIOR = {"run":"52905979096","head":"9519c1fa3916219df6ce3f7a153c958a7a61f161","attempt":1,"jobs":["163791775106","163791935363"],
          "artifact":"18305659989","sha256":"4960822b350149112f7a89651b6ad4ae80fb4541436a3ee77d3e731e59014d91"}
+STOP = {"run":"52909640586","head":PARENT,"attempt":1,"failedAuthorization":"163803718022",
+        "skippedTrial":"163806839177","terminalJobs":20,"skippedJobs":19,"artifactCount":0}
+WINDOW = {"witnessRun":"52905979096","witnessJob":"163791775106","cutoffInclusive":"2026-12-31T03:00:00Z",
+          "runs":["52890551071","52894887332","52896783700","52899434068","52900165361"],
+          "anonymousReads":50,"notBefore":"2026-12-31T06:16:14Z"}
 
 def need(ok):
     if not ok: raise ValueError("evidence hold")
@@ -117,7 +122,7 @@ def main():
     run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
     need(hexstr(head,40) and head!=PARENT and re.fullmatch(r"[1-9][0-9]{0,19}",run) and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
     result=dict(profile=PROFILE,parent=PARENT,validation=head,product=PRODUCT,tree=TREE,run=run,attempt=1,
-                prior=PRIOR,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
+                prior=PRIOR,authorizationStop=STOP,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
     try:
         need(raw(root/"out"/"entry",8)==b"1\n")
         b=raw(root/"out"/"vitest.json",1_000_000);report=parse(b);suite,=report["testResults"];case,=suite["assertionResults"]
