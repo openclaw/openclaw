@@ -21,11 +21,7 @@ import {
 import { executeSessionsSend } from "./sessions-send-executor.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
-import {
-  readSessionsSendMode,
-  readSessionsSendTimeout,
-  readSessionsSendTarget,
-} from "./sessions-send-tool.input.js";
+import { readSessionsSendMode, readSessionsSendTimeout } from "./sessions-send-tool.input.js";
 import {
   SessionsSendToolSchema,
   SessionsSendOutputSchema,
@@ -36,7 +32,7 @@ import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_UNREAD_WAIT_MS = 30_000;
 const SESSIONS_SEND_UNREAD_NOTE =
-  "Queued in the running turn, not read yet. Do not send it again. sessions_history may not show it yet. If that turn ends first, it is delivered as its own turn or you are told that it was not delivered.";
+  "Queued in the running turn, not read yet. Do not send it again. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =
@@ -92,9 +88,9 @@ async function executeSessionsSendWithDeadline(
       opts?.assertSourceCurrent?.();
     },
   };
-  const admissionComplete = createDeferredCore();
+  const admissionComplete = createDeferredCore<string>();
   let unreadSteerKey: string | undefined;
-  const receipt = (sessionKey: string | undefined, unread: boolean) => {
+  const receipt = (sessionKey: string, unread: boolean) => {
     controller.abort(new Error("sessions_send stopped waiting for the target"));
     return jsonResult({
       runId,
@@ -123,27 +119,32 @@ async function executeSessionsSendWithDeadline(
       ),
     ),
   );
-  const admitted = Promise.race([execution, admissionComplete.promise]).then(() => true);
-  while (
-    !(await raceWithTimeout(
-      () => admitted,
-      SESSIONS_SEND_UNREAD_WAIT_MS,
-      () => false,
-    ))
-  ) {
-    if (unreadSteerKey !== undefined) {
-      execution.catch(() => {});
-      return receipt(unreadSteerKey, true);
-    }
-  }
-  const target = readSessionsSendTarget(params);
+  const admitted = Promise.race([execution.then(() => ""), admissionComplete.promise]).then(
+    (sessionKey) => ({ sessionKey }),
+  );
   const waitMs = SESSIONS_SEND_UNREAD_WAIT_MS + replyTimeoutMs;
-  const releaseDeadline = registerDiagnosticToolExecutionDeadline(Date.now() + waitMs);
+  const watch = () => registerDiagnosticToolExecutionDeadline(Date.now() + waitMs);
+  let releaseDeadline = watch();
   try {
+    let admission: { sessionKey: string } | undefined;
+    while (!admission) {
+      admission = await raceWithTimeout(
+        () => admitted,
+        SESSIONS_SEND_UNREAD_WAIT_MS,
+        () => undefined,
+      );
+      if (!admission && unreadSteerKey !== undefined) {
+        execution.catch(() => {});
+        return receipt(unreadSteerKey, true);
+      }
+      releaseDeadline?.();
+      releaseDeadline = watch();
+    }
+    const { sessionKey } = admission;
     return await raceWithTimeout(
       () => execution,
       waitMs,
-      () => receipt(target.ok ? target.sessionKeyParam : undefined, false),
+      () => receipt(sessionKey, false),
     );
   } finally {
     releaseDeadline?.();

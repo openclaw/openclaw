@@ -181,8 +181,12 @@ export async function deliverUnreadSend(
   target: Target,
   runId: string,
 ): Promise<boolean> {
-  const { rows } = await readSessionQueuedInputPage(target, {});
-  const row = rows.find((entry) => entry.run_id === runId);
+  let page = await readSessionQueuedInputPage(target);
+  const find = () => page.rows.find((entry) => entry.run_id === runId);
+  while (!find() && page.nextBefore !== undefined) {
+    page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
+  }
+  const row = find();
   if (!row) {
     return true;
   }

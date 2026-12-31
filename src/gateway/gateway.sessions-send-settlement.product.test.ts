@@ -31,6 +31,7 @@ type Scenario =
   | "restart"
   | "run-fails"
   | "steer-turn-fails"
+  | "steer-turn-yields"
   | "steer-without-sign-in";
 
 it.for<Scenario>([
@@ -40,6 +41,7 @@ it.for<Scenario>([
   "restart",
   "run-fails",
   "steer-turn-fails",
+  "steer-turn-yields",
   "steer-without-sign-in",
 ])(
   "shows what happened to a message between two chats: %s",
@@ -47,7 +49,8 @@ it.for<Scenario>([
   (scenario, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
       const withoutSignIn = scenario === "steer-without-sign-in";
-      const steer = scenario === "steer-turn-fails" || withoutSignIn;
+      const yields = scenario === "steer-turn-yields";
+      const steer = scenario === "steer-turn-fails" || yields || withoutSignIn;
       const stored = createDeferred();
       const release = createDeferred();
       const busy = createDeferred();
@@ -58,6 +61,8 @@ it.for<Scenario>([
       });
       let sent = false;
       let busyFailed = false;
+      let waiting = false;
+      let turnsWithText = 0;
       const fixture = createChatFixture(`send-${scenario}`, {
         configure: (cfg) => ({
           ...cfg,
@@ -77,6 +82,9 @@ it.for<Scenario>([
             );
             return undefined;
           };
+          if (!users.includes(task) && users.includes(text)) {
+            turnsWithText++;
+          }
           if (users.includes(task)) {
             if (sent) {
               return "SENDER_DONE";
@@ -93,10 +101,22 @@ it.for<Scenario>([
             });
             return undefined;
           }
+          if (yields && users.includes(busyTask) && !waiting) {
+            waiting = true;
+            respond(response, {
+              name: "exec",
+              args: { command: "sleep 20", background: true, replyOnExit: true },
+            });
+            return undefined;
+          }
           if (users.includes(busyTask) && !busyFailed) {
             busy.resolve();
             await failBusy.promise;
             busyFailed = true;
+            if (yields) {
+              respond(response, { name: "sessions_yield", args: {} });
+              return undefined;
+            }
             return fail();
           }
           return scenario === "run-fails" && users.includes(text) ? fail() : "RECEIVER_DONE";
@@ -253,6 +273,12 @@ it.for<Scenario>([
             failBusy.resolve();
           }
           await settled("live");
+          if (yields) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 30_000);
+            });
+            expect(turnsWithText).toBe(1);
+          }
           await fixture.restart();
           await settled("after a reload");
           if (!steer) {

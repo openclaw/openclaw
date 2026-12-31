@@ -544,7 +544,7 @@ describe("messages sent to another chat", () => {
       [
         "failed-run",
         { status: "error", error: "lost", sentBeforeError: true, sessionKey: sourceKey },
-        "Sent message",
+        "Queued message",
       ] as const,
     ].flatMap(([state, value, label]) => [
       { state, value, label, prepared: true },

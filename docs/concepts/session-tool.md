@@ -381,16 +381,16 @@ A reply timeout or a failed run can follow delivery. Check `sentBeforeError` bef
 </Warning>
 
 Read late replies in `sessions_history`. An unread `steer` returns after 30 seconds and stays queued.
-If the active run ends first, the message starts its own turn or you are told that it was not delivered.
 `timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
 with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. If the receiver had already taken the message when the Gateway restarted,
+If the active run ends or the Gateway restarts before it reads a steered message, the message
+starts its own turn. If that is not possible, the sending agent gets a note that it was not
+delivered. If the receiver had already taken the message when the Gateway restarted,
 OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
 may not have been delivered. Check with the recipient before sending it again.
 
-After restart, the Gateway redelivers other unread messages if both sessions exist
+After restart, the Gateway redelivers unread messages if both sessions exist
 and access permits. `endpoint-replaced` means the target session was replaced.
 
 ### Authority

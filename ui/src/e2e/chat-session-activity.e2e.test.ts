@@ -103,7 +103,7 @@ suite.define(() => {
               cases: sends.map(([id]) => ({
                 match: { key: target(id) },
                 response: receipts(id, {
-                  state: "pending",
+                  state: id === "deploy" ? "consumed" : "pending",
                   ...(id === "docs" ? { cancelled: true as const } : {}),
                 }),
               })),

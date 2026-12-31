@@ -588,7 +588,12 @@ export async function trySessionsSendActiveRunDelivery(
                   if (await stored.promise) {
                     recorder.relinquishPendingInput?.();
                     await recorder.waitForPendingInputSettlement?.();
-                    if (restarted || (await deliverUnreadSend(context, receiver, params.runId))) {
+                    if (restarted) {
+                      return;
+                    }
+                    release();
+                    await activeOperation.ownerSettlement;
+                    if (await deliverUnreadSend(context, receiver, params.runId)) {
                       return;
                     }
                   }

@@ -217,7 +217,7 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
     result.sentBeforeError === true &&
     (result.status === "timeout" || result.status === "error")
   ) {
-    return result.status === "timeout" ? "replyTimedOut" : "sent";
+    return result.status === "timeout" ? "replyTimedOut" : "queued";
   }
   if (outcome !== "succeeded" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";

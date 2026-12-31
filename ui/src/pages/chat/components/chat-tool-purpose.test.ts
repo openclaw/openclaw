@@ -631,7 +631,7 @@ it.each([
         sentBeforeError: true,
       }),
     },
-    "Sent message",
+    "Queued message",
   ],
   [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
   [
