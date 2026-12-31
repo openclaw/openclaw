@@ -878,6 +878,52 @@ it.each([
   },
 );
 
+it("keeps private native answer records hidden when CLI execution fails", async () => {
+  const { target, runParams } = await transcriptFixture("failed-private");
+  const collector = collectCliNativeReplies(
+    { ...runParams, privateExecWake: "unmarked" },
+    "fixture-model",
+  );
+  for (const externalId of ["first", "second"]) {
+    collector.callbacks.onNativeReply({
+      cliSessionId: "native",
+      externalId,
+      text: externalId,
+      timestamp: 1,
+    });
+  }
+  await collector.persistFailed(new Error("synthetic error"));
+  expect(await transcriptMessages(target)).toMatchObject([
+    { display: false, __openclaw: { externalId: "first" } },
+    { display: false, __openclaw: { externalId: "second" } },
+  ]);
+});
+
+it("preserves explicit commentary when a private CLI wake has no final", async () => {
+  const { target, runParams, persist } = await transcriptFixture("private-commentary");
+  await persist({
+    runParams: { ...runParams, privateExecWake: "unmarked" },
+    ...resolveCliAssistantRows({
+      output: { text: "" },
+      cliSessionId: "native",
+      preserveNativeWrites: true,
+      sourceReplyWasDelivered: false,
+      nativeReplies: [
+        {
+          text: "progress",
+          phase: "commentary",
+          timestamp: 1,
+          cliSessionId: "native",
+          externalId: "progress",
+        },
+      ],
+    }),
+  });
+  const rows = await transcriptMessages(target);
+  expect(rows).toHaveLength(1);
+  expect(Reflect.get(rows[0]!, "display")).not.toBe(false);
+});
+
 it("retains a held response across a warning, trailing thinking and later silent work", async () => {
   const messages = await heldResponseFixture();
   const projected = projectChatDisplayMessagesWithState(messages, {

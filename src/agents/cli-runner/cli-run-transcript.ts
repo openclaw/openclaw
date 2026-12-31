@@ -387,7 +387,9 @@ export async function persistCliAssistantTranscript(params: {
   const privateExecFinal =
     runParams.privateExecWake !== undefined &&
     !narration &&
+    params.phase !== "commentary" &&
     (!params.interim ||
+      params.finalReplyKeys === undefined ||
       (params.nativeIdentity !== undefined &&
         params.finalReplyKeys?.has(cliNativeReplyKey(params.nativeIdentity)) === true));
   const hidden = usageOnly || runParams.privateCompletion === true || privateExecFinal;
