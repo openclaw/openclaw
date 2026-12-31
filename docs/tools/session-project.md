@@ -1,17 +1,18 @@
 ---
-summary: "Let an agent move its own conversation into a registered project"
+summary: "Let an agent move its own conversation into a registered project, or switch between projects"
 title: "Session project"
 read_when:
   - A conversation started without a project and now needs one
+  - A conversation in one project needs to work in another
   - You are checking when an agent can move a conversation into a project
 ---
 
 `session_project` lets an agent move its own conversation into a registered project. The
 conversation then works in a checkout of that project's repository, on its own branch.
 
-The tool is on by default in the agent's default workspace, subject to tool policy. When you
-ask to work on a registered project, the agent moves the conversation before it starts. A
-conversation can move only once.
+The tool is on by default in the agent's default workspace and in project checkouts, subject to
+tool policy. When you ask to work on a registered project, the agent moves the conversation before
+it starts. A conversation can [switch projects](#switch-projects) as often as you like.
 
 In [Home](/concepts/main-session#home), the tool only lists projects. Work on a project starts in
 a separate session.
@@ -36,14 +37,33 @@ a separate session.
 
 The move is refused, and nothing changes, when:
 
-- the conversation already has a project, worktree, device folder or remote workspace. Start a new
-  session in the project with `sessions_spawn` (`visible: true`, `projectId`) instead.
+- the conversation has a device folder, remote workspace or repository workspace, or is a child
+  session. Start a new session in the project with `sessions_spawn` (`visible: true`, `projectId`)
+  instead.
 - a background command, child session, open terminal or another run is still active.
 - the `checkout` folder is outside the workspace or shares no history with the project.
 - the conversation is sandboxed with a backend other than Docker or Podman.
 
 In the Control UI, open the conversation menu and choose **Move to project…**, select a project,
 then choose **Move**.
+
+## Switch projects
+
+A conversation that is already in a project moves to another one the same way. OpenClaw keeps one
+checkout per conversation at a time:
+
+- The checkout you leave is saved as a [snapshot](/concepts/managed-worktrees) and removed.
+- Moving back restores it, with the same branch and unsaved changes. Staged changes come back
+  unstaged.
+- Ignored files are not in the snapshot unless
+  [`.worktreeinclude` lists them](/concepts/managed-worktrees#provision-ignored-files).
+- Saved checkouts are kept for 30 days. After that, moving back starts a new checkout and the chat
+  says so.
+- `checkout` does not apply, so nothing is copied from one project to another.
+- To open files linked from a message written in another project, move back to that project first.
+
+A switch is also refused when the checkout cannot be saved, when the conversation is sandboxed, or
+when it has run on a cloud worker that was reclaimed.
 
 ## Who can move a conversation
 

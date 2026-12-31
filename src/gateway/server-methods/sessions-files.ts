@@ -508,7 +508,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           if (
             (params.expectedSource !== undefined ||
               (source !== undefined &&
-                loaded.entry?.priorWorkspace?.worktreeId === source.workspaceId)) &&
+                (loaded.entry?.priorWorkspace?.worktreeId === source.workspaceId ||
+                  Boolean(loaded.entry?.pastCheckouts?.length)))) &&
             !isDeepStrictEqual(params.expectedSource, source)
           ) {
             throw new SessionMutationAuthorizationChangedError(

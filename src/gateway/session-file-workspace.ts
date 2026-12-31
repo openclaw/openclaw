@@ -60,8 +60,9 @@ export async function prepareSessionFileWorkspace(
   });
   const prior =
     entry.priorWorkspace?.worktreeId === entry.worktree?.id ? entry.priorWorkspace : undefined;
+  const past = entry.pastCheckouts?.filter((item) => item.sessionId === entry.sessionId) ?? [];
   let historical = false;
-  if (message && prior && entry.sessionId) {
+  if (message && (prior || past.length > 0) && entry.sessionId) {
     const { anchors } = await readSessionTranscriptAnchorsAsync(
       {
         agentId,
@@ -77,20 +78,35 @@ export async function prepareSessionFileWorkspace(
         "This message is no longer in the conversation; reload the conversation to open its files.",
       );
     }
+    const boundaries = [
+      ...(prior?.sessionId === entry.sessionId ? [prior.through] : []),
+      ...past.map((item) => item.through),
+    ];
     if (
-      prior.sessionId === entry.sessionId &&
-      prior.through.maxSeq !== null &&
-      anchor.generation !== prior.through.generation
+      boundaries.some(
+        (through) => through.maxSeq !== null && anchor.generation !== through.generation,
+      )
     ) {
       throw sessionMutationForbiddenError(
         "This message's file links are no longer available; open the file from this conversation's file list.",
       );
     }
     historical =
-      prior.sessionId === entry.sessionId &&
+      prior?.sessionId === entry.sessionId &&
       anchor.generation === prior.through.generation &&
       prior.through.maxSeq !== null &&
       anchor.rawSeq <= prior.through.maxSeq;
+    // Boundaries are cumulative, so the first one that reaches this message owns it.
+    const writtenIn = historical
+      ? undefined
+      : past.find(({ through }) => through.maxSeq !== null && anchor.rawSeq <= through.maxSeq);
+    if (writtenIn && writtenIn.worktreeId !== entry.worktree?.id) {
+      throw sessionMutationForbiddenError(
+        writtenIn.projectId === entry.projectId
+          ? "This message's files were in a checkout that is no longer saved; open the file from this conversation's file list."
+          : "This message's files are in a project this conversation has left; move back to that project to open them.",
+      );
+    }
   }
   const sourceEntry = (current: Partial<InternalSessionEntry>) =>
     historical && prior
@@ -180,6 +196,7 @@ export async function prepareSessionFileWorkspace(
       if (
         !isDeepStrictEqual(expectedCurrent, selection(policy(config, current))) ||
         !isDeepStrictEqual(entry.priorWorkspace, current.priorWorkspace) ||
+        !isDeepStrictEqual(entry.pastCheckouts, current.pastCheckouts) ||
         (historical &&
           !isDeepStrictEqual(expected, selection(policy(config, sourceEntry(current)))))
       ) {

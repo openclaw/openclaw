@@ -36,7 +36,8 @@ const BLOCKER_NEXT_STEP = {
 const DESCRIPTION =
   "Use list to see available registered projects. Use move with a listed projectId to resume this conversation in the project's managed checkout on a new turn. " +
   "Pass checkout to copy the current commit and unsaved changes from a project clone in the workspace. Otherwise start from the project's default branch. " +
-  "Original files and links stay in place. Move only once. Finish or stop background exec, unfinished children, open terminals, and other runs before moving.";
+  "Original files and links stay in place. A conversation already in a project can move to another listed project when the user asks to switch: its current checkout is saved and restored on moving back, and checkout does not apply. " +
+  "Finish or stop background exec, unfinished children, open terminals, and other runs before moving.";
 
 function currentOperator() {
   return resolveGatewayToolOperatorSelection().operatorAuthority;

@@ -13,6 +13,7 @@ import {
   selectBoundedModelRequests,
   type ModelContextRequest,
 } from "../../../config/sessions/session-model-context-window.js";
+import { hasSessionWorkspaceBoundaries } from "../../../config/sessions/session-prior-workspace-boundary.js";
 import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
@@ -362,7 +363,8 @@ export async function prepareEmbeddedAttemptHistory(
     ) {
       assertActive();
       if (
-        sessionEntry?.priorWorkspace &&
+        sessionEntry &&
+        hasSessionWorkspaceBoundaries(sessionEntry) &&
         attempt.model.api === "openai-completions" &&
         !isLocalBaseUrl(attempt.model.baseUrl)
       ) {

@@ -1,9 +1,13 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
-import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
+import {
+  isSwitchableProjectSession,
+  isUnboundProjectSession,
+} from "../config/sessions/session-project-eligibility.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
@@ -22,6 +26,10 @@ import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
 import { describeSessionProjectSandboxBlocker } from "./session-project-move-policy.js";
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
+import {
+  SessionCheckoutNotSavedError,
+  withParkedSessionCheckout,
+} from "./session-project-switch.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import {
@@ -36,6 +44,10 @@ import {
   type CarrySource,
 } from "./session-workspace-carry.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
+import {
+  readSessionWorkerPlacementAsync,
+  resolveSessionWorkerPlacementMutationError,
+} from "./worker-environments/session-placement-lifecycle.js";
 
 const log = createSubsystemLogger("gateway/project-move");
 
@@ -87,14 +99,56 @@ export async function moveSessionIntoProject(params: {
     storePath: loaded.storePath,
   };
   const workspaceDir = resolveAgentWorkspaceDir(cfg, target.agentId);
-  const assertUnbound = (current: InternalSessionEntry | undefined) => {
-    if (!current || !isUnboundProjectSession(current, target.agentId, workspaceDir)) {
+  const from = isSwitchableProjectSession(entry)
+    ? { worktreeId: entry.worktree.id, projectId: entry.projectId }
+    : undefined;
+  const assertMovable = (current: InternalSessionEntry | undefined) => {
+    const movable = from
+      ? current && isSwitchableProjectSession(current) && current.worktree.id === from.worktreeId
+      : current && isUnboundProjectSession(current, target.agentId, workspaceDir);
+    if (!movable) {
       throw new ProjectMoveDeclinedError(
-        "This conversation already has a project or workspace, and a conversation moves into a project only once. Start a new session in the project instead (sessions_spawn with visible=true and projectId); nothing was moved.",
+        "This conversation's workspace cannot move to a project. Start a new session in the project instead (sessions_spawn with visible=true and projectId); nothing was moved.",
       );
     }
   };
-  assertUnbound(entry);
+  assertMovable(entry);
+  if (from?.projectId === params.projectId) {
+    throw new ProjectMoveDeclinedError(
+      "This conversation is already in that project; nothing was moved.",
+    );
+  }
+  if (from && params.checkout) {
+    throw new ProjectMoveDeclinedError(
+      "checkout applies only to a conversation's first move into a project; nothing was moved.",
+      "carry-checkout",
+    );
+  }
+  if (from) {
+    const sandboxed =
+      entry.sandbox === "required" ||
+      resolveSandboxRuntimeStatus({
+        cfg,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        preparedSessionEntry: entry,
+      }).sandboxed;
+    if (sandboxed) {
+      throw new ProjectMoveDeclinedError(
+        "A sandboxed conversation cannot switch projects yet; nothing was moved.",
+      );
+    }
+    await readSessionWorkerPlacementAsync({ context, sessionId: entry.sessionId });
+    const placementError = resolveSessionWorkerPlacementMutationError({
+      action: "switch",
+      context,
+      key: target.sessionKey,
+      sessionId: entry.sessionId,
+    });
+    if (placementError) {
+      throw new ProjectMoveDeclinedError(placementError.message);
+    }
+  }
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
   if (sandboxBlocker) {
     throw new ProjectMoveDeclinedError(sandboxBlocker);
@@ -127,7 +181,7 @@ export async function moveSessionIntoProject(params: {
     }
   };
   assertCurrent();
-  const { projectName, ...moved } = await runSessionMutation({
+  const { projectName, savedCheckoutExpired, ...result } = await runSessionMutation({
     target: captureSessionTarget({
       storeScope: target.storePath,
       sessionKey: target.sessionKey,
@@ -147,7 +201,7 @@ export async function moveSessionIntoProject(params: {
       });
       resources.defer(selected.release);
       assertCurrent();
-      assertUnbound(selected.entry);
+      assertMovable(selected.entry);
       const project = await resolveRequesterProject(cfg, params.projectId, requester, {
         fresh: true,
       });
@@ -200,7 +254,7 @@ export async function moveSessionIntoProject(params: {
             throw error;
           })
         : undefined;
-      try {
+      const bind = async (returning: "restored" | "expired" | undefined) => {
         const prepared = await prepareSessionWorktree({
           cfg,
           target: {
@@ -232,21 +286,34 @@ export async function moveSessionIntoProject(params: {
         // The same guard can run through the binding and its source callbacks.
         // Once binding starts, a thrown error alone no longer proves that no move occurred.
         bindingStarted = true;
+        const priorWorkspace = from
+          ? entry.priorWorkspace?.worktreeId === from.worktreeId
+            ? { ...entry.priorWorkspace, worktreeId: worktree.id }
+            : undefined
+          : {
+              sessionId: entry.sessionId,
+              worktreeId: worktree.id,
+              workspaceDir,
+              fileRoot,
+              through: watermark,
+            };
         await commitPreparedSessionWorkspace({
           prepared: prepared.value,
           projectId: project.id,
-          priorWorkspace: {
-            sessionId: entry.sessionId,
-            worktreeId: worktree.id,
-            workspaceDir,
-            fileRoot,
-            through: watermark,
-          },
+          priorWorkspace,
+          ...(from
+            ? {
+                pastCheckouts: [
+                  ...(entry.pastCheckouts ?? []),
+                  { ...from, sessionId: entry.sessionId, through: watermark },
+                ],
+              }
+            : {}),
           target,
           signal,
           assertCurrent: composeSessionSourceAssertion([assertCurrent, selected.source]),
           assertEntry: (current) => {
-            assertUnbound(current);
+            assertMovable(current);
             oldFiles.assertCurrent(context.getRuntimeConfig(), current);
           },
           missingSessionMessage: "The conversation disappeared during the project move.",
@@ -257,10 +324,38 @@ export async function moveSessionIntoProject(params: {
           projectId: project.id,
           projectName: project.displayName,
           branch: worktree.branch,
+          ...(returning === "expired" ? { savedCheckoutExpired: true as const } : {}),
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
             : {}),
         };
+      };
+      try {
+        if (!from) {
+          return await bind(undefined);
+        }
+        return await withParkedSessionCheckout({
+          sessionKey: target.sessionKey,
+          currentId: from.worktreeId,
+          returningId: entry.pastCheckouts?.findLast((past) => past.projectId === project.id)
+            ?.worktreeId,
+          assertCurrent,
+          isStillBound: async () => {
+            const current = await loadGatewaySessionEntryReadOnlyInWorker({
+              cfg,
+              agentId: target.agentId,
+              key: target.sessionKey,
+              projection: "full",
+            });
+            return current.entry?.worktree?.id === from.worktreeId;
+          },
+          bind,
+        }).catch((error: unknown) => {
+          if (error instanceof SessionCheckoutNotSavedError) {
+            throw new ProjectMoveDeclinedError(error.message);
+          }
+          throw error;
+        });
       } finally {
         if (carried) {
           await deleteCarryRef(projectRoot.value, carried.refName);
@@ -279,7 +374,7 @@ export async function moveSessionIntoProject(params: {
           content: `Moved to the ${projectName} project`,
           display: true,
           excludeFromContext: true,
-          details: { projectName },
+          details: { projectName, ...(savedCheckoutExpired ? { savedCheckoutExpired } : {}) },
         }),
       }),
     );
@@ -291,5 +386,5 @@ export async function moveSessionIntoProject(params: {
   } catch (error) {
     log.warn(`project move note was not added to the chat: ${String(error)}`);
   }
-  return moved;
+  return { ...result, ...(savedCheckoutExpired ? { savedCheckoutExpired } : {}) };
 }

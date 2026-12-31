@@ -23,6 +23,7 @@ function generationValidPrivateFieldsForSameSession(
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
     ...(existingEntry.priorWorkspace ? { priorWorkspace: existingEntry.priorWorkspace } : {}),
+    ...(existingEntry.pastCheckouts ? { pastCheckouts: existingEntry.pastCheckouts } : {}),
     ...(existingEntry.scheduledMemoryParent
       ? { scheduledMemoryParent: existingEntry.scheduledMemoryParent }
       : {}),

@@ -18,7 +18,10 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { sessionWorktreeSetupConsent } from "../config/sessions/session-worktree-intent.js";
-import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import {
+  mergeSessionEntry,
+  type InternalSessionEntry as SessionEntry,
+} from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
@@ -443,6 +446,7 @@ export async function commitPreparedSessionWorkspace(params: {
   assertEntry: (entry: SessionEntry) => void;
   projectId?: string;
   priorWorkspace?: SessionEntry["priorWorkspace"];
+  pastCheckouts?: SessionEntry["pastCheckouts"];
   clearPendingIntent?: boolean;
   onCommitted?: () => void;
   missingSessionMessage: string;
@@ -457,22 +461,29 @@ export async function commitPreparedSessionWorkspace(params: {
       params.assertCurrent,
       assertSourceCurrent,
     ]);
+    // A project switch records the checkout it leaves and is the only write that may rebind
+    // projectId, which ordinary merges keep fixed.
+    const switching = params.pastCheckouts !== undefined;
     return await patchSessionEntryCore(
       params.target,
       (entry) => {
         assertCurrent();
         params.assertEntry(entry);
-        return {
+        const patch = {
           ...(params.projectId ? { projectId: params.projectId } : {}),
           sessionRoot: prepared.sessionRoot,
           spawnedCwd: prepared.spawnedCwd,
           spawnedWorkspaceDir: undefined,
           ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
           ...(params.priorWorkspace ? { priorWorkspace: params.priorWorkspace } : {}),
+          ...(params.pastCheckouts ? { pastCheckouts: params.pastCheckouts } : {}),
           ...(params.clearPendingIntent
             ? { pendingProjectGitUrl: undefined, pendingWorktree: undefined }
             : {}),
         };
+        return switching
+          ? { ...mergeSessionEntry(entry, patch), projectId: params.projectId }
+          : patch;
       },
       {
         ...sessionEntryCommitGuardOptions(assertCurrent),
@@ -480,6 +491,7 @@ export async function commitPreparedSessionWorkspace(params: {
         requireWriteSuccess: true,
         skipMaintenance: true,
         onCommitted: params.onCommitted,
+        ...(switching ? { replaceEntry: true } : {}),
       },
     );
   };

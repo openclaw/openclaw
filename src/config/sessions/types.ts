@@ -545,6 +545,13 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     fileRoot: string;
     through: { generation: string | null; maxSeq: number | null };
   };
+  /** Project checkouts this conversation moved out of, oldest first. */
+  pastCheckouts?: {
+    worktreeId: string;
+    projectId: string;
+    sessionId: string;
+    through: { generation: string | null; maxSeq: number | null };
+  }[];
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };

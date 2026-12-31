@@ -102,6 +102,8 @@ const enChatMessageMetadata = {
       idleCompacted: "Idle compacted",
       idleCompactedTokens: "Idle compacted · {before} → {after} tokens",
       movedToProject: "Moved to the {project} project",
+      movedToProjectExpired:
+        "Moved to the {project} project in a new checkout; the saved one had expired",
       event: "{count} system event",
       events: "{count} system events",
     },

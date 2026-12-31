@@ -7,7 +7,10 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveSandboxContext } from "../../agents/sandbox/context.js";
-import { isUnboundProjectSession } from "../../config/sessions/session-project-eligibility.js";
+import {
+  isSwitchableProjectSession,
+  isUnboundProjectSession,
+} from "../../config/sessions/session-project-eligibility.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { parseProjectGitUrl } from "../../projects/project-git-url.js";
 import { projectRequesterForClient } from "../project-access.js";
@@ -30,7 +33,10 @@ async function resolveCarrySource(
   context: GatewayRequestContext,
   target: MoveTarget,
   signal?: AbortSignal,
-): Promise<{ source: CarrySource; [Symbol.dispose]: () => void } | { reason: string }> {
+): Promise<
+  | { source: CarrySource; currentProjectId?: string; [Symbol.dispose]: () => void }
+  | { reason: string }
+> {
   const cfg = context.getRuntimeConfig();
   const { agentId, sessionKey } = target.access.target;
   const { entry } = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -40,12 +46,24 @@ async function resolveCarrySource(
     projection: "full",
   });
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
-  if (!entry || !isUnboundProjectSession(entry, agentId, workspaceDir)) {
-    return { reason: "Only a conversation in the general workspace can move into a project." };
+  const switching = entry && isSwitchableProjectSession(entry) ? entry : undefined;
+  if (!entry || (!switching && !isUnboundProjectSession(entry, agentId, workspaceDir))) {
+    return {
+      reason:
+        "Only a conversation in the general workspace or a project checkout can move to a project.",
+    };
   }
   const reason = describeSessionProjectSandboxBlocker(cfg, { agentId, sessionKey }, entry);
   if (reason) {
     return { reason };
+  }
+  if (switching) {
+    // Switching carries nothing, so no sandbox checkout is needed to list or move.
+    return {
+      source: { kind: "host", workspaceDir },
+      currentProjectId: switching.projectId,
+      [Symbol.dispose]: () => {},
+    };
   }
   const sandbox = await resolveSandboxContext({
     config: cfg,
@@ -107,20 +125,23 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
           context.getRuntimeConfig(),
           projectRequesterForClient(client, context.getRuntimeConfig()),
         ),
-        listCarryCheckouts(carrySource.source, signal),
+        carrySource.currentProjectId ? [] : listCarryCheckouts(carrySource.source, signal),
       ]);
       target.assertCurrent();
       const result: ProjectsMoveSessionOptionsResult = {
         available: true,
-        projects: projects.slice(0, 200).map((project) => {
-          const origin = project.originUrl && parseProjectGitUrl(project.originUrl)?.url;
-          return Object.assign(project, {
-            checkouts: checkouts
-              .filter(({ originUrl }) => origin && parseProjectGitUrl(originUrl)?.url === origin)
-              .slice(0, 32)
-              .map(({ path, commit, unsavedFiles }) => ({ path, commit, unsavedFiles })),
-          });
-        }),
+        projects: projects
+          .filter((project) => project.id !== carrySource.currentProjectId)
+          .slice(0, 200)
+          .map((project) => {
+            const origin = project.originUrl && parseProjectGitUrl(project.originUrl)?.url;
+            return Object.assign(project, {
+              checkouts: checkouts
+                .filter(({ originUrl }) => origin && parseProjectGitUrl(originUrl)?.url === origin)
+                .slice(0, 32)
+                .map(({ path, commit, unsavedFiles }) => ({ path, commit, unsavedFiles })),
+            });
+          }),
       };
       respond(true, result);
     },

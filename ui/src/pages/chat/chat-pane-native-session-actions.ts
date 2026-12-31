@@ -38,10 +38,13 @@ export class ChatPaneNativeSessionActions {
       stopAction &&
       isGatewayMethodAdvertised(context.gateway.snapshot, "sessions.reclaim"),
     );
+    const inWorkspace = !row?.projectId || row.projectId === `workspace:${row.key.split(":")[1]}`;
+    const canSwitchProject = Boolean(
+      row?.worktree && row.projectId && !row.projectId.startsWith("workspace:") && !row.spawnedBy,
+    );
     const canMoveToProject = Boolean(
       row &&
-      (!row.projectId || row.projectId === `workspace:${row.key.split(":")[1]}`) &&
-      !row.worktree &&
+      ((inWorkspace && !row.worktree) || canSwitchProject) &&
       !row.deviceFolder &&
       !row.execNode &&
       !row.repositoryWorkspaceId &&

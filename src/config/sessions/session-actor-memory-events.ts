@@ -12,7 +12,10 @@ import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { rewriteSessionPriorWorkspaceBoundary } from "./session-prior-workspace-boundary.js";
+import {
+  hasSessionWorkspaceBoundaries,
+  rewriteSessionPriorWorkspaceBoundary,
+} from "./session-prior-workspace-boundary.js";
 import {
   hasTranscriptMessage,
   shouldProjectActiveEvent,
@@ -287,7 +290,7 @@ export function createSessionActorMemoryEvents(options: {
       : randomUUID();
     const updatedAt = Math.max(Date.now(), (state.hot.transcript.version.updatedAt ?? -1) + 1);
     const entry = requireEntry();
-    if (entry.priorWorkspace) {
+    if (hasSessionWorkspaceBoundaries(entry)) {
       state.hot.entry = rewriteSessionPriorWorkspaceBoundary(
         entry,
         state.hot.transcript.version.generation,

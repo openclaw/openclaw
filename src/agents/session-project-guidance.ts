@@ -1,6 +1,9 @@
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js";
-import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
+import {
+  isSwitchableProjectSession,
+  isUnboundProjectSession,
+} from "../config/sessions/session-project-eligibility.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readScheduledOwnerRun } from "../cron/execution-context-registry.js";
@@ -31,7 +34,7 @@ export function isHomeProjectSession(
   );
 }
 
-export function isSessionProjectMoveEligible(
+function isUnboundDefaultWorkspaceSession(
   config: OpenClawConfig | undefined,
   agentId: string,
   entry: Partial<InternalSessionEntry> | null | undefined,
@@ -44,6 +47,18 @@ export function isSessionProjectMoveEligible(
   return (
     resolveUserPath(workingDirectory) === defaultWorkspace &&
     isUnboundProjectSession(entry, agentId, defaultWorkspace)
+  );
+}
+
+export function isSessionProjectMoveEligible(
+  config: OpenClawConfig | undefined,
+  agentId: string,
+  entry: Partial<InternalSessionEntry> | null | undefined,
+  workingDirectory: string,
+): boolean {
+  return (
+    isUnboundDefaultWorkspaceSession(config, agentId, entry, workingDirectory) ||
+    Boolean(config && entry && isSwitchableProjectSession(entry))
   );
 }
 
@@ -77,7 +92,7 @@ export function sessionProjectGuidanceSource(params: {
     !config ||
     !agentId ||
     !entry ||
-    !isSessionProjectMoveEligible(config, agentId, entry, params.workspaceDir) ||
+    !isUnboundDefaultWorkspaceSession(config, agentId, entry, params.workspaceDir) ||
     !sessionKey ||
     !(
       params.senderIsOwner ||

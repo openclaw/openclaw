@@ -8,6 +8,7 @@ import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
   appendSessionPriorWorkspaceCopies,
+  hasSessionWorkspaceBoundaries,
   rewriteSessionPriorWorkspaceBoundary,
   type PriorWorkspaceRewriteRows,
 } from "./session-prior-workspace-boundary.js";
@@ -28,10 +29,9 @@ export function preparePriorWorkspaceRewriteInTransaction(
       : undefined;
   if (
     !sessionKey ||
-    !entry?.priorWorkspace ||
+    !entry ||
     entry.sessionId !== scope.sessionId ||
-    entry.priorWorkspace.sessionId !== scope.sessionId ||
-    entry.priorWorkspace.worktreeId !== entry.worktree?.id
+    !hasSessionWorkspaceBoundaries(entry)
   ) {
     return undefined;
   }

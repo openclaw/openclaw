@@ -31,6 +31,7 @@ import {
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
 import { projectManuallyCompactedSessionEntry } from "./session-manual-compact-entry.js";
 import { selectManualCompactTranscriptLines } from "./session-manual-compact-selection.js";
+import { hasSessionWorkspaceBoundaries } from "./session-prior-workspace-boundary.js";
 import type {
   SessionSourcePredicate,
   SessionSourceValidation,
@@ -62,7 +63,7 @@ function applyManualCompactInTransaction(
     rebuildProjectionSynchronously: true,
   });
   const next = projectManuallyCompactedSessionEntry(
-    previous.priorWorkspace
+    hasSessionWorkspaceBoundaries(previous)
       ? (readSessionEntryRow(database, scope.sessionKey)?.entry ?? previous)
       : previous,
     input.nowMs,

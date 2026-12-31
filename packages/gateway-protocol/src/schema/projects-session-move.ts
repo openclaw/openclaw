@@ -38,6 +38,7 @@ export const ProjectsMoveSessionResultSchema = closedObject({
   status: Type.Literal("moved"),
   branch: NonEmptyString,
   projectId: NonEmptyString,
+  savedCheckoutExpired: Type.Optional(Type.Literal(true)),
   carried: Type.Optional(
     closedObject({
       commit: CommitShaSchema,

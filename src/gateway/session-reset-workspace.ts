@@ -24,6 +24,7 @@ export function buildResetWorkspaceFields(
       ? undefined
       : (preparedLifecycle?.worktree ?? currentEntry?.worktree),
     priorWorkspace: params.clearSpawnedCwd ? undefined : currentEntry?.priorWorkspace,
+    pastCheckouts: params.clearSpawnedCwd ? undefined : currentEntry?.pastCheckouts,
     repositoryWorkspaceId:
       preparedLifecycle?.repositoryWorkspaceId ?? currentEntry?.repositoryWorkspaceId,
     deviceFolder: currentEntry?.deviceFolder ? { ...currentEntry.deviceFolder } : undefined,

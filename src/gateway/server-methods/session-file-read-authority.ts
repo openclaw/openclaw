@@ -84,6 +84,7 @@ export function sessionFileWorkspaceMatches(
     fields.every((field) => isDeepStrictEqual(previous?.[field], current?.[field])) &&
     previous?.worktree?.id === current?.worktree?.id &&
     isDeepStrictEqual(previous?.priorWorkspace, current?.priorWorkspace) &&
+    isDeepStrictEqual(previous?.pastCheckouts, current?.pastCheckouts) &&
     isDeepStrictEqual(
       previous?.skillsSnapshot?.librarySelections ?? [],
       current?.skillsSnapshot?.librarySelections ?? [],

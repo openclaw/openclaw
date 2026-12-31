@@ -54,8 +54,8 @@ type LoadedSessionFileRoot = Parameters<Parameters<typeof withSessionFileRoot>[2
 function mayResolveHistoricalWorkspace(entry: LoadedSessionFileRoot["entry"]) {
   return Boolean(
     entry?.sessionId &&
-    entry.priorWorkspace &&
-    entry.priorWorkspace.worktreeId === entry.worktree?.id,
+    ((entry.priorWorkspace && entry.priorWorkspace.worktreeId === entry.worktree?.id) ||
+      entry.pastCheckouts?.some((past) => past.sessionId === entry.sessionId)),
   );
 }
 

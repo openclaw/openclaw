@@ -11,7 +11,13 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createSessionProjectTool } from "../agents/tools/session-project-tool.js";
 import { requireGit } from "../agents/worktrees/git.js";
-import { ManagedWorktreeService, managedWorktrees } from "../agents/worktrees/service.js";
+import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import {
+  ManagedWorktreeService,
+  managedWorktrees,
+  SNAPSHOT_RETENTION_MS,
+} from "../agents/worktrees/service.js";
+import { resolveSessionWorktree } from "../agents/worktrees/session-lifecycle.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -31,6 +37,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
+import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { moveSessionIntoProject } from "./session-project-move.js";
 import { listCarryCheckouts, type CarrySource } from "./session-workspace-carry.js";
 
@@ -59,6 +66,131 @@ it.each([
     );
   },
 );
+
+it("switches projects, keeping each checkout's work and its file links", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = { agents: { entries: { main: { workspace: state.workspaceDir } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const createProject = async (name: string) => {
+      const repoRoot = path.join(state.root, name);
+      await fs.mkdir(repoRoot);
+      await requireGit(repoRoot, ["init", "-b", "main"]);
+      await requireGit(repoRoot, [...commit, "--allow-empty", "-m", "Project base"]);
+      return await registerProjectRegistry({ path: repoRoot, name });
+    };
+    const alpha = await createProject("alpha");
+    const beta = await createProject("beta");
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:switch",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const sessionId = "switch";
+    await upsertSessionEntryCore(target, {
+      sessionId,
+      updatedAt: 1,
+      sessionRoot: state.workspaceDir,
+    });
+    const say = async (text: string) => {
+      const manager = await SessionManager.openAsync({ ...target, sessionId }, state.workspaceDir);
+      const entryId = await manager.appendMessageAsync(makeUserMessage(text, 1));
+      assert(entryId);
+      return entryId;
+    };
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const move = (projectId: string) =>
+      moveSessionIntoProject({
+        context,
+        session: target,
+        carrySource: { kind: "host", workspaceDir: state.workspaceDir },
+        projectId,
+        requester: { kind: "internal" },
+        assertCurrent() {},
+      });
+    const load = () => {
+      const entry = loadSessionEntryReadOnly(target);
+      assert(entry?.sessionRoot);
+      return { ...entry, sessionRoot: entry.sessionRoot };
+    };
+    const filesFor = async (entryId: string) =>
+      (
+        await prepareSessionFileWorkspace(cfg, "main", target.sessionKey, load(), {
+          entryId,
+          storePath: target.storePath,
+        })
+      ).root;
+
+    const inWorkspace = await say("Start in the workspace");
+    await move(alpha.id);
+    const first = load();
+    const draft = path.join(first.sessionRoot, "draft.txt");
+    await fs.writeFile(draft, "alpha work\n");
+    const inAlpha = await say("Work in alpha");
+    await expect(move(alpha.id)).rejects.toThrow("already in that project");
+
+    await move(beta.id);
+    expect(load()).toMatchObject({
+      projectId: beta.id,
+      pastCheckouts: [{ worktreeId: first.worktree?.id, projectId: alpha.id }],
+    });
+    await expect(fs.stat(draft)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(filesFor(inAlpha)).rejects.toThrow("move back to that project");
+    const second = load();
+
+    await move(alpha.id);
+    expect(load()).toMatchObject({
+      projectId: alpha.id,
+      sessionRoot: first.sessionRoot,
+      worktree: { id: first.worktree?.id, branch: first.worktree?.branch },
+    });
+    expect(await fs.readFile(draft, "utf8")).toBe("alpha work\n");
+    expect(await filesFor(inAlpha)).toBe(first.sessionRoot);
+    expect(await filesFor(inWorkspace)).toBe(await fs.realpath(state.workspaceDir));
+
+    {
+      using _ = vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockRejectedValueOnce(new Error("disk full"));
+      await expect(move(beta.id)).rejects.toThrow("disk full");
+    }
+    expect(load()).toMatchObject({ projectId: alpha.id, sessionRoot: first.sessionRoot });
+    expect(await fs.readFile(draft, "utf8")).toBe("alpha work\n");
+    expect(await managedWorktrees.findLiveByOwner("session", target.sessionKey)).toMatchObject({
+      id: first.worktree?.id,
+    });
+
+    await move(beta.id);
+    expect(load().worktree?.id).toBe(second.worktree?.id);
+
+    // A restart between saving one checkout and binding the next leaves this state.
+    await move(alpha.id);
+    const interrupted = load();
+    assert(interrupted.worktree && second.worktree);
+    await managedWorktrees.remove({ id: interrupted.worktree.id, reason: "restart" });
+    await managedWorktrees.restore({ id: second.worktree.id });
+    await resolveSessionWorktree({
+      binding: interrupted.worktree,
+      label: undefined,
+      sessionKey: target.sessionKey,
+      assertCurrent() {},
+      turn: true,
+      restore: { runId: "after-restart" },
+    });
+    expect(await fs.readFile(draft, "utf8")).toBe("alpha work\n");
+    await move(beta.id);
+    expect(load().worktree?.id).toBe(second.worktree.id);
+
+    assert(first.worktree);
+    assert(first.worktree);
+    await updateRegistryWorktree(process.env, first.worktree.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
+    await managedWorktrees.gc();
+    await expect(move(alpha.id)).resolves.toMatchObject({ savedCheckoutExpired: true });
+    expect(load().worktree?.id).not.toBe(first.worktree?.id);
+    await expect(filesFor(inAlpha)).rejects.toThrow("no longer saved");
+  });
+});
 
 it("refuses an SSH sandbox move before changing the stored conversation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -352,7 +484,7 @@ it.each([
           });
           branch = moved.branch;
         }
-        await expect(move("another")).rejects.toThrow("moves into a project only once");
+        await expect(move("another")).rejects.toThrow("checkout applies only");
         const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
         assert(worktree, "The move must open a managed project checkout");
         expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
