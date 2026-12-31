@@ -43,6 +43,7 @@ internal class ChatPluginAccess(
   val adminAccess: Boolean,
   val plugins: GatewayPluginsState,
   val loadListing: (String) -> Unit,
+  val requestInventory: () -> Unit = {},
   val open: (catalogId: String, name: String) -> Unit,
 ) {
   fun listing(catalogId: String): GatewayPluginListing? = (plugins.listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing
@@ -73,6 +74,11 @@ internal fun ChatPluginHost(
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   var openId by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
   var openName by rememberSaveable { mutableStateOf("") }
+  var inventoryRequested by remember { mutableStateOf(false) }
+  val inventoryMissing = inventoryRequested && connected && plugins.inventory == null && !plugins.refreshFailed
+  LaunchedEffect(inventoryMissing) {
+    if (inventoryMissing) viewModel.refreshPlugins()
+  }
   val access =
     remember(plugins, connected, adminAccess) {
       ChatPluginAccess(
@@ -80,6 +86,7 @@ internal fun ChatPluginHost(
         adminAccess = adminAccess,
         plugins = plugins,
         loadListing = viewModel::loadPluginListing,
+        requestInventory = { inventoryRequested = true },
         open = { id, name ->
           focusManager.clearFocus()
           openName = name
@@ -101,6 +108,8 @@ internal fun ChatPluginHost(
 
 @Composable
 internal fun PluginRecommendations(recommendations: List<ChatPluginRecommendation>) {
+  val access = LocalChatPluginAccess.current
+  LaunchedEffect(access == null) { access?.requestInventory?.invoke() }
   Column(
     modifier =
       Modifier
