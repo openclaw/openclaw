@@ -15,8 +15,8 @@ export async function dispatchMattermostInteractionReply(
     kind: "button-click" | "model picker";
   },
 ) {
-  const { account, cfg, core, runtime } = monitor;
-  const { channelId, kind, route, thread, to } = eventPlan;
+  const { account, core, runtime } = monitor;
+  const { cfg, channelId, kind, route, thread, to } = eventPlan;
   const { replyOptions, replyPipeline, tableMode, textLimit } = eventPlan.createReplyPlan();
   const isModelPicker = params.kind === "model picker";
   await core.channel.inbound.dispatch({

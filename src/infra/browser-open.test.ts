@@ -246,6 +246,23 @@ describe("browser support and launch", () => {
       expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
     });
 
+    it.each([
+      ["", 2_000],
+      ['{"infra.wsl-path-conversion":500}', 500],
+      ['{"infra.wsl-path-conversion":45000}', 45_000],
+      ['{"infra.wsl-path-conversion":0}', 2_000],
+    ])("bounds both path conversions with the operation timeout (%j)", async (env, timeout) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", env);
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      for (const flag of ["-u", "-w"]) {
+        expect(execFile).toHaveBeenCalledWith(
+          "/bin/wslpath",
+          [flag, expect.any(String)],
+          expect.objectContaining({ timeout }),
+        );
+      }
+    });
+
     it("keeps an installed Linux opener ahead of WSL interop", async () => {
       detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
       await expect(openLocalFile(handoffFile)).resolves.toBe(true);

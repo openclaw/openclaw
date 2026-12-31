@@ -366,7 +366,6 @@ describe("CI changed Node test plan", () => {
         "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
-        "src/gateway/cron-stream-source-authority.test.ts",
         "src/gateway/operator-run-recovery.channel.test.ts",
         "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",

@@ -3,6 +3,7 @@ import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
@@ -326,6 +327,7 @@ type CostUsageSummaryParams = {
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
+  onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
 };
 
 function costUsageCacheLookup(params: CostUsageSummaryParams) {
@@ -382,18 +384,14 @@ export async function loadCostUsageSummaryCached(
 }
 
 async function loadAllAgentCostUsageSummary(
-  params: {
-    startMs: number;
-    endMs: number;
-    dayBucket?: UsageDailyBucket;
-    config: OpenClawConfig;
-  },
+  params: CostUsageSummaryParams,
   onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
   let rosterChanged = false;
   let interim: ReadInterimCostSummary | undefined;
   onInterim?.(() => interim?.());
   const read = async () => {
+    const pending: UsageCostRefreshRequest[] = [];
     interim = undefined;
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
@@ -411,6 +409,7 @@ async function loadAllAgentCostUsageSummary(
           ...params,
           agentId,
           requestRefresh: true,
+          onPendingRefresh: params.onPendingRefresh ? (target) => pending.push(target) : undefined,
           onInterim: (current) => {
             available[index] = current;
           },
@@ -419,12 +418,16 @@ async function loadAllAgentCostUsageSummary(
         return summary;
       }),
     );
-    return mergeAgentCostUsageSummaries(summaries);
+    return { summary: mergeAgentCostUsageSummaries(summaries), pending };
   };
-  return readWithSessionStoreTopology(read, () => {
+  const { summary, pending } = await readWithSessionStoreTopology(read, () => {
     rosterChanged = true;
     interim = undefined;
   });
+  for (const target of pending) {
+    params.onPendingRefresh?.(target);
+  }
+  return summary;
 }
 
 function mergeAgentCostUsageSummaries(summaries: CostUsageSummary[]): CostUsageSummary {

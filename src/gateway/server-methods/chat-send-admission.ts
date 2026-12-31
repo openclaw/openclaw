@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   createAgentRunDirectAbortError,
@@ -15,8 +16,14 @@ import {
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
+import {
+  waitForSessionTranscriptProjection,
+  isSessionTranscriptIndexReconcileRunning,
+} from "../../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -43,9 +50,11 @@ import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import type { ClaimedChatImage } from "../chat-image-upload.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
@@ -201,6 +210,40 @@ export async function admitChatSend(
   }
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
+  const reference = request.normalizedAttachments[0];
+  let claimedImage: ClaimedChatImage | undefined;
+  if (reference?.imageUploadId !== undefined) {
+    try {
+      const { claimChatImage } = await import("../chat-image-upload.js");
+      claimedImage = await claimChatImage(
+        client,
+        p,
+        reference,
+        cfg,
+        () => {
+          params.assertCurrent?.();
+          uploadAdmission.assertClientUploadAllowed?.();
+        },
+        entry?.sessionId,
+      );
+    } catch (error) {
+      reservation.clear();
+      if (error instanceof SessionMutationAuthorizationChangedError) {
+        respond(false, undefined, error.error);
+        return { ok: false as const };
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Check the confirmed photo offset and resume the original upload before sending.",
+          { details: { code: "PHOTO_UPLOAD_REQUIRED" } },
+        ),
+      );
+      return { ok: false as const };
+    }
+  }
   const { retrying } = reserved;
   const preparedGoalEntry =
     request.goalStart && !entry && !requestedSessionId
@@ -316,6 +359,8 @@ export async function admitChatSend(
     }
     return true;
   };
+  let projectionFailure: unknown;
+  let assertRetryCurrent: (() => void) | undefined;
   const commitChatWorkAdmission = async (
     initialAcp: Awaited<ReturnType<typeof prepareChatSendAcpMetadata>> | null,
     preparedPlacement?: PreparedChatPlacement,
@@ -337,6 +382,7 @@ export async function admitChatSend(
       let pendingAcpRead: (() => ReturnType<typeof prepareChatSendAcpMetadata>) | undefined;
       using currentPhase = diagnostics?.scope("detail.admission.current_session");
       await withCurrentChatSendRetry(params, pendingAttemptId, (latestSession, comparison) => {
+        assertRetryCurrent?.();
         retryComparison = comparison;
         params.assertCurrent?.();
         const retainedRequestConflict = resolveChatSendRequestConflict(
@@ -494,6 +540,7 @@ export async function admitChatSend(
         }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
+          projectionFailure = error;
           isPendingReservationCurrent();
         }
         throw error;
@@ -531,33 +578,93 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    gatewayWorkAdmission = await beginSessionEffect({
-      producer: "chat-send",
-      agentId,
-      sourceInput: admittedRunAbort.entry?.input,
-      inspectAwaitedOperation: () => {
-        const adapter = admittedRunAbort.entry?.adapter;
-        return adapter?.projectSessionTerminalPending || adapter?.projectSessionTerminalPersistence
-          ? "chat-terminal-persistence"
-          : undefined;
-      },
-      isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
-      target: sessionTarget,
-      storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
-      assertAllowed: () => {
+    const acquire = (signal?: AbortSignal) =>
+      beginSessionEffect({
+        signal,
+        producer: "chat-send",
+        agentId,
+        sourceInput: admittedRunAbort.entry?.input,
+        inspectAwaitedOperation: () => {
+          const adapter = admittedRunAbort.entry?.adapter;
+          return adapter?.projectSessionTerminalPending ||
+            adapter?.projectSessionTerminalPersistence
+            ? "chat-terminal-persistence"
+            : undefined;
+        },
+        isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
+        target: sessionTarget,
+        storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
+        assertAllowed: () => {
+          params.assertCurrent?.();
+          assertSessionTargetCurrent();
+          assertChatSendExclusiveAdmission(request, session);
+        },
+        revalidateAllowed: async () => {
+          assertRetryCurrent?.();
+          admissionPhase?.finish();
+          using _ = diagnostics?.scope("detail.admission.revalidate");
+          return await commitChatWorkAdmission(acp);
+        },
+        onInterrupt: (reason) => {
+          admittedRunAbort.controller.abort(reason);
+        },
+      });
+    try {
+      gatewayWorkAdmission = await acquire();
+    } catch (error) {
+      const path = session.sessionTarget.storePath;
+      if (
+        error !== projectionFailure ||
+        !backingSessionId ||
+        p.queueMode === "steer" ||
+        !expectedLeafEntryId ||
+        retrying ||
+        !isRebuildingSessionTranscript(error, { sessionId: backingSessionId }) ||
+        !isPendingReservationCurrent() ||
+        !isSessionTranscriptIndexReconcileRunning({ agentId, path })
+      ) {
+        throw error;
+      }
+      const remaining = session.now + timeoutMs - Date.now();
+      if (remaining <= 0) {
+        throw error;
+      }
+      const signal = handler?.signal
+        ? AbortSignal.any([handler.signal, admittedRunAbort.controller.signal])
+        : admittedRunAbort.controller.signal;
+      const deadline = AbortSignal.timeout(
+        Math.min(remaining, resolveTimeoutMs("gateway.chat-history-wait", 3000, cfg)),
+      );
+      const recovery = AbortSignal.any([signal, deadline]);
+      try {
+        await waitForSessionTranscriptProjection(
+          { agentId, sessionKey, sessionId: backingSessionId, storePath: path },
+          recovery,
+        );
+      } catch {
+        throw error;
+      }
+      assertRetryCurrent = () => {
+        if (
+          recovery.aborted ||
+          Date.now() >= session.now + timeoutMs ||
+          !isPendingReservationCurrent()
+        ) {
+          throw error;
+        }
         params.assertCurrent?.();
-        assertSessionTargetCurrent();
-        assertChatSendExclusiveAdmission(request, session);
-      },
-      revalidateAllowed: async () => {
-        admissionPhase?.finish();
-        using _ = diagnostics?.scope("detail.admission.revalidate");
-        return await commitChatWorkAdmission(acp);
-      },
-      onInterrupt: (reason) => {
-        admittedRunAbort.controller.abort(reason);
-      },
-    });
+      };
+      assertRetryCurrent();
+      const acquisition = new AbortController();
+      const cancel = () => acquisition.abort(error);
+      recovery.addEventListener("abort", cancel, { once: true });
+      try {
+        gatewayWorkAdmission = await acquire(acquisition.signal);
+      } finally {
+        recovery.removeEventListener("abort", cancel);
+        assertRetryCurrent = undefined;
+      }
+    }
     if (request.activeSteer && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
     }
@@ -609,10 +716,17 @@ export async function admitChatSend(
       handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
+    const retryAdopted =
+      (await params.adoptConcurrentSession?.(err)) === true &&
+      !admittedRunAbort.controller.signal.aborted &&
+      isPendingReservationCurrent();
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
+    if (retryAdopted) {
+      throw err;
+    }
     respondChatSendWorkAdmissionFailure(
       params,
       err,
@@ -757,6 +871,7 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,

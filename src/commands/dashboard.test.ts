@@ -248,6 +248,26 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])(
+  "does not offer a tunnel the pairing link would bypass (copied=%s)",
+  async (copied) => {
+    mockSnapshot("abc", { tls: { enabled: true }, bind: "custom", customBindHost: "192.0.2.10" });
+    detectBrowserOpenSupport.mockImplementation(async (options) => ({
+      ok: options?.localFile === true,
+    }));
+    copyToClipboard.mockResolvedValue(copied);
+
+    await dashboardCommand(runtime);
+
+    expect(output()).toContain("Dashboard URL: https://192.0.2.10:18789/");
+    expect(output()).not.toContain("ssh -N -L");
+    expect(output()).toContain(
+      `open ${copied ? "the copied" : "a fresh"} one-time pairing URL on a device that can reach the Gateway address.`,
+    );
+    expect(output().includes("dashboard --json --browser-only")).toBe(!copied);
+  },
+);
+
 it("reports opener failure without claiming the host has no GUI", async () => {
   mockSnapshot("shhhh");
   openUrlPrivately.mockResolvedValue(false);

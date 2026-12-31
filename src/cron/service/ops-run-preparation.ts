@@ -175,15 +175,12 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
-  if (blockedByOpenClawIdReset(state, job)) {
+  if (job.state.retiredAtMs !== undefined || blockedByOpenClawIdReset(state, job)) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   assertCronHostExecutionAllowed(state, job);
   assertCanonicalCronDeliveryMode(job.delivery);
-  if (
-    (job.requiresOperatorSource || opts?.onExit || mode === "if-enabled") &&
-    (!isJobEnabled(job) || job.state.autoDisabled)
-  ) {
+  if ((opts?.onExit || mode === "if-enabled") && (!isJobEnabled(job) || job.state.autoDisabled)) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   if (!admitsStreamSourceRun(job, opts?.streamScheduleKey, opts?.streamSourceIdentity)) {

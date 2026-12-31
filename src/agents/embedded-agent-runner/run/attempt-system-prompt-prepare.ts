@@ -54,6 +54,7 @@ import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../tools/automations-tool-name.js";
+import { readInheritedChildPlacement } from "../../tools/sessions-spawn-cloud.js";
 import {
   buildWatchedSessionsPromptLines,
   prepareWatchedSessionsPromptAsync,
@@ -502,7 +503,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         surface: promptSurface,
       }),
       toolSchemaDirectoryPrompt,
-      workerPlacement: params.workerPlacement,
+      workerPlacement:
+        params.workerPlacement ||
+        readInheritedChildPlacement(attempt.sessionKey?.trim()) !== undefined,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
@@ -632,6 +635,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptDeliveryFacts,
           messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
+          privateCompletion: attempt.privateCompletion,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),

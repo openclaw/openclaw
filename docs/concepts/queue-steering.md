@@ -34,7 +34,7 @@ This page covers ordinary messages in `steer` mode. For the explicit command, se
 The agent reads a steer between steps, not in the middle of one:
 
 - The current model response finishes normally.
-- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
+- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process. A foreground command can finish first. If a [Code Mode](/tools/code-mode) script waits for its command (`awaitResults`), that wait ends after 3 seconds and the command continues in the background. To change the 3 seconds, set `code-mode.steered-command` in the [timeout map](/gateway/configuration-reference#operation-timeouts). Other Code Mode scripts keep their own time limit, and a command run without Code Mode finishes first. Other clients and channels end the wait for a foreground command at once.
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 
@@ -63,7 +63,7 @@ This happens when:
 - the run is a Codex review or a manual compaction
 - the message has images and the runtime does not accept them, or a `before_agent_run` hook must inspect them
 - the message needs different permissions, a different workspace, or an explicitly selected account
-- in the Control UI and the native apps, an earlier chat message from a person is still waiting for its turn. The Gateway does not count background results or waiting `/followup` messages. By default, the Control UI also queues your message while it shows any other one as **Queued**
+- in the native apps, an earlier chat message from a person is still waiting for its turn. The Gateway does not count background results or waiting `/followup` messages
 - the turn has finished or handed off
 
 If the model request fails while a steer is waiting, OpenClaw retries the original
@@ -113,6 +113,13 @@ person's work separate.
 | Another person, option `false`                                               | Queues as their own turn, with their identity and permissions. Only Telegram shows a notice. |
 | Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
 | A message from another bot account                                           | Queues as a separate turn.                                                                   |
+
+Setting the option to `false` separates distinct requester identities, not
+browsers: Control UI connections without a personal sign-in use the
+[shared owner profile](/concepts/user-model#the-shared-owner-profile) and can
+still steer each other's turns. On a Gateway without a login, a proxied connection
+needs `operator.admin` to steer. With the option `false`, proxied and direct
+connections there also stay separate from each other.
 
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.

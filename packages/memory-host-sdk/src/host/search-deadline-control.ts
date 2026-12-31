@@ -14,6 +14,7 @@ export type MemorySearchDeadlineControlOptions = EmbeddingDeadlineControlOptions
 export function createMemorySearchDeadlineControl(): MemorySearchDeadlineControl {
   let depth = 0;
   const listeners = new Set<(action: MemorySearchDeadlineControlAction) => void>();
+  const committed = new Set<(action: MemorySearchDeadlineControlAction) => void>();
   return {
     report(action) {
       if (action === "pause") {
@@ -29,12 +30,24 @@ export function createMemorySearchDeadlineControl(): MemorySearchDeadlineControl
       }
     },
     subscribe(listener) {
+      const added = !listeners.has(listener);
       listeners.add(listener);
       if (depth > 0) {
-        listener("pause");
+        try {
+          listener("pause");
+        } catch (error) {
+          if (added && !committed.has(listener)) {
+            listeners.delete(listener);
+          }
+          throw error;
+        }
+      }
+      if (listeners.has(listener)) {
+        committed.add(listener);
       }
       return () => {
         listeners.delete(listener);
+        committed.delete(listener);
       };
     },
   };

@@ -2321,18 +2321,6 @@ jobs:
             exit 1
           fi
 
-      - name: Create release-ledger dispatch token
-        id: ledger_token
-        if: ${{ !cancelled() && inputs.publish_openclaw_npm && inputs.npm_dist_tag == 'latest' && steps.core_start.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
-        with:
-          app-id: "2729701"
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: openclaw
-          repositories: releases
-          permission-actions: write
-
       - name: Authorize exact ClawHub package transactions
         id: clawhub_authorization
         if: ${{ inputs.release_profile == 'clawhub-only' && inputs.original_clawhub_run_id == '' && steps.children.outputs.plugin_clawhub_run_id != '' }}
@@ -2360,7 +2348,6 @@ jobs:
         id: complete
         if: ${{ always() && !cancelled() && inputs.release_profile != 'clawhub-only' && steps.core_start.outputs.plugin_npm_completed == 'true' }}
         env:
-          RELEASE_LEDGER_TOKEN: ${{ steps.ledger_token.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ needs.resolve_release_target.outputs.sha }}
           CHILD_WORKFLOW_REF: ${{ github.ref_name }}
@@ -2436,8 +2423,8 @@ jobs:
             # Record confirmed acceptance before registry readback can fail.
             echo "accepted_core_npm_run_id=${openclaw_npm_run_id}" >> "$GITHUB_OUTPUT"
             wait_for_core_npm_visibility || { failed=1; openclaw_failed=1; }
-            if [[ "${openclaw_failed}" == "0" ]]; then
-              sync_npm_beta_floor || { failed=1; openclaw_failed=1; }
+            if [[ "${openclaw_failed}" == "0" && "${RELEASE_NPM_DIST_TAG}" == latest ]]; then
+              echo '- npm beta floor: manual follow-up for core and plugins. Raise missing or older beta tags to each package’s latest; preserve newer betas.' >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
 

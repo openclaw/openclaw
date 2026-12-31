@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { release, version } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 let wslCached: boolean | null = null;
 
@@ -27,7 +28,7 @@ export function convertWslPath(direction: "toLinux" | "toWindows", value: string
     const converted = execFileSync("/bin/wslpath", [flag, value], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2_000,
+      timeout: resolveTimeoutMs("infra.wsl-path-conversion", 2_000),
     }).trim();
     return converted || null;
   } catch {

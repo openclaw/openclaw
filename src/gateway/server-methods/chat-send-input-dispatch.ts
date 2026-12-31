@@ -24,16 +24,22 @@ import {
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
+import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import {
+  getUserTurnTranscriptAdmissionOwner,
+  readUserTurnRequesterOrigin,
+} from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -457,6 +463,7 @@ export async function handleChatSendWithStorage(
         admission.sourceRef.adapter.sessionLifecycleState = "started";
       }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
+      const recoveryEntry = admission.initialSessionEntry ?? entry;
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn
           ? undefined
@@ -467,13 +474,23 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+              ...(isRecoverableChatInput(systemInputProvenance, recoveryEntry) &&
                 captureChatRunRecoveryStart({
                   runId: clientRunId,
                   sessionKey,
-                  entry: admission.initialSessionEntry ?? entry,
+                  entry: recoveryEntry,
                   authority: admission.operatorAuthority,
+                  inputProvenance: systemInputProvenance,
                   originatingChannel: ctx.OriginatingChannel,
+                  sourcePolicy: captureSourcePolicy(
+                    {
+                      settings: {
+                        permissionMode: recoveryEntry?.permissionMode,
+                        toolOverrides: recoveryEntry?.toolOverrides,
+                      },
+                    },
+                    readUserTurnRequesterOrigin(userTurnRecorder),
+                  ),
                   memoryImport: request.toolBindings?.knowledge_scribe,
                 })),
               lastRunId: undefined,
@@ -569,6 +586,9 @@ export async function handleChatSendWithStorage(
       diagnostics,
       finishDecision,
       operatorAuthority: admission.operatorAuthority,
+      ownerRequesterOrigin: readGatewayRequestAdmission(client).grant.owner
+        ? userTurn.baseInput.requesterOrigin
+        : undefined,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
       abortSignal: activeRunAbort.controller.signal,
@@ -576,6 +596,7 @@ export async function handleChatSendWithStorage(
       session,
       admittedSessionSettings: admission.admittedSessionSettings,
       turn: preparedUserTurn,
+      offloadedRefs: preparedAttachments.value.offloadedRefs,
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
@@ -648,6 +669,9 @@ export async function handleChatSendWithStorage(
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
     }
     respond(true, ackPayload, undefined, { runId: clientRunId });
+    void admission.claimedImage?.release().catch(() => {
+      context.logGateway.warn("Failed to remove a staged chat photo; cleanup will retry on expiry");
+    });
     phase?.finish();
     diagnostics.acknowledge();
     using dispatchHandoff = diagnostics.scope("detail.dispatch.accepted_handoff");

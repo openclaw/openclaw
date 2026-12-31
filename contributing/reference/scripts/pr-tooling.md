@@ -221,7 +221,13 @@ non-executable file, no case collision, and no explicit read of that path.
 Selected symlinks keep the full directory in scope. An absent or stale digest
 keeps the full directory in the recovery comparison too.
 
-For renewal, record any nonstandard patch path outside `patches/` in `files`.
+When renewing the audit, check for implicit native builds and alternate
+manifests. pnpm can run `node-gyp` when `binding.gyp` exists and can read
+`package.json5` or `package.yaml`. The selector matches these names at any
+depth, ignoring case, and includes their descendants so a directory cannot
+change an existence check without changing the audit.
+
+Record any nonstandard patch path outside `patches/` in `files`.
 After tracing the install on the recorded runtime, start with the original Git
 rows. Remove only the eligible rows above that the trace proves unused. Pass
 the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git
@@ -427,6 +433,25 @@ refresh, recovery, or cleanup authority. Scope the variable to the command;
 later invocations without it collect normally. No persistent setting is written.
 
 ## Qualify the workspace before review
+
+Before pushing or marking a trusted PR ready for ClawSweeper review, run
+`pnpm check:changed` (or `pnpm check:test-mock-exports --base origin/main` plus
+scoped `tsgo` covering changed test and fixture files, lint, and formatting) so
+cheap static-guard and test-typecheck failures stop locally before spending a
+review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
+`src/**/*.test.ts` and `extensions/**/*.test.ts` unless `--include-test-types`
+or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
+`--include-test-types` when the PR changes test or test-helper files.
+
+To diagnose slow review setup, set `OPENCLAW_PR_PHASE_TIMINGS=1` for the
+command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
+Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
+workflow selection, wrapper bootstrap, inventory verification, export,
+dependency setup, PR locking, GitHub authentication, workflow qualification,
+and review steps that ran. A phase can repeat across wrapper reentry. Records
+can be absent when a retained workflow lacks timing support, timing output is
+unavailable, or the shell exits during a phase. Use the command exit status to
+determine the result.
 
 Before the first `review-init`, run:
 

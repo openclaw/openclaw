@@ -4,6 +4,7 @@ import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { normalizeProfileName } from "../cli/profile-name.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { readConfigFileSnapshot } from "../config/config.js";
+import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { copyToClipboard } from "../infra/clipboard.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
@@ -378,15 +379,13 @@ export async function dashboardCommand(
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);
     }
+    const pairingUrl = copied ? "the copied one-time pairing URL" : "a fresh one-time pairing URL";
     const noConfirmedOpener = !(await detectBrowserOpenSupport()).ok;
     if (noConfirmedOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
       hint = opened
-        ? formatControlUiTunnelRetry(
-            port,
-            copied
-              ? "Then open the copied one-time pairing URL."
-              : "Then open a fresh one-time pairing URL.",
-          )
+        ? isLoopbackGatewayUrl(links.httpUrl)
+          ? formatControlUiTunnelRetry(port, `Then open ${pairingUrl}.`)
+          : `If the page does not load, open ${pairingUrl} on a device that can reach the Gateway address.`
         : formatControlUiSshHint({
             port,
             basePath,

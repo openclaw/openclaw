@@ -50,7 +50,7 @@ import {
 } from "./bash-process-registry.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { captureExecRequesterSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
+import { captureExecSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -211,7 +211,7 @@ const ordinaryExitWakeRecorder = {
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
       execDelivery: session.execDelivery,
-      operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+      ...captureExecSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
     writeOrdinary(session.id, () => persistence.upsert(record));
@@ -546,6 +546,7 @@ export async function startDurableExecProcess(
   const log = await open(logPath, "wx", 0o600);
   await log.close();
   const title = durableProcessTitle(session);
+  const source = captureExecSource(session.notifySessionTarget);
   const record: DurableProcessRecord = {
     id: session.id,
     agentId: session.agentId,
@@ -566,9 +567,10 @@ export async function startDurableExecProcess(
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
     replyOnExit: session.replyOnExit,
     execDelivery: session.execDelivery,
+    ...source,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
-      captureExecRequesterSource(session.notifySessionTarget) ?? {
+      source.operatorSource ?? {
         kind: "unavailable",
         reason: "no-source",
       },
@@ -842,6 +844,7 @@ function bind(
       removal ??
       enqueue(async () => {
         record.notificationSettled = true;
+        delete record.sourcePolicy;
         pendingRestartWakes.delete(record);
         await persistence.upsert(record);
       }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),
