@@ -29,7 +29,7 @@ jobs:
       ) }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event_name == 'pull_request_target' && contains(fromJSON('["opened","reopened"]'), github.event.action) && format('admission-{0}', github.run_id) || github.event.issue.number || github.event.pull_request.number }}
-      cancel-in-progress: false
+      cancel-in-progress: ${{ github.event_name == 'pull_request_target' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
       actions: read

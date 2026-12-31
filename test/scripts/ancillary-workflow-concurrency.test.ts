@@ -561,6 +561,19 @@ describe("Auto response admission", () => {
   const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
     targetEvent(workflow, runId, action, changes);
 
+  it.each(["opened", "reopened"])(
+    "isolates %s admissions from later synchronization",
+    async (action) => {
+      const first = await admission(workflow, event(100, action));
+      const repeated = await admission(workflow, event(101, action));
+      const synchronize = await admission(workflow, event(102, "synchronize"));
+      expect(first).toMatchObject({ group: "Auto response-admission-100", cancel: false });
+      expect(repeated).toMatchObject({ group: "Auto response-admission-101", cancel: false });
+      expect(synchronize).toMatchObject({ group: "Auto response-123", cancel: true });
+      expectUseful(first, repeated, synchronize);
+    },
+  );
+
   it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
     "rejects the owner's known %s exemption before allocation",
     async (association) => {

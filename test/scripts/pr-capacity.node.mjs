@@ -789,7 +789,11 @@ describe("protected contributor capacity", () => {
     const group = workflow.split("\n").find((line) => line.trimStart().startsWith("group:"));
     assert.ok(group.includes('contains(fromJSON(\'["opened","reopened"]\'), github.event.action)'));
     assert.ok(group.includes("format('admission-{0}', github.run_id)"));
-    assert.ok(workflow.includes("cancel-in-progress: false"));
+    assert.ok(
+      workflow.includes(
+        "cancel-in-progress: ${{ github.event_name == 'pull_request_target' && github.event.action == 'synchronize' }}",
+      ),
+    );
   });
 
   it("leaves an in-flight admission label to the labeler and still cleans stale labels on sync", async () => {
