@@ -1,5 +1,8 @@
 package ai.openclaw.app.ui.chat
 
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.graphics.vector.ImageVector
+import ai.openclaw.app.R
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
@@ -465,7 +468,7 @@ internal fun ChatComposerMicButton(
     } else if (dictationActive) {
       nativeString("Stop Dictation")
     } else {
-      nativeString("Dictation")
+      nativeString("Dictate")
     }
 
   Surface(
@@ -495,7 +498,7 @@ internal fun ChatComposerMicButton(
     contentColor =
       when {
         dictationActive -> ClawTheme.colors.primary
-        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.textMuted
+        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.text
         else -> ClawTheme.colors.textSubtle
       },
   ) {
@@ -506,12 +509,12 @@ internal fun ChatComposerMicButton(
       Icon(
         imageVector =
           when (dictationState) {
-            ChatDictationState.Starting, ChatDictationState.Transcribing -> Icons.Default.Close
-            ChatDictationState.Listening -> Icons.Default.Stop
-            else -> Icons.Outlined.MicNone
+            ChatDictationState.Starting, ChatDictationState.Transcribing -> ImageVector.vectorResource(R.drawable.ic_symbol_close)
+            ChatDictationState.Listening -> ImageVector.vectorResource(R.drawable.ic_symbol_stop)
+            else -> ImageVector.vectorResource(R.drawable.ic_symbol_mic_none)
           },
         contentDescription = dictationActionLabel,
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier.size(22.dp),
       )
     }
   }
