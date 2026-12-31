@@ -97,8 +97,10 @@ function formatBundledCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): st
       return `OpenClaw skipped ${installed} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, ${override}`;
     case "different-major":
       return `OpenClaw skipped ${installed} because it’s a new major version, which OpenClaw doesn’t switch to automatically. To use it anyway, ${override}`;
+    case "managed-requirements":
+      return `Codex requirements on the computer running OpenClaw block automatic selection of ${installed}. To use it anyway, ${override}`;
     case "timed-out":
-      return `OpenClaw didn’t finish checking ${installed} during startup. Restart the Gateway to check it again.`;
+      return `OpenClaw didn’t get an answer from ${installed} in time during startup. Restart the Gateway to check it again.`;
     default:
       return `OpenClaw couldn’t use ${installed}, and the Gateway log says why. Repair or reinstall it, then restart the Gateway.`;
   }

@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { SemVer } from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMigrationProvider } from "../../migration-provider-api.js";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config-contracts.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
@@ -16,6 +17,7 @@ import * as installedProbe from "./installed-probe.js";
 import {
   assertInstalledCodexAppServerVersion as assertVersion,
   INSTALLED_CODEX_PROBE_TIMEOUT_MS as PROBE_TIMEOUT,
+  InstalledCodexProbeError,
   rejectInstalledCodexAppServer as rejectInstalled,
   resolveManagedCodexAppServerStartOptions as resolveOptions,
   resolveManagedCodexNativeCommand as nativeCommand,
@@ -430,6 +432,51 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     },
   );
 
+  const override =
+    "set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, which the Gateway log shows, then restart the Gateway.";
+  it.each([
+    {
+      name: "managed requirements",
+      failure: () =>
+        new InstalledCodexProbeError(
+          "managed-requirements",
+          "managed Codex configuration prevents an isolated selection probe",
+        ),
+      instruction: `Codex requirements on the computer running OpenClaw block automatic selection of your installed Codex ${NEWER}. To use it anyway, ${override}`,
+    },
+    {
+      name: "timeout",
+      failure: () => new InstalledCodexProbeError("timed-out", "timed out after 4000 ms"),
+      instruction: `OpenClaw didn’t get an answer from your installed Codex ${NEWER} in time during startup. Restart the Gateway to check it again.`,
+    },
+    {
+      name: "install fault",
+      failure: () => new Error("exited (1) before answering initialize"),
+      instruction: `OpenClaw couldn’t use your installed Codex ${NEWER}, and the Gateway log says why. Repair or reinstall it, then restart the Gateway.`,
+    },
+  ])("matches the advice to a handshake $name", async ({ failure, instruction }) => {
+    await installNpmCodex();
+    await expectBundled({
+      probeHandshake: async () => {
+        throw failure();
+      },
+    });
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} ${instruction} Or choose another model.`,
+    );
+  });
+
+  it("suggests a restart when the selected Codex times out during startup", async () => {
+    const { command } = selectInstalled();
+    rejectInstalled(command, new CodexAppServerStartupError("timed_out"));
+    await writePackageLauncher(root);
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} OpenClaw didn’t get an answer from your installed Codex ${NEWER} in time during startup. Restart the Gateway to check it again. Or choose another model.`,
+    );
+  });
+
   it("asks for a repair instead of the override when the installed Codex disappears", async () => {
     selectInstalled(path.join(root, "missing", "codex"));
     await writePackageLauncher(root);
@@ -501,7 +548,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       completed.resolve(NEWER);
       await expectBundled();
       expect(updateRequiredMessage(await resolveStart())).toBe(
-        `${bundledNeedsNewer} OpenClaw didn’t finish checking your installed Codex during startup. Restart the Gateway to check it again. Or choose another model.`,
+        `${bundledNeedsNewer} OpenClaw didn’t get an answer from your installed Codex in time during startup. Restart the Gateway to check it again. Or choose another model.`,
       );
     } finally {
       completed.resolve(NEWER);

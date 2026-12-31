@@ -13,6 +13,7 @@ import {
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import {
   INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS,
+  InstalledCodexProbeError,
   resolveManagedCodexInterpreter,
 } from "./managed-binary.js";
 import {
@@ -68,7 +69,10 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
       },
     );
     if (exists) {
-      throw new Error("managed Codex configuration prevents an isolated selection probe");
+      throw new InstalledCodexProbeError(
+        "managed-requirements",
+        "managed Codex configuration prevents an isolated selection probe",
+      );
     }
   }
   if (process.platform === "darwin") {
@@ -87,7 +91,10 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
         result.outputLimitExceeded ||
         !missing
       ) {
-        throw new Error("managed Codex preferences cannot be excluded from the selection probe");
+        throw new InstalledCodexProbeError(
+          "managed-requirements",
+          "managed Codex preferences cannot be excluded from the selection probe",
+        );
       }
     }
   }
@@ -109,7 +116,10 @@ export async function probeCodexAppServerHandshake(
     );
     const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
-      throw new Error("selection probe timed out before initialize");
+      throw new InstalledCodexProbeError(
+        "timed-out",
+        "selection probe timed out before initialize",
+      );
     }
     return await exchangeInitialize(command, codexHome, remainingMs, interpreter);
   } finally {
@@ -167,7 +177,10 @@ async function readInitializeReply(
   let pending = "";
   let received = 0;
   let stderrTail = "";
-  const timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+  const timer = setTimeout(
+    () => reject(new InstalledCodexProbeError("timed-out", `timed out after ${timeoutMs} ms`)),
+    timeoutMs,
+  );
   child.once("error", reject);
   child.once("exit", (code, signal) => {
     const stderr = stderrTail.trim();

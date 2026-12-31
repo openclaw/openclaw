@@ -20,6 +20,7 @@ import {
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { parse as parseSemver } from "semver";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";
 import { resolveMacOSDesktopCodexAppServerCommandCandidates } from "./desktop-app-paths.js";
 import { CODEX_APP_SERVER_VERSION, MANAGED_CODEX_APP_SERVER_PACKAGE } from "./version.js";
@@ -58,8 +59,23 @@ type InstalledCodexAppServer = {
 
 export type SkippedInstalledCodexAppServer = {
   version?: string;
-  reason: "not-newer" | "prerelease" | "different-major" | "timed-out" | "unusable";
+  reason:
+    | "not-newer"
+    | "prerelease"
+    | "different-major"
+    | "managed-requirements"
+    | "timed-out"
+    | "unusable";
 };
+
+export class InstalledCodexProbeError extends Error {
+  constructor(
+    readonly reason: "managed-requirements" | "timed-out",
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 type InstalledCodexAppServerState = {
   selection?: Promise<InstalledCodexAppServer | undefined>;
@@ -168,7 +184,13 @@ export function rejectInstalledCodexAppServer(command: string, error: unknown): 
   }
   installedCodex.rejected = command;
   installedCodex.selection = Promise.resolve(undefined);
-  installedCodex.skipped = { version: selected.version, reason: "unusable" };
+  installedCodex.skipped = {
+    version: selected.version,
+    reason:
+      error instanceof CodexAppServerStartupError && error.reason === "timed_out"
+        ? "timed-out"
+        : "unusable",
+  };
   delete installedCodex.selected;
   embeddedAgentLog.warn(
     `Codex app-server: installed ${command} ${selected.version} failed to start (${coerceErrorMessage(error)}); using bundled ${CODEX_APP_SERVER_VERSION} until the Gateway restarts`,
@@ -272,7 +294,7 @@ async function decideInstalledCodexAppServer(): Promise<
   } catch (error) {
     return skipInstalled(
       `installed ${found} ${version} failed the app-server handshake: ${coerceErrorMessage(error)}`,
-      "unusable",
+      error instanceof InstalledCodexProbeError ? error.reason : "unusable",
       version,
     );
   }
