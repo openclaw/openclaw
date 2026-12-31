@@ -65,7 +65,7 @@ function renderTableTail(
   const end = input.lastIndexOf("\n") + 1;
   const first = input.indexOf("\n");
   if (first < 0 || !input.slice(0, first).includes("|")) {
-    return;
+    return undefined;
   }
   const headerEnd = input.indexOf("\n", first + 1) + 1;
   if (
@@ -73,7 +73,7 @@ function renderTableTail(
     end <= headerEnd ||
     !/^[ |:\t-]+$/u.test(input.slice(first + 1, headerEnd - 1))
   ) {
-    return;
+    return undefined;
   }
   const header = previous?.header ?? input.slice(0, headerEnd);
   const offset = previous?.markdown.length ?? headerEnd;
@@ -82,7 +82,7 @@ function renderTableTail(
     /[<\0]|#[\da-f]{6}/iu.test(previous ? delta : input) ||
     (delta && /^[^|\n]*$/mu.test(delta.trimEnd()))
   ) {
-    return;
+    return undefined;
   }
   const chunks: MarkdownContent[] = [];
   let table = previous;
@@ -132,7 +132,7 @@ function renderTableTail(
       (table && table.direct !== direct) ||
       (env.fileLinks && rendered.includes("markdown-file-link"))
     ) {
-      return;
+      return undefined;
     }
     chunks.push(content);
     const body = rendered.slice(start + "<tbody>\n".length, close);
@@ -146,7 +146,7 @@ function renderTableTail(
         prefix: table ? table.prefix + body : rendered.slice(0, close),
         suffix: rendered.slice(close),
         direct,
-        version: Symbol(),
+        version: Symbol("streaming-markdown-table"),
         cells,
       };
     } else {
@@ -154,7 +154,7 @@ function renderTableTail(
     }
   }
   if (!table) {
-    return;
+    return undefined;
   }
   state.table = table;
   return {
