@@ -269,34 +269,49 @@ describe("setupPluginConfig", () => {
     expect([found("y"), found("n")]).toMatchObject([[{ label: "Yes" }], [{ label: "No" }]]);
   });
 
-  it("asks only for the needed setting beside a cleared list text and an environment reference", async () => {
-    vi.stubEnv("FIXTURE_URL", "https://viewer.example.com");
+  it("asks only for the needed setting beside a cleared list text and environment references", async () => {
+    const reference = "${FIXTURE_URL}";
     manifest(
-      { "names[0]": {}, url: {}, flag: {}, level: {} },
+      { "names[0]": {}, url: {}, literal: {}, tags: {}, flag: {}, level: {} },
       {
         ...objectSchema({
           names: { type: "array", items: { type: ["string", "null"] } },
           url: { type: "string", pattern: "^https://" },
+          literal: { type: "string", pattern: "^\\$" },
+          tags: { type: "array", items: { pattern: "^(\\$|extra)" } },
           flag: { type: "boolean" },
           level: { enum: ["low"] },
         }),
         not: { not: { required: ["level"] } },
       },
     );
+    const answers = new Map([
+      ["names[0]", ""],
+      ["url", reference],
+      ["tags", `${reference}, extra`],
+    ]);
     const prompts = prompter({
-      text: async ({ message }) => (message === "url" ? "${FIXTURE_URL}" : ""),
+      text: async ({ message, initialValue }) =>
+        answers.get(message.split(" ")[0]!) ?? initialValue!,
     });
     vi.mocked(prompts.select).mockImplementation(
       async ({ options, initialValue }) => initialValue ?? options[0]!.value,
     );
-    const config = pluginConfig({ names: ["x"] });
+    const config = {
+      ...pluginConfig({ names: ["x"], literal: reference, tags: [reference] }),
+      env: { vars: { FIXTURE_URL: "https://viewer.example.com" } },
+    };
     const result = await configurePluginConfig({ config, prompter: prompts });
     expect(result.plugins?.entries?.fixture?.config).toEqual({
       names: [undefined],
-      url: "${FIXTURE_URL}",
+      url: reference,
+      literal: reference,
+      tags: [reference, "extra"],
       level: "low",
     });
+    expect(process.env.FIXTURE_URL).toBeUndefined();
   });
+
   it("asks for the setting that the plugin names and keeps the other answers", async () => {
     manifest(
       { host: {}, extra: {}, group: {}, "group.flag": {} },
@@ -329,10 +344,7 @@ describe("setupPluginConfig", () => {
     });
   });
 
-  it.each([
-    ["is valid once its environment reference is resolved", "${FIXTURE_URL}"],
-    ["is refused by the plugin", "configured"],
-  ])("keeps skipped settings unset when an answer %s", async (_name, url) => {
+  it("keeps skipped settings unset beside an environment reference", async () => {
     vi.stubEnv("FIXTURE_URL", "https://viewer.example.com");
     manifest(
       { url: {}, flag: {} },
@@ -341,10 +353,28 @@ describe("setupPluginConfig", () => {
         flag: { type: "boolean", default: true },
       }),
     );
-    const prompts = prompter({ text: async () => url });
+    const prompts = prompter({ text: async () => "${FIXTURE_URL}" });
     vi.mocked(prompts.select).mockImplementation(async ({ initialValue }) => initialValue!);
     const result = await configure(pluginConfig(), prompts);
-    expect(result.plugins?.entries?.fixture?.config).toEqual({ url });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ url: "${FIXTURE_URL}" });
+  });
+
+  it("does not ask again beside an answer that the plugin refuses", async () => {
+    manifest(
+      { url: {}, level: {} },
+      {
+        ...objectSchema({
+          url: { type: "string", pattern: "^https://" },
+          level: { enum: ["low"] },
+        }),
+        required: ["level"],
+      },
+    );
+    const prompts = prompter();
+    vi.mocked(prompts.select).mockImplementation(async ({ initialValue }) => initialValue!);
+    const result = await configure(pluginConfig(), prompts);
+    expect(prompts.select).toHaveBeenCalledOnce();
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ url: "configured", level: "low" });
   });
 
   it("asks again for an earlier array item when only a later one is answered", async () => {

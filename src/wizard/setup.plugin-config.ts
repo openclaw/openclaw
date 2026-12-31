@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import { resolveConfigForRead } from "../config/io.read-helpers.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
+import { createConfigRuntimeEnv } from "../config/env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginConfigEnablement } from "../plugins/plugin-config-enablement.js";
@@ -303,8 +303,7 @@ async function promptPluginFields(params: {
     await ask(key);
   }
 
-  const applyAnswers = (tried: ReadonlyArray<[string, Answer]> = []): OpenClawConfig => {
-    const values = new Map([...tried, ...answers]);
+  const applyAnswers = (values: ReadonlyMap<string, Answer>): OpenClawConfig => {
     const settings = structuredClone(existing);
     for (const key of Object.keys(plugin.uiHints)) {
       const answer = values.get(key);
@@ -324,14 +323,21 @@ async function promptPluginFields(params: {
     };
   };
 
-  const findErrors = (next: OpenClawConfig) => {
-    const written = JSON.stringify(next);
-    const { resolvedConfigRaw } = resolveConfigForRead(
-      JSON.parse(written),
-      cloneEnvWithPlatformSemantics(process.env),
-    );
+  const env = createConfigRuntimeEnv(config, process.env);
+  const resolveTyped = ({ pathSegments, value }: Answer): Answer => {
+    const saved = getPath(existing, pathSegments.map(String));
+    const resolve = (item: unknown) =>
+      Array.isArray(saved) && saved.includes(item)
+        ? item
+        : resolveConfigEnvVars(item, env, { onMissing: () => {} });
+    return { pathSegments, value: Array.isArray(value) ? value.map(resolve) : resolve(value) };
+  };
+
+  const findErrors = (tried: Iterable<[string, Answer]>) => {
+    const typed = [...answers].map(([key, answer]) => [key, resolveTyped(answer)] as const);
+    const written = JSON.stringify(applyAnswers(new Map([...tried, ...typed])));
     const result = resolvePluginConfigEnablement({
-      config: resolvedConfigRaw as OpenClawConfig,
+      config: JSON.parse(written),
       pluginId: plugin.id,
       manifest: plugin.manifest,
     });
@@ -339,21 +345,23 @@ async function promptPluginFields(params: {
   };
 
   const findNeeded = () => {
-    const next = applyAnswers();
-    const errors = findErrors(next);
-    const settings = getExistingPluginConfig(next, plugin.id);
+    const errors = findErrors([]);
+    const settings = getExistingPluginConfig(applyAnswers(answers), plugin.id);
     const questions = [...skipped];
+    const curable = errors.every(({ valuePath = [] }) =>
+      questions.some(([, { pathSegments }]) =>
+        valuePath.every((part, index) => part === String(pathSegments[index])),
+      ),
+    );
     const named = questions.find(
       ([, { pathSegments }]) =>
         isListGap(settings, pathSegments) ||
         errors.some(({ valuePath }) => isDeepStrictEqual(valuePath, pathSegments.map(String))),
     );
-    if (named || !errors.length) {
+    if ((named && curable) || !errors.length) {
       return named?.[0];
     }
-    return questions.find(
-      (_, index) => !findErrors(applyAnswers(questions.slice(0, index + 1))).length,
-    )?.[0];
+    return questions.find((_, index) => !findErrors(questions.slice(0, index + 1)).length)?.[0];
   };
 
   for (let key = findNeeded(); key; key = findNeeded()) {
@@ -361,7 +369,10 @@ async function promptPluginFields(params: {
     await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
     await ask(key, true);
   }
-  return answers.size ? applyAnswers() : config;
+  if (!answers.size) {
+    return config;
+  }
+  return applyAnswers(findErrors([]).length ? new Map([...skipped, ...answers]) : answers);
 }
 
 export async function setupPluginConfig(params: {
