@@ -56,6 +56,8 @@ export type CronCompactJob = Pick<
     | "lastFailureNotificationDeliveryStatus"
     | "lastFailureNotificationDeliveryError"
   > & {
+    sessionRelation?: CronJob["sessionRelation"];
+    retirementRetentionMs?: number;
     nextRunAt: string | null;
     nextRunAtMs: number | null;
     scheduleKind: CronJob["schedule"]["kind"];

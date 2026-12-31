@@ -715,7 +715,7 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       }
       const before = await fs.readFile(databasePath);
       const { readBestEffortConfig } =
