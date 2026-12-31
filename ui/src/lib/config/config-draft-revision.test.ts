@@ -108,7 +108,6 @@ it.each(["raw", "form"] as const)(
       runtimeConfig.setRaw('{"count":4}');
     } else {
       runtimeConfig.patchForm(["count"], 4);
-      // The newer form debounce expires while discard still holds autosave.
       await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
     }
     firstSet.resolve({});
@@ -152,7 +151,6 @@ it("keeps a failed first load retryable after a raw draft is reverted", async ()
   runtimeConfig.setRaw('{"count":9}');
   runtimeConfig.setRaw(runtimeConfig.state.configRawOriginal);
   expect(state).toMatchObject({ configSnapshot: null, configFormDirty: false });
-  // A failed read waits out its retry delay before an ensure repeats it.
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(Date.now() + 5_000);

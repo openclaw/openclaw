@@ -18,7 +18,6 @@ it.skipIf(process.platform === "win32").for([
   "settles %s during archive preparation before entering maintenance",
   async ([signal, code], { signal: testSignal }) => {
     const home = directories.make("doctor-pre-admission-interruption-");
-    // Keep command and signal owners real; interrupt the synthetic database inspection.
     const overrides = {
       "/commands/doctor-database-preflight.js": `import { once } from "node:events";
       export async function prepareDoctorDatabasePreflight() {
@@ -108,7 +107,6 @@ it.skipIf(process.platform === "win32").for([
         testSignal,
       );
       expect(ready[0], output.stderr).toBe("preflight");
-      // Bound interruption settlement, without charging cold CLI imports to that deadline.
       const settlement = withinTest(
         closed,
         AbortSignal.any([testSignal, AbortSignal.timeout(10_000)]),

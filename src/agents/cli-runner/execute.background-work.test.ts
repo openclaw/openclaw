@@ -16,6 +16,7 @@ import {
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
 
@@ -116,8 +117,7 @@ it("emits transformed completed replies while the native continuation remains ac
   });
   context.backendResolved.bundleMcp = false;
   context.backendResolved.textTransforms = { output: [{ from: /PRIVATE_MARKER/g, to: "answer" }] };
-  const paused = createDeferred();
-  const finish = createDeferred();
+  const gate = createEnteredGate();
   const replies: string[] = [];
   const { onAgentEventForRun } = await import("../../infra/agent-events.js");
   const unsubscribe = onAgentEventForRun(context.params.runId, (event) => {
@@ -135,8 +135,7 @@ it("emits transformed completed replies while the native continuation remains ac
         result: "First PRIVATE_MARKER.",
         openclaw_interim_result: true,
       };
-      paused.resolve();
-      await finish.promise;
+      await gate.hold();
       yield backgroundTasks(false);
       yield { type: "result", subtype: "success", result: "Last PRIVATE_MARKER." };
     },
@@ -144,10 +143,10 @@ it("emits transformed completed replies while the native continuation remains ac
   const settled = vi.fn();
   const run = execute(context).finally(settled);
   try {
-    await paused.promise;
+    await gate.entered;
     expect(settled).not.toHaveBeenCalled();
     expect(replies).toEqual(["First answer."]);
-    finish.resolve();
+    gate.release();
     await expect(run).resolves.toMatchObject({
       text: "First answer.\nLast answer.",
       textParts: ["First answer.", "Last answer."],
@@ -155,7 +154,7 @@ it("emits transformed completed replies while the native continuation remains ac
     });
     expect(replies).toEqual(["First answer."]);
   } finally {
-    finish.resolve();
+    gate.release();
     await Promise.allSettled([run]);
     unsubscribe();
   }

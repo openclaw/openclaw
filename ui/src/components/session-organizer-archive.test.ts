@@ -1,40 +1,33 @@
 /* @vitest-environment jsdom */
 
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../api/types.ts";
-import {
-  createGatewayStoreTestStore,
-  stubGatewayStoreTestGlobals,
-} from "../app/gateway-store.test-support.ts";
 import { t } from "../i18n/index.ts";
-import type { SessionPatchOptions, SessionPatchRoute } from "../lib/sessions/patch.ts";
-import {
-  createTestSessionCapability,
-  sessionsResult,
-} from "../lib/sessions/session-capability.test-support.ts";
+import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionRefreshOptions } from "../lib/sessions/session-capability.ts";
-import { patchReceipt } from "../lib/sessions/session-rpc.test-support.ts";
 import { showToast } from "../lib/toast.ts";
-import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
+import { createCronJob } from "../test-helpers/cron.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
+  nextFrame,
   waitForConfirmDialogActions,
 } from "../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
+import { isArchiveHeld } from "./session-archive-hold.ts";
 import {
   archiveConfirmedSessionsWithUndo,
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmSessionArchive,
-  captureSessionArchivePins,
 } from "./session-organizer-archive.runtime.ts";
 import {
   createHarness,
+  endArchiveUndoWindow,
   sessionRow,
   sessionTarget,
 } from "./session-organizer-batch-mutations.test-support.ts";
+import { patchSession } from "./session-organizer-patch.runtime.ts";
 
 vi.mock("../lib/toast.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/toast.ts")>()),
@@ -46,12 +39,15 @@ function prepareArchiveTree(
   rows: GatewaySessionRow[],
   childrenByParent?: ReadonlyMap<string, GatewaySessionRow[]>,
 ) {
+  const childrenOf = (key: string) =>
+    childrenByParent?.get(key) ?? rows.filter((row) => row.parentSessionKey === key);
+  for (const row of new Set([...rows, ...Array.from(childrenByParent?.values() ?? []).flat()])) {
+    row.childSessions = childrenOf(row.key).map((child) => child.key);
+  }
   let children: GatewaySessionRow[] = [];
   const describeSession = vi.fn(async () => ({ session: rows[0]! }));
   const refreshList = vi.fn(async (query?: SessionRefreshOptions) => {
-    children = childrenByParent
-      ? (childrenByParent.get(query?.spawnedBy ?? "") ?? [])
-      : rows.filter((row) => row.parentSessionKey === query?.spawnedBy);
+    children = childrenOf(query?.spawnedBy ?? "");
   });
   harness.scope.sessions.describe = describeSession;
   harness.scope.sessions.refreshList = refreshList;
@@ -73,11 +69,72 @@ function guardedTarget(index: number) {
   return {
     ...sessionTarget(sessionRow(index)),
     expectedSidebarRoot: false,
+    expectedSidebarParentKey: null,
     expectedCategory: null,
   };
 }
 
+it("explains how to retry incomplete group enumeration before confirming or archiving", async () => {
+  const h = createHarness();
+  const group = "Projects";
+  const page = {
+    ...sessionsResult([gatewayRow(1, { category: group })]),
+    totalCount: 2,
+    hasMore: true,
+    nextOffset: 1,
+  };
+  h.request.mockResolvedValue(page);
+
+  await expect(archiveSessionGroupWithUndo(h.host, group, h.scope)).rejects.toThrow(
+    "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
+  );
+  expect(h.request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["sessions.list", expect.objectContaining({ group, offset: 0 })],
+    ["sessions.list", expect.objectContaining({ group, offset: 1 })],
+  ]);
+  expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(h.patch).not.toHaveBeenCalled();
+});
+
 describe("session organizer nested archive choice", () => {
+  it.each(["missing parent", "replaced parent", "child without a stable ID"] as const)(
+    "reports that the attempt did not archive anything before confirmation (%s)",
+    async (cause) => {
+      const h = createHarness();
+      const parent = { ...sessionRow(0), hasArchiveDescendants: true };
+      const root = gatewayRow(0);
+      const reads = prepareArchiveTree(h, [
+        root,
+        gatewayRow(1, { parentSessionKey: parent.key, sessionId: "" }),
+      ]);
+      h.scope.sessions.describe = vi.fn(async () => ({
+        session:
+          cause === "missing parent"
+            ? null
+            : cause === "replaced parent"
+              ? { ...root, sessionId: "replacement" }
+              : root,
+      }));
+
+      await archiveSessionWithUndo(h.host, parent, h.scope);
+
+      expect(h.publishSessionMutationError).toHaveBeenCalledExactlyOnceWith(
+        h.scope,
+        expect.objectContaining({
+          message:
+            "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
+        }),
+      );
+      expect(reads.refreshList).toHaveBeenCalledTimes(
+        cause === "child without a stable ID" ? 1 : 0,
+      );
+      expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(h.beginArchive).not.toHaveBeenCalled();
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {
     const h = createHarness({ phase: "reconnecting" });
     h.scope.allowDeferred = true;
@@ -128,7 +185,8 @@ describe("session organizer nested archive choice", () => {
     expect(harness.patch).not.toHaveBeenCalled();
     expect(harness.request).not.toHaveBeenCalled();
     answerConfirmDialog(actions, "confirm");
-    expect(await pending).toMatchObject({
+    const result = await pending;
+    expect(result).toMatchObject({
       kind: "tree",
       rows: [
         {
@@ -136,9 +194,12 @@ describe("session organizer nested archive choice", () => {
           archiveGuard: { expectedSidebarAncestors: [guardedTarget(2), guardedTarget(0)] },
         },
         { key: child.key, archiveGuard: { expectedSidebarAncestors: [guardedTarget(0)] } },
-        { key: root.key, archiveGuard: { expectedSidebarAncestors: [] } },
+        { key: root.key, archiveGuard: { expectedCategory: null, expectedArchived: false } },
       ],
     });
+    expect(result?.kind === "tree" && result.rows.at(-1)?.archiveGuard).not.toHaveProperty(
+      "expectedSidebarAncestors",
+    );
     expect(reads.refreshList.mock.calls.map(([query]) => query?.spawnedBy)).toEqual([
       root.key,
       worker.key,
@@ -150,7 +211,12 @@ describe("session organizer nested archive choice", () => {
   it("does not return a partial tree when a child read fails or the connection changes", async () => {
     const harness = createHarness();
     const root = { ...sessionRow(0), hasArchiveDescendants: true };
-    const reads = prepareArchiveTree(harness, [gatewayRow(0)]);
+    const reads = prepareArchiveTree(harness, [
+      gatewayRow(0),
+      gatewayRow(1, {
+        parentSessionKey: root.key,
+      }),
+    ]);
     const isCurrent = () => harness.host.sessionData.isSessionMutationScopeCurrent(harness.scope);
     reads.refreshList.mockImplementation(async () => {
       throw new Error("unavailable");
@@ -167,36 +233,27 @@ describe("session organizer nested archive choice", () => {
     expect(harness.request).not.toHaveBeenCalled();
   });
 
-  it("returns a partial archive failure while retaining successful-only Undo after navigation", async () => {
+  it("commits a held tree after navigation and reports its partial failure", async () => {
     const rows = [sessionRow(1), sessionRow(2), sessionRow(3)];
-    const undoError = new Error("Undo denied after navigation");
-    const harness = createHarness({
-      failedKeys: [rows[1]!.key],
-      requestFailure: { at: 2, error: undoError },
-    });
+    const harness = createHarness({ failedKeys: [rows[1]!.key] });
     vi.mocked(showToast).mockClear();
 
-    const outcome = await archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
-    expect(outcome).toEqual({ status: "failed", error: expect.stringContaining(rows[1]!.key) });
-    expect(harness.publishSessionMutationError).toHaveBeenCalledExactlyOnceWith(
-      harness.scope,
-      expect.stringContaining(rows[1]!.key),
-    );
-    const archived = vi.mocked(showToast).mock.calls.at(-1)![0];
-    expect(archived.message).toBe(t("sessionsView.sessionsArchived", { count: "2" }));
-    expect(archived.onAction).toBeTypeOf("function");
-    expect(harness.finishArchive).toHaveBeenCalledTimes(3);
+    expect(archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope)).toBe("completed");
+    expect(harness.beginArchive).toHaveBeenCalledTimes(3);
+    expect(harness.request).not.toHaveBeenCalled();
+    expect(lastToast().message).toBe(t("sessionsView.sessionsArchived", { count: "3" }));
 
-    // The page retires, but the same connection still owns the captured Undo.
     vi.mocked(harness.host.sessionData.isSessionMutationScopeCurrent).mockReturnValue(false);
-    archived.onAction!();
-    await waitForFast(() => expect(showToast).toHaveBeenCalledWith({ message: undoError.message }));
-    expect(harness.request.mock.calls[1]?.[1]).toEqual({
-      targets: [rows[0]!, rows[2]!].map(sessionTarget),
-      patch: { archived: false },
+    await endArchiveUndoWindow(harness);
+    expect(harness.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: rows.map(sessionTarget), patch: { archived: true } },
+    ]);
+    expect(harness.finishArchive).toHaveBeenCalledTimes(3);
+    expect(showToast).toHaveBeenCalledWith({
+      severity: "error",
+      message: expect.stringContaining(rows[1]!.key),
     });
-    expect(harness.publishSessionMutationError).toHaveBeenCalledTimes(1);
-    expect(outcome).toEqual({ status: "failed", error: expect.stringContaining(rows[1]!.key) });
+    expect(harness.publishSessionMutationError).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -227,7 +284,7 @@ describe("session organizer nested archive choice", () => {
       const pending = modal.track(archiveSessionWithUndo(harness.host, root, harness.scope));
       const actions = await waitForConfirmDialogActions();
       expect(document.body.textContent).toContain(
-        '"Batch 0" has 1 directly nested session. If you archive only this session, that nested session moves to the top level.',
+        "“Batch 0” has 1 directly nested session. If you archive only this session, that nested session moves to the top level.",
       );
       expect(document.body.textContent).toContain(t("sessionsView.archiveRunningSessions"));
       expect(actions.textContent).toContain(`Archive all (${count})`);
@@ -235,6 +292,9 @@ describe("session organizer nested archive choice", () => {
       expect(harness.request).not.toHaveBeenCalled();
       answerConfirmDialog(actions, choice);
       await pending;
+      if (choice !== "cancel") {
+        await endArchiveUndoWindow(harness);
+      }
       expect(harness.patch).toHaveBeenCalledTimes(choice === "alternative" ? 1 : 0);
       expect(harness.request).toHaveBeenCalledTimes(choice === "confirm" ? 1 : 0);
       if (choice === "alternative") {
@@ -248,9 +308,13 @@ describe("session organizer nested archive choice", () => {
           targets: Array.from({ length: count }, (_, index) => count - index - 1).map((index) =>
             Object.assign(guardedTarget(index), {
               expectedArchived: false,
-              expectedSidebarAncestors: Array.from({ length: index }, (_, ancestor) =>
-                guardedTarget(index - ancestor - 1),
-              ),
+              ...(index > 0
+                ? {
+                    expectedSidebarAncestors: Array.from({ length: index }, (_, ancestor) =>
+                      guardedTarget(index - ancestor - 1),
+                    ),
+                  }
+                : {}),
             }),
           ),
           patch: { archived: true },
@@ -270,315 +334,127 @@ describe("session organizer nested archive choice", () => {
       const root = { ...sessionRow(0), hasArchiveDescendants: hint };
       const reads = prepareArchiveTree(harness, [gatewayRow(0)]);
       await archiveSessionWithUndo(harness.host, root, harness.scope);
+      await endArchiveUndoWindow(harness);
       expect(harness.patch).toHaveBeenCalledOnce();
       expect(harness.request).not.toHaveBeenCalled();
       expect(reads.describeSession).toHaveBeenCalledTimes(hint ? 1 : 0);
-      expect(reads.refreshList).toHaveBeenCalledTimes(hint ? 1 : 0);
+      expect(reads.refreshList).not.toHaveBeenCalled();
       expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
     },
   );
 });
 
-function createOfflineArchiveHarness() {
-  const h = createHarness({ phase: "reconnecting" });
-  h.scope.allowDeferred = true;
-  Object.assign(h.scope.context, { gateway: h.scope.gateway, sessions: h.scope.sessions });
-  Object.assign(h.scope.client, { recoveryScope: "archive-owner", recoveryScopeReady: true });
-  const connection = { client: h.scope.client, epoch: 1 };
-  h.scope.sessions.captureConnectionScope = () =>
-    h.scope.gateway.snapshot.phase === "connected" ? connection : null;
-  h.scope.sessions.isConnectionScopeCurrent = (candidate) =>
-    h.scope.gateway.snapshot.phase === "connected" &&
-    h.scope.gateway.snapshot.client === candidate.client;
-  return h;
+function lastToast() {
+  const toast = vi.mocked(showToast).mock.calls.at(-1)?.[0];
+  assert(toast);
+  return toast;
 }
 
-describe("personal pin archive Undo", () => {
-  it.each(["restored", "rejected", "manual"] as const)(
-    "settles a personal pin after Undo during archive replay (%s)",
-    async (outcome) => {
-      stubGatewayStoreTestGlobals();
-      onTestFinished(() => {
-        vi.unstubAllGlobals();
-      });
-      const store = createGatewayStoreTestStore();
-      store.gateway.start();
-      const client = store.current();
-      client.testOptions.offlineRecoveryScope = "archive-owner";
-      Object.assign(client, { recoveryScope: "archive-owner", recoveryScopeReady: true });
-      const hello = {
-        ...gatewayHelloForMethods([
-          "sessions.patch",
-          "sessions.list",
-          "sessions.describe",
-          "sessions.subscribe",
-        ]),
-        auth: { role: "operator", scopes: ["operator.admin"], recoveryScope: "archive-owner" },
-      };
-      let row: GatewaySessionRow = gatewayRow(1);
-      const archiveReply = createDeferred();
-      const undoReply = createDeferred();
-      const archiveStarted = createDeferred();
-      const undoStarted = createDeferred();
-      client.request.mockImplementation(async (method, params) => {
-        if (method === "sessions.list") {
-          return sessionsResult([{ ...row }]);
-        }
-        if (method === "sessions.subscribe") {
-          return { subscribed: true };
-        }
-        if (method === "sessions.patch") {
-          const patch = params as { archived: boolean };
-          if (patch.archived) {
-            archiveStarted.resolve();
-            await archiveReply.promise;
-          } else {
-            undoStarted.resolve();
-            await undoReply.promise;
-            if (outcome === "rejected") {
-              throw new Error("Undo denied");
-            }
-          }
-          row = { ...row, archived: patch.archived, pinned: false };
-          return patchReceipt(row.key, row);
-        }
-        return {};
-      });
-      client.testOptions.onHello?.(hello);
-      const sessions = createTestSessionCapability(store.gateway);
-      onTestFinished(() => {
-        archiveReply.resolve();
-        undoReply.resolve();
-        sessions.dispose();
-        store.gateway.stop();
-      });
-      await sessions.refresh({ agentId: "main" });
-      client.testOptions.onClose?.({ code: 1006, reason: "offline", willRetry: true });
-      const h = createOfflineArchiveHarness();
-      Object.assign(h.scope, { gateway: store.gateway, client, sessions });
-      Object.assign(h.scope.context, { gateway: store.gateway, sessions });
-      const navigation = h.scope.context.navigation;
-      const pin = "session:" + row.key;
-      navigation.update({ sidebarEntries: [pin] });
-      h.host.pruneSidebarSessionEntry = (key) =>
-        navigation.update({
-          sidebarEntries: navigation.snapshot.sidebarEntries.filter(
-            (entry) => entry !== "session:" + key,
-          ),
-        });
-      await archiveSessionWithUndo(h.host, sessionRow(1), h.scope);
-      const undo = vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction;
-      assert(undo);
-      client.testOptions.onHello?.(hello);
-      await archiveStarted.promise;
-      undo();
-      await waitForFast(() => expect(store.gateway.snapshot.deferredIntentCount).toBe(1));
-      archiveReply.resolve();
-      await undoStarted.promise;
-      expect(navigation.snapshot.sidebarEntries).toEqual([]);
-      if (outcome === "manual") {
-        navigation.update({ sidebarEntries: [pin] });
-        navigation.update({ sidebarEntries: [] });
-      }
-      undoReply.resolve();
-      await waitForFast(() => expect(store.gateway.snapshot.deferredIntentDraining).toBe(false));
-      expect(row.archived).toBe(outcome === "rejected");
-      expect(navigation.snapshot.sidebarEntries).toEqual(outcome === "restored" ? [pin] : []);
-    },
-  );
-
-  it.each(["same-client", "replacement-client", "recovery-scope", "manual"] as const)(
-    "settles an offline personal pin receipt after reconnect (%s)",
-    async (outcome) => {
-      const h = createOfflineArchiveHarness();
-      const key = sessionRow(1).key;
-      const pin = "session:" + key;
-      const retained = ["session-rail:" + key];
-      const navigation = h.scope.context.navigation;
-      navigation.update({ sidebarEntries: [pin, ...retained] });
-      const undoPins = captureSessionArchivePins(h.scope, [key]);
-      navigation.update({ sidebarEntries: retained });
-      h.scope.gateway.snapshot.phase = "connected";
-      if (outcome === "replacement-client") {
-        h.scope.gateway.snapshot.client = createTestGatewayClient(async () => ({}));
-      }
-      const reply = createDeferred<readonly string[]>();
-      const restore = vi.fn(() => reply.promise);
-      const operation = undoPins.restore(restore);
-      if (outcome === "recovery-scope") {
-        Object.assign(h.scope.client, { recoveryScope: "another-owner" });
-      } else if (outcome === "manual") {
-        navigation.update({ sidebarEntries: [...retained, pin] });
-        navigation.update({ sidebarEntries: retained });
-      }
-      reply.resolve([key]);
-      await operation;
-      expect(navigation.snapshot.sidebarEntries).toEqual(
-        outcome === "same-client" ? [...retained, pin] : retained,
-      );
-      expect(restore).toHaveBeenCalledTimes(outcome === "replacement-client" ? 0 : 1);
-    },
-  );
-
-  it.each(["header", "sidebar"] as const)(
-    "restores a personal pin through %s Undo after offline archive replay",
-    async (surface) => {
-      const h = createOfflineArchiveHarness();
-      const row = { ...sessionRow(1), sessionId: "archived-offline" };
-      const pin = "session:" + row.key;
-      const navigation = h.scope.context.navigation;
-      navigation.update({ sidebarEntries: [pin] });
-      h.host.pruneSidebarSessionEntry = (key) =>
-        navigation.update({
-          sidebarEntries: navigation.snapshot.sidebarEntries.filter(
-            (entry) => entry !== "session:" + key,
-          ),
-        });
-      let onConfirmed: SessionPatchOptions["onConfirmed"];
-      const patch = vi.fn<SessionPatchRoute>(async (key, fields, options) => {
-        if (fields.archived === true) {
-          onConfirmed = options?.onConfirmed;
-          return { queued: true };
-        }
-        return patchReceipt(key, { sessionId: row.sessionId });
-      });
-      h.scope.sessions.patch = patch;
-      h.scope.sessions.invalidate = vi.fn();
-      h.scope.sessions.refreshReplacement = vi.fn(async () => sessionsResult([], 1));
-
-      if (surface === "header") {
-        await archiveSessionWithUndo(h.host, row, h.scope);
-      } else {
-        await archiveConfirmedSessionsWithUndo(h.host, [row], h.scope);
-      }
-      expect(navigation.snapshot.sidebarEntries).toEqual([pin]);
-      const undo = vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction;
-      assert(undo);
-      assert(onConfirmed);
-      h.scope.gateway.snapshot.phase = "connected";
-      onConfirmed(patchReceipt(row.key, { sessionId: row.sessionId }));
-      expect(navigation.snapshot.sidebarEntries).toEqual([]);
-      if (surface === "sidebar") {
-        // Reconnect retires the pane's confirmation epoch, not the admitted offline intent.
-        vi.mocked(h.host.sessionData.isSessionMutationScopeCurrent).mockReturnValue(false);
-      }
-      const repinned = createDeferred();
-      onTestFinished(
-        navigation.subscribe(({ sidebarEntries }) => {
-          if (sidebarEntries.includes(pin)) {
-            repinned.resolve();
-          }
-        }),
-      );
-      undo();
-      await repinned.promise;
-      expect(navigation.snapshot.sidebarEntries).toEqual([pin]);
-      expect(patch.mock.calls.map(([, fields]) => fields)).toEqual([
-        { archived: true },
-        { archived: false },
-      ]);
-      expect(h.publishSessionMutationError).not.toHaveBeenCalled();
-    },
-  );
-
-  it("undoes an offline bulk archive without attempting a pin write", async () => {
-    const h = createOfflineArchiveHarness();
-    h.scope.sessions.invalidate = vi.fn();
-    h.scope.sessions.refreshReplacement = vi.fn(async () => null);
-    const queuedPatch = vi.fn<SessionPatchRoute>(async () => ({ queued: true }));
-    h.scope.sessions.patch = queuedPatch;
-    onTestFinished(() => {
-      for (const call of queuedPatch.mock.calls) {
-        call[2]?.onDeferredSettled?.();
-      }
+describe("held archive Undo window", () => {
+  it("warns after a confirmed archive without automation authority", async () => {
+    const harness = createHarness();
+    const row = sessionRow(1);
+    harness.patch.mockImplementationOnce(async (key) => ({
+      ok: true,
+      key,
+      automationPause: { status: "skipped", reason: "requires-admin" },
+    }));
+    await archiveSessionWithUndo(harness.host, row, harness.scope);
+    lastToast().onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
+    expect(lastToast()).toMatchObject({
+      severity: "warning",
+      durationMs: null,
+      message: t("sessionsView.archiveAutomationSkipped"),
     });
-    const rows = [sessionRow(0), sessionRow(100)];
-    await archiveConfirmedSessionsWithUndo(h.host, rows, h.scope);
-    vi.mocked(showToast).mock.calls.at(-1)![0].onAction!();
-    await waitForFast(() => expect(h.scope.sessions.patch).toHaveBeenCalledTimes(4));
-    expect(vi.mocked(h.scope.sessions.patch).mock.calls.map(([, patch]) => patch)).toEqual([
-      { archived: true },
-      { archived: true },
-      { archived: false },
-      { archived: false },
-    ]);
-    expect(h.request).not.toHaveBeenCalled();
-    expect(h.publishSessionMutationError).not.toHaveBeenCalled();
   });
-  it.each(["success", "failure", "profile", "manual"] as const)(
-    "settles a personal pin receipt without replacing newer intent (%s)",
-    async (outcome) => {
-      const h = createHarness();
-      const key = sessionRow(1).key;
-      const pin = "session:" + key;
-      const retained = ["session-rail:" + key, "session:agent:main:other"];
-      const navigation = h.scope.context.navigation;
-      navigation.update({ sidebarEntries: [pin, ...retained] });
-      const undoPins = captureSessionArchivePins(h.scope, [key]);
-      navigation.update({ sidebarEntries: retained });
-      const reply = createDeferred<readonly string[]>();
-      const operation = undoPins.restore(() => reply.promise);
-      expect(navigation.snapshot.sidebarEntries).toEqual(retained);
-      if (outcome === "profile") {
-        h.retireScope();
-        navigation.update({ sidebarEntries: ["session:agent:main:another-profile"] });
-      } else if (outcome === "manual") {
-        navigation.update({ sidebarEntries: [...retained, pin] });
-        navigation.update({ sidebarEntries: retained });
-      } else if (outcome === "success") {
-        navigation.update({ sidebarEntries: [...retained, "route:usage"] });
-      }
-      if (outcome === "failure") {
-        reply.reject(new Error("Undo rejected"));
-        await expect(operation).rejects.toThrow("Undo rejected");
-      } else {
-        reply.resolve([key]);
-        await operation;
-      }
-      expect(navigation.snapshot.sidebarEntries).toEqual(
-        outcome === "success"
-          ? [...retained, "route:usage", pin]
-          : outcome === "profile"
-            ? ["session:agent:main:another-profile"]
-            : retained,
+
+  it("reports the batch pause counts even without an automation hint", async () => {
+    const harness = createHarness();
+    const rows = [sessionRow(1), sessionRow(2)];
+    harness.request.mockResolvedValueOnce({
+      outcomes: rows.map(({ key }) => ({ key, ok: true })),
+      automationPause: {
+        status: "failed",
+        reason: "update",
+        paused: 2,
+        skipped: 1,
+        failures: { enabled: 3, disabled: 0, unknown: 4 },
+      },
+    });
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    lastToast().onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(lastToast().severity).toBe("warning");
+    expect(lastToast().message).toContain("3 automations are still enabled");
+    expect(lastToast().message).toContain("4 automations");
+  });
+
+  it("ignores an unconfirmed batch from a stale session scope", async () => {
+    const harness = createHarness({ staleAfterRequest: 1 });
+    const rows = [1, 2].map((index) => sessionRow(index, { hasAutomation: true }));
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    const held = lastToast();
+    held.onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(lastToast()).toBe(held);
+  });
+
+  it("hides the session and lets Undo restore it without any Gateway write", async () => {
+    const harness = createHarness();
+    vi.mocked(showToast).mockClear();
+    await archiveSessionWithUndo(harness.host, sessionRow(1), harness.scope);
+    expect(harness.beginArchive).toHaveBeenCalledExactlyOnceWith(
+      sessionRow(1).key,
+      sessionRow(1).sessionId,
+    );
+    const held = lastToast();
+    expect(held.message).toBe(t("sessionsView.sessionArchived"));
+    expect(harness.patch).not.toHaveBeenCalled();
+
+    held.onDismiss?.("action");
+    held.onAction?.();
+    expect(harness.finishArchive).toHaveBeenCalledOnce();
+    held.onDismiss?.("timeout");
+    window.dispatchEvent(new Event("pagehide"));
+    await Promise.resolve();
+    expect(harness.patch).not.toHaveBeenCalled();
+    expect(harness.request).not.toHaveBeenCalled();
+    expect(harness.finishArchive).toHaveBeenCalledOnce();
+  });
+
+  it.each(["timeout", "dismiss", "replaced"] as const)(
+    "archives once the window closes by %s",
+    async (reason) => {
+      const harness = createHarness();
+      await archiveSessionWithUndo(harness.host, sessionRow(1), harness.scope);
+      const held = lastToast();
+      held.onDismiss?.(reason);
+      held.onDismiss?.(reason);
+      expect(isArchiveHeld(sessionRow(1).key)).toBe(false);
+      await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
+      expect(harness.patch).toHaveBeenCalledExactlyOnceWith(
+        sessionRow(1).key,
+        { archived: true },
+        { agentId: "main", expectedSessionId: sessionRow(1).sessionId },
       );
+      held.onAction?.();
+      expect(harness.finishArchive).toHaveBeenCalledOnce();
     },
   );
 
-  it("repins only originally pinned sessions whose bulk Undo succeeds", async () => {
-    const h = createHarness();
-    const rows = [sessionRow(1), sessionRow(2), sessionRow(3)];
-    const pins = rows.slice(0, 2).map((row) => "session:" + row.key);
-    const rail = "session-rail:" + rows[0]!.key;
-    const navigation = h.scope.context.navigation;
-    navigation.update({ sidebarEntries: [...pins, rail] });
-    h.host.pruneSidebarSessionEntry = (key) =>
-      navigation.update({
-        sidebarEntries: navigation.snapshot.sidebarEntries.filter(
-          (entry) => entry !== "session:" + key,
-        ),
-      });
-    h.scope.sessions.invalidate = vi.fn();
-    h.scope.sessions.refreshReplacement = vi.fn(async () => sessionsResult([], 1));
-    await archiveConfirmedSessionsWithUndo(h.host, rows, h.scope);
-    expect(navigation.snapshot.sidebarEntries).toEqual([rail]);
-    h.request.mockResolvedValueOnce({
-      outcomes: rows.map((row, index) =>
-        index === 1
-          ? {
-              key: row.key,
-              ok: false as const,
-              error: { code: "INVALID_REQUEST" as const, message: "Restore rejected" },
-            }
-          : { key: row.key, ok: true as const },
-      ),
-    });
-    vi.mocked(showToast).mock.calls.at(-1)![0].onAction!();
-    await waitForFast(() => expect(navigation.snapshot.sidebarEntries).toEqual([rail, pins[0]]));
-    expect(h.publishSessionMutationError).toHaveBeenCalledWith(
-      h.scope,
-      expect.stringContaining("Restore rejected"),
-    );
+  it("archives held sessions when the page is left before the window closes", async () => {
+    const harness = createHarness();
+    const rows = [sessionRow(1), sessionRow(2)];
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    window.dispatchEvent(new Event("pagehide"));
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(harness.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: rows.map(sessionTarget), patch: { archived: true } },
+    ]);
+    lastToast().onDismiss?.("timeout");
+    await Promise.resolve();
+    expect(harness.request).toHaveBeenCalledOnce();
   });
 });
 
@@ -596,7 +472,7 @@ function withCronList(
   return cronList;
 }
 
-const cronPage = (...jobs: { id: string; name: string }[]) => ({
+const cronPage = (...jobs: { id: string; name: string; displayName?: string }[]) => ({
   jobs,
   total: jobs.length,
   offset: 0,
@@ -605,15 +481,69 @@ const cronPage = (...jobs: { id: string; name: string }[]) => ({
   nextOffset: null,
 });
 
+function automationFixture(scopes = ["operator.admin"]) {
+  const modal = createModalDialogTestFixture();
+  onTestFinished(() => modal.cleanup());
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  onTestFinished(() => info.mockRestore());
+  const harness = createHarness({ scopes });
+  return { modal, harness };
+}
+
 describe("archive confirmation for bound automations", () => {
+  it("does not promise automation changes when the archiver lacks administrator access", async () => {
+    const { modal, harness } = automationFixture(["operator.write"]);
+    withCronList(harness, async () => cronPage({ id: "report", name: "Weekly report" }));
+    const row = sessionRow(1, { hasAutomation: true });
+    const pending = modal.track(archiveSessionWithUndo(harness.host, row, harness.scope));
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("may keep running");
+    answerConfirmDialog(actions, "cancel");
+    await pending;
+  });
+
+  it("stops only temporary jobs from the exact creator session", async () => {
+    const { modal, harness } = automationFixture();
+    const row = { ...sessionRow(1), hasAutomation: true };
+    withCronList(harness, async () => ({
+      jobs: [
+        {
+          id: "owned",
+          name: "Delivery check",
+          lifetime: "temporary",
+          sessionRelation: "source",
+          retirementRetentionMs: 604800000,
+        },
+        { id: "target", name: "Reminder", lifetime: "temporary", sessionRelation: "target" },
+        { id: "lasting", name: "Digest", lifetime: "lasting", sessionRelation: "source" },
+        { id: "legacy", name: "Report", sessionRelation: "source" },
+      ],
+      total: 4,
+    }));
+    const pending = modal.track(archiveSessionWithUndo(harness.host, row, harness.scope));
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain(
+      "7 days to recover them in Automations before permanent deletion",
+    );
+    expect(
+      Array.from(
+        document.querySelectorAll(".bound-automation-cards__row"),
+        (item) => item.textContent,
+      ),
+    ).toEqual([
+      "Delivery checkStops now · Temporary",
+      "ReminderPauses",
+      "DigestPauses",
+      "ReportPauses",
+    ]);
+    answerConfirmDialog(actions, "cancel");
+    await pending;
+  });
+
   it.each(["cancel", "confirm"] as const)(
-    "names bound automations before archiving and records the %s",
+    "honors %s before archiving a chat with bound automations",
     async (decision) => {
-      const modal = createModalDialogTestFixture();
-      onTestFinished(() => modal.cleanup());
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      onTestFinished(() => info.mockRestore());
-      const harness = createHarness();
+      const { modal, harness } = automationFixture();
       const cronList = withCronList(harness, async () =>
         cronPage({ id: "job-1", name: "Nightly digest" }),
       );
@@ -623,24 +553,20 @@ describe("archive confirmation for bound automations", () => {
       expect(cronList).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionKey: row.key,
+          sessionId: row.sessionId,
           sessionAgentId: "main",
-          enabled: "enabled",
+          archiveEffects: true,
+          includeDisabled: true,
           compact: true,
         }),
       );
-      expect(document.body.textContent).toContain('Archiving "Batch 1" pauses its automations.');
-      expect(document.body.textContent).not.toContain("openclaw automations");
-      expect(document.body.textContent).toContain("Nightly digest (job-1)");
-      expect(actions.textContent).toContain("Archive anyway");
+      expect(document.body.textContent).toContain("Nightly digest");
       answerConfirmDialog(actions, decision);
       await pending;
+      if (decision === "confirm") {
+        await endArchiveUndoWindow(harness);
+      }
       expect(harness.patch).toHaveBeenCalledTimes(decision === "confirm" ? 1 : 0);
-      expect(info.mock.calls.map(([message]) => message)).toEqual([
-        "[session-automation-confirm] archive shown",
-        decision === "confirm"
-          ? "[session-automation-confirm] archive confirmed"
-          : "[session-automation-confirm] archive cancelled",
-      ]);
     },
   );
 
@@ -648,17 +574,14 @@ describe("archive confirmation for bound automations", () => {
     const harness = createHarness();
     const cronList = withCronList(harness, async () => cronPage());
     await archiveSessionWithUndo(harness.host, sessionRow(1), harness.scope);
+    await endArchiveUndoWindow(harness);
     expect(cronList).not.toHaveBeenCalled();
     expect(harness.patch).toHaveBeenCalledOnce();
     expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
   });
 
   it("still warns when automation names cannot be read", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     withCronList(harness, async () => {
       throw new Error("cron unavailable");
     });
@@ -676,17 +599,50 @@ describe("archive confirmation for bound automations", () => {
     expect(harness.patch).not.toHaveBeenCalled();
   });
 
+  it("reviews the parent alone before pausing a temporary check created in its child", async () => {
+    const { modal, harness } = automationFixture();
+    const root = gatewayRow(0, { hasAutomation: true });
+    const child = gatewayRow(1, { parentSessionKey: root.key, hasAutomation: true });
+    prepareArchiveTree(harness, [root, child]);
+    withCronList(harness, async ({ sessionKey }) => ({
+      jobs: [
+        {
+          id: "check",
+          name: "Child report",
+          lifetime: "temporary",
+          sessionRelation: sessionKey === child.key ? "source" : "target",
+        },
+      ],
+      total: 1,
+    }));
+    const pending = modal.track(
+      confirmSessionArchive(
+        { ...sessionRow(0), hasArchiveDescendants: true, hasAutomation: true },
+        harness.scope,
+        () => true,
+      ),
+    );
+    const tree = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("Stops now · Temporary");
+    answerConfirmDialog(tree, "alternative");
+    await waitForFast(() =>
+      expect(document.body.textContent).toContain("This session’s automations will pause."),
+    );
+    expect(document.body.textContent).not.toContain("Stops now · Temporary");
+    answerConfirmDialog(await waitForConfirmDialogActions(), "cancel");
+    await expect(pending).resolves.toBeNull();
+  });
+
   it("adds bound automations to the nested archive choice", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     const root = gatewayRow(0);
     const child = gatewayRow(1, { parentSessionKey: root.key, hasAutomation: true });
     prepareArchiveTree(harness, [root, child]);
     const cronList = withCronList(harness, async () =>
-      cronPage({ id: "job-2", name: "Child report" }),
+      cronPage(
+        { id: "job-2", name: "child-report", displayName: "Child report" },
+        { id: "job-3", name: "Weekly backup" },
+      ),
     );
     const pending = modal.track(
       confirmSessionArchive(
@@ -701,9 +657,153 @@ describe("archive confirmation for bound automations", () => {
     expect(document.body.textContent).toContain(
       "Automations are bound to 1 of these conversations.",
     );
-    expect(document.body.textContent).toContain("Child report (job-2)");
+    expect(
+      Array.from(
+        document.body.querySelectorAll(".bound-automation-cards__row"),
+        (row) => row.textContent,
+      ),
+    ).toEqual(["Child report", "Weekly backup"]);
     expect(actions.textContent).toContain("Archive all (2)");
     answerConfirmDialog(actions, "cancel");
     await expect(pending).resolves.toBeNull();
   });
+});
+
+function restoreFixture() {
+  const { harness } = automationFixture();
+  const row = sessionRow(1, { archived: true });
+  const restored = { ...row, archived: false };
+  harness.patch.mockImplementationOnce(async (key) => ({ ok: true, key, entry: restored }));
+  const open = async () => {
+    await patchSession(harness.host, row, { archived: false }, harness.scope);
+    expect(harness.request).not.toHaveBeenCalled();
+    lastToast().onAction?.();
+    const actions = await waitForConfirmDialogActions();
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes.some((box) => box.checked)).toBe(false);
+    return { actions, boxes };
+  };
+  return { row, restored, request: harness.request, open };
+}
+
+describe("confirmed automation outcomes", () => {
+  it("resumes only selected jobs and retries only a verified failure after a lost reply", async () => {
+    const { request, restored, open } = restoreFixture();
+    const jobs = ["Digest", "Calendar", "Report", "Leave paused"].map((name) =>
+      Object.assign(createCronJob(name, name, { enabled: false }), { sessionRelation: "source" }),
+    );
+    const writes: string[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method === "sessions.list") {
+        return { sessions: [restored] };
+      }
+      if (method === "cron.list") {
+        return { jobs: structuredClone(jobs), total: jobs.length };
+      }
+      assert(method === "cron.update" && params && typeof params === "object" && "id" in params);
+      const job = jobs.find((item) => item.id === params.id);
+      assert(job);
+      writes.push(job.id);
+      if (job.id === "Report" && writes.length === 3) {
+        throw new Error("busy");
+      }
+      job.enabled = true;
+      if (job.id === "Calendar") {
+        throw new Error("lost acknowledgement");
+      }
+      return job;
+    });
+    const { actions, boxes } = await open();
+    expect(boxes).toHaveLength(4);
+    for (const box of boxes.slice(0, 3)) {
+      box.click();
+    }
+    await waitForFast(() => expect(boxes.filter((box) => box.checked)).toHaveLength(3));
+    expect(writes).toEqual([]);
+    answerConfirmDialog(actions, "confirm");
+    await waitForFast(() => expect(document.body.textContent).toContain("Retry failed"));
+    expect(document.body.textContent).toContain("Digest — Resumed");
+    expect(document.body.textContent).toContain("Calendar — Already enabled");
+    expect(document.body.textContent).toContain("Report — Still paused");
+    answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+    await waitForFast(() => expect(writes).toHaveLength(4));
+    expect(writes).toEqual(["Digest", "Calendar", "Report", "Report"]);
+    await waitForFast(() => expect(lastToast().message).toContain("Report — Resumed"));
+    expect(jobs.map((job) => job.enabled)).toEqual([true, true, true, false]);
+  });
+
+  it.each(["cancel", "changed", "reassigned", "transferred", "rearchived", "confirm"])(
+    "requires explicit current consent to resume: %s",
+    async (decision) => {
+      const { request, row, restored, open } = restoreFixture();
+      const job = {
+        ...createCronJob("report", "Weekly report", { enabled: false }),
+        sessionRelation: "source",
+      };
+      const changes = new Map<string, Partial<typeof job>>([
+        ["changed", { configRevision: "changed" }],
+        ["reassigned", { sessionRelation: "target" }],
+        ["transferred", { ownerProfileId: "another-owner" }],
+      ]);
+      let reads = 0;
+      request.mockImplementation(async (method, params) => {
+        if (method === "cron.list") {
+          if (
+            decision === "confirm" &&
+            typeof params === "object" &&
+            params !== null &&
+            "offset" in params &&
+            params.offset === 0
+          ) {
+            return {
+              jobs: [{ ...job, id: "first", sessionRelation: "target" }],
+              total: 4,
+              hasMore: true,
+              nextOffset: 1,
+              snapshotRevision: "same",
+            };
+          }
+          reads++;
+          return {
+            total: decision === "confirm" ? 4 : 3,
+            snapshotRevision: "same",
+            jobs: [
+              reads === 2 ? { ...job, ...changes.get(decision) } : job,
+              { ...job, id: "other", sessionRelation: "target" },
+              { ...job, id: "retired", state: { retiredAtMs: 123 } },
+            ],
+          };
+        }
+        if (method === "sessions.list") {
+          return { sessions: [decision === "rearchived" ? row : restored] };
+        }
+        return { ...job, enabled: true };
+      });
+      const { actions, boxes } = await open();
+      expect(boxes).toHaveLength(1);
+      boxes[0]?.click();
+      await waitForFast(() => expect(boxes[0]?.checked).toBe(true));
+      const before = lastToast();
+      answerConfirmDialog(actions, decision === "cancel" ? "cancel" : "confirm");
+      if (decision === "cancel") {
+        await nextFrame();
+      } else {
+        await waitForFast(() => expect(lastToast()).not.toBe(before));
+      }
+      expect(request.mock.calls.filter(([method]) => method === "cron.update")).toEqual(
+        decision === "confirm"
+          ? [
+              [
+                "cron.update",
+                {
+                  id: job.id,
+                  expectedConfigRevision: job.configRevision,
+                  patch: { enabled: true },
+                },
+              ],
+            ]
+          : [],
+      );
+    },
+  );
 });

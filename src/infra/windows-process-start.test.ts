@@ -25,6 +25,7 @@ vi.mock("@openclaw/proc-safe/inspect", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/proc-safe/inspect")>()),
   listProcesses: list,
 }));
+import { readSameNamespaceProcessOwnerStatus } from "./state-lease-process-owner.js";
 import { readWindowsProcessCensus } from "./windows-process-census.js";
 import { readWindowsProcessStartTimeSync } from "./windows-process-start.js";
 import { readWindowsUserSid } from "./windows-user-sid.js";
@@ -159,24 +160,117 @@ describe("Windows process start identity", () => {
     });
   }
   describe("readWindowsProcessStartTimeSync", () => {
+    it.each([-10_000, 10_000])(
+      "preserves integer subprocess budgets across a %d ms wall-clock jump",
+      (shiftMs) => {
+        mockProcessPlatform("win32");
+        const wallTime = Date.now();
+        const monotonic = vi.spyOn(performance, "now").mockReturnValue(100.25);
+        identity.mockImplementationOnce(() => {
+          vi.setSystemTime(wallTime + shiftMs);
+          monotonic.mockReturnValue(125.5);
+          throw new Error("native binding unavailable");
+        });
+        spawn.mockImplementationOnce(() => {
+          vi.setSystemTime(wallTime + 2 * shiftMs);
+          monotonic.mockReturnValue(725.75);
+          return { status: 1, stdout: "" };
+        });
+        spawn.mockReturnValueOnce(creationDate);
+
+        expect(readWindowsProcessStartTimeSync(123, 1000)).toBe(expectedTime);
+        expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([975, 375]);
+      },
+    );
+
+    const shellPath = "D:\\Native\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const wmicPath = "D:\\Native\\System32\\wbem\\wmic.exe";
     it.each([
       ["exhausted budget", 1000, 1000, null, [1000]],
       ["remaining budget", 600, 1000, expectedTime, [1000, 400]],
       ["default fallback", 5000, undefined, expectedTime, [5000, 5000]],
-      ["unavailable creation time", 0, 1000, null, [1000, 1000]],
+      ["unavailable creation time", 0, 1000, null, [1000, 1000, 1000]],
     ] as const)("handles %s", (_name, elapsed, timeout, expected, budgets) => {
       failAfter(elapsed);
       spawn.mockReturnValueOnce(
         expected === null ? { status: 1, stdout: Buffer.alloc(0) } : creationDate,
       );
+      spawn.mockReturnValue({ status: 1, stdout: Buffer.alloc(0) });
       expect(readWindowsProcessStartTimeSync(123, timeout, { SystemRoot: "D:\\Native" })).toBe(
         expected,
       );
       expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual(budgets);
-      expect(spawn.mock.calls.map((call) => call[0])).toEqual([
-        "D:\\Native\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-        ...budgets.slice(1).map(() => "D:\\Native\\System32\\wbem\\wmic.exe"),
-      ]);
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual(
+        [shellPath, wmicPath, shellPath].slice(0, budgets.length),
+      );
+    });
+
+    it("reads the creation time of a process whose handle this account cannot open", () => {
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn
+        .mockReturnValueOnce({ status: 1, stdout: "" })
+        .mockReturnValueOnce({ status: null, error: { code: "ENOENT" }, stdout: Buffer.alloc(0) })
+        .mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBe(
+        Date.parse("2026-11-27T15:12:01.404Z"),
+      );
+      expect(spawn).toHaveBeenCalledTimes(3);
+      const cimCommand = spawn.mock.calls[2]?.[1]?.join(" ") ?? "";
+      expect(cimCommand).toContain("Get-CimInstance Win32_Process -Filter 'ProcessId=6888'");
+      expect(cimCommand).toContain('ToString("o"');
+      expect(cimCommand).toContain("InvariantCulture");
+    });
+
+    it.each([
+      { current: "2026-11-27T15:12:01.405Z", expected: "dead" },
+      { current: "2026-11-27T15:12:01.4049740Z", expected: "live" },
+      { current: "", expected: "unknown" },
+    ])("classifies a denied owner as $expected from its creation time", ({ current, expected }) => {
+      mockProcessPlatform("win32");
+      vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("access denied"), { code: "EPERM" });
+      });
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn.mockImplementation((executable, args) =>
+        args.join(" ").includes("Get-CimInstance")
+          ? { status: 0, stdout: current }
+          : { status: 1, stdout: executable.endsWith("wmic.exe") ? Buffer.alloc(0) : "" },
+      );
+      expect(
+        readSameNamespaceProcessOwnerStatus({
+          pid: 6888,
+          startedAt: Date.parse("2026-11-27T15:12:01.404Z"),
+        }),
+      ).toBe(expected);
+    });
+
+    it("preserves WMIC's remaining deadline before attempting CIM", () => {
+      failAfter(5000);
+      spawn.mockImplementation((executable, _args, options) => {
+        if (executable.endsWith("wmic.exe")) {
+          return creationDate;
+        }
+        vi.advanceTimersByTime(options.timeout);
+        return { status: null, error: { code: "ETIMEDOUT" }, stdout: "" };
+      });
+
+      expect(readWindowsProcessStartTimeSync(123)).toBe(expectedTime);
+      expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([5000, 5000]);
+      expect(spawn.mock.calls[1]?.[0]).toContain("wmic.exe");
+    });
+
+    it("charges failed handle and WMIC probes to CIM's remaining deadline", () => {
+      failAfter(600);
+      failAfter(100);
+      spawn.mockReturnValueOnce({ status: 0, stdout: "2026-07-13T07:20:49.123Z" });
+
+      expect(readWindowsProcessStartTimeSync(123, 1000)).toBe(expectedTime);
+      expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([1000, 400, 300]);
     });
   });
 

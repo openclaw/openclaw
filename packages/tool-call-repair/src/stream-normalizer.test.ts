@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  captureStreamToolTiming,
+  getAssistantEventTimes,
+  recordAssistantEventSnapshot,
+} from "../../llm-core/src/utils/event-stream.js";
+import { createForcedScrubSnapshot } from "./stream-normalizer-snapshot.js";
+import {
   normalizePlainTextToolCallStreamEvents as normalizeStream,
   projectScrubbedPlainTextToolCallMessage as scrubMessage,
 } from "./stream-normalizer.js";
@@ -14,7 +20,6 @@ import {
   matcher,
   normalize,
   normalizeTextDeltas,
-  parseSplitCall,
   resolveTestFenceRanges,
   streamTextDelta as textEvent,
   textContent,
@@ -118,7 +123,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     }
     const direct = await countTicks(source());
     const normalized = await countTicks(normalizeStream(source(), streamOptions));
-    // One async-generator hop adds two microtask turns per event, plus completion.
     expect(normalized - direct).toBeLessThanOrEqual(2 * (events.length + 1));
   });
   const falseMarker = cumulativeDeltas(aggregate + "[tool:re", " nope");
@@ -130,6 +134,18 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
   );
   const ordinaryProse = "analysis is ordinary prose";
   const proseEnd = [textEvent("analysis"), textEnd(ordinaryProse)];
+  it("marks reconstructed and replayed prose but not a live prefix", async () => {
+    const projectEventTiming = vi.fn();
+    const options = { ...streamOptions, projectEventTiming };
+    const reconstructed = await collect(proseEnd, options);
+    expect(reconstructed[0]).toMatchObject({ type: "text_delta", delta: ordinaryProse });
+    expect(projectEventTiming).toHaveBeenCalledWith(proseEnd[1], reconstructed[0], true);
+    const live = textEvent("Answer\n[tool:re");
+    const projected = await collect([live], options);
+    expect(projectEventTiming).toHaveBeenCalledWith(live, projected[0], false);
+    expect(projected[0]).toMatchObject({ type: "text_delta", delta: "Answer\n" });
+    expect(projected[0]).not.toHaveProperty("buffered");
+  });
   const endTypes = ["text_delta", "text_end"];
   const malformed = "<parameter=x!>Visible answer";
   const invalidParameter = streamDeltas(xmlParameter + "</parameter>", malformed);
@@ -241,17 +257,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
   });
 
   it.each([
-    [
-      "<function=read><parameter=path> ",
-      "/tmp</parameter><parameter=content>literal </function> tail</parameter></function>",
-      { path: " \n/tmp", content: "literal </function> tail" },
-    ],
-    ["[read]", '  {"path":"/tmp"}[/read]', { path: "/tmp" }],
-  ])("repairs a boundary inside leading horizontal whitespace", (first, second, args) => {
-    expect(parseSplitCall([first, second])?.[0]).toMatchObject({ name: "read", arguments: args });
-  });
-
-  it.each([
     ["tool bracket", (payload: string) => `[tool:read] ${payload}`, "<|call|>"],
     ["legacy named bracket", (payload: string) => `[read]\n${payload}`, "[END_TOOL_REQUEST]"],
   ])("keeps split over-cap closing markers private for %s", async (_name, build, marker) => {
@@ -304,6 +309,102 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     expect(deltas.map((event) => event.delta)).toEqual([chunk + chunk, chunk]);
     expectHidden(events, "SECRET");
   });
+
+  it.each(
+    ["thinking_delta", "toolcall_delta"].flatMap((type) =>
+      [false, true].map((observed) => ({ type, observed })),
+    ),
+  )(
+    "coalesces 257 $type fragments without rescanning the queue, timing=$observed",
+    async ({ type, observed }) => {
+      const fragments = Array.from({ length: 257 }, (_, i) => ({
+        type,
+        contentIndex: 1,
+        delta: i === 256 ? "visible" : "\t",
+        partial: { marker: i },
+      }));
+      const clock = vi.spyOn(Date, "now");
+      try {
+        for (const [i, event] of fragments.entries()) {
+          clock.mockReturnValue(i);
+          recordAssistantEventSnapshot(event, undefined);
+        }
+      } finally {
+        clock.mockRestore();
+      }
+      const rescanned = (text: string) => text.startsWith("\t") && (!observed || text.length > 1);
+      const scan = vi.spyOn(RegExp.prototype, "test");
+      const trim = vi.spyOn(String.prototype, "trim");
+      let events;
+      let scans;
+      try {
+        events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
+          ...streamOptions,
+          ...captureStreamToolTiming({}, observed),
+        });
+        scans =
+          trim.mock.contexts.filter((value) => rescanned(String(value))).length +
+          scan.mock.calls.filter(([text], i) => {
+            const pattern = scan.mock.contexts[i];
+            return (
+              pattern instanceof RegExp &&
+              pattern.source === "\\S" &&
+              typeof text === "string" &&
+              rescanned(text)
+            );
+          }).length;
+      } finally {
+        trim.mockRestore();
+        scan.mockRestore();
+      }
+      const deltas = events.filter((event) => event.type === type);
+      expect(deltas).toMatchObject([
+        { delta: "\t".repeat(256) + "visible", partial: { marker: 256 } },
+      ]);
+      const timing = getAssistantEventTimes(deltas[0]!);
+      if (observed) {
+        expect(timing).toMatchObject({ first: 256, last: 256 });
+      } else {
+        expect(timing).toBeUndefined();
+      }
+      expect(scans).toBe(0);
+    },
+  );
+
+  it.each(["thinking_delta", "toolcall_delta"])(
+    "keeps only payload ranges for empty queued %s fragments",
+    async (type) => {
+      const fragments = Array.from({ length: 257 }, (_, index) => ({
+        type,
+        contentIndex: 1,
+        delta: index === 1 ? "visible" : "",
+        partial: { marker: index },
+      }));
+      const clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(70);
+        recordAssistantEventSnapshot(fragments[1]!, 60);
+        clock.mockReturnValue(90);
+        recordAssistantEventSnapshot(fragments[256]!, undefined);
+      } finally {
+        clock.mockRestore();
+      }
+      const empty = new Set<unknown>(fragments.slice(2, -1));
+      const read = vi.spyOn(WeakMap.prototype, "get");
+      try {
+        const events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
+          ...streamOptions,
+          ...captureStreamToolTiming({}, undefined),
+        });
+        const deltas = events.filter((event) => event.type === type);
+        expect(deltas).toMatchObject([{ delta: "visible", partial: { marker: 256 } }]);
+        expect(getAssistantEventTimes(deltas[0]!)).toMatchObject({ snapshotAt: 60, last: 90 });
+        expect(read.mock.calls.some(([key]) => empty.has(key))).toBe(false);
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
 
   it("snapshots only retained events while coalescing buffered deltas", async () => {
     let snapshots = 0;
@@ -485,7 +586,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
 
   it("uses unstreamed preceding blocks from cumulative partials (#122513)", async () => {
     const first = "```json\n";
-    // The final newline prevents the unfinished-line fallback from masking the bug.
     const candidate = literalCall + backticks;
     const content = textContent(first, candidate);
     const events = await normalizeProtected([
@@ -576,22 +676,38 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
   });
   const chunked = (text: string, size: number) => cumulativeDeltas(...chunksOf(text, size));
 
-  it("reuses settled scans across a streamed reply with a leaked call (#174345)", async () => {
-    const fenced = fencedSections(40);
-    const source = chunked(leading + fenced, 4);
+  it("does not parse Markdown for replayed non-call prose", async () => {
+    const text = "[read is a literal `example`, with no call payload.\n\n".repeat(32);
     const resolveRanges = vi.fn(resolveTestFenceRanges);
-    const events = await protectedDeltas(source, resolveRanges);
-    expect(textDeltas(events).join("")).toBe(fenced);
-    expect(resolveRanges.mock.calls.length).toBeLessThanOrEqual(Math.ceil(source.length / 4));
-    let visible = "";
-    for (const event of events) {
-      const delta = event.delta;
-      if (typeof delta !== "string" || delta.length === 0) {
-        continue;
-      }
-      visible += delta;
-      expect(event.partial).toEqual(assistant(textContent(visible)));
+    const events = await protectedDeltas(streamDeltas(...chunksOf(text, 16)), resolveRanges);
+    expect(textDeltas(events).join("")).toBe(text);
+    const parsed = resolveRanges.mock.calls.filter(([source]) => /[`~\t]| {4}/u.test(source));
+    expect(parsed).toEqual([]);
+  });
+
+  it("shares ownership when classifying a call followed by an unfinished marker", async () => {
+    const text = leading + "`visible`\n<funct";
+    const resolveRanges = vi.fn(resolveTestFenceRanges);
+    const events = await protectedDeltas([textEvent(text)], resolveRanges);
+    expect(textDeltas(events).join("")).toBe("`visible`\n<funct");
+    expect(resolveRanges.mock.calls.filter(([source]) => source === text).length).toBe(2);
+  });
+
+  it.each([40, 960, 1920])("bounds snapshot parsing for %i fenced examples", (count) => {
+    const resolveRanges = vi.fn(resolveTestFenceRanges);
+    const scrub = createForcedScrubSnapshot({
+      matcher,
+      resolveProtectedRanges: resolveRanges,
+      protectedRangesFenceCompatible: true,
+    });
+    let visible = "Visible.\n\n";
+    for (let index = 0; index <= count; index += 1) {
+      const message = assistant(textContent(leading + visible));
+      expect(scrub(message, true)?.message).toEqual(assistant(textContent(visible)));
+      visible += "\n```toml\n[tool:read]\n{}\n```\nplain.";
     }
+    const sizes = resolveRanges.mock.calls.map(([text]) => text.length);
+    expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(visible.length * 4);
   });
 
   it.each([
@@ -621,6 +737,15 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     const events = await normalizeProtected([...streamDeltas(...chunks), finish("stop", text)]);
     expect(textDeltas(events).join("")).toBe(visible);
     expectTerminal(events, "done", textContent(visible));
+  });
+
+  it("releases a possible tool prefix as prose when the scrubbed reply confirms it", async () => {
+    const prefix = `${leading}Done.\n`;
+    const events = await normalizeProtected([
+      ...cumulativeDeltas(prefix, "ana", "lysis"),
+      finish("stop", prefix + "analysis"),
+    ]);
+    expectVisible(events, ["Done.\n", "analysis"], "[tool:read]", "done");
   });
 
   it.each(["eof", "done", "error"] as const)("hides unfinished calls at %s", async (terminal) => {

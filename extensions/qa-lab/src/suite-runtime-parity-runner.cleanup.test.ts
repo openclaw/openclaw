@@ -15,7 +15,7 @@ import {
   createQaTransportAdapter,
   type QaTransportAdapterFactory,
 } from "./qa-transport-registry.js";
-import type { RuntimeParityScenarioExecution } from "./runtime-parity.js";
+import type { RuntimeParityScenarioExecution } from "./runtime-parity.types.js";
 import * as scenarioCatalog from "./scenario-catalog.js";
 import type { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import * as suiteRunStandard from "./suite-run-standard.js";
@@ -71,7 +71,8 @@ const mocks = vi.hoisted(() => ({
     response: new Response(null, { status: 204 }),
     release: vi.fn(async () => {}),
   })),
-  startQaGatewayChild: vi.fn(async (_params: unknown) => ({
+  startQaGatewayChild: vi.fn(async (params: { repoRoot: string }) => ({
+    runtimeEnv: { OPENCLAW_STATE_DIR: params.repoRoot },
     baseUrl: "http://127.0.0.1:18789",
     token: "qa-test-token",
     cfg: {},
@@ -103,9 +104,10 @@ vi.mock("./crabline-transport.js", () => {
     createQaCrablineTransportDefinition: create,
   };
 });
+// mock-isolation: the parity fixture owns its temporary state rather than starting a Gateway.
 vi.mock("./gateway-child.js", () => ({
   createQaGatewayChild: () => ({
-    start: (params: unknown) => mocks.startQaGatewayChild(params),
+    start: (params: { repoRoot: string }) => mocks.startQaGatewayChild(params),
     stop: async () => ({ process: "confirmed-stopped", errors: [] }),
   }),
 }));
@@ -241,8 +243,7 @@ describe("QA suite runtime parity result projection", () => {
         openclaw: {
           status: "skip",
           cell: runtimeCell("openclaw"),
-          details:
-            "implementation unavailable\nRUNTIME_PARITY_SESSION_KEY=agent:qa:runtime-tool:read:happy",
+          details: "implementation unavailable",
         },
         codex: {
           status: "pass",
@@ -252,9 +253,7 @@ describe("QA suite runtime parity result projection", () => {
     );
     expect(failed.status).toBe("fail");
     expect(failed.steps?.map((step) => step.status)).toEqual(["skip", "fail", "fail"]);
-    expect(failed.steps?.[0]?.details).toContain(
-      "RUNTIME_PARITY_SESSION_KEY=agent:qa:runtime-tool:read:happy",
-    );
+    expect(failed.steps?.[0]?.details).toContain("implementation unavailable");
   });
 
   it.each([

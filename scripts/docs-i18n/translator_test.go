@@ -157,46 +157,6 @@ func TestCodexTranslatorStripsInputWrapperEcho(t *testing.T) {
 	}
 }
 
-func TestCodexTranslatorUsesExactGlossaryMatchWithoutPrompt(t *testing.T) {
-	t.Parallel()
-
-	translator := NewCodexTranslator("en", "zh-CN", []GlossaryEntry{
-		{Source: "LINE", Target: "LINE"},
-	}, "low")
-	translator.runPrompt = func(context.Context, codexPromptRequest) (string, error) {
-		t.Fatal("exact glossary matches should not call Codex")
-		return "", nil
-	}
-
-	got, err := translator.TranslateRaw(context.Background(), " LINE ", "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("TranslateRaw returned error: %v", err)
-	}
-	if got != " LINE " {
-		t.Fatalf("unexpected translation %q", got)
-	}
-}
-
-func TestBuildCodexTranslationPromptIncludesGuardrailsAndInput(t *testing.T) {
-	prompt := buildCodexTranslationPrompt("Hello\nworld")
-
-	for _, want := range []string{
-		"Return only the translated text",
-		"Do not wrap the response in an additional code fence",
-		"preserve every code fence already present in the input exactly",
-		"<openclaw_docs_i18n_input>",
-		"Hello\nworld",
-		"</openclaw_docs_i18n_input>",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("expected %q in prompt:\n%s", want, prompt)
-		}
-	}
-	if strings.Contains(prompt, "with no code fences") {
-		t.Fatalf("prompt must not instruct the translator to remove input fences:\n%s", prompt)
-	}
-}
-
 func TestRunCodexExecPromptUsesOutputLastMessage(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -245,6 +205,16 @@ input="$(cat)"
 case "$input" in
   *"Translate."*)
     echo "translation contract must not be repeated in user input" >&2
+    exit 1
+    ;;
+esac
+case "$input" in
+  *'<openclaw_docs_i18n_input>
+Hello
+  world
+</openclaw_docs_i18n_input>') ;;
+  *)
+    echo "translation input must reach stdin unchanged inside its wrapper" >&2
     exit 1
     ;;
 esac
@@ -302,7 +272,7 @@ printf 'translated from codex\n' > "$out"
 
 	got, err := runCodexExecPrompt(context.Background(), codexPromptRequest{
 		SystemPrompt: "Translate.",
-		Message:      "Hello",
+		Message:      "Hello\n  world",
 		Model:        "gpt-5.5",
 		Thinking:     "high",
 	})
@@ -448,7 +418,7 @@ printf 'translated\n' > "$out"
 			t.Setenv(envDocsI18nCodexExecutable, fakeCodex)
 			t.Setenv(envDocsI18nModel, "private-primary")
 			t.Setenv("OPENCLAW_DOCS_I18N_FALLBACK_MODEL", "private-fallback")
-			translator := NewCodexTranslator("en", "de", nil, "high")
+			translator := NewCodexTranslator("en", "de", "high")
 			got, err := translator.TranslateRaw(context.Background(), "Hello", "en", "de")
 			if tc.fallback {
 				if err != nil || got != "translated" {
@@ -485,7 +455,7 @@ func TestCodexTranslatorRejectsPrivateModelDisclosure(t *testing.T) {
 	t.Setenv(envDocsI18nModel, "private-primary")
 	t.Setenv("OPENCLAW_DOCS_I18N_FALLBACK_MODEL", "private-fallback")
 	for _, model := range []string{"private-primary", "private-fallback"} {
-		translator := NewCodexTranslator("en", "de", nil, "high")
+		translator := NewCodexTranslator("en", "de", "high")
 		translator.runPrompt = func(context.Context, codexPromptRequest) (string, error) { return "Translated by " + model, nil }
 		got, err := translator.TranslateRaw(context.Background(), "Hello", "en", "de")
 		if err == nil || got != "" || strings.Contains(err.Error(), model) {

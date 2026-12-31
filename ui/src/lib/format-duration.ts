@@ -2,7 +2,7 @@ import {
   resolveCompactDurationParts,
   resolveSingleUnitDurationParts,
 } from "../../../src/infra/format-time/format-duration-internal.ts";
-import { i18n, t } from "../i18n/index.ts";
+import { t } from "../i18n/index.ts";
 import { formatUnit } from "./format.ts";
 
 export function formatDurationCompact(
@@ -24,28 +24,23 @@ export function formatDurationCompact(
   return resolveCompactDurationParts(ms)?.map(formatUnit).join(" ");
 }
 
-let longDurationList: { locale: string; formatter: Intl.ListFormat } | undefined;
-
-export function formatDurationLong(ms?: number | null): string | undefined {
-  const parts = resolveCompactDurationParts(ms);
-  if (!parts) {
-    return undefined;
-  }
-  const locale = i18n.getLocale();
-  if (longDurationList?.locale !== locale) {
-    longDurationList = {
-      locale,
-      formatter: new Intl.ListFormat(locale, { type: "unit", style: "long" }),
-    };
-  }
-  return longDurationList.formatter.format(
-    parts.map((part) => formatUnit({ ...part, unitDisplay: "long" })),
-  );
-}
-
 export function formatDurationHuman(ms?: number | null, fallback = t("common.na")): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) {
     return fallback;
   }
   return resolveSingleUnitDurationParts(ms).map(formatUnit).join(" ");
+}
+
+export function recoveryPeriod(ms: number) {
+  for (const [unit, scale] of [
+    ["day", 86400000],
+    ["hour", 3600000],
+    ["minute", 60000],
+    ["second", 1000],
+  ] as const) {
+    if (ms % scale === 0) {
+      return formatUnit({ value: ms / scale, unit, unitDisplay: "long" });
+    }
+  }
+  return formatUnit({ value: ms, unit: "millisecond", unitDisplay: "long" });
 }

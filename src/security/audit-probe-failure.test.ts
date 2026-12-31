@@ -1,4 +1,3 @@
-// Verifies probe failure audit reporting.
 import { describe, expect, it } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";

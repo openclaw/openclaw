@@ -70,6 +70,24 @@ describe("exec authorization renderer", () => {
       "shell expansion in enforced arguments",
     ],
     ["cat ~/secret", "enforced", ["allowlist"], "shell expansion in enforced arguments"],
+    [
+      String.raw`test $'\0\''?v benign`,
+      "enforced",
+      ["safeBuiltins"],
+      "shell expansion in enforced arguments",
+    ],
+    [
+      String.raw`eval git status $$'a\'?v`,
+      "enforced",
+      [null],
+      "shell expansion in enforced arguments",
+    ],
+    [
+      String.raw`eval git status $$$$'a\'?v`,
+      "enforced",
+      [null],
+      "shell expansion in enforced arguments",
+    ],
     ["sh -c 'head -n 5'", "enforced", ["allowlist"], "shell quoting required in wrapper payload"],
     ["git diff | head", "safeBins", ["safeBins"], "segment metadata mismatch"],
   ])("fails closed for %s (%s)", async (command, mode, satisfiedBy, reason) => {
@@ -86,6 +104,18 @@ describe("exec authorization renderer", () => {
     ],
     ["cd .", "enforced", ["safeBuiltins"], "cd ."],
     [
+      String.raw`git status $'a\'?v'`,
+      "enforced",
+      ["allowlist"],
+      expect.stringMatching(/^\/.+\/git status \$'a\\'\?v'$/),
+    ],
+    [
+      String.raw`eval git status $$$'a\'?v'`,
+      "enforced",
+      [null],
+      String.raw`eval git status $$$'a\'?v'`,
+    ],
+    [
       "LIMIT=1 head -n 5",
       "enforced",
       ["allowlist"],
@@ -99,6 +129,22 @@ describe("exec authorization renderer", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "renders only the verified home script operand",
+    async () => {
+      const { dir, env } = executableEnv("sh");
+      const home = path.join(dir, "with space");
+      fs.mkdirSync(home);
+      const script = makeExecutable(home, "task.sh");
+      const options = { ...env, HOME: home };
+      const command = renderOk(await render("sh ~/task.sh", "enforced", ["allowlist"], options));
+      expect(command).toContain("'" + script + "'");
+      expect((await render("sh ~/task.sh ~/other", "enforced", ["allowlist"], options)).ok).toBe(
+        false,
+      );
+    },
+  );
+
   it("fails closed when shell-wrapper safe-bin rewrites would need outer quote escaping", async () => {
     const dir = path.join(makeExecApprovalsTempDir(), "safe bin dir");
     fs.mkdirSync(dir);
@@ -107,6 +153,27 @@ describe("exec authorization renderer", () => {
       render("sh -c 'head -n 5'", "safeBins", ["safeBins"], makePathEnv(dir)),
     ).resolves.toEqual({ ok: false, reason: "shell quoting required in wrapper payload" });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "renders a safe bin linked to a multi-call binary under its link name",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      fs.symlinkSync(makeExecutable(dir, "busybox"), path.join(dir, "tr"));
+      await expect(
+        render("tr sh -c 'id' | tr a b", "safeBins", ["safeBins", "safeBins"], makePathEnv(dir)),
+      ).resolves.toEqual({ ok: true, command: `${dir}/tr sh -c 'id' | ${dir}/tr a b` });
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "keeps the shell entry point and a blank argument in enforced execution",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      fs.symlinkSync(makeExecutable(dir, "busybox"), path.join(dir, "sh"));
+      await expect(
+        render("sh echo '' report", "enforced", ["allowlist"], makePathEnv(dir)),
+      ).resolves.toEqual({ ok: true, command: `${dir}/sh echo '' report` });
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("reviewed shell dispatch renderer", () => {

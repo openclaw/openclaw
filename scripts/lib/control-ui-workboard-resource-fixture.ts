@@ -7,10 +7,8 @@ import type { Page } from "playwright";
 import type { GatewaySessionRow } from "../../ui/src/api/types.ts";
 import { pathForWorkboardBoard } from "../../ui/src/app-route-paths.ts";
 import type { MockGatewayControls } from "../../ui/src/test-helpers/control-ui-e2e-contract.ts";
-import {
-  defaultControlUiFeatureMethods,
-  type ControlUiMockGatewayScenario,
-} from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import { defaultControlUiFeatureMethods } from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { NativeControlUiMockGatewayScenario } from "../../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { prepareNativeControlUiPluginFixtures } from "../../ui/src/test-helpers/control-ui-plugin-fixture.ts";
 import { workboardUi } from "../../ui/src/test-helpers/control-ui-workboard-fixture.ts";
 import type { InteractionEvidence } from "./control-ui-interaction-scenarios.ts";
@@ -26,7 +24,7 @@ function resourceSessionKey(index: number) {
   return `agent:main:workboard-resource-${index}`;
 }
 
-function workboardResourceResponses(count: number, revision: number) {
+export function workboardResourceResponses(count: number, revision: number) {
   const board = {
     id: boardId,
     name: "Resource cards",
@@ -91,7 +89,6 @@ function workboardResourcePlugins(sourceRoot: string) {
   }));
 }
 
-/** Pin the measured plugin source and the exact generation served by the native fixture owner. */
 export async function prepareWorkboardResourceSource(directory: string) {
   const root = await realpath(directory);
   const git = (...args: string[]) =>
@@ -123,7 +120,6 @@ export async function prepareWorkboardResourceSource(directory: string) {
   };
 }
 
-/** Use the compiled native Workboard plugin with an actual paginated card inventory. */
 export function createWorkboardResourceFixture(
   buildId: string,
   version: string,
@@ -156,7 +152,7 @@ export function createWorkboardResourceFixture(
         }) satisfies GatewaySessionRow,
     ),
     methodResponses: workboardResourceResponses(totalCards, 1),
-  } satisfies ControlUiMockGatewayScenario;
+  } satisfies NativeControlUiMockGatewayScenario;
 }
 
 async function loadAllCards(page: Page, cardCount: number) {
@@ -562,7 +558,6 @@ async function replaceCardWindow(
   return state;
 }
 
-/** Probe-required native correctness and lifetime proof; never use its diagnostic waits as CPU timing. */
 export async function exerciseWorkboardResourceFixture(
   page: Page,
   gateway: MockGatewayControls,
@@ -656,7 +651,6 @@ export async function exerciseWorkboardResourceFixture(
     await first
       .locator(".workboard-session-status__popover:popover-open")
       .waitFor({ state: "hidden" });
-    // Park pointer/focus and wait for the existing 150ms leave deadline through native counts.
     await page.locator(".workboard-page-title > span").click();
     try {
       await page.waitForFunction((expected) => {
@@ -721,7 +715,6 @@ export async function exerciseWorkboardResourceFixture(
   }
 }
 
-/** Fixed native resize/scroll work, without probe readers beyond snapshots or diagnostic event listeners. */
 export async function runWorkboardEventsCpu(
   page: Page,
   settle: (page: Page) => Promise<void>,
@@ -792,7 +785,6 @@ export async function runWorkboardEventsCpu(
   }
 }
 
-/** Measure retirement plus actual paginated remount inside the runner's CPU interval. */
 export async function runWorkboardRemountCpu(
   page: Page,
   gateway: MockGatewayControls,
@@ -810,7 +802,6 @@ export async function runWorkboardRemountCpu(
   };
 }
 
-/** The collector owns native window hiding; never override visibility or await RAF while hidden. */
 export async function idleWorkboardResourceFixture(
   page: Page,
   visibility: "visible" | "hidden",

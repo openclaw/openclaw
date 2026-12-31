@@ -1,32 +1,14 @@
-// Write tool tests cover session path resolution and post-write recovery when
-// remote or sandbox operations fail after persisting content.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { applyPatch } from "diff";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { readPersistedFileStat } from "./file-write-verification.js";
-import { WriteToolOutputSchema } from "./tool-schemas.js";
 import { createWriteTool, type WriteToolOptions } from "./write.js";
 
 type WriteOperations = NonNullable<WriteToolOptions["operations"]>;
-
-const WritePatchReceiptSchema = Type.Extract(
-  WriteToolOutputSchema,
-  Type.Object({ patch: Type.String() }),
-);
-
-function expectApplicablePatch(details: unknown, oldContent: string, content: string) {
-  if (!Value.Check(WritePatchReceiptSchema, details)) {
-    throw new Error("Expected a changed-file receipt with a patch");
-  }
-  expect(applyPatch(oldContent, details.patch)).toBe(content);
-}
 
 describe("write tool", () => {
   let tmpDir = "";
@@ -63,6 +45,67 @@ describe("write tool", () => {
     };
   }
 
+  it.each([
+    {
+      name: "launch.cmd",
+      content: "@echo off\necho ready\n",
+      expected: "@echo off\r\necho ready\r\n",
+    },
+    {
+      name: "launch.BAT",
+      content: "@echo off\r\necho first\recho second\necho done",
+      expected: "@echo off\r\necho first\r\necho second\r\necho done",
+    },
+  ])(
+    "creates $name with CMD-compatible line endings and an accurate receipt",
+    async ({ name, content, expected }) => {
+      const filePath = await createTempPath(name);
+      const result = await createWriteTool(tmpDir).execute("create-batch", { path: name, content });
+
+      expect(await fs.readFile(filePath, "utf8")).toBe(expected);
+      expect(result.content[0]).toEqual({
+        type: "text",
+        text: `Successfully wrote ${Buffer.byteLength(expected, "utf8")} bytes to ${name}`,
+      });
+      expect(result.details).toEqual({ changed: true, created: true });
+    },
+  );
+
+  it.each(["@echo off\necho before\n", "@echo off\r\necho before\r\n"])(
+    "preserves existing batch bytes on exact writes and overwrites: %j",
+    async (content) => {
+      const filePath = await createTempPath("existing.cmd");
+      await fs.writeFile(filePath, content);
+
+      const noOp = await tool.execute("same-batch", { path: filePath, content });
+      expect(noOp.details).toEqual({ changed: false });
+      expect(await fs.readFile(filePath, "utf8")).toBe(content);
+
+      const replacement = "@echo off\necho after\n";
+      const result = await tool.execute("overwrite-batch", {
+        path: filePath,
+        content: replacement,
+      });
+      expect(await fs.readFile(filePath, "utf8")).toBe(replacement);
+      expect(result.details).toMatchObject({ changed: true, created: false });
+    },
+  );
+
+  it("verifies the normalized batch bytes after a post-write abort", async () => {
+    const filePath = await createTempPath("finished.cmd");
+    const controller = new AbortController();
+    tool = createWriteTool(tmpDir, {
+      operations: createRecoverableOperations(async (absolutePath, requested) => {
+        await fs.writeFile(absolutePath, requested, "utf8");
+        controller.abort();
+        throw new Error("Operation aborted");
+      }),
+    });
+    const result = await write(filePath, "echo finished\n", controller.signal);
+    expect(await fs.readFile(filePath, "utf8")).toBe("echo finished\r\n");
+    expect(result.details).toEqual({ changed: true, created: true });
+  });
+
   it.each(["abort", "timeout"])("recovers a persisted write after %s", async (failure) => {
     const filePath = await createTempPath();
     const content = "finished 😀\n";
@@ -84,7 +127,6 @@ describe("write tool", () => {
   });
 
   it("keeps the original abort when the file already matched before execution", async () => {
-    // Matching pre-existing content is not proof this call wrote successfully.
     const filePath = await createTempPath(undefined, "finished\n");
     const controller = new AbortController();
     controller.abort();
@@ -193,19 +235,11 @@ describe("write tool", () => {
     },
   );
 
-  it("reports a created file with its authoritative diff", async () => {
+  it("reports a created file without echoing its content", async () => {
     await createTempPath("created.txt");
-    const content = "first\nsecond\n";
 
-    const result = await write("created.txt", content);
-    expect(result.details).toEqual({
-      changed: true,
-      created: true,
-      diff: "+1 first\n+2 second",
-      patch: expect.stringContaining("--- created.txt\n+++ created.txt\n"),
-      firstChangedLine: 1,
-    });
-    expectApplicablePatch(result.details, "", content);
+    const result = await write("created.txt", "first\nsecond\n");
+    expect(result.details).toEqual({ changed: true, created: true });
   });
 
   it("reports an overwrite with the readable old-content diff", async () => {
@@ -223,10 +257,8 @@ describe("write tool", () => {
       changed: true,
       created: false,
       diff: "-1 old\n+1 new 😀",
-      patch: expect.stringContaining("--- different.txt\n+++ different.txt\n"),
       firstChangedLine: 1,
     });
-    expectApplicablePatch(result.details, oldContent, content);
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe(content);
   });
 
@@ -242,24 +274,19 @@ describe("write tool", () => {
       "-1 café 🦀\r\n-2 日本語 e\u0301\r\n+1 café 😀\r\n+2 日本語 é\r\n 3 last",
       1,
     ],
-  ])(
-    "preserves both receipt formats changing %j to %j",
-    async (oldContent, content, diff, firstChangedLine) => {
-      const filePath = await createTempPath("receipt.txt", oldContent);
-      const result = await write("receipt.txt", content);
-      expect(result.details).toEqual({
-        changed: true,
-        created: false,
-        diff,
-        firstChangedLine,
-        patch: expect.stringContaining("--- receipt.txt\n+++ receipt.txt\n"),
-      });
-      expectApplicablePatch(result.details, oldContent, content);
-      await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
-    },
-  );
+  ])("reports the diff changing %j to %j", async (oldContent, content, diff, firstChangedLine) => {
+    const filePath = await createTempPath("receipt.txt", oldContent);
+    const result = await write("receipt.txt", content);
+    expect(result.details).toEqual({
+      changed: true,
+      created: false,
+      diff,
+      firstChangedLine,
+    });
+    await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
+  });
 
-  it.each([7, 8, 9])("preserves patch hunks across %i context lines", async (gap) => {
+  it.each([7, 8, 9])("keeps both hunks across %i context lines", async (gap) => {
     const middle = Array.from({ length: gap }, (_, i) => `context-${i}\n`).join("");
     const oldContent = `before\n${middle}after\n`;
     const content = `BEFORE\n${middle}AFTER\n`;
@@ -270,9 +297,7 @@ describe("write tool", () => {
       created: false,
       diff: expect.stringContaining("- 1 before\n+ 1 BEFORE"),
       firstChangedLine: 1,
-      patch: expect.stringContaining("--- receipt.txt\n+++ receipt.txt\n"),
     });
-    expectApplicablePatch(result.details, oldContent, content);
     await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
   });
 
@@ -291,10 +316,8 @@ describe("write tool", () => {
           changed: true,
           created: false,
           diff: expect.stringContaining("    1 anchor\n+   2 added"),
-          patch: expect.any(String),
           firstChangedLine: 2,
         });
-        expectApplicablePatch(result.details, oldContent, content);
       } else {
         expect(result.details).toEqual({ changed: true, created: false });
       }

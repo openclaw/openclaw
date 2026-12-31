@@ -82,7 +82,6 @@ async function readStringList(repoRoot: string, relativePath: string): Promise<s
   return [...parsed];
 }
 
-/** Read the public entrypoint inventory owned by one repository revision. */
 export async function readPluginSdkApiEntrypoints(repoRoot: string): Promise<string[]> {
   const [entrypoints, privateSubpaths] = await Promise.all([
     readStringList(repoRoot, ENTRYPOINTS_PATH),
@@ -92,7 +91,6 @@ export async function readPluginSdkApiEntrypoints(repoRoot: string): Promise<str
   return entrypoints.filter((entrypoint) => !privateEntrypoints.has(entrypoint));
 }
 
-/** Render the public SDK surface using the inventory from that same repository revision. */
 export async function renderPluginSdkApiRoot(repoRoot: string): Promise<PluginSdkApiDiffSurface> {
   return renderPluginSdkApiBaseline({
     entrypoints: await readPluginSdkApiEntrypoints(repoRoot),
@@ -153,7 +151,6 @@ function isExportKind(value: unknown): value is PluginSdkApiExport["kind"] {
   );
 }
 
-/** Validate and project the renderer artifact consumed across the subprocess boundary. */
 export function parsePluginSdkApiDiffSurface(content: string): PluginSdkApiDiffSurface {
   const parsed: unknown = JSON.parse(content);
   if (!isRecord(parsed) || !Array.isArray(parsed.modules)) {
@@ -264,7 +261,6 @@ function exportMap(moduleSurface: PluginSdkApiDiffModule): Map<string, PluginSdk
   );
 }
 
-/** Compare two rendered SDK surfaces without consulting committed approval state. */
 export function diffPluginSdkApi(
   before: PluginSdkApiDiffSurface,
   after: PluginSdkApiDiffSurface,
@@ -329,8 +325,6 @@ export function diffPluginSdkApi(
     }
   }
 
-  // Exports already carry the complete affected surface. Keep the v1 declaration detail in
-  // its first canonical export instead of multiplying shared closure text across every export.
   const firstExport = payload.exports[0];
   if (firstExport) {
     firstExport.declarationChanges = collectDeclarationChanges(
@@ -410,7 +404,6 @@ function collectDeclarationReportChanges(
   );
 }
 
-/** Format a bounded PR/release summary. The full machine-readable diff stays in JSON. */
 export function formatPluginSdkApiDiffReport(params: {
   baseLabel: string;
   diff: PluginSdkApiDiff;
@@ -453,7 +446,6 @@ export function formatPluginSdkApiDiffReport(params: {
 
   for (const [kind, title] of [
     ["removed", "Exports removed"],
-    ["added", "Exports added"],
     ["signature", "Signatures changed"],
   ] as const) {
     appendExportChanges(
@@ -463,17 +455,34 @@ export function formatPluginSdkApiDiffReport(params: {
     );
   }
   const reachable = collectDeclarationReportChanges(diff.exports);
-  if (reachable.length > 0) {
-    lines.push("", `## Reachable declarations changed (${reachable.length})`);
-    for (const change of reachable.slice(0, REPORT_ITEM_LIMIT)) {
+  const existing = reachable.filter((change) => change.before !== null);
+  function appendReachable(title: string, changes: PluginSdkApiDeclarationChange[], limit: number) {
+    if (!changes.length) {
+      return;
+    }
+    lines.push("", `## Reachable declarations ${title} (${changes.length})`);
+    for (const change of changes.slice(0, limit)) {
       lines.push("", `- \`${change.name}\``);
-      appendText(lines, "before", change.before);
+      if (change.before !== null) {
+        appendText(lines, "before", change.before);
+      }
       appendText(lines, "after", change.after);
     }
-    if (reachable.length > REPORT_ITEM_LIMIT) {
-      lines.push("", `… ${reachable.length - REPORT_ITEM_LIMIT} more reachable declarations`);
+    if (changes.length > limit) {
+      lines.push("", `… ${changes.length - limit} more reachable declarations`);
     }
   }
+  appendReachable("changed", existing, REPORT_ITEM_LIMIT);
+  appendExportChanges(
+    lines,
+    "Exports added",
+    diff.exports.filter((change) => change.change === "added"),
+  );
+  appendReachable(
+    "added",
+    reachable.filter((change) => change.before === null),
+    Math.max(0, REPORT_ITEM_LIMIT - existing.length),
+  );
 
   const report = `${lines.join("\n")}\n`;
   if (Buffer.byteLength(report, "utf8") <= REPORT_BYTE_LIMIT) {

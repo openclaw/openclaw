@@ -1,13 +1,8 @@
-/**
- * Mutate a `JsonlAst` at an OcPath. Append uses `appendJsonlOcPath`;
- * `setJsonlOcPath` only edits existing addresses.
- *
- * @module @openclaw/oc-path/jsonl/edit
- */
-
-import { findNodeAtLocation, parseTree } from "jsonc-parser/lib/esm/main.js";
+import { parseTree } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
+import { emitJsoncObjectEntries } from "../emit.js";
 import type { JsoncValue } from "../jsonc/ast.js";
+import { findEffectiveJsoncNode } from "../jsonc/parse.js";
 import { resolveJsoncValueOcPath } from "../jsonc/resolve-value.js";
 import type { OcPath } from "../oc-path.js";
 import { splitOcPathSlots } from "../oc-path.js";
@@ -29,7 +24,6 @@ function renderJsoncValue(
     return String(value.value);
   }
   if (value.kind === "string") {
-    // Substring match: embedded sentinel leaks marker bytes too.
     if (value.value.includes(REDACTED_SENTINEL)) {
       throw new OcEmitSentinelError(`${guardPath}/${walked.join("/")}`);
     }
@@ -39,14 +33,17 @@ function renderJsoncValue(
     const parts = value.items.map((v, i) => renderJsoncValue(v, guardPath, [...walked, String(i)]));
     return `[${parts.join(",")}]`;
   }
-  const parts = value.entries.map(
+  const parentPath = walked.length ? `${guardPath}/${walked.join("/")}` : guardPath;
+  const parts = emitJsoncObjectEntries(
+    value.entries,
+    parentPath,
     (e) => `${JSON.stringify(e.key)}:${renderJsoncValue(e.value, guardPath, [...walked, e.key])}`,
   );
   return `{${parts.join(",")}}`;
 }
 
 export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue): JsonlAst {
-  const head = path.section;
+  const [head, ...segments] = splitOcPathSlots(path.section, path.item, path.field);
   if (head === undefined) {
     throw new OcPathEditError("unresolved");
   }
@@ -61,14 +58,14 @@ export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue
     throw new OcPathEditError("not-a-value-line");
   }
 
-  const match = resolveJsoncValueOcPath(target.value, splitOcPathSlots(path.item, path.field));
+  const match = resolveJsoncValueOcPath(target.value, segments);
   if (match === null) {
     throw new OcPathEditError("unresolved");
   }
   const editPath = match.path;
   const bomLength = target.raw.startsWith("\uFEFF") ? 1 : 0;
   const tree = parseTree(target.raw.slice(bomLength), [], { allowTrailingComma: true });
-  const node = tree && findNodeAtLocation(tree, editPath);
+  const node = tree && findEffectiveJsoncNode(tree, editPath);
   if (!node) {
     throw new OcPathEditError("unresolved");
   }
@@ -77,14 +74,11 @@ export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue
     `oc://${path.file}/L${target.line}`,
     editPath.map(String),
   );
-  const start = sourceLineOffset(ast.raw, target.line) + bomLength + node.offset;
-  // Replace only the selected source token. Re-rendering parsed siblings rounds
-  // large integers and removes comments, escapes, and record separators.
+  const start = sourceLineOffset(ast.raw, target.line, /\n/g) + bomLength + node.offset;
   const raw = ast.raw.slice(0, start) + replacement + ast.raw.slice(start + node.length);
   return parseJsonl(raw);
 }
 
-/** Append a value as the next line. Line numbers are substrate-assigned. */
 export function appendJsonlOcPath(ast: JsonlAst, value: JsoncValue): JsonlAst {
   const finalNewline = ast.raw.endsWith("\r\n") ? "\r\n" : ast.raw.endsWith("\n") ? "\n" : "";
   const separator = ast.raw.length > 0 && !finalNewline ? (ast.lineEnding ?? "\n") : "";

@@ -13,7 +13,6 @@ export type NotifySubscription = {
   messageThreadId?: string | number;
   mode: "persistent" | "once";
   addedAtMs: number;
-  /** Makes repeated writes in the same millisecond distinct to store comparisons. */
   armId?: string;
 };
 

@@ -1,4 +1,7 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import {
+  moveSingleAccountChannelSectionToDefaultAccount,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/setup";
 import { describe, expect, it } from "vitest";
 import { lineSetupAdapter } from "./setup-core.js";
 
@@ -38,8 +41,6 @@ describe("line setup token alias", () => {
 });
 
 describe("LINE credential rotation", () => {
-  // The inline value wins over its file at resolution time, so a rotation that
-  // leaves it behind silently keeps using the credential it was meant to replace.
   const inlineFirst = () =>
     applyLineSetup({ channelAccessToken: "inline-token", channelSecret: "inline-secret" });
 
@@ -79,4 +80,24 @@ describe("LINE credential rotation", () => {
     expect(rotated.channelSecret).toBe("inline-secret");
     expect(rotated.channelAccessToken).toBeUndefined();
   });
+});
+
+it("keeps the main bot's login in place when another bot is added", () => {
+  const cfg = {
+    channels: {
+      line: {
+        channelAccessToken: "main-token",
+        channelSecret: "main-secret",
+        accounts: { work: { channelAccessToken: "work-token", channelSecret: "work-secret" } },
+      },
+    },
+  } as OpenClawConfig;
+
+  expect(
+    moveSingleAccountChannelSectionToDefaultAccount({
+      cfg,
+      channelKey: "line",
+      setupSurface: lineSetupAdapter,
+    }),
+  ).toEqual(cfg);
 });

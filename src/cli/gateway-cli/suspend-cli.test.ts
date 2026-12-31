@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
@@ -27,11 +28,8 @@ beforeEach(() => {
   callGateway.mockResolvedValue(readyResult);
   runtime = createNonExitingRuntimeEnv();
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
-const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]> = {}) =>
+afterEach(unstubEnvsAndRestoreMocks);
+const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]>) =>
   runGatewaySuspend({ rpcOpts: {}, ...options }, { callGateway, runtime });
 
 function mockClock(advance = (delayMs: number) => delayMs) {
@@ -46,14 +44,14 @@ function mockClock(advance = (delayMs: number) => delayMs) {
 it("prints a ready lease without exposing remote credentials in the resume hint", async () => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", "demo");
-  const rpcOpts = { url: "wss://r.test", token: "secret", localPortOverride: 18999 };
+  const rpcOpts = { url: "wss://u:p@r.test?t=s", token: "secret", localPortOverride: 18999 };
 
   await suspend({ rpcOpts, waitSeconds: 0 });
 
   const requestId = expect.stringMatching(/^cli-[0-9a-f]{8}$/u);
   expect(callGateway.mock.calls[0]?.[2]).toEqual({ requestId });
   expect(runtime.log).toHaveBeenCalledWith(
-    "Resume with: openclaw --container demo gateway resume suspension-1 --port 18999",
+    "To resume this remote Gateway, run openclaw --container demo gateway resume suspension-1 with the same --url and authentication options used for suspend.",
   );
 });
 
@@ -111,6 +109,34 @@ it.each(["before", "sleep", "busy", "ready", "busy-output"])("settles %s waits",
   );
   expect(vi.mocked(runtime.exit).mock.calls).toEqual(phase === "busy-output" ? [[1]] : []);
   expect([runtime.log, runtime.error].every((fn) => !vi.mocked(fn).mock.calls.length)).toBe(true);
+});
+
+const resume = (json?: boolean) =>
+  runGatewayResume({ rpcOpts: {}, suspensionId: "suspension-1", json }, { callGateway, runtime });
+
+it.each([
+  [false, null],
+  [true, {}],
+  [false, { resumed: "false" }],
+] as const)("rejects malformed resume replies (json=%s, reply=%j)", async (json, reply) => {
+  callGateway.mockResolvedValue(reply);
+  await expect(resume(json)).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    message:
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+  });
+  expect(runtime.log).not.toHaveBeenCalled();
+  expect(runtime.writeJson).not.toHaveBeenCalled();
+});
+
+it("writes a confirmed resume reply when cancelled in flight", async () => {
+  const scope = new AsyncWorkScope();
+  callGateway.mockImplementation(async () => {
+    scope.beginClose();
+    return { resumed: true };
+  });
+  await scope.run(() => resume(true));
+  expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ resumed: true });
 });
 
 it.each([

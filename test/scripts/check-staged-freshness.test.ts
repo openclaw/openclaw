@@ -28,6 +28,14 @@ describe("selectStagedFreshnessChecks", () => {
       args: ["--check"],
       fix: "pnpm config:docs:gen",
     },
+    {
+      name: "protocol generated models",
+      trigger: "packages/gateway-protocol/src/schema/logs-chat.ts",
+      entrypoint: "scripts/check-protocol.mts",
+      script: "protocol:check",
+      args: [],
+      fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
+    },
   ])(
     "qualifies $name tooling without using the package-script loader or linking it",
     ({ name, trigger, entrypoint, script: packageScript, args, fix }) => {
@@ -49,6 +57,8 @@ assert.equal(createRequire(import.meta.url)("fixture-pkg").default, "qualified")
 assert.equal(process.env.TOOLING_FIXTURE_PRELOADED, "1");
 assert.equal(process.env.TSX_DISABLE_CACHE, "1");
 assert.equal(process.versions.bun, undefined);
+console.warn("Warning: committed count differs");
+console.log("successful check output");
 writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
 `,
       );
@@ -89,6 +99,8 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
         });
       const result = run();
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr).toContain("Warning: committed count differs");
+      expect(result.stderr).not.toContain("successful check output");
       expect(JSON.parse(readFileSync(path.join(fixture.checkout, "checker-args"), "utf8"))).toEqual(
         args,
       );
@@ -109,13 +121,17 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
     },
   );
 
-  it("executes package-script checks with the pinned pnpm CLI", () => {
+  it.each([
+    [0, "docs/proof with spaces.md"],
+    [7, "docs/proof with spaces.md"],
+    [0, "docs/proof & metadata.md"],
+  ] as const)("executes package-script checks (status=%s, path=%s)", (exitCode, docPath) => {
     const root = createTempDir("openclaw-hook-pnpm-");
     mkdirSync(path.join(root, "docs"));
-    writeFileSync(path.join(root, "docs/proof.md"), "# Proof\n");
+    writeFileSync(path.join(root, docPath), "# Proof\n");
     writeFileSync(
       path.join(root, "lint-fixture.cjs"),
-      "require('node:fs').writeFileSync('lint-ran', 'ok')",
+      `require('node:fs').writeFileSync('lint-ran', JSON.stringify(process.argv.slice(2))); process.exit(${exitCode});`,
     );
     writeFileSync(
       path.join(root, "package.json"),
@@ -126,14 +142,26 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
       }),
     );
     execFileSync("git", ["init", "--quiet"], { cwd: root });
-    execFileSync("git", ["add", "docs/proof.md"], { cwd: root });
+    execFileSync("git", ["add", docPath], { cwd: root });
     const script = path.resolve(
       import.meta.dirname,
       "../../scripts/pre-commit/check-staged-freshness.mts",
     );
     const result = spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(readFileSync(path.join(root, "lint-ran"), "utf8")).toBe("ok");
+    if (process.platform === "win32" && docPath.includes("&")) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("unsafe Windows cmd.exe argument");
+      expect(existsSync(path.join(root, "lint-ran"))).toBe(false);
+      return;
+    }
+    expect(result.status, result.stdout + result.stderr).toBe(exitCode ? 1 : 0);
+    expect(JSON.parse(readFileSync(path.join(root, "lint-ran"), "utf8"))).toEqual([
+      "--no-globs",
+      docPath,
+    ]);
+    if (exitCode) {
+      expect(result.stderr).toContain("docs markdown lint failed");
+    }
   });
 
   it.each([
@@ -144,13 +172,12 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
       "native:i18n:verify",
     ],
     [["extensions/x/openclaw.plugin.json"], "config:docs:check"],
-    [["extensions/feishu/src/bot.test.ts"], "check:line-cap-ratchet"],
     [["src/gateway/AGENTS.md"], "check:agents-md-size"],
   ])("selects the CI-owned check for %j", (paths, script) => {
     expect(scripts(paths)).toContain(script);
   });
 
   it("adds no work for paths no freshness check owns", () => {
-    expect(scripts(["CHANGELOG.md", "docs/missing-page.md", ".github/CODEOWNERS"])).toEqual([]);
+    expect(scripts(["docs/missing-page.md", "src/runtime.ts"])).toEqual([]);
   });
 });

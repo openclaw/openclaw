@@ -7,11 +7,12 @@ import { materializeRuntimeConfig } from "./materialize.js";
 import {
   REDACTED_SENTINEL,
   redactConfigSnapshot,
+  redactConfigObject,
   restoreRedactedValues as restoreRedactedValues_orig,
 } from "./redact-snapshot.js";
 import { replaceSensitiveValuesInRaw } from "./redact-snapshot.raw.js";
 import { makeSnapshot, restoreRedactedValues } from "./redact-snapshot.test-helpers.js";
-import { buildConfigSchemaCore } from "./schema.js";
+import { buildConfigRedactionHints, buildConfigSchemaCore } from "./schema.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 const apiKeyConfig = (apiKey: Record<string, unknown>, provider = "default") => ({
@@ -38,6 +39,29 @@ function expectProjections(result: ReturnType<typeof redactConfigSnapshot>, expe
 }
 
 describe("redactConfigSnapshot", () => {
+  it.each(["synthetic-inline-credential", 'synthetic-line-one\n"synthetic-line-two"'])(
+    "protects inline environment values in every public projection and restores them: %j",
+    (credential) => {
+      const hints = buildConfigSchemaCore().uiHints;
+      const vars = {
+        AZURE_OPENAI_KEY: credential,
+        DATABASE_URL: "postgres://example:synthetic@example.invalid/db",
+        REFERENCE: "${REDACTION_TEST_REFERENCE}",
+        EMPTY: "",
+      };
+      const config = { env: { vars } };
+      const redacted = {
+        env: {
+          vars: { ...vars, AZURE_OPENAI_KEY: REDACTED_SENTINEL, DATABASE_URL: REDACTED_SENTINEL },
+        },
+      };
+      const result = redactConfigSnapshot(makeSnapshot(config), hints);
+      expectProjections(result, redacted);
+      expect(result.raw).toBe(credential.includes("\n") ? null : JSON.stringify(redacted));
+      expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+    },
+  );
+
   it("redacts whole serviceAccount objects without schema hints", () => {
     const serviceAccount = {
       type: "service_account",
@@ -200,6 +224,70 @@ describe("generated redaction hints", () => {
     expect(restored.channels.matrix.accounts.work.password).toEqual(password);
   });
 
+  it("masks every proxy URL field and the Buzz authTag, then restores them on write-back", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const proxy = (name: string) => `http://${name}-user:${name}-pass@proxy.example.test:3128`;
+    const proxied = (name: string) => ({
+      proxy: proxy(name),
+      accounts: { work: { proxy: proxy(`${name}-work`) } },
+    });
+    const authTag = '["auth","synthetic-pubkey","","synthetic-auth-signature"]';
+    const config = {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: proxy("agent") } } } } },
+      },
+      channels: {
+        telegram: proxied("telegram"),
+        discord: {
+          ...proxied("discord"),
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: proxy("voice") } } } },
+            },
+          },
+        },
+        matrix: proxied("matrix"),
+        zalo: proxied("zalo"),
+        buzz: {
+          authTag,
+          accounts: { work: { authTag: { source: "env", provider: "default", id: "BUZZ_TAG" } } },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: proxy("tts") } } },
+    };
+    const masked = { proxy: REDACTED_SENTINEL, accounts: { work: { proxy: REDACTED_SENTINEL } } };
+    const result = redactConfigSnapshot(makeSnapshot(config), hints);
+    expectProjections(result, {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } } },
+      },
+      channels: {
+        telegram: masked,
+        discord: {
+          ...masked,
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } },
+            },
+          },
+        },
+        matrix: masked,
+        zalo: masked,
+        buzz: {
+          authTag: REDACTED_SENTINEL,
+          accounts: {
+            work: { authTag: { source: "env", provider: "default", id: REDACTED_SENTINEL } },
+          },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } },
+    });
+    for (const secret of ["-pass@", "synthetic-auth-signature", "BUZZ_TAG"]) {
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+  });
+
   it("normalizes authored URL tags and protects custom plugin endpoints", () => {
     const hints = buildConfigSchemaCore({
       plugins: [
@@ -308,13 +396,12 @@ describe("redactConfigSnapshot", () => {
 });
 
 describe("restoreRedactedValues", () => {
-  it("keeps array truncation warnings during raw validation", async () => {
-    const snapshot = makeSnapshot({ plugins: { allow: ["source"] } });
-    const runtimeConfig = { plugins: { allow: ["source", "runtime-default"] } };
+  it("warns when a write restores a truncated array", async () => {
+    const incoming = { plugins: { allow: ["source"] } };
+    const original = { plugins: { allow: ["source", "second"] } };
     const warnLogs = createWarnLogCapture("openclaw-config-redaction-array-test");
     try {
-      const result = redactConfigSnapshot({ ...snapshot, config: runtimeConfig, runtimeConfig });
-      expect(result.raw).toBe(snapshot.raw);
+      expect(restoreRedactedValues(incoming, original)).toEqual(incoming);
       expect(await warnLogs.findText("Redacted config array key plugins.allow[]")).toContain(
         "has been truncated",
       );
@@ -339,6 +426,90 @@ describe("restoreRedactedValues", () => {
       ok: false,
       error: "input not an object",
     });
+  });
+
+  it("preserves only authored SSH templates when a credential resolves to template-shaped text", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const config = (value: string) => ({
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: {
+              host: "lab.example",
+              user: "dev",
+              port: 22,
+              password: value,
+              identityData: value,
+              identityPassphrase: value,
+            },
+          },
+        },
+      },
+    });
+    const template = "${LAB_CREDENTIAL}";
+    const literal = "${EXAMPLE}";
+    const authored = config(template);
+    const resolved = config(literal);
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      parsed: authored,
+      authoredConfig: authored,
+    };
+    const result = redactConfigSnapshot(snapshot, hints);
+    expect(JSON.stringify(result)).not.toContain(literal);
+    expect(result.raw).toContain(template);
+    expect(result.parsed).toEqual(authored);
+    expect(result.config).toEqual(config(REDACTED_SENTINEL));
+    expect(redactConfigObject(resolved, hints)).toEqual(config(REDACTED_SENTINEL));
+    expect(restoreRedactedValues(result.config, resolved, hints)).toEqual(resolved);
+  });
+
+  it("masks the config-owned source of an SSH password on reads and write replies", () => {
+    const hints = buildConfigRedactionHints({ plugins: [], channels: [] });
+    const value = "synthetic-placeholder";
+    const config = (password: string) => ({
+      env: { vars: { LAB_LOGIN: value } },
+      gateway: {
+        nodes: { ssh: { Lab: { host: "lab.example", port: 22, user: "dev", password } } },
+      },
+    });
+    const resolved = config(value);
+    const authored = config("${LAB_LOGIN}");
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      authoredConfig: authored,
+      parsed: authored,
+    };
+    const read = redactConfigSnapshot(snapshot, hints);
+    const reply = redactConfigObject(resolved, hints);
+    expect(JSON.stringify([read, reply])).not.toContain(value);
+    expect(read.raw).toContain("${LAB_LOGIN}");
+    expect(reply.env.vars.LAB_LOGIN).toBe(REDACTED_SENTINEL);
+    expect(restoreRedactedValues(reply, resolved, hints)).toEqual(resolved);
+  });
+
+  it("redacts and restores saved SSH machine credentials", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const credentials = {
+      identityData: "key-placeholder",
+      identityPassphrase: "phrase-placeholder",
+      password: "${LAB_PASSWORD:-sign-in-placeholder}",
+    };
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...credentials } } } },
+    };
+    const snapshot = redactConfigSnapshot(makeSnapshot(config), hints);
+    expect(JSON.stringify(snapshot)).not.toContain("sign-in-placeholder");
+    const redacted = snapshot.config;
+    expect(redacted).toHaveProperty("gateway.nodes.ssh.Lab", {
+      host: "lab",
+      user: "dev",
+      port: 22,
+      identityData: REDACTED_SENTINEL,
+      identityPassphrase: REDACTED_SENTINEL,
+      password: REDACTED_SENTINEL,
+    });
+    expect(restoreRedactedValues(redacted, config, hints)).toEqual(config);
   });
 
   it("rejects sentinel literals even when uiHints mark the path non-sensitive", () => {

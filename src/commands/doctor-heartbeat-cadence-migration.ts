@@ -18,21 +18,16 @@ import { assertExecutionPolicy } from "../cron/service/jobs-validation.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import { loadCronRows, upsertCronJobRow } from "../cron/store/row-codec.js";
-import {
-  loadCronRuntimeAuthorities,
-  replaceCronRuntimeAuthorityRows,
-} from "../cron/store/runtime-authority-store.js";
+import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
+import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import {
-  decodeDoctorHeartbeatJobRows,
-  readDoctorHeartbeatJobs,
-  type DoctorCronJob,
-} from "./doctor-heartbeat-jobs.js";
+import { decodeDoctorHeartbeatJobRows, type DoctorCronJob } from "./doctor-heartbeat-jobs.js";
 import {
   resolveLegacyHeartbeatAgents,
   resolveLegacyHeartbeatConfig,
@@ -48,6 +43,7 @@ import {
   resolveDoctorHeartbeatReceiptJob,
   selectDoctorHeartbeatMonitor,
 } from "./doctor-heartbeat-monitors.js";
+import { recoverDoctorHeartbeatRun } from "./doctor-heartbeat-run-recovery.js";
 import {
   resolveHeartbeatPhaseMs,
   resolveHeartbeatSchedulerSeed,
@@ -103,7 +99,6 @@ function legacyAlertsEnabled(cfg: OpenClawConfig, target: string, accountId?: st
 
 function migrateActiveHours(heartbeat: ReturnType<typeof resolveLegacyHeartbeatConfig>) {
   const active = heartbeat?.activeHours;
-  // The previous evaluator treated incomplete windows as unrestricted.
   if (!active?.start || !active.end) {
     return undefined;
   }
@@ -112,7 +107,6 @@ function migrateActiveHours(heartbeat: ReturnType<typeof resolveLegacyHeartbeatC
     try {
       new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(0);
     } catch {
-      // Legacy explicit zones fell back to the current user timezone.
       timezone = "user";
     }
   }
@@ -130,8 +124,6 @@ function convertMonitor(
 ): CronJob {
   const heartbeat = resolveLegacyHeartbeatConfig(cfg, agentId);
   const { model } = resolveHeartbeatAutomationModel(cfg, agentId);
-  // A persisted monitor already resolved provider defaults such as OAuth's 1h
-  // cadence. Only an authored cadence supersedes that accepted schedule.
   const intervalMs =
     heartbeat?.every === undefined
       ? ((previous?.schedule.kind === "every"
@@ -196,8 +188,6 @@ function convertMonitor(
     };
     job.state.nextRunAtMs = computeJobNextRunAtMs(job, nowMs);
   } else {
-    // Config was the generated monitor's desired state, not merely its create default.
-    // Preserve independent disable state and unchanged anchors/slots at ownership transfer.
     job.enabled = previous.enabled && enrolled && intervalMs !== null;
     if (
       isGeneratedHeartbeatMonitor(previous) &&
@@ -219,6 +209,13 @@ function convertMonitor(
         schedulingInputsRequested: true,
         scheduleChanged,
       });
+      if (previous.state.runningAtMs !== undefined) {
+        Object.assign(job.state, {
+          runningAtMs: previous.state.runningAtMs,
+          runningReceiptId: previous.state.runningReceiptId,
+          runningScheduleChangeId: previous.state.runningScheduleChangeId,
+        });
+      }
     }
   }
   job.updatedAtMs = nowMs;
@@ -226,7 +223,6 @@ function convertMonitor(
   return job;
 }
 
-/** Receipt lookup never recreates a previously provisioned/deleted job or overwrites edits. */
 export async function ensureHeartbeatMonitorJobs(
   cfg: OpenClawConfig,
   storePath: string,
@@ -234,26 +230,30 @@ export async function ensureHeartbeatMonitorJobs(
   legacyFileAgentIds: readonly string[] = [],
 ): Promise<Map<string, CronJob>> {
   validateLegacyHeartbeatConfig(cfg);
-  const loaded = readDoctorHeartbeatJobs(storePath, env);
-  const { agentIds, enrolledAgentIds } = planDoctorHeartbeatMonitors(
-    cfg,
-    loaded,
-    (agentId) =>
-      withExistingOpenClawStateDatabaseReadOnly(
-        ({ db }) =>
-          readDefaultProactiveJobReceiptInDatabase(
-            db,
-            resolveCronStoreKeyInDatabase(db, storePath, env),
-            agentId,
-          ),
-        { env },
-      ),
-    legacyFileAgentIds,
+  await prepareProviderModelPolicySurfaces();
+  const inspected = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+    ({ db }) => {
+      const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
+      const loaded = decodeDoctorHeartbeatJobRows(loadCronRows(db, storeKey));
+      return {
+        loaded,
+        ...planDoctorHeartbeatMonitors(
+          cfg,
+          loaded,
+          (agentId) => readDefaultProactiveJobReceiptInDatabase(db, storeKey, agentId),
+          legacyFileAgentIds,
+        ),
+      };
+    },
+    { env },
   );
+  const loaded = inspected?.loaded ?? [];
+  const { agentIds, enrolledAgentIds } =
+    inspected ?? planDoctorHeartbeatMonitors(cfg, loaded, () => undefined, legacyFileAgentIds);
   if (agentIds.size === 0 && !loaded.some(isPendingLegacyHeartbeatRetry)) {
     return new Map();
   }
-  const schedulerSeed = resolveHeartbeatSchedulerSeed(undefined, { env, readOnly: true });
+  const schedulerSeed = await resolveHeartbeatSchedulerSeed(undefined, { env, readOnly: true });
   const nowMs = Date.now();
   const planned = [...agentIds].toSorted().flatMap((agentId) => {
     const legacyJobs = loaded.filter(
@@ -262,8 +262,6 @@ export async function ensureHeartbeatMonitorJobs(
     const previousMonitor = selectDoctorHeartbeatMonitor(legacyJobs, agentId);
     const enrolled = enrolledAgentIds.has(agentId);
     const job = convertMonitor(cfg, agentId, previousMonitor, nowMs, schedulerSeed, env, enrolled);
-    // Row-only jobs retain their own schedule and identity; only the generated
-    // monitor receives the default receipt and imported agent scratch.
     const conversions = [{ agentId, previous: previousMonitor, job, defaultMonitor: true }];
     for (const previous of legacyJobs) {
       if (!isGeneratedHeartbeatMonitor(previous)) {
@@ -278,7 +276,8 @@ export async function ensureHeartbeatMonitorJobs(
     return conversions;
   });
   return runOpenClawStateWriteTransaction(
-    ({ db }) => {
+    (database) => {
+      const { db } = database;
       const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
       const rows = loadCronRows(db, storeKey);
       const currentJobs = decodeDoctorHeartbeatJobRows(rows);
@@ -296,8 +295,6 @@ export async function ensureHeartbeatMonitorJobs(
             `Pending automation ${previous.id} changed during Doctor planning; stop the Gateway and retry.`,
           );
         }
-        // The old runner's disabled result never executed the pending slot. Transfer
-        // it to cron's existing catch-up owner without rewriting history or cadence.
         upsertCronJobRow(
           db,
           storeKey,
@@ -326,7 +323,7 @@ export async function ensureHeartbeatMonitorJobs(
           }
           continue;
         }
-        const current = item.previous
+        let current = item.previous
           ? currentJobs.find((job) => job.id === item.previous!.id)
           : undefined;
         if (
@@ -341,21 +338,26 @@ export async function ensureHeartbeatMonitorJobs(
           );
         }
         if (current?.state.runningAtMs !== undefined) {
-          throw new Error(
-            `Automation ${current.id} is running; stop the Gateway and rerun Doctor to preserve its execution boundary.`,
+          current = recoverDoctorHeartbeatRun({ database, storeKey, job: current, cfg, nowMs });
+          if (!current) {
+            continue;
+          }
+          item.job = convertMonitor(
+            cfg,
+            item.agentId,
+            current,
+            nowMs,
+            schedulerSeed,
+            env,
+            enrolledAgentIds.has(item.agentId),
           );
         }
         const sortOrder = current
           ? rows.find((row) => row.job_id === current.id)!.sort_order
           : nextSortOrder++;
-        // The authority companion may have changed while planning awaited IO. Carry
-        // the freshly validated owner, never the snapshot, across the payload conversion.
         const authoritySource: CronJob = current
           ? {
               ...current,
-              // Heartbeat and systemEvent both used the non-tool-runtime input
-              // fingerprint. Validate the original authority before rebinding it
-              // to agentTurn, whose fingerprint deliberately changes that bit.
               payload:
                 current.payload.kind === "heartbeat"
                   ? { ...current.payload, kind: "systemEvent", text: "" }
@@ -370,8 +372,6 @@ export async function ensureHeartbeatMonitorJobs(
         item.job.runtimeAuthority = authoritySource.runtimeAuthority;
         item.job.runtimeAuthorityRecoveryRequired =
           authoritySource.runtimeAuthorityRecoveryRequired;
-        // The transaction already revalidated the full row. Persist scheduling state
-        // together with its changed definition instead of retaining the stale slot.
         const job = upsertCronJobRow(db, storeKey, item.job, sortOrder);
         replaceCronRuntimeAuthorityRows({
           db,
@@ -400,41 +400,36 @@ export async function ensureHeartbeatMonitorJobs(
   );
 }
 
-/** Inspection errors remain failures until the findings renderer translates them. */
-export function hasPendingHeartbeatCadenceMigration(
+export async function hasPendingHeartbeatCadenceMigration(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
-): boolean {
+): Promise<boolean> {
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
-  const rows =
-    withExistingOpenClawStateDatabaseReadOnly(
-      ({ db }) => loadCronRows(db, resolveCronStoreKeyInDatabase(db, storePath, env)),
-      { env },
-    ) ?? [];
-  const loaded = decodeDoctorHeartbeatJobRows(rows);
   const configured = new Set(
     resolveLegacyHeartbeatAgents(cfg)
       .filter((agent) => agent.heartbeat !== undefined)
       .map((agent) => agent.agentId),
   );
-  const agentIds = new Set([
-    ...listAgentIds(cfg),
-    ...loaded.flatMap((job) => (job.agentId ? [job.agentId] : [])),
-  ]);
-  if (
-    loaded.some(
-      (job) =>
-        job.payload.kind === "heartbeat" ||
-        isHeartbeatTaskCronJob(job) ||
-        isPendingLegacyHeartbeatRetry(job),
-    )
-  ) {
-    return true;
-  }
   return (
-    withExistingOpenClawStateDatabaseReadOnly(
+    (await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
       ({ db }) => {
         const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
+        const rows = loadCronRows(db, storeKey);
+        const loaded = decodeDoctorHeartbeatJobRows(rows);
+        const agentIds = new Set([
+          ...listAgentIds(cfg),
+          ...loaded.flatMap((job) => (job.agentId ? [job.agentId] : [])),
+        ]);
+        if (
+          loaded.some(
+            (job) =>
+              job.payload.kind === "heartbeat" ||
+              isHeartbeatTaskCronJob(job) ||
+              isPendingLegacyHeartbeatRetry(job),
+          )
+        ) {
+          return true;
+        }
         return [...agentIds].some((agentId) => {
           const receipt = readDefaultProactiveJobReceiptInDatabase(db, storeKey, agentId);
           return (
@@ -453,7 +448,7 @@ export function hasPendingHeartbeatCadenceMigration(
         });
       },
       { env },
-    ) ?? configured.size > 0
+    )) ?? configured.size > 0
   );
 }
 
@@ -463,7 +458,7 @@ export async function collectHeartbeatCadenceMigrationFindings(
 ): Promise<readonly HealthFinding[]> {
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
   try {
-    if (!hasPendingHeartbeatCadenceMigration(cfg, env)) {
+    if (!(await hasPendingHeartbeatCadenceMigration(cfg, env))) {
       return [];
     }
     return [

@@ -21,7 +21,6 @@ export function hasBlockReplyDeliveryCustody(delivery: BlockReplyDelivery): bool
   );
 }
 
-// Invocation identity survives payload normalization without changing channel callback contracts.
 type BlockReplyDeliveryContext = {
   settlement?: Promise<BlockReplyDelivery>;
   payload?: ReplyPayload;
@@ -95,7 +94,6 @@ export function createBlockReplySource(): BlockReplySource {
         .finally(() => {
           pendingRuns--;
         });
-      // The next continuation observes the failed receipt instead of bypassing an unsent prefix.
       sequence = settlement.then(() => undefined);
       if (outer) {
         outer.settlement = settlement;
@@ -153,7 +151,6 @@ export async function deliverBlockReply(
 ): Promise<BlockReplyDelivery> {
   const context: BlockReplyDeliveryContext = {};
   await deliveries.run(context, send);
-  // Direct transport callbacks complete delivery themselves; queued dispatch supplies its receipt.
   const delivery = (await context.settlement) ?? { outcome: "delivered" };
   return context.source ? { ...delivery, source: context.source } : delivery;
 }

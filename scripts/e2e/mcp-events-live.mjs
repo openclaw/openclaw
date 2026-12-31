@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Opt-in real-provider proof. The operator supplies a proxy-reachable HTTPS route;
-// the runner never changes public listeners, TLS trust, proxy policy, or installed services.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -147,7 +145,6 @@ const baseEnv = {
   OPENCLAW_SKIP_CHANNELS: "1",
   OPENCLAW_SKIP_GMAIL_WATCHER: "1",
 };
-// The outer managed service is not this disposable foreground process. Never inherit its identity.
 for (const name of [
   "OPENCLAW_SERVICE_MARKER",
   "OPENCLAW_SERVICE_KIND",
@@ -565,8 +562,6 @@ try {
   assert(accepted(afterMcp));
   await completed(job.id, 3 + burstCount);
   await record("MCP cold-process restart");
-  // The first event has crossed activation and performed its non-idempotent effect.
-  // The second remains in durable ingress while the first run is visibly busy.
   await fs.writeFile(gatePath, "owned crash barrier");
   assert(accepted(await emit("evt_crash_active")));
   await waitFor("activated effect before crash", async () =>
@@ -653,8 +648,6 @@ try {
   assert(rotation.attempts.some((attempt) => attempt.signatures === 2));
   await record("automatic short lease refresh and signing-key rotation");
 
-  // Remote expiry is an external producer control. The real Gateway scheduler
-  // must refresh and replay using its own durably stored cursor.
   await control({ action: "expire", subscriptionId: subscription.id });
   const missed = await emit("evt_replayed");
   assert(!accepted(missed));

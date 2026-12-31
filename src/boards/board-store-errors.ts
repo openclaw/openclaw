@@ -14,7 +14,6 @@ export function restoreBoardError(error: unknown): unknown {
   return error;
 }
 
-/** Invalidation never grants retries; transported post-execution failures are plain Errors. */
 export function hasUnknownBoardWriteOutcome(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (current) =>
     current instanceof AggregateError ? [current.cause] : [],

@@ -1,8 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { repairDoctorAgentDeletionJournal } from "../commands/doctor-agent-deletion-journal.js";
 import { maybeMigrateAuthProfileJsonStoresToSqlite } from "../commands/doctor-auth-flat-profiles.js";
 import { listAuthProfileRepairCandidates } from "../commands/doctor-auth-legacy-paths.js";
@@ -20,12 +19,12 @@ import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import {
-  closeOpenClawAgentDatabasesForTest,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
@@ -56,13 +55,10 @@ import type { LegacyStateMigrationStepReceipt } from "./state-migrations.types.j
 const note = vi.hoisted(() => vi.fn());
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
-afterEach(() => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+const tempDirs = useAgentDatabaseDirectories(() => {
   vi.unstubAllEnvs();
   note.mockClear();
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("Doctor with a deleted agent database", () => {
   let stateDir: string;
@@ -275,7 +271,7 @@ describe("Doctor with a deleted agent database", () => {
       path: path.join(stateDir, "agents", "ops", "agent", "openclaw-agent.sqlite"),
     });
     storeCredentials(sourcePath, "synthetic-owner-key");
-    const detected = detectSharedAuthStoreMigration({
+    const detected = await detectSharedAuthStoreMigration({
       stateDir,
       env,
       doctorOnlyStateMigrations: true,
@@ -309,7 +305,7 @@ describe("Doctor with a deleted agent database", () => {
     storeCredentials(sourcePath, "synthetic-retained-main-key");
     deleteAgent("main", path.dirname(sourcePath), "delete-shared-auth");
     const bytes = fs.readFileSync(sourcePath);
-    const detected = detectSharedAuthStoreMigration({
+    const detected = await detectSharedAuthStoreMigration({
       stateDir,
       env,
       doctorOnlyStateMigrations: true,
@@ -460,7 +456,7 @@ describe("Doctor with a deleted agent database", () => {
           await noteSessionTranscriptLabelHealth({ cfg, env, shouldRepair: true });
           const catalogs = await migrateCatalogs();
           expect(catalogs.warnings).toEqual([]);
-          expect(detectTelegramGeneralTopicConversationRepairs({ cfg, env })).toEqual([]);
+          expect(await detectTelegramGeneralTopicConversationRepairs({ cfg, env })).toEqual([]);
           expect(
             await maybeRepairCodexSessionRoutes({ cfg, env, shouldRepair: true }),
           ).toMatchObject({ warnings: [] });

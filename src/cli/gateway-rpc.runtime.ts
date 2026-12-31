@@ -1,9 +1,11 @@
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway, isImplicitLocalGatewayTarget } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { assertGatewayCliMessageContext } from "../gateway/operator-cli-message-input.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
@@ -14,6 +16,7 @@ import { withProgress } from "./progress.js";
 export type GatewayRpcExtraOptions = {
   clientName?: Parameters<typeof callGateway>[0]["clientName"];
   mode?: Parameters<typeof callGateway>[0]["mode"];
+  caps?: Parameters<typeof callGateway>[0]["caps"];
   deviceIdentity?: Parameters<typeof callGateway>[0]["deviceIdentity"];
   signal?: Parameters<typeof callGateway>[0]["signal"];
   expectFinal?: boolean;
@@ -30,7 +33,6 @@ type GatewayCliTransportRpcOpts = Omit<GatewayRpcOpts, "timeout"> & {
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 30_000;
 
-/** Database-free RPCs do not need the local store's credentials. */
 export async function prepareCliGatewayStateAccess(): Promise<void> {
   if (getDatabaseEngineSelection()) {
     return;
@@ -67,11 +69,11 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
       typeof callGateway
     >[0]["requiredStoredDeviceAuthScopes"];
     requireLocalBackendSharedAuth?: boolean;
+    onResponse?: Parameters<typeof callGateway>[0]["onResponse"];
   },
 ) {
-  assertGatewayCliMessageContext(method, params);
+  assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
-  // Progress is disabled for JSON output so stdout stays parseable.
   const showProgress = extra?.progress ?? opts.json !== true;
   const timeoutMs =
     extra?.timeoutMs !== undefined
@@ -91,12 +93,14 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     },
     async () =>
       await callGateway<T>({
+        ...cliGatewayTraceOptions(),
         config: opts.config,
         url: opts.url,
         expectUrl: opts.expectUrl,
         token: opts.token,
         password: opts.password,
         method,
+        onResponse: extra?.onResponse,
         params,
         deviceIdentity: extra?.deviceIdentity,
         beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
@@ -112,6 +116,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,
+        caps: extra?.caps ?? [GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS],
       }),
   );
 }

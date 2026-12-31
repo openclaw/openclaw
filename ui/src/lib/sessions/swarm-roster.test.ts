@@ -1,9 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { childSessionListQuery } from "./child-session-data.ts";
 import type { SessionCapability, SessionListOptions } from "./index.ts";
 import {
@@ -152,7 +152,7 @@ function fixture(
     emit,
     async start(changes: Partial<Params> = {}) {
       update(changes);
-      await tick(250);
+      await tick();
     },
     async boot() {
       await fetchDescriptor();
@@ -531,9 +531,14 @@ describe("SwarmRosterHydrator", () => {
     const f = fixture({ parent, list: () => children.promise });
     await f.start();
     expect(f.hydrator.rows).toEqual([parent]);
+    expect(f.hydrator.childrenUnavailable).toBe(false);
     children.reject(new Error("Child details temporarily unavailable"));
     await tick();
     expect(f.hydrator.rows).toEqual([parent]);
+    expect(f.hydrator.childrenUnavailable).toBe(true);
+    f.list.mockResolvedValue(result([]));
+    await tick(1_000);
+    expect(f.hydrator.childrenUnavailable).toBe(false);
   });
   it.each(["missing", "denied"])(
     "does not restore a %s parent after late child completion",
@@ -552,10 +557,7 @@ describe("SwarmRosterHydrator", () => {
       f.update({
         readParent: async () => {
           if (outcome === "denied") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "Parent unavailable",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "Parent unavailable");
           }
           return null;
         },
@@ -580,7 +582,7 @@ it("restarts pagination when updated rows move across offset boundaries", async 
   const pages = [
     [row(0), running],
     [running, row(2)],
-    [row(3), row(0)],
+    [row(3, { runtimeMs: 500, runtimeSampledAt: 1_000 }), row(0)],
     [done, row(2)],
   ];
   let index = 0;
@@ -599,6 +601,7 @@ it("restarts pagination when updated rows move across offset boundaries", async 
       .toSorted(),
   );
   expect(rows?.find(({ key }) => key === done.key)?.status).toBe("done");
+  expect(rows?.find(({ key }) => key === row(3).key)?.runtimeSampledAt).toBe(1_000);
   expect(f.list).toHaveBeenCalledTimes(4);
 });
 it("merges fresh and tied rows without changing their insertion order", () => {

@@ -9,7 +9,6 @@ function loadNodeOs(): typeof NodeOs | null {
   return process.getBuiltinModule?.("node:os") ?? null;
 }
 
-// Keep Node builtins out of the runtime import graph for browser consumers.
 const os = loadNodeOs();
 
 export function buildBaseCodexHeaders(

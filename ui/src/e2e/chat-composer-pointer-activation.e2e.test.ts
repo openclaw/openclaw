@@ -1,6 +1,7 @@
-import type { Locator, Page } from "playwright";
+import { devices, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -18,19 +19,20 @@ type PointerTraceEntry = {
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
 
 async function withComposer(
-  mobile: boolean,
-  wide: boolean,
+  { mobile, wide, clock }: { mobile: boolean; wide?: boolean; clock?: boolean },
   run: (page: Page, gateway: Gateway) => Promise<void>,
   deferred = true,
 ): Promise<void> {
   return suite.withPage(
     {
-      hasTouch: mobile,
-      isMobile: mobile,
+      ...(mobile && { hasTouch: true, isMobile: true, userAgent: devices["Pixel 7"].userAgent }),
       serviceWorkers: "block",
       viewport: wide ? { width: 1280, height: 900 } : { width: 393, height: 852 },
     },
     async ({ page, context }) => {
+      if (clock) {
+        await page.clock.install();
+      }
       const gateway = await installMockGateway(page, {
         assistantName: "OpenClaw",
         ...(deferred ? { deferredMethods: ["chat.send"] } : {}),
@@ -57,7 +59,6 @@ async function expectComposerFocus(page: Page): Promise<void> {
 }
 
 async function expectSafeArea(page: Page): Promise<void> {
-  // Keep the composer above the injected safe area without fixing its visual gap.
   await expect
     .poll(() =>
       page
@@ -104,7 +105,7 @@ async function activate(page: Page, button: Locator, touch: boolean): Promise<vo
 }
 
 async function narrowSendAndStop(touch: boolean): Promise<void> {
-  await withComposer(touch, false, async (page, gateway) => {
+  await withComposer({ mobile: touch, clock: true }, async (page, gateway) => {
     const textarea = page.locator(".agent-chat__input textarea");
     await textarea.fill(
       touch ? "Verify mobile safe-area touch controls" : "Verify narrow desktop pointer controls",
@@ -117,9 +118,10 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const runId = await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
-    const stop = page.getByRole("button", { name: "Stop generating" });
+    await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
     await expect.poll(() => stop.isVisible()).toBe(true);
+    await advancePastPointerSendGuard(page);
     await textarea.focus();
     if (touch) {
       await expectSafeArea(page);
@@ -128,8 +130,8 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const abortRequest = await gateway.waitForRequest("chat.abort");
-    expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+    const abortRequest = await gateway.waitForRequest("sessions.abort");
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     if (touch) {
       await expect.poll(() => stop.count()).toBe(0);
     } else {
@@ -161,9 +163,6 @@ async function installPointerTrace(button: Locator): Promise<void> {
     for (const type of ["pointerdown", "pointerup", "click"]) {
       target.addEventListener(type, record);
     }
-    // Android dismisses the software-keyboard focus as an action button is
-    // activated. Model that transition explicitly because desktop Chromium
-    // normally keeps a textarea focused for a synthetic touch tap.
     target.addEventListener(
       "pointerdown",
       (event) => {
@@ -217,6 +216,26 @@ async function clickMouseAtCurrentCenter(page: Page, button: Locator): Promise<v
 }
 
 suite.define(() => {
+  it("keeps the first editor tap focused when the keyboard moves the composer before release", async () => {
+    await withComposer({ mobile: true }, async (page) => {
+      const editor = page.locator(".agent-chat__input textarea");
+      const bounds = (await editor.boundingBox())!;
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await expectComposerFocus(page);
+      await page.evaluate(() => {
+        Object.defineProperty(visualViewport!, "height", { configurable: true, value: 480 });
+        visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      await expect.poll(async () => (await editor.boundingBox())!.y).toBeLessThan(480);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expectComposerFocus(page);
+      await page.keyboard.type("First tap");
+      expect(await editor.inputValue()).toBe("First tap");
+    });
+  });
+
   it("sends and stops without moving the action out from under an Android-like tap", async () => {
     await narrowSendAndStop(true);
   });
@@ -226,7 +245,7 @@ suite.define(() => {
   });
 
   it("keeps wide desktop keyboard activation working", async () => {
-    await withComposer(false, true, async (page, gateway) => {
+    await withComposer({ mobile: false, wide: true }, async (page, gateway) => {
       const textarea = page.locator(".agent-chat__input textarea");
       await textarea.fill("Verify desktop keyboard controls");
       await textarea.focus();
@@ -238,19 +257,18 @@ suite.define(() => {
         })
         .toBe(true);
       await keyboardSend.press("Enter");
-      const runId = await streamReply(gateway);
-      const stop = page.getByRole("button", { name: "Stop generating" });
+      await streamReply(gateway);
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.focus();
       await stop.press("Space");
-      const abortRequest = await gateway.waitForRequest("chat.abort");
-      expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+      const abortRequest = await gateway.waitForRequest("sessions.abort");
+      expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     });
   });
 
   it("does not send when a mouse gesture leaves the button before release", async () => {
     await withComposer(
-      false,
-      false,
+      { mobile: false },
       async (page, gateway) => {
         const textarea = page.locator(".agent-chat__input textarea");
         await textarea.fill("Do not send this draft");

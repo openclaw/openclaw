@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
-import { toPublicCronJob } from "../public-job.js";
 import { readCronJobScratchState } from "../scratch-store.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
@@ -31,69 +30,6 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 }
 
 describe("scheduled tool policy provenance", () => {
-  it("retains a continuation source privately until an executable edit retires it", async () => {
-    const { storePath } = await makeStorePath();
-    const state = createOkIsolatedCronState({ storePath, now: Date.now() });
-    const sessionKey = "agent:main:continuation";
-    const source = {
-      version: 1,
-      agentId: "main",
-      sessionKey,
-      sessionId: "source-session",
-      sourceRunId: "creator-run",
-      snapshot: {
-        profileId: "fixture-operator",
-        scopes: ["operator.write"],
-        assignedRole: null,
-        githubLogin: null,
-        grant: null,
-        aliasBindingIds: [],
-        authPolicy: {
-          generation: "",
-          grantGeneration: "fixture-generation",
-          role: "operator",
-          authMethod: "token",
-        },
-        controlUiAdmin: true,
-        localOperator: false,
-        sourceIngress: "control-ui",
-      },
-    } satisfies NonNullable<CronAddOptions["operatorSource"]>;
-    const created = await add(
-      state,
-      {
-        ...jobInput,
-        agentId: "main",
-        sessionTarget: `session:${sessionKey}`,
-        owner: { agentId: "main", sessionKey, accountId: "default" },
-        payload: { ...jobInput.payload, toolsAllow: ["*"] },
-      },
-      {
-        operatorSource: source,
-        scheduledToolPolicy: {
-          version: 1,
-          mode: "account",
-          ownerSessionKey: sessionKey,
-          ownerAccountId: "default",
-        },
-      },
-    );
-    expect(created.operatorSource?.source).toEqual(source);
-    const stored = (await loadCronStore(storePath)).jobs[0];
-    expect(stored?.operatorSource).toEqual(created.operatorSource);
-    expect(toPublicCronJob(created)).not.toHaveProperty("operatorSource");
-    const display = await update(state, created.id, { description: "Readable description" });
-    expect(display.operatorSource).toEqual(created.operatorSource);
-    const edited = await update(state, created.id, {
-      payload: { kind: "agentTurn", message: "A different task" },
-    });
-    expect(edited.operatorSource).toBeUndefined();
-    const reverted = await update(state, created.id, {
-      payload: { kind: "agentTurn", message: jobInput.payload.message },
-    });
-    expect(reverted.operatorSource).toBeUndefined();
-    expect((await loadCronStore(storePath)).jobs[0]?.operatorSource).toBeUndefined();
-  });
   it("guards scratch and removal at their locked mutation owners", async () => {
     const { storePath } = await makeStorePath();
     const state = createOkIsolatedCronState({ storePath, now: Date.now() });
@@ -105,30 +41,27 @@ describe("scheduled tool policy provenance", () => {
       throw new TypeError("authority closed");
     });
 
-    const scratchBlockerEntered = createDeferred();
-    const releaseScratchBlocker = createDeferred();
-    const scratchBlocker = updateWithPrecondition(state, job.id, {}, async () => {
-      scratchBlockerEntered.resolve();
-      await releaseScratchBlocker.promise;
-    });
-    await scratchBlockerEntered.promise;
+    const scratchBlockerEnteredGate = createEnteredGate();
+    const scratchBlocker = updateWithPrecondition(
+      state,
+      job.id,
+      {},
+      scratchBlockerEnteredGate.wait,
+    );
+    await scratchBlockerEnteredGate.entered;
     const scratchWrite = writeScratch(state, job.id, { content: "notes", commitGuard });
     expect(commitGuard).not.toHaveBeenCalled();
-    releaseScratchBlocker.resolve();
+    scratchBlockerEnteredGate.release();
     await scratchBlocker;
     await expect(scratchWrite).rejects.toThrow("authority closed");
     expect(readCronJobScratchState(storePath, job.id)).toEqual({ currentRevision: 0 });
 
-    const removeBlockerEntered = createDeferred();
-    const releaseRemoveBlocker = createDeferred();
-    const removeBlocker = updateWithPrecondition(state, job.id, {}, async () => {
-      removeBlockerEntered.resolve();
-      await releaseRemoveBlocker.promise;
-    });
-    await removeBlockerEntered.promise;
+    const removeBlockerEnteredGate = createEnteredGate();
+    const removeBlocker = updateWithPrecondition(state, job.id, {}, removeBlockerEnteredGate.wait);
+    await removeBlockerEnteredGate.entered;
     const removal = remove(state, job.id, { commitGuard });
     expect(commitGuard).toHaveBeenCalledOnce();
-    releaseRemoveBlocker.resolve();
+    removeBlockerEnteredGate.release();
     await removeBlocker;
     await expect(removal).rejects.toThrow("authority closed");
     expect(state.store?.jobs.some((entry) => entry.id === job.id)).toBe(true);

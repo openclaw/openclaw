@@ -1,4 +1,3 @@
-/** Tests the built-in node-host MCP invocation command. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { GatewayClient } from "../gateway/client.js";
@@ -64,12 +63,14 @@ describe("mcp.tools.call.v1", () => {
       server: "docs",
       tool: "search",
       arguments: { query: "x" },
+      elicitationId: "8875f5c7-7055-4cc0-94aa-3e0e27e326ec",
     });
 
     expect(callMcpTool).toHaveBeenCalledWith({
       server: "docs",
       tool: "search",
       arguments: { query: "x" },
+      elicitationId: "8875f5c7-7055-4cc0-94aa-3e0e27e326ec",
       timeoutMs: 321,
     });
     expect(result.ok).toBe(true);
@@ -119,7 +120,9 @@ describe("mcp.tools.call.v1", () => {
 
   it("exposes the compatibility error when a result cannot cross the published boundary", async () => {
     const result = await invokeMcp(
-      managerWith(async () => ({ content: [], structuredContent: ["not a v1 object"] })),
+      managerWith(async () => ({
+        content: [{ type: "text", text: "x", annotations: { priority: 5 } }],
+      })),
       { server: "docs", tool: "search" },
     );
     expect(result).toMatchObject({

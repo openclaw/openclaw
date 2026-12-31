@@ -18,6 +18,8 @@ import {
   createTestParams,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
+  turnStartResult,
 } from "./run-attempt-test-harness.js";
 import {
   attachSqliteSessionTarget,
@@ -31,7 +33,7 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 
 setupRunAttemptTestHooks();
 
-it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
+it.each(["allowed", "disposed", "disabled", "accepted-disposed", "interrupted"] as const)(
   "checks the plugin lifetime at native dispatch: %s",
   async (scenario) => {
     const registrations = vi.mocked(agentHarnessRuntime.setActiveEmbeddedRun);
@@ -49,7 +51,7 @@ it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
       builder.registry.plugins.push(record);
       const api = builder.createApi(record, {
         config: params.config ?? {},
-        hookPolicy: { allowPromptInjection: true },
+        hookPolicy: { allowPromptModification: true },
       });
       setActivePluginRegistry(builder.registry);
       return { api, record, registry: builder.registry };
@@ -63,12 +65,28 @@ it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
         text,
         ...(deduplicate ? { idempotencyKey } : {}),
       });
-    const dispatchedSteers: unknown[] = [];
+    const dispatchedSteers: Array<{ clientUserMessageId: string }> = [];
+    const turnStarts: unknown[] = [];
     const harness = createStartedThreadHarness(
       async (method, input) => {
         if (method === "turn/steer") {
-          dispatchedSteers.push(input);
+          dispatchedSteers.push(input as { clientUserMessageId: string });
         }
+        if (method === "thread/start" || method === "thread/resume") {
+          return threadStartResult("thread-1");
+        }
+        if (method === "turn/start") {
+          return turnStartResult(`turn-${turnStarts.push(input)}`);
+        }
+        if (method === "thread/turns/list") {
+          const items = dispatchedSteers.map(({ clientUserMessageId: clientId }) => ({
+            type: "userMessage",
+            id: "plugin-guidance",
+            clientId,
+          }));
+          return { data: [{ id: "turn-1", items }] };
+        }
+        return undefined;
       },
       { persistedThreads: [] },
     );
@@ -111,7 +129,7 @@ it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
         await expect(steer(false)).rejects.toThrow(/disabled|no longer loaded/);
         expect(queued).not.toHaveBeenCalled();
       } else {
-        delivery = steer();
+        delivery = steer(scenario !== "interrupted");
         await admission.promise;
         const recorder = queued.mock.calls[0]?.[1]?.userTurnTranscriptRecorder;
         assert(recorder);
@@ -150,9 +168,14 @@ it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
         ]);
         expect(
           (await readTranscriptMessagesByIdentity(params)).filter(
-            (message) => message.idempotencyKey === idempotencyKey,
+            (message) => message.content === text,
           ),
-        ).toEqual([expect.objectContaining({ content: text, display: false })]);
+        ).toEqual([
+          expect.objectContaining({
+            display: false,
+            idempotencyKey: scenario === "interrupted" ? expect.any(String) : idempotencyKey,
+          }),
+        ]);
       } else {
         expect(steers()).toHaveLength(0);
       }
@@ -160,8 +183,31 @@ it.each(["allowed", "disposed", "disabled", "accepted-disposed"] as const)(
     } finally {
       resume.resolve();
       await delivery;
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      await run;
+      if (scenario === "interrupted") {
+        await harness.notify({
+          method: "turn/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            turn: { id: "turn-1", status: "interrupted", items: [] },
+          },
+        });
+        await run.catch(() => undefined);
+        const next = startClockControlledAttempt({
+          ...params,
+          runId: "next-run",
+          prompt: "Next question.",
+        });
+        await next.started;
+        expect(turnStarts).toHaveLength(2);
+        expect(JSON.stringify(turnStarts[1])).toContain("Next question.");
+        expect(JSON.stringify(turnStarts[1])).not.toContain(text);
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-2" });
+        await next.run;
+      } else {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await run;
+      }
       await disposePluginRegistryInstances(plugin.registry);
     }
   },

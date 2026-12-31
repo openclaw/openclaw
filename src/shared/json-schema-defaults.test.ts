@@ -1,26 +1,8 @@
-import { normalizeJsonSchemaForTypeBox } from "@openclaw/normalization-core/json-schema";
 import { afterEach, expect, it } from "vitest";
 import { applyJsonSchemaDefaults, findJsonSchemaShapeError } from "./json-schema-defaults.js";
 
 const shapeError = (schema: Parameters<typeof findJsonSchemaShapeError>[0], error?: string) =>
   expect(findJsonSchemaShapeError(schema)).toBe(error && `<schema>.${error}`);
-
-it("repairs colliding patterns without losing __proto__", () => {
-  const normalized = normalizeJsonSchemaForTypeBox({
-    type: "object",
-    patternProperties: Object.fromEntries([
-      ["^https:", { minLength: 1 }],
-      ["^https\\:", { maxLength: 10 }],
-      ["__proto__", { type: "string" }],
-    ]),
-  });
-  expect(normalized).toMatchObject({
-    patternProperties: Object.fromEntries([
-      ["^https:", { allOf: [{ minLength: 1 }, { maxLength: 10 }] }],
-      ["__proto__", { type: "string" }],
-    ]),
-  });
-});
 
 it("resolves local refs to array entries beyond config path index limits", () => {
   const prefixItems: (boolean | { type: string })[] = Array.from({ length: 100_002 }, () => true);
@@ -46,6 +28,21 @@ it("validates primitive keyword shapes in their established error order", () => 
   }
   shapeError({ title: "Title", maximum: 1.5, minLength: -0, readOnly: false });
   shapeError({ title: undefined, maximum: undefined, minLength: undefined, readOnly: undefined });
+});
+
+it("rejects non-finite numeric schema keywords", () => {
+  for (const [schema, expected] of [
+    [{ maximum: Number.NaN }, "maximum: expected number"],
+    [{ minimum: Number.POSITIVE_INFINITY }, "minimum: expected number"],
+    [{ exclusiveMinimum: Number.NEGATIVE_INFINITY }, "exclusiveMinimum: expected number"],
+    [{ exclusiveMaximum: Number.NEGATIVE_INFINITY }, "exclusiveMaximum: expected number"],
+    [{ multipleOf: Number.NaN }, "multipleOf: expected number"],
+    [{ multipleOf: Number.POSITIVE_INFINITY }, "multipleOf: expected number"],
+    [{ multipleOf: 0 }, "multipleOf: expected positive number"],
+  ] as const) {
+    shapeError(schema, expected);
+  }
+  shapeError({ minimum: 0, maximum: 10, multipleOf: 0.5 });
 });
 
 const readPollution = () => (Object.prototype as Record<string, unknown>).polluted;

@@ -69,14 +69,12 @@ function owner(
   };
 }
 
-/** Drop process-resident registry state and the database handle, as a Gateway restart does. */
 function restartRegistryProcess() {
   closeOpenClawStateDatabaseForTest();
   subagentRuns.clear();
   clearSubagentRunsReadCacheForTest();
 }
 
-/** Read the state file the way the frozen released reader selects and parses rows. */
 function readWithReleasedReader(databasePath: string) {
   const older = new DatabaseSync(databasePath, { readOnly: true });
   try {
@@ -132,12 +130,15 @@ async function withListing(
                 },
                 lifecycleRevision: "parent-revision",
                 operatorAuthority: source.authority,
-                assertCurrent: source.authority.assertCurrent,
+                assertCurrent: () => source.authority.signal?.throwIfAborted(),
                 prepareSpawn: async () => {
                   throw new Error("listing must not admit a new spawn");
                 },
               },
-              { pluginId: "test-plugin", assertCurrent: source.authority.assertCurrent },
+              {
+                pluginId: "test-plugin",
+                assertCurrent: () => source.authority.signal?.throwIfAborted(),
+              },
             );
             await run(expectDefined(native.list, "native list"));
           },
@@ -154,7 +155,7 @@ async function withListing(
 
 export function registerNativePluginListCases() {
   describe("persisted native plugin child listing", () => {
-    it("hydrates canonical custody, excludes legacy and unrelated owners, and returns no private payload", async () => {
+    it("hydrates canonical custody of the chat across resets, excludes legacy and unrelated owners, and returns no private payload", async () => {
       await withListing(async (list) => {
         const future = record("future-owner-version");
         Reflect.set(expectDefined(future.nativePluginOwner, "future owner fixture"), "version", 2);
@@ -181,13 +182,19 @@ export function registerNativePluginListCases() {
         ];
         saveSubagentRegistryToSqlite(new Map(rows.map((row) => [row.runId, row])));
         expect(subagentRuns.size).toBe(0);
-        expect(await list()).toEqual([{ ...listed("accepted"), label: "review" }]);
+        const byRunId = (a: { runId: string }, b: { runId: string }) =>
+          a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
+        expect((await list()).toSorted(byRunId)).toEqual([
+          { ...listed("accepted"), label: "review" },
+          listed("missing-parent"),
+          listed("old-revision"),
+          listed("reset"),
+        ]);
       });
     });
 
     it("keeps stored registry rows compatible across upgrade, rollback and restart", async () => {
       await withListing(async (list) => {
-        // A row written before this feature has no ownership field.
         const preFeature = record("pre-feature", { nativePluginOwner: undefined });
         const owned = record("owned");
         saveSubagentRegistryToSqlite(
@@ -205,7 +212,6 @@ export function registerNativePluginListCases() {
         expect(stored.get("owned")).toEqual(owned);
         expect(await list()).toEqual(recovered);
 
-        // The released reader still selects both rows, and its full snapshot rewrite keeps ownership.
         const released = readWithReleasedReader(databasePath);
         expect([...released.keys()].toSorted()).toEqual(["owned", "pre-feature"]);
         expect(released.get("owned")).toMatchObject({ nativePluginOwner: owned.nativePluginOwner });
@@ -225,7 +231,6 @@ export function registerNativePluginListCases() {
           record("done-" + i, { createdAt: 1_000 + i }),
         );
         rows.push(
-          // Code-unit order puts "B" before "a"; locale or internal-ID order would not.
           record("internal-z", { createdAt: 2_000, swarmRunId: "B" }),
           record("internal-a", { createdAt: 2_000, swarmRunId: "a" }),
           record("pending", {

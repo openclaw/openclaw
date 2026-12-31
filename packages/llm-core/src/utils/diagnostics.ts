@@ -1,7 +1,6 @@
 import { Guard } from "typebox/guard";
 import type { AssistantMessage } from "../types.js";
 
-/** Provider-authored findings; continuation is offered only after explicit user review. */
 export type ProviderRefusalReview = {
   explanation: string;
   continuation?: { message: string };
@@ -19,7 +18,6 @@ function isBoundedText(value: unknown, maxBytes: number): value is string {
   );
 }
 
-/** Keep exact provider text. Truncation must never make an invalid continuation usable. */
 export function readProviderRefusalReview(value: unknown): ProviderRefusalReview | undefined {
   if (!Guard.IsObjectNotArray(value) || !isBoundedText(value.explanation, 64 * 1024)) {
     return undefined;
@@ -50,7 +48,6 @@ export interface AssistantMessageDiagnostic {
   details?: Record<string, unknown>;
 }
 
-/** True when the provider explicitly refused the request payload. */
 export function isProviderRefusalAssistantError(
   message: { diagnostics?: AssistantMessageDiagnostic[] } | null | undefined,
 ): boolean {
@@ -59,7 +56,6 @@ export function isProviderRefusalAssistantError(
   );
 }
 
-/** Formats arbitrary thrown values into diagnostic-safe text. */
 export function formatThrownValue(value: unknown): string {
   if (value instanceof Error) {
     return value.message || value.name;
@@ -70,7 +66,6 @@ export function formatThrownValue(value: unknown): string {
   return String(value);
 }
 
-/** Extracts serializable diagnostic error fields from Error and non-Error throws. */
 export function extractDiagnosticError(error: unknown): DiagnosticErrorInfo {
   if (!(error instanceof Error)) {
     return { name: "ThrownValue", message: formatThrownValue(error) };
@@ -84,7 +79,6 @@ export function extractDiagnosticError(error: unknown): DiagnosticErrorInfo {
   };
 }
 
-/** Creates a timestamped assistant-message diagnostic entry. */
 export function createAssistantMessageDiagnostic(
   type: string,
   error: unknown,
@@ -93,14 +87,24 @@ export function createAssistantMessageDiagnostic(
   return { type, timestamp: Date.now(), error: extractDiagnosticError(error), details };
 }
 
-/** Appends a diagnostic while preserving existing message diagnostics. */
 export function appendAssistantMessageDiagnostic(
   message: { diagnostics?: AssistantMessageDiagnostic[] },
   diagnostic: AssistantMessageDiagnostic,
 ): void {
   message.diagnostics = [...(message.diagnostics ?? []), diagnostic];
 }
-/** Records only the presence of hidden reasoning; never copies its content. */
+export const REASONING_DISABLED_ERROR_CODE = "reasoning_disabled";
+
+export function formatReasoningDisabledError(
+  message: Pick<AssistantMessage, "provider" | "model" | "stopReason">,
+): string {
+  return (
+    `${message.provider}/${message.model} returned only reasoning while configured reasoning: false. ` +
+    `Set reasoning: true for this model in models.providers.${message.provider}.models or choose a non-thinking model.` +
+    (message.stopReason === "length" ? " The output token limit was reached before an answer." : "")
+  );
+}
+
 export function recordSuppressedReasoning(message: AssistantMessage): Error | undefined {
   if (!message.diagnostics?.some((entry) => entry.type === "reasoning_suppressed")) {
     appendAssistantMessageDiagnostic(message, {
@@ -116,11 +120,5 @@ export function recordSuppressedReasoning(message: AssistantMessage): Error | un
   ) {
     return undefined;
   }
-  return new Error(
-    `${message.provider}/${message.model} returned only reasoning while configured reasoning: false. ` +
-      `Set reasoning: true for this model in models.providers.${message.provider}.models or choose a non-thinking model.` +
-      (message.stopReason === "length"
-        ? " The output token limit was reached before an answer."
-        : ""),
-  );
+  return new Error(formatReasoningDisabledError(message));
 }

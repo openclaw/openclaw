@@ -12,13 +12,18 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/t
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatUnsupportedChannelActionMessage } from "../../cli/error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnsupportedChannelActionMessage,
+} from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger } from "../../globals.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
+import { parseChannelSelector } from "./channel-selector.js";
 
 type ChannelsResolveOptions = {
   agent?: string;
@@ -47,9 +52,7 @@ function detectAutoKindForPlugin(input: string, plugin: ChannelPlugin): ChannelR
     if (chatType === "group" || chatType === "channel") {
       return "group";
     }
-  } catch {
-    // Some plugins only accept resolved IDs here; names still need directory lookup.
-  }
+  } catch {}
   const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const prefixes = [plugin.id, ...(plugin.meta?.aliases ?? [])]
     .map((entry) => normalizeOptionalLowercaseString(entry))
@@ -77,15 +80,16 @@ function detectAutoKindForPlugin(input: string, plugin: ChannelPlugin): ChannelR
 export async function channelsResolveCommand(opts: ChannelsResolveOptions, runtime: RuntimeEnv) {
   const entries = normalizeStringEntries(opts.entries);
   if (entries.length === 0) {
-    throw new Error(
+    throwExpectedCliError(
       `At least one entry is required. Example: ${formatCliCommand("openclaw channels resolve --channel discord <name-or-id>")}.`,
     );
   }
 
+  parseChannelSelector(opts.channel);
   const loadedRaw = await captureRuntimeConfigAsyncReader()();
   const requestedAgent = opts.agent?.trim();
   if (opts.agent !== undefined && !requestedAgent) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const agentId = requestedAgent ? resolveConfiguredAgentId(loadedRaw, requestedAgent) : undefined;
   const { effectiveConfig: cfg } = await resolveCommandConfigWithSecrets({
@@ -110,8 +114,8 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
       })
     : null;
   if (explicitChannel && resolvedExplicit?.catalogEntry && !resolvedExplicit.plugin) {
-    throw new Error(
-      `Channel plugin "${resolvedExplicit.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedExplicit.catalogEntry.id}`)} first.`,
+    throwExpectedCliError(
+      formatChannelPluginNotInstalledMessage({ id: resolvedExplicit.catalogEntry.id }),
     );
   }
   const selection = explicitChannel

@@ -75,6 +75,85 @@ function expectSelected(
   ).toEqual({ ready: true, value: undefined });
 }
 
+it("replays persisted collectors with their launch id and current run id", async () => {
+  const entry = createRun("current-run", {
+    requesterSessionKey: "agent:main:main",
+    requesterAgentId: "main",
+    swarmRunId: "launch-run",
+    swarmLaunchReplayKey: "replay-key",
+    swarmLaunchRequestFingerprint: "request-fingerprint",
+    label: "research",
+  });
+  saveSubagentRegistryToSqlite(new Map([[entry.runId, entry]]));
+  const api = createReadApi();
+  await expect(
+    api.resolveSwarmLaunchReplay("replay-key", "request-fingerprint", "agent:main:main", "main"),
+  ).resolves.toEqual({
+    status: "accepted",
+    runId: "launch-run",
+    currentRunId: "current-run",
+    childSessionKey: entry.childSessionKey,
+    label: "research",
+  });
+});
+
+it("keeps a completed collector result after an ordinary child follow-up", async () => {
+  const original = createRun("original-execution", {
+    swarmRunId: "collector",
+    taskRunId: "collector",
+    completion: { required: false, resultText: "original answer" },
+  });
+  persistRegistryFixture(new Map([[original.runId, original]]));
+  const api = createReadApi(subagentRuns);
+  const first = await api.prepareSubagentRunsByRunIds(["collector"]);
+  expect(first.consume((selected) => selected.get("collector")?.completion?.resultText)).toEqual({
+    ready: true,
+    value: "original answer",
+  });
+
+  const followup = createRun("followup", {
+    ...original,
+    runId: "followup",
+    taskRunId: "followup",
+    generation: 1,
+    createdAt: 300,
+    completion: { required: false, resultText: "later answer" },
+  });
+  persistRegistryFixture(new Map([original, followup].map((entry) => [entry.runId, entry])), [
+    followup.runId,
+  ]);
+  const repeated = await api.prepareSubagentRunsByRunIds(["collector", "followup"]);
+  expect(
+    repeated.consume((selected) =>
+      ["collector", "followup"].map((id) => selected.get(id)?.completion?.resultText),
+    ),
+  ).toEqual({ ready: true, value: ["original answer", "later answer"] });
+});
+
+it("rejects mismatched replay payloads and queued launches without a reservation", async () => {
+  const entry = createRun("collector", {
+    requesterSessionKey: "agent:main:main",
+    requesterAgentId: "main",
+    swarmLaunchReplayKey: "replay-key",
+    swarmLaunchRequestFingerprint: "request-fingerprint",
+    swarmLaunchPending: true,
+    execution: { status: "queued" },
+    completion: { required: false },
+    collectorCompletion: undefined,
+  });
+  saveSubagentRegistryToSqlite(new Map([[entry.runId, entry]]));
+  const api = createReadApi();
+  await expect(
+    api.resolveSwarmLaunchReplay("replay-key", "different-fingerprint", "agent:main:main", "main"),
+  ).resolves.toEqual({ status: "mismatch" });
+  await expect(
+    api.resolveSwarmLaunchReplay("replay-key", "request-fingerprint", "agent:main:main", "main"),
+  ).resolves.toEqual({ status: "inactive" });
+  await expect(
+    api.resolveSwarmLaunchReplay("replay-key", "request-fingerprint", "agent:other:main", "other"),
+  ).resolves.toEqual({ status: "missing" });
+});
+
 it("uses the replacement owner published while collector payload hydration is pending", async () => {
   const original = createRun("original", { swarmRunId: "collector" });
   saveSubagentRegistryToSqlite(new Map([[original.runId, original]]));
@@ -207,13 +286,10 @@ it("keeps live alias changes authoritative", async () => {
     value: "replacement",
   });
   memory.clear();
-  // The live replacement disappeared; this read never hydrated its durable payload.
   expect(current.consume((selected) => selected.get("collector")?.runId)).toEqual({
     ready: false,
   });
   const durable = await api.prepareSubagentRunsByRunIds(["collector"]);
-  // A live move into the selection keeps the persisted row's original order.
-  // Appending all live selections would incorrectly make `promoted` win.
   memory.set(promoted.runId, { ...promoted, swarmRunId: "collector" });
   expect(durable.consume((selected) => selected.get("collector")?.runId)).toEqual({
     ready: true,

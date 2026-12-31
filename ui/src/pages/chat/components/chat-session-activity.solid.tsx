@@ -1,16 +1,76 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, type Accessor } from "solid-js";
+import { createMemo, For, Show, type Accessor } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
+import { ForwardedAvatar } from "../chat-avatar.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
+import { isInterSessionMessage } from "../chat-turn-boundary.ts";
 import { ForwardedAttribution } from "./chat-forwarded-attribution.tsx";
 import type { RenderMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import "./chat-session-activity.css";
+import "./chat-inter-session.css";
 
-export function ChatSessionActivity(props: {
+function ChatInterSessionMessages(props: SessionActivityProps) {
+  const peer = () => props.group.recipientSession ?? props.group.senderSession;
+  const sent = createMemo(() => readSentTo(props.group.messages[0]?.message));
+  return (
+    <div
+      class={[
+        "chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session",
+        { "chat-group--sent-message": sent() !== undefined },
+      ]}
+      style={
+        peer()?.sessionKey
+          ? participantPalette.read()?.style(resolveIdentityHue({ id: peer()!.sessionKey! }))
+          : undefined
+      }
+      data-chat-row-key={props.group.key}
+      data-file-session-key={props.group.senderSession?.sessionKey}
+    >
+      <Show when={!sent()}>
+        <ForwardedAvatar
+          agentId={props.group.senderSession?.agentId ?? props.options.agentId}
+          options={props.options}
+        />
+      </Show>
+      <div class="chat-group-messages">
+        <ForwardedAttribution
+          group={props.group}
+          options={{ ...props.options, sourceOnly: true }}
+        />
+        <For each={props.group.messages} keyed={(item) => item.key}>
+          {(item, index) => {
+            const entry = props.renderEntry(item, index);
+            return (
+              <div class="chat-inter-session-message">
+                {entry.content}
+                <Show when={sent()?.reason}>{(reason) => <div class="muted">{reason()}</div>}</Show>
+                <div class="chat-session-activity__meta">
+                  <ChatTimestamp
+                    timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
+                  />
+                  <div
+                    ref={(element) => entry.actionsRef?.(element)}
+                    class="chat-group-footer-actions"
+                    data-message-actions-for={item().key}
+                  >
+                    {entry.actions}
+                  </div>
+                </div>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+type SessionActivityProps = {
   group: MessageGroup;
   options: RenderMessageGroupOptions;
   renderEntry: (
@@ -21,7 +81,9 @@ export function ChatSessionActivity(props: {
     actions: JSX.Element;
     actionsRef?: (element: HTMLDivElement) => void;
   };
-}) {
+};
+
+function AutomationSessionActivity(props: SessionActivityProps) {
   const disclosureId = () => "session-activity:" + props.group.key;
   const expanded = () =>
     Boolean(props.options.searchResult) ||
@@ -68,9 +130,7 @@ export function ChatSessionActivity(props: {
               }
             }}
           >
-            {/* One summary for both states, so only the chevron moves on toggle. The
-                source link's click is canceled by the transcript's navigation
-                handler, which also cancels the summary's toggle activation. */}
+            {}
             <ForwardedAttribution
               group={props.group}
               options={{
@@ -113,5 +173,16 @@ export function ChatSessionActivity(props: {
         </details>
       </div>
     </div>
+  );
+}
+
+export function ChatSessionActivity(props: SessionActivityProps) {
+  return (
+    <Show
+      when={props.group.recipientSession || isInterSessionMessage(props.group.messages[0]?.message)}
+      fallback={<AutomationSessionActivity {...props} />}
+    >
+      <ChatInterSessionMessages {...props} />
+    </Show>
   );
 }

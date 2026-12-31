@@ -3,9 +3,9 @@ import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { ConfigSnapshot } from "../api/types.ts";
 import type { ControlUiMockGatewayScenario } from "./control-ui-e2e.ts";
 
-export function withTeamScaleConfig(
-  scenario: ControlUiMockGatewayScenario,
-): ControlUiMockGatewayScenario {
+export function withTeamScaleConfig<T extends ControlUiMockGatewayScenario>(
+  scenario: T,
+): Omit<ControlUiMockGatewayScenario, "historyMessages"> & Pick<T, "historyMessages"> {
   const { display, snapshot } = createTeamScaleConfig();
   return {
     ...scenario,
@@ -23,7 +23,6 @@ export function withTeamScaleConfig(
   };
 }
 
-/** Synthetic provider inventory keeps config.get at the observed 152–169 KB scale. */
 function createTeamScaleConfig() {
   const display = {
     ui: { prefs: {} },

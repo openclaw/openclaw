@@ -5,17 +5,15 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../../src/gateway/client.js";
 import { buildCodexHarnessAppServerArgs } from "../../src/gateway/gateway-codex-harness.live-helpers.js";
 import type { AgentEventPayload } from "../../src/infra/agent-events.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import { extractFirstTextBlock } from "../../src/shared/chat-message-content.js";
-// Native live fixture setup and capture shared with its offline boundary regressions.
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
 export async function readCodexHarnessSessionId(params: {
   client: GatewayClient;
   sessionKey: string;
 }): Promise<string> {
-  // The live reset proof must distinguish logical generation rollover from
-  // physical session-id rotation, so read the persisted row through Gateway.
   const result: {
     sessions?: Array<{ key?: string; sessionId?: string }>;
   } = await params.client.request("sessions.list", {
@@ -33,7 +31,6 @@ export function createCodexHarnessLiveInstance(
 ) {
   return createOpenClawTestInstance({
     name: "live-codex-harness",
-    // test-env already staged native Codex auth/config in the caller home.
     state: { layout: "state-only" },
     gatewayToken: token,
     env: {
@@ -43,7 +40,6 @@ export function createCodexHarnessLiveInstance(
       OPENCLAW_AGENT_RUNTIME: "codex",
       OPENCLAW_GATEWAY_TOKEN: token,
       OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1",
-      // Admission and completion must share the normal, built Gateway lifecycle.
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
       OPENCLAW_SKIP_PROVIDERS: undefined,
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
@@ -57,12 +53,59 @@ export function createCodexHarnessLiveInstance(
   });
 }
 
-// Full-context assertions consume native usage separately from lifecycle/compaction.
 export const CODEX_HARNESS_CONTEXT_EVENT_PREFIXES = [
   "codex_app_server.",
   "compaction",
   "usage",
 ] as const;
+
+export type CodexHarnessAttemptUsage = Partial<
+  Record<"cacheRead" | "cacheWrite" | "input" | "output" | "total", number>
+>;
+
+export type CodexHarnessAgentResult = {
+  runId: string;
+  compactionCount: number;
+  elapsedMs: number;
+  events: CapturedAgentEvent[];
+  capture: Pick<ReturnType<typeof createCodexHarnessEventCapture>, "failureEvidence">;
+  firstAssistantMs?: number;
+  stopReason?: string;
+  text: string;
+  usage?: CodexHarnessAttemptUsage;
+};
+
+export function logCodexHarnessTurnMeasurement(
+  label: string,
+  result: CodexHarnessAgentResult,
+  log: (step: string, details?: Record<string, unknown>) => void,
+): void {
+  const nativeUsage = readCodexNativeUsageSnapshots(result.events).at(-1);
+  const compaction = readCompletedCodexCompactionStats(result.events);
+  const turnStarting = result.events.find(
+    (event) =>
+      event.stream === "codex_app_server.lifecycle" && event.data?.phase === "turn_starting",
+  );
+  log("turn-measurement", {
+    label,
+    elapsedMs: result.elapsedMs,
+    ...(result.firstAssistantMs !== undefined
+      ? { timeToFirstAssistantMs: result.firstAssistantMs }
+      : {}),
+    inputTokens: result.usage?.input,
+    outputTokens: result.usage?.output,
+    cacheReadTokens: result.usage?.cacheRead,
+    cacheWriteTokens: result.usage?.cacheWrite,
+    totalTokens: result.usage?.total,
+    activeContextTokens: nativeUsage?.activeContextTokens,
+    promptTokens: nativeUsage?.promptTokens,
+    modelContextWindow: nativeUsage?.modelContextWindow,
+    compactionCount: compaction.count,
+    compactionDurationMs: compaction.durationMs,
+    serviceTier:
+      typeof turnStarting?.data?.serviceTier === "string" ? turnStarting.data.serviceTier : null,
+  });
+}
 
 export function createCodexHarnessEventCapture(params: {
   eventPrefix?: string;
@@ -71,13 +114,27 @@ export function createCodexHarnessEventCapture(params: {
   sessionKey: string;
 }) {
   const events: CapturedAgentEvent[] = [];
+  const diagnosticEvents: Array<Record<string, unknown> & { runId: string }> = [];
+  let diagnosticEventCount = 0;
   const eventPrefixes = params.eventPrefixes ?? [params.eventPrefix ?? "codex_app_server.guardian"];
   let requestStartedAt = 0;
+  let requestRunId: string | undefined;
+  let identity: Record<string, string> = {};
   let firstAssistantMs: number | undefined;
   return {
     events,
-    start(startedAt: number) {
+    failureEvidence(runId: string) {
+      return {
+        runId,
+        ...(requestRunId === runId ? { identity } : {}),
+        droppedEvents: Math.max(0, diagnosticEventCount - diagnosticEvents.length),
+        events: diagnosticEvents.filter((event) => event.runId === runId),
+      };
+    },
+    start(startedAt: number, runId?: string) {
       requestStartedAt = startedAt;
+      requestRunId = runId;
+      identity = {};
     },
     get firstAssistantMs() {
       return firstAssistantMs;
@@ -90,10 +147,91 @@ export function createCodexHarnessEventCapture(params: {
       ) {
         return;
       }
+      const data = event.data;
+      const summary: Record<string, unknown> & { runId: string } = {
+        runId: event.runId,
+        sequence: ++diagnosticEventCount,
+        ts: event.ts,
+        stream: event.stream,
+      };
+      for (const key of [
+        "phase",
+        "status",
+        "threadId",
+        "turnId",
+        "itemId",
+        "clientId",
+        "action",
+        "name",
+        "errorCode",
+        "method",
+        "itemType",
+        "itemPhase",
+        "delivery",
+        "nativeStatus",
+        "classification",
+        "terminalKind",
+        "terminalSource",
+        "lastToolName",
+        "lastToolErrorCode",
+      ]) {
+        const value = data[key];
+        if (typeof value === "string") {
+          summary[key] = value.slice(0, 160);
+        }
+      }
+      for (const key of [
+        "isError",
+        "timedOut",
+        "executionStarted",
+        "mutatingAction",
+        "middlewareError",
+        "finalSourceReplyDelivered",
+      ]) {
+        if (typeof data[key] === "boolean") {
+          summary[key] = data[key];
+        }
+      }
+      for (const key of [
+        "textLength",
+        "deltaLength",
+        "toolCount",
+        "startedCount",
+        "completedCount",
+        "activeCount",
+        "nativeItemCount",
+        "droppedNativeItems",
+      ]) {
+        if (typeof data[key] === "number" && Number.isFinite(data[key])) {
+          summary[key] = data[key];
+        }
+      }
+      if (typeof data.sequence === "number") {
+        summary.nativeSequence = data.sequence;
+      }
+      for (const key of ["text", "delta"]) {
+        if (typeof data[key] === "string") {
+          summary[key + "Length"] = data[key].length;
+        }
+      }
+      if (event.runId === requestRunId && event.stream === "codex_app_server.lifecycle") {
+        for (const key of ["threadId", "turnId", "clientId", "action"]) {
+          if (typeof summary[key] === "string") {
+            identity[key] = summary[key];
+          }
+        }
+      }
+      diagnosticEvents.push(summary);
+      if (diagnosticEvents.length > 128) {
+        diagnosticEvents.shift();
+      }
       if (event.stream === "assistant" && requestStartedAt > 0 && firstAssistantMs === undefined) {
         firstAssistantMs = Math.max(0, event.ts - requestStartedAt);
       }
-      if (!eventPrefixes.some((prefix) => event.stream.startsWith(prefix))) {
+      if (
+        event.stream === "codex_app_server.diagnostic" ||
+        !eventPrefixes.some((prefix) => event.stream.startsWith(prefix))
+      ) {
         return;
       }
       events.push({
@@ -105,6 +243,24 @@ export function createCodexHarnessEventCapture(params: {
       });
     },
   };
+}
+
+export function assertCodexHarnessReply(
+  params: {
+    runId: string;
+    capture: Pick<ReturnType<typeof createCodexHarnessEventCapture>, "failureEvidence">;
+    report?: (line: string) => void;
+  },
+  assertion: () => void,
+): void {
+  try {
+    assertion();
+  } catch (error) {
+    (params.report ?? console.error)(
+      redactSensitiveText(JSON.stringify(params.capture.failureEvidence(params.runId))),
+    );
+    throw error;
+  }
 }
 
 export type CapturedAgentEvent = {
@@ -335,7 +491,6 @@ export function buildCodexCompactionAppServerArgs(
       : mode.kind === "reduced"
         ? [
             "model_auto_compact_token_limit_scope=body_after_prefix",
-            // Raw nested CodeMode output is not necessarily emitted to model context.
             `model_auto_compact_token_limit=${CODEX_REDUCED_CONTEXT_AUTO_COMPACT_LIMIT}`,
             "tool_output_token_limit=10000",
           ]

@@ -42,8 +42,6 @@ export interface OpenClawNpmResumeValidationInput {
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const RELEASE_PUBLISH_REF_PATTERN = /^release-publish\/([a-f0-9]{12})-([1-9][0-9]*)$/u;
 const WORKFLOW_PATH = ".github/workflows/openclaw-npm-release.yml";
-// Resume checks run during release recovery, so keep enough headroom for GitHub
-// latency while preventing one stalled read from consuming the workflow budget.
 const GH_COMMAND_TIMEOUT_MS = 60_000;
 const publicationDocumentSchema = z.object({
   attestations: z.array(
@@ -136,8 +134,6 @@ function resolvePublishedNpmRun(repo: string, publication: NpmPublication) {
       "Published npm provenance has missing or ambiguous publisher evidence; preserve the original runs and reconcile before resuming.",
     );
   }
-  // Discovery is not authorization: the entrypoint validates the live run and
-  // protected tag, then verifies this receipt with the canonical Sigstore policy.
   return publisher;
 }
 
@@ -190,8 +186,6 @@ export function isRecoverableOpenClawNpmRegistryReadbackFailure(jobs: unknown): 
     ) &&
     steps.some((step) => step.name === "Publish" && step.conclusion === "success") &&
     failedSteps.length === 1 &&
-    // Historical protected publishers can fail after npm accepted the bytes.
-    // Keep their recovery path even though new publishers leave readback to the parent.
     failedSteps[0]?.name === "Verify extended-stable registry readback"
   );
 }
@@ -347,8 +341,6 @@ export function resolveOpenClawNpmResumeRun({
     );
   }
 
-  // The signed invocation identifies the publisher, even if a later rerun
-  // changes the run's latest status. Never substitute that mutable projection.
   const run = resumeRunRecord(api(`actions/runs/${runId}/attempts/${publisher.runAttempt}`));
   if (
     run.id !== Number(runId) ||

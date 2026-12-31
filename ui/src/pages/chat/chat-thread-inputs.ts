@@ -2,95 +2,88 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
-import { buildPendingInputItems } from "./chat-pending-inputs.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import {
+  pendingInputSetupStatus,
+  type PendingInputDisplayOptions,
+} from "./chat-pending-input-display.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
   buildMessageItems,
-  hasRenderableNormalizedMessage,
   insertChatItemsByTimestamp,
-  messageMatchesSearchQuery,
+  isPendingSendMessage,
   queuedSendThreadMessage,
+  rawMessageTimestamp,
+  readPendingSendStatus,
 } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
 type InputBlock = {
   items: ChatItem[];
   runId?: string;
   initial?: boolean;
-  local?: boolean;
-  bypassesQueue?: boolean;
-  beforeKey?: string;
+  handoffAt?: number;
 };
 
-export type ChatInputOrderState = { keys: string[] };
-
-export type ChatInputPlacementProps = {
+export type ChatInputPlacementProps = PendingInputDisplayOptions & {
+  runActive?: boolean;
   queue?: ChatQueueItem[];
   initialTurnId?: string;
   pendingInputs?: ChatPendingInputsPage["items"];
-  workspaceSyncPendingRunIds?: readonly string[];
-  workerSetupPending?: boolean;
-  searchOpen?: boolean;
-  searchQuery?: string;
-  messageRecovery?: ChatMessageRecovery;
 };
 
-/** Canonical history, accepted custody, then local delivery are representations of one input. */
 export function placeChatInputs(
   items: ChatItem[],
   history: readonly unknown[],
   props: ChatInputPlacementProps,
-  orderState: ChatInputOrderState,
   currentRunId: string | null,
+  hideSearchMiss: (message: unknown, key: string) => void,
 ) {
   const orderedQueue = (props.queue ?? []).toSorted(compareChatQueueOrder);
-  const { queue, pendingInputs } = selectChatInputDisplay(
+  const { queue, pendingInputs, hasHistory } = selectChatInputDisplay(
     history,
     orderedQueue,
     props.pendingInputs ?? [],
+    (message, input) =>
+      readPendingSendStatus(message)?.state === "sending" &&
+      Boolean(pendingInputSetupStatus(input, props)),
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
-  const hiddenKeys = new Set<string>();
+  const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
-  const markSearchVisibility = (message: unknown, inputItems: readonly ChatItem[]) => {
-    if (
-      props.searchOpen &&
-      props.searchQuery?.trim() &&
-      !messageMatchesSearchQuery(message, props.searchQuery, props.messageRecovery)
-    ) {
-      for (const item of inputItems) {
-        hiddenKeys.add(item.key);
-      }
-    }
-  };
   for (const input of pendingInputs) {
-    const inputItems = buildPendingInputItems(
-      [input],
-      props.workspaceSyncPendingRunIds,
-      props.workerSetupPending,
-    );
+    const inputItems = buildPendingInputItems([input], props);
     const first = inputItems[0];
     if (!first) {
       continue;
     }
-    markSearchVisibility(input.message, inputItems);
+    if (
+      input.state === "cancelled" &&
+      input.runId &&
+      inputItems.some((item) => item.kind === "notice" && item.retiredPendingInput)
+    ) {
+      unstartedRunIds.add(input.runId);
+    }
+    for (const item of inputItems) {
+      hideSearchMiss(input.message, item.key);
+    }
     if (input.state === "queued") {
-      blocks.push({ items: inputItems, runId: input.runId });
-      // On an empty transcript, the first accepted input owns the startup floor
-      // even before execution identity arrives. Later inputs remain ceilings.
-      if (currentRunId ? input.runId === currentRunId : history.length === 0 && !activeInputKey) {
+      blocks.push({
+        items: inputItems,
+        runId: input.runId,
+        handoffAt: isRealUserInput(input.message) ? undefined : input.acceptedAt,
+      });
+      if (currentRunId ? input.runId === currentRunId : !hasHistory && !activeInputKey) {
         activeInputKey = first.key;
       }
       continue;
     }
-    // A stopped input is historical. Its disposition travels with the message,
-    // and the Gateway's sequence wins over wall-clock changes between inputs.
     insertChatItemsByTimestamp(items, [{ item: first, bounds: { afterKey: previousStoppedKey } }]);
     items.splice(items.indexOf(first) + 1, 0, ...inputItems.slice(1));
     for (const item of inputItems) {
@@ -98,123 +91,94 @@ export function placeChatInputs(
     }
     previousStoppedKey = inputItems.at(-1)!.key;
   }
-
-  const acceptedBlocks = new Map(
-    blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
-  );
-  const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
-  const historyKeys = new Set(items.map((item) => item.key));
-  for (const queued of queue) {
-    if (!shouldRenderQueuedSendInThread(queued)) {
-      continue;
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
     }
-    const message = queuedSendThreadMessage(queued);
+  }
+
+  const acceptedRunIds = new Set(blocks.map((block) => block.runId));
+  for (const queued of queue) {
+    const message = shouldRenderQueuedSendInThread(queued) && queuedSendThreadMessage(queued);
     if (!message) {
       continue;
     }
-    const block: InputBlock = {
-      items: [
-        {
-          kind: "message",
-          key: queued.sendRunId
-            ? buildMessageItems([message])[0]!.key
-            : `pending-send:${queued.id}`,
-          message,
-        },
-      ],
+    const key = queued.sendRunId
+      ? buildMessageItems([message])[0]!.key
+      : `pending-send:${queued.id}`;
+    hideSearchMiss(message, key);
+    if (!activeInputKey && !isQueuedSendInlineState(queued)) {
+      activeInputKey = key;
+    }
+    const nextAccepted = orderedQueue
+      .slice(orderedQueue.indexOf(queued) + 1)
+      .find((candidate) => candidate.sendRunId && acceptedRunIds.has(candidate.sendRunId));
+    const index = nextAccepted
+      ? blocks.findIndex((block) => block.runId === nextAccepted.sendRunId)
+      : blocks.length;
+    blocks.splice(index, 0, {
+      items: [{ kind: "message", key, message }],
       runId: queued.sendRunId,
       initial: queued.id === props.initialTurnId,
-      local: true,
-      bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
-    };
-    markSearchVisibility(message, block.items);
-    if (!activeInputKey && !isQueuedSendInlineState(queued)) {
-      activeInputKey = block.items[0]!.key;
-    }
-    // Accepted rows keep the Gateway's order. A retained local neighbor provides
-    // the insertion point without comparing the browser clock with the Gateway.
-    const position = orderedQueue.indexOf(queued);
-    const previousPosition = orderState.keys.indexOf(block.items[0]!.key);
-    const previousSuccessor =
-      previousPosition < 0 || block.initial
-        ? undefined
-        : orderState.keys
-            .slice(previousPosition + 1)
-            .find((key) => acceptedKeys.has(key) || historyKeys.has(key));
-    if (previousSuccessor && historyKeys.has(previousSuccessor)) {
-      block.beforeKey = previousSuccessor;
-    }
-    const nextAccepted =
-      orderedQueue
-        .slice(position + 1)
-        .map((candidate) =>
-          candidate.sendRunId ? acceptedBlocks.get(candidate.sendRunId) : undefined,
-        )
-        .find((candidate) => candidate !== undefined) ??
-      // A successor keeps its key through custody and canonical promotion.
-      (previousSuccessor ? acceptedKeys.get(previousSuccessor) : undefined);
-    const index = nextAccepted ? blocks.indexOf(nextAccepted) : -1;
-    blocks.splice(index < 0 ? blocks.length : index, 0, block);
+    });
   }
 
-  let insertionCeiling = items.length;
-  for (const block of blocks.toReversed()) {
-    // A recovered reply can arrive before its user row. Only exact owned output
-    // anchors that local prompt; accepted custody does not imply execution.
-    const outputIndex = block.local
-      ? items.findIndex((item) => {
-          if (!block.runId || item.kind !== "message") {
-            return false;
-          }
-          const identity = readSessionMessageIdentity(item.message);
-          return (
-            isLiveTerminalForRun(item.message, block.runId) ||
-            (identity?.role === "assistant" &&
-              !identity.isImported &&
-              identity.runId === block.runId)
-          );
-        })
-      : -1;
-    // A steer may be projected before setup promotes its original input into
-    // history. Its explicit target keeps that pending original before the steer,
-    // without comparing browser/Gateway clocks or moving canonical messages.
-    const steerIndex = block.runId
-      ? items.findIndex((item) => {
-          if (item.kind !== "message") {
-            return false;
-          }
-          const identity = readSessionMessageIdentity(item.message);
-          return (
-            identity?.role === "user" &&
-            !identity.isImported &&
-            persistedSteerTargetRunId(item.message) === block.runId
-          );
-        })
-      : -1;
-    const successorIndex = block.beforeKey
-      ? items.findIndex((item) => item.key === block.beforeKey)
-      : -1;
-    const index = block.initial
+  let end = items.length;
+  for (const { items: input, runId, initial, handoffAt } of blocks.toReversed()) {
+    const key = input[0]!.key;
+    pendingKeys.add(key);
+    const shown = items.findIndex((item) => item.key === key);
+    if (shown >= 0) {
+      items.splice(shown, 1, ...input);
+      end = Math.min(end, shown);
+      continue;
+    }
+    const output = initial
       ? 0
-      : Math.min(
-          insertionCeiling,
-          outputIndex < 0 ? items.length : outputIndex,
-          steerIndex < 0 ? items.length : steerIndex,
-          successorIndex < 0 ? items.length : successorIndex,
+      : items.findIndex(
+          (item) =>
+            (runId && startsAfterInput(item, runId)) ||
+            (handoffAt !== undefined && startsLaterTurn(item, handoffAt)),
         );
-    items.splice(index, 0, ...block.items);
-    // Steering can precede queued work when its own recovered reply anchors it
-    // there. The delivery mode alone must not reverse pending submissions at
-    // the live edge while their acknowledgments are still outstanding.
-    insertionCeiling =
-      block.initial || (block.bypassesQueue && outputIndex >= 0)
-        ? insertionCeiling + block.items.length
-        : index;
-    pendingKeys.add(block.items[0]!.key);
+    if (output >= 0) {
+      end = Math.min(end, output);
+    }
+    items.splice(end, 0, ...input);
   }
-  // Search hides presentation, not the neighbors that keep an input in place.
-  orderState.keys = items
-    .filter((item) => item.kind !== "message" || hasRenderableNormalizedMessage(item.message))
-    .map((item) => item.key);
-  return { pendingKeys, historicalKeys, hiddenKeys, activeInputKey };
+  for (const item of items) {
+    if (item.kind === "message" && isPendingSendMessage(item.message)) {
+      const sendId = readSessionMessageIdentity(item.message)?.sendId;
+      if (sendId && sendId !== currentRunId && !pendingKeys.has(item.key)) {
+        pendingKeys.add(item.key);
+        historicalKeys.add(item.key);
+      }
+    }
+  }
+  return { pendingKeys, historicalKeys, activeInputKey };
+}
+
+function startsLaterTurn(item: ChatItem, time: number): boolean {
+  return (
+    item.kind === "message" &&
+    readSessionMessageIdentity(item.message)?.role === "user" &&
+    (rawMessageTimestamp(item.message) ?? 0) > time
+  );
+}
+
+function startsAfterInput(item: ChatItem, runId: string): boolean {
+  if (item.kind !== "message") {
+    return false;
+  }
+  const identity = readSessionMessageIdentity(item.message);
+  return (
+    isLiveTerminalForRun(item.message, runId) ||
+    (identity !== null &&
+      !identity.isImported &&
+      (identity.role === "assistant"
+        ? identity.runId === runId
+        : identity.role === "user" && steerTargetRunId(item.message) === runId))
+  );
 }

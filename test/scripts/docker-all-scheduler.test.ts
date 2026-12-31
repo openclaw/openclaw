@@ -1,4 +1,3 @@
-// Docker All Scheduler tests cover docker all scheduler script behavior.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -49,8 +48,12 @@ import {
 } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { copyDockerSchedulerHarness } from "./docker-all-harness.test-support.js";
-import { isProcessPresent } from "./run-process.test-support.js";
+import {
+  copyDockerSchedulerHarness,
+  packageArchiveBytes,
+  writePackageTarball,
+} from "./docker-all-harness.test-support.js";
+import { fixtureReadyBeforeSettlement, isProcessPresent } from "./run-process.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 import { toolingMtsEntrypoints } from "./tooling-mts-runtime.test-support.mts";
 
@@ -158,21 +161,6 @@ function sha256(file: string) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-function writePackageTarball(
-  root: string,
-  name: string,
-  version: string,
-  fileName = "openclaw.tgz",
-) {
-  const packageRoot = path.join(root, `package-${fileName}`);
-  const packageDir = path.join(packageRoot, "package");
-  mkdirSync(packageDir, { recursive: true });
-  writeFileSync(path.join(packageDir, "package.json"), JSON.stringify({ name, version }));
-  const tarball = path.join(root, fileName);
-  execFileSync("tar", ["-czf", tarball, "-C", packageRoot, "package"]);
-  return tarball;
-}
-
 function candidateFixture(packageName = "openclaw", packageVersion = "2026.8.1") {
   const root = tempDirs.make("openclaw-docker-candidate-");
   const version = "2026.8.1";
@@ -217,8 +205,6 @@ function candidateFixture(packageName = "openclaw", packageVersion = "2026.8.1")
   };
 }
 
-// The fake lane invokes the real packaged-inventory probe. This is scheduler/probe
-// routing proof, not Docker installation or a native release-package qualification.
 function frozenSweepFixture(packagedIds: string[]) {
   const root = tempDirs.make("openclaw-frozen-sweep-");
   const target = path.join(root, "frozen target");
@@ -241,7 +227,6 @@ function frozenSweepFixture(packagedIds: string[]) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, "openclaw.plugin.json"), JSON.stringify({ id }));
   }
-  // Never import target-owned inventory code. Only its inert source manifests matter.
   const poison = path.join(target, "scripts/lib");
   mkdirSync(poison, { recursive: true });
   writeFileSync(
@@ -263,7 +248,7 @@ function frozenSweepFixture(packagedIds: string[]) {
     ].join("\n"),
   );
   const packagePath = path.join(root, "frozen.tgz");
-  execFileSync("tar", ["-czf", packagePath, "-C", staging, "package"]);
+  writeFileSync(packagePath, packageArchiveBytes(packaged));
   execFileSync("git", ["init", "-q"], { cwd: target });
   execFileSync("git", ["add", "."], { cwd: target });
   execFileSync(
@@ -416,8 +401,6 @@ function addRegistry(
   };
 }
 
-// The scheduler joins live group members, but an orphan zombie can still await
-// its system reaper. No ChildProcess handle remains after the leader exits.
 async function waitForReaped(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessPresent(pid)) {
     if (signal.aborted) {
@@ -427,28 +410,6 @@ async function waitForReaped(pid: number, signal: AbortSignal): Promise<void> {
       throw new Error(`process still alive: ${pid}`, { cause: error });
     });
   }
-}
-
-function fixtureReadyBeforeSettlement(
-  readyPath: string,
-  operation: PromiseLike<unknown>,
-  message = "condition was not met before timeout",
-): Promise<void> {
-  // The durable marker precedes the receipt; process completion can overtake
-  // the socket delivery without making an already-ready fixture a failure.
-  const settled = Promise.resolve(operation).then(
-    () => {
-      if (!existsSync(readyPath)) {
-        throw new Error(message);
-      }
-    },
-    (error: unknown) => {
-      if (!existsSync(readyPath)) {
-        throw error;
-      }
-    },
-  );
-  return Promise.race([receipts.waitFor(readyPath, "ready"), settled]);
 }
 
 async function runReadyTimedCommand<T>(
@@ -461,8 +422,6 @@ async function runReadyTimedCommand<T>(
   const scheduleTimeout = globalThis.setTimeout;
   let fireDeadline = () => {};
   let deadlineMs: number | undefined;
-  // Hold only the command deadline until real child handlers are ready. Kill
-  // grace and process-group cleanup continue to use real timers and signals.
   const timerSpy = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementationOnce((callback, ms, ...args) => {
@@ -483,7 +442,7 @@ async function runReadyTimedCommand<T>(
   }
   try {
     expect(deadlineMs).toBe(timeoutMs);
-    await withinTest(fixtureReadyBeforeSettlement(readyPath, command), signal);
+    await withinTest(fixtureReadyBeforeSettlement(receipts, readyPath, command), signal);
     ready();
     fireDeadline();
     return await withinTest(command, signal);
@@ -521,16 +480,17 @@ describe("scripts/test-docker-all scheduler", () => {
   });
 
   it("parses CLI modes and rejects conflicts", () => {
-    expect(parseDockerAllCliArgs(["--help"])).toEqual({
-      help: true,
-      planJson: false,
-      preparePluginRegistry: false,
+    expect(
+      parseDockerAllCliArgs(["--lanes=published-upgrade-survivor", "--plan-json"]),
+    ).toMatchObject({
+      lanes: "published-upgrade-survivor",
+      planJson: true,
     });
-    expect(parseDockerAllCliArgs(["--prepare-plugin-registry"])).toEqual({
-      help: false,
-      planJson: false,
-      preparePluginRegistry: true,
-    });
+    for (const selector of ["", " ", ", ,"]) {
+      expect(() => parseDockerAllCliArgs([`--lanes=${selector}`])).toThrow(
+        "--lanes requires at least one lane name",
+      );
+    }
     expect(() =>
       parseDockerAllCliArgs(["--plan-json", "--prepare-only=/tmp/candidate.json"]),
     ).toThrow("conflicting plan/prep options");
@@ -538,6 +498,40 @@ describe("scripts/test-docker-all scheduler", () => {
       parseDockerAllCliArgs(["--prepare-only=/tmp/candidate.json", "--prepare-plugin-registry"]),
     ).toThrow("conflicting plan/prep options");
   });
+
+  it.for(["published-upgrade-survivor"])(
+    "selects the %s package family over inherited lane settings",
+    (family) => {
+      const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
+      const [executable, ...args] = scripts[`test:docker:${family}`].split(" ");
+      expect(executable).toBe("node");
+      const env = {
+        ...process.env,
+        OPENCLAW_DOCKER_ALL_LANES: "gateway-network",
+        DOCKER_E2E_LANES: "gateway-concurrency",
+        OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: "base",
+        OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: "openclaw@2026.7.1-2",
+      };
+      const run = (argv: string[], selectedEnv = env) =>
+        spawnSync(process.execPath, [...argv, "--plan-json"], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+          timeout: 30_000,
+          env: selectedEnv,
+        });
+      const explicit = run(args);
+      const inherited = run(["scripts/test-docker-all.mjs"], {
+        ...env,
+        OPENCLAW_DOCKER_ALL_LANES: family,
+      });
+      expect(explicit.status, explicit.stderr).toBe(0);
+      expect(inherited.status, inherited.stderr).toBe(0);
+      const plan = JSON.parse(explicit.stdout);
+      expect(plan).toEqual(JSON.parse(inherited.stdout));
+      expect(plan.lanes).toHaveLength(1);
+      expect(plan.lanes.every((lane: { name: string }) => lane.name.startsWith(family))).toBe(true);
+    },
+  );
 
   it("passes the exact planner-selected survivor packages to registry preparation", () => {
     const root = tempDirs.make("openclaw-standalone-survivor-registry-");
@@ -972,7 +966,7 @@ describe("scripts/test-docker-all scheduler", () => {
       const summary = JSON.parse(readFileSync(path.join(logDir, "summary.json"), "utf8"));
       expect(summary.status).toBe("passed");
       expect(summary.lanes).toEqual([]);
-      expect(summary.omittedUnsupportedLanes).toHaveLength(19); // Includes five pinned recovery cells.
+      expect(summary.omittedUnsupportedLanes).toHaveLength(19);
       expect(summary.omittedUnsupportedLanes).toContain("published-upgrade-survivor");
       expect(summary.omittedUnsupportedLanes).toContain(
         "published-upgrade-survivor-custom-plugin-siblings",
@@ -1467,7 +1461,6 @@ setInterval(() => {}, 1000);
 `,
       "utf8",
     );
-    // Preserve the production 10s grace while accelerating only this spawned proof's clock.
     writeFileSync(
       runnerPath,
       `
@@ -1533,6 +1526,7 @@ await runShellCommand({
       );
       await withinTest(
         fixtureReadyBeforeSettlement(
+          receipts,
           readyPath,
           closed.then(() => {
             throw new Error(`runner exited before readiness:\n${runnerStderr}`);

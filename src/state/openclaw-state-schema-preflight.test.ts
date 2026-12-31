@@ -38,10 +38,10 @@ it("reuses admitted headers while observing writes and retaining explicit verifi
     expect(inspect(true)).toEqual({ incompatible: [], indeterminate: [] });
     expect(probes.counts.header).toBe(1);
 
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`);
     expect(inspect()).toMatchObject({
       incompatible: [
-        { kind: "state", path: state.path, foundVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1 },
+        { kind: "state", path: state.path, foundVersion: OPENCLAW_STATE_SCHEMA_VERSION + 2 },
       ],
       indeterminate: [],
     });

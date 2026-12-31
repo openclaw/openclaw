@@ -1,8 +1,6 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
-// Real-Gateway wire benchmark. Run with node --import ./scripts/tsx.mjs.
-// Example: --bundle-dir dist/control-ui --pairs 10 --profile remote --output /absolute/proof
-// --compare-source-dir interleaves the frozen source and this checkout; same source is A/A.
+import { channel } from "node:diagnostics_channel";
 import { createWriteStream } from "node:fs";
 import {
   mkdir,
@@ -25,7 +23,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { inflateRawSync, constants as zlibConstants } from "node:zlib";
-import { chromium, type Response } from "playwright";
+import { chromium, type Page, type Response } from "playwright";
 import {
   gatewayCredentialScope,
   gatewayOriginScope,
@@ -33,7 +31,9 @@ import {
 import type { TranscriptEvent } from "../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../src/shared/control-ui-storage.ts";
+import { getControlUiContextHandle } from "../ui/src/test-helpers/control-ui-e2e-context.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
+import { launchTalkObservationBrowser } from "./lib/control-ui-talk-fixture.ts";
 import { createControlUiWireLink } from "./lib/control-ui-wire-link.ts";
 import { stopChild } from "./lib/gateway-bench-child.ts";
 
@@ -46,21 +46,27 @@ const { values } = parseArgs({
     pairs: { type: "string", default: "1" },
     profile: { type: "string", default: "local" },
     auth: { type: "string", default: "none" },
+    "history-format": { type: "string", default: "plain" },
     port: { type: "string" },
     worker: { type: "boolean", default: false },
     "controlled-worker": { type: "boolean", default: false },
     screenshots: { type: "boolean", default: false },
     "extended-flows": { type: "boolean", default: false },
+    "reconnect-trigger": { type: "string", default: "silent" },
+    timeline: { type: "boolean", default: false },
+    "proxy-nagle": { type: "boolean", default: false },
   },
 });
 if (
   !values["bundle-dir"] ||
   !values.output ||
   !["local", "remote", "mobile"].includes(values.profile) ||
-  !["none", "token"].includes(values.auth)
+  !["none", "token"].includes(values.auth) ||
+  !["plain", "markdown"].includes(values["history-format"]) ||
+  !["silent", "online", "visible"].includes(values["reconnect-trigger"])
 ) {
   throw new Error(
-    "Required: --bundle-dir <built UI> --output <directory> [--profile local|remote|mobile] [--auth none|token] [--pairs N] [--extended-flows] [--compare-source-dir <checkout>] [--compare-bundle-dir <base UI>]",
+    "Required: --bundle-dir <built UI> --output <directory> [--profile local|remote|mobile] [--auth none|token] [--history-format plain|markdown] [--pairs N] [--extended-flows] [--reconnect-trigger silent|online|visible] [--compare-source-dir <checkout>] [--compare-bundle-dir <base UI>]",
   );
 }
 if (values["compare-bundle-dir"] && !values["compare-source-dir"]) {
@@ -79,9 +85,7 @@ let outputInsideRepository = false;
 try {
   execFileSync("git", ["-C", output, "rev-parse", "--show-toplevel"], { stdio: "ignore" });
   outputInsideRepository = true;
-} catch {
-  /* A proof root must be outside repository discovery. */
-}
+} catch {}
 if (outputInsideRepository) {
   throw new Error(
     "--output must be outside every Git repository so synthetic workspace discovery stays synthetic",
@@ -113,21 +117,23 @@ type WireFrame = {
   type?: string;
   ok?: boolean;
   digest?: string;
+  streamStart: number;
+  streamEnd: number;
 };
 
-// Observe RFC6455 bytes before forwarding. CDP exposes decompressed messages, so its
-// payload length cannot establish whether permessage-deflate saves wire bytes.
 function frameReader(
   direction: WireFrame["direction"],
   connection: number,
   frames: WireFrame[],
   methods: Map<string, string>,
+  requests: Map<number, { method: string; pathname: string }>,
 ) {
   let pending = Buffer.alloc(0);
   let headers = true;
   let upgraded = false;
   let message: WireFrame | undefined;
   let parts: Buffer[] = [];
+  let consumed = 0;
   return (chunk: Buffer, deliveredAtMs: number, receivedAtMs = performance.now()) => {
     pending = Buffer.concat([pending, chunk]);
     if (headers) {
@@ -136,13 +142,24 @@ function frameReader(
         return;
       }
       const header = pending.subarray(0, end).toString("latin1");
+      if (direction === "sent") {
+        const [method, target] = header.split("\r\n", 1)[0]!.split(" ");
+        if (method && target) {
+          requests.set(connection, {
+            method,
+            pathname: new URL(target, "http://localhost").pathname,
+          });
+        }
+      }
       upgraded = /upgrade:\s*websocket/iu.test(header);
       headers = false;
       if (!upgraded) {
+        headers = direction === "sent" && header.startsWith("GET ");
         pending = Buffer.alloc(0);
         return;
       }
       pending = pending.subarray(end + 4);
+      consumed += end + 4;
     }
     if (!upgraded) {
       pending = Buffer.alloc(0);
@@ -184,6 +201,8 @@ function frameReader(
           compressed: Boolean(first & 64),
           payloadBytes: 0,
           wireBytes: 0,
+          streamStart: consumed,
+          streamEnd: consumed,
         };
       }
       if (message) {
@@ -197,6 +216,7 @@ function frameReader(
         parts.push(body);
         message.payloadBytes += length;
         message.wireBytes += headerBytes + length;
+        message.streamEnd = consumed + headerBytes + length;
         message.deliveredAtMs = deliveredAtMs;
         if (first & 128) {
           if (message.opcode === 1 || message.opcode === 2) {
@@ -232,12 +252,24 @@ function frameReader(
         }
       }
       pending = pending.subarray(headerBytes + length);
+      consumed += headerBytes + length;
     }
   };
 }
 
 async function startProxy(upstreamPort: number, listenPort: number) {
   const frames: WireFrame[] = [];
+  const packets: Array<{
+    direction: WireFrame["direction"];
+    connection: number;
+    streamStart: number;
+    streamEnd: number;
+    receivedAtMs: number;
+    serialStartMs: number;
+    scheduledWriteMs: number;
+    actualWriteMs?: number;
+    request?: { method: string; pathname: string };
+  }> = [];
   const sockets = new Set<Socket>();
   const linkOptions = {
     latencyMs: networkProfile.latencyMs,
@@ -250,12 +282,15 @@ async function startProxy(upstreamPort: number, listenPort: number) {
   let offline = false;
   let connection = 0;
   const methods = new Map<string, string>();
+  const requests = new Map<number, { method: string; pathname: string }>();
   const server = createServer({ allowHalfOpen: true }, (client) => {
     if (offline) {
       client.destroy();
       return;
     }
     const upstream = connect({ port: upstreamPort, host: "127.0.0.1", allowHalfOpen: true });
+    client.setNoDelay(!values["proxy-nagle"]);
+    upstream.setNoDelay(!values["proxy-nagle"]);
     sockets.add(client);
     sockets.add(upstream);
     client.on("close", () => sockets.delete(client));
@@ -265,9 +300,39 @@ async function startProxy(upstreamPort: number, listenPort: number) {
       [client, upstream, "sent"],
       [upstream, client, "received"],
     ] as const) {
-      const inspect = frameReader(direction, id, frames, methods);
+      const inspect = frameReader(direction, id, frames, methods, requests);
       if (remote) {
-        links[direction].connect(source, target, inspect);
+        let offset = 0;
+        const pendingPackets = new WeakMap<Buffer, (typeof packets)[number]>();
+        links[direction].connect(
+          source,
+          target,
+          (chunk, deliveredAtMs, receivedAtMs) => {
+            inspect(chunk, deliveredAtMs, receivedAtMs);
+            const packet = {
+              direction,
+              connection: id,
+              streamStart: offset,
+              streamEnd: offset + chunk.length,
+              receivedAtMs,
+              serialStartMs:
+                deliveredAtMs -
+                networkProfile.latencyMs -
+                (chunk.length * 8) / (networkProfile.megabitsPerSecond! * 1000),
+              scheduledWriteMs: deliveredAtMs,
+              request: requests.get(id),
+            };
+            offset += chunk.length;
+            packets.push(packet);
+            pendingPackets.set(chunk, packet);
+          },
+          (chunk, atMs) => {
+            const packet = pendingPackets.get(chunk);
+            if (packet) {
+              packet.actualWriteMs = atMs;
+            }
+          },
+        );
       } else {
         source.on("data", (chunk: Buffer) => inspect(chunk, performance.now()));
         source.pipe(target);
@@ -290,6 +355,7 @@ async function startProxy(upstreamPort: number, listenPort: number) {
   }
   return {
     frames,
+    packets,
     url: `http://127.0.0.1:${address.port}`,
     setOffline(value: boolean) {
       offline = value;
@@ -314,11 +380,106 @@ async function startProxy(upstreamPort: number, listenPort: number) {
 
 type ReadinessKind = "chat" | "new-session" | "board" | "usage" | "settings" | "reconnect";
 
-function installReadiness() {
+async function observeReconnect(page: Page) {
+  await page.evaluate("globalThis.__name = (fn) => fn");
+  const context = await getControlUiContextHandle(page);
+  try {
+    return await context.evaluateHandle(({ gateway }) => {
+      type EventName =
+        | "snapshot"
+        | "outage-start"
+        | "before-restore"
+        | "link-restored"
+        | "offline"
+        | "online"
+        | "visibilitychange";
+      const entries: Array<{
+        event: EventName;
+        browserAtMs: number;
+        epochMs: number;
+        phase: string;
+        reconnectAt: number | null;
+        reconnectInMs: number | null;
+        errorCode: string | null;
+        online: boolean;
+        visibility: DocumentVisibilityState;
+        isTrusted?: boolean;
+      }> = [];
+      let droppedEvents = 0;
+      const record = (event: EventName, isTrusted?: boolean) => {
+        const { phase, reconnectAt, lastErrorCode } = gateway.snapshot;
+        const epochMs = Date.now();
+        if (entries.length >= 128) {
+          droppedEvents++;
+          return;
+        }
+        entries.push({
+          event,
+          browserAtMs: performance.now(),
+          epochMs,
+          phase,
+          reconnectAt: reconnectAt ?? null,
+          reconnectInMs: reconnectAt === undefined ? null : reconnectAt - epochMs,
+          errorCode: lastErrorCode,
+          online: navigator.onLine,
+          visibility: document.visibilityState,
+          isTrusted,
+        });
+      };
+      let previous = gateway.snapshot;
+      record("snapshot");
+      const unsubscribe = gateway.subscribe((snapshot) => {
+        if (
+          snapshot.phase !== previous.phase ||
+          snapshot.reconnectAt !== previous.reconnectAt ||
+          snapshot.lastErrorCode !== previous.lastErrorCode
+        ) {
+          record("snapshot");
+        }
+        previous = snapshot;
+      });
+      const onOnline = (event: Event) => record("online", event.isTrusted);
+      const onOffline = (event: Event) => record("offline", event.isTrusted);
+      const onVisibility = (event: Event) => record("visibilitychange", event.isTrusted);
+      window.addEventListener("online", onOnline);
+      window.addEventListener("offline", onOffline);
+      document.addEventListener("visibilitychange", onVisibility);
+      return {
+        mark: (event: "outage-start" | "before-restore" | "link-restored") => record(event),
+        read: (startMs: number) => ({
+          droppedEvents,
+          events: entries.map((entry) => ({
+            event: entry.event,
+            browserAtMs: entry.browserAtMs - startMs,
+            epochMs: entry.epochMs,
+            phase: entry.phase,
+            reconnectAt: entry.reconnectAt,
+            reconnectInMs: entry.reconnectInMs,
+            errorCode: entry.errorCode,
+            online: entry.online,
+            visibility: entry.visibility,
+            isTrusted: entry.isTrusted,
+          })),
+        }),
+        dispose() {
+          unsubscribe();
+          window.removeEventListener("online", onOnline);
+          window.removeEventListener("offline", onOffline);
+          document.removeEventListener("visibilitychange", onVisibility);
+        },
+      };
+    });
+  } finally {
+    await context.dispose();
+  }
+}
+
+function installReadiness(richHistory = false) {
   type Readiness = {
     startMs: number;
     transcriptMs: number | null;
     transcriptVisibleMs: number | null;
+    richTextMs: number | null;
     composerMs: number | null;
     newSessionMs: number | null;
     pageMs: number | null;
@@ -327,6 +488,7 @@ function installReadiness() {
     startMs: 0,
     transcriptMs: null,
     transcriptVisibleMs: null,
+    richTextMs: null,
     composerMs: null,
     newSessionMs: null,
     pageMs: null,
@@ -348,7 +510,34 @@ function installReadiness() {
     if (transcript && transcript.textContent?.trim()) {
       state.transcriptVisibleMs ??= performance.now() - state.startMs;
     }
-    if (recovered && correctPane && Reflect.get(pane, "transcriptReady") === true && transcript) {
+    const expectedEntry = expectedKey?.endsWith("wire-fixture-b")
+      ? "synthetic-wire-1-119"
+      : "synthetic-wire-0-119";
+    const richRow = pane?.querySelector(`[data-entry-id="${expectedEntry}"]`);
+    const richHeading = richRow?.querySelector(".chat-text h2");
+    const richStrong = richRow?.querySelector(".chat-text strong");
+    const richCode = richRow?.querySelector(".chat-text code");
+    const richCell = richRow?.querySelector(".chat-text table td");
+    const richReady =
+      !richHistory ||
+      (richHeading?.checkVisibility() &&
+        richHeading.textContent === "Synthetic result" &&
+        richStrong?.checkVisibility() &&
+        richStrong.textContent === "Measured behavior" &&
+        richCode?.checkVisibility() &&
+        richCode.textContent === "inline code" &&
+        richCell?.checkVisibility() &&
+        richCell.textContent === "Rendering");
+    if (richHistory && correctPane && richReady) {
+      state.richTextMs ??= performance.now() - state.startMs;
+    }
+    if (
+      recovered &&
+      correctPane &&
+      Reflect.get(pane, "transcriptReady") === true &&
+      transcript &&
+      richReady
+    ) {
       state.transcriptMs ??= performance.now() - state.startMs;
     }
     const composer =
@@ -394,6 +583,7 @@ function installReadiness() {
       state.startMs = performance.now();
       state.transcriptMs = null;
       state.transcriptVisibleMs = null;
+      state.richTextMs = null;
       state.composerMs = null;
       state.newSessionMs = null;
       state.pageMs = null;
@@ -414,7 +604,6 @@ async function runWorker() {
   for (const name of ["home", "workspace", "tmp"]) {
     await mkdir(path.join(stateRoot, name));
   }
-  // Bind before runtime imports: resolvers must never discover the operator's state.
   process.env.OPENCLAW_STATE_DIR = stateRoot;
   process.env.OPENCLAW_HOME = path.join(stateRoot, "home");
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateRoot, "openclaw.json");
@@ -427,7 +616,6 @@ async function runWorker() {
     path.dirname(fileURLToPath(import.meta.url)),
     "../tsconfig.json",
   );
-  // Provider credentials and caller customization cannot affect this fixture.
   const inheritedPath = process.env.PATH;
   const inheritedBrowser = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const inheritedBrowsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -519,7 +707,6 @@ async function runWorker() {
     import("../src/config/sessions/session-accessor.sqlite-transcript-store.js"),
   ]);
   const fixtureNow = Date.now();
-  // Exclusive offline seed uses the existing atomic owners; Gateway opens only after close.
   runOpenClawAgentWriteTransaction(
     (database) => {
       for (const [index, sessionKey] of sessionKeys.entries()) {
@@ -562,7 +749,11 @@ async function runWorker() {
               content: [
                 {
                   type: "text",
-                  text: `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`,
+                  text:
+                    (values["history-format"] === "markdown" && row % 2
+                      ? "## Synthetic result\n\n**Measured behavior** with `inline code`.\n\n- Preserve the transcript.\n- Keep the composer ready.\n\n| Check | Result |\n| --- | --- |\n| Rendering | Ready |\n\n"
+                      : "") +
+                    `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`,
                 },
               ],
             },
@@ -589,7 +780,6 @@ async function runWorker() {
   const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic benchmark operator", {
     env: process.env,
   });
-  // An explicit fixture avatar prevents the platform account-photo fallback.
   await setCanonicalUserProfileAvatar(
     owner.id,
     Buffer.from(
@@ -600,6 +790,14 @@ async function runWorker() {
     { env: process.env },
   );
   const gatewayPort = await getFreePort();
+  const gatewayTimeline: Array<Record<string, unknown> & { atMs: number }> = [];
+  const rpcChannel = channel("openclaw.gateway.rpc");
+  const stageChannel = channel("openclaw.gateway.request.stages");
+  const observeGateway = (event: unknown) => {
+    gatewayTimeline.push({ ...(event as Record<string, unknown>), atMs: performance.now() });
+  };
+  rpcChannel.subscribe(observeGateway);
+  stageChannel.subscribe(observeGateway);
   process.chdir(path.join(stateRoot, "workspace"));
   const gateway = await startGatewayServer(gatewayPort, {
     bind: "loopback",
@@ -626,7 +824,6 @@ async function runWorker() {
         values.auth === "token"
           ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}`
           : undefined;
-      // A deterministic, task-only browser key proves the real pairing/signature path.
       const seed = createHash("sha256").update("openclaw-wire-benchmark-synthetic-device").digest();
       const privateKey = createPrivateKey({
         key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
@@ -667,10 +864,13 @@ async function runWorker() {
       if (approval?.status !== "approved") {
         throw new Error("Synthetic browser pairing was not approved");
       }
-      const browser = await chromium.launch({
-        executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
-        headless: true,
-      });
+      const browser =
+        values["reconnect-trigger"] === "visible"
+          ? undefined
+          : await chromium.launch({
+              executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
+              headless: true,
+            });
       const commands = values["controlled-worker"]
         ? createInterface({ input: process.stdin, crlfDelay: Infinity })
         : undefined;
@@ -697,20 +897,23 @@ async function runWorker() {
               throw new Error(`Expected sample command ${pair + 1}`);
             }
           }
-          // A closed context has no remaining sample to attribute these frames to.
           proxy.frames.length = 0;
+          proxy.packets.length = 0;
+          gatewayTimeline.length = 0;
           const sampleOutput = path.join(output, String(pair + 1).padStart(2, "0"));
           await mkdir(sampleOutput, { recursive: true });
-          const context = await browser.newContext({
-            viewport: { width: 1440, height: 1000 },
-            ...(remote
-              ? {
-                  extraHTTPHeaders: {
-                    "x-forwarded-for": "198.51.100.10",
-                  },
-                }
-              : {}),
-          });
+          const observation = browser
+            ? undefined
+            : await launchTalkObservationBrowser(sampleOutput, false);
+          const context = browser
+            ? await browser.newContext({
+                viewport: { width: 1440, height: 1000 },
+                ...(remote ? { extraHTTPHeaders: { "x-forwarded-for": "198.51.100.10" } } : {}),
+              })
+            : observation!.context;
+          if (observation && remote) {
+            await context.setExtraHTTPHeaders({ "x-forwarded-for": "198.51.100.10" });
+          }
           await context.addInitScript(
             ({ deviceIdentity, tokenKey, token }) => {
               localStorage.setItem("openclaw-device-identity-v1", JSON.stringify(deviceIdentity));
@@ -725,9 +928,36 @@ async function runWorker() {
             },
           );
           const page = await context.newPage();
+          if (observation) {
+            await page.setViewportSize({ width: 1440, height: 1000 });
+          }
           await page.addInitScript({
-            content: `const __name = (fn) => fn; (${installReadiness.toString()})();`,
+            content: `const __name = (fn) => fn; (${installReadiness.toString()})(${values["history-format"] === "markdown"});`,
           });
+          if (values.timeline) {
+            await page.addInitScript(() => {
+              const parse = JSON.parse;
+              const samples: Array<{ startedAtMs: number; durationMs: number; bytes: number }> = [];
+              Reflect.set(window, "__wireJsonParses", samples);
+              JSON.parse = (text, reviver) => {
+                const startedAtMs = performance.now();
+                const result = parse(text, reviver);
+                const finishedAtMs = performance.now();
+                if (typeof text === "string" && text.includes('"initialHistory"')) {
+                  samples.push({
+                    startedAtMs,
+                    durationMs: finishedAtMs - startedAtMs,
+                    bytes: new TextEncoder().encode(text).length,
+                  });
+                  performance.measure("wire.history.parse", {
+                    start: startedAtMs,
+                    end: finishedAtMs,
+                  });
+                }
+                return result;
+              };
+            });
+          }
           const cdp = await context.newCDPSession(page);
           await cdp.send("Network.enable");
           type HttpRecord = {
@@ -755,6 +985,7 @@ async function runWorker() {
             name: string;
             requestId?: string;
             digest: string;
+            shape?: unknown;
           };
           const requests = new Map<string, HttpRecord>();
           const decoded: Decoded[] = [];
@@ -764,6 +995,36 @@ async function runWorker() {
             string,
             { startedAtMs: number; browserStartedAtMs: number }
           >();
+          const websocketLifecycle: Array<{
+            event: "created" | "handshake-request" | "handshake-response" | "error" | "closed";
+            requestId: string;
+            atMs: number;
+            browserAtMs?: number;
+            status?: number;
+          }> = [];
+          cdp.on("Network.webSocketCreated", (event) => {
+            websocketLifecycle.push({
+              event: "created",
+              requestId: event.requestId,
+              atMs: performance.now(),
+            });
+          });
+          cdp.on("Network.webSocketFrameError", (event) => {
+            websocketLifecycle.push({
+              event: "error",
+              requestId: event.requestId,
+              atMs: performance.now(),
+              browserAtMs: event.timestamp * 1000,
+            });
+          });
+          cdp.on("Network.webSocketClosed", (event) => {
+            websocketLifecycle.push({
+              event: "closed",
+              requestId: event.requestId,
+              atMs: performance.now(),
+              browserAtMs: event.timestamp * 1000,
+            });
+          });
           const negotiations: Array<{
             requestId: string;
             startedAtMs?: number;
@@ -774,12 +1035,25 @@ async function runWorker() {
             extensions: string;
           }> = [];
           cdp.on("Network.webSocketWillSendHandshakeRequest", (event) => {
+            websocketLifecycle.push({
+              event: "handshake-request",
+              requestId: event.requestId,
+              atMs: performance.now(),
+              browserAtMs: event.timestamp * 1000,
+            });
             upgradeRequests.set(event.requestId, {
               startedAtMs: performance.now(),
               browserStartedAtMs: event.timestamp * 1000,
             });
           });
           cdp.on("Network.webSocketHandshakeResponseReceived", (event) => {
+            websocketLifecycle.push({
+              event: "handshake-response",
+              requestId: event.requestId,
+              atMs: performance.now(),
+              browserAtMs: event.timestamp * 1000,
+              status: event.response.status,
+            });
             negotiations.push({
               requestId: event.requestId,
               ...upgradeRequests.get(event.requestId),
@@ -861,12 +1135,15 @@ async function runWorker() {
               const text = event.response.payloadData;
               let name = "non-json";
               let requestId: string | undefined;
+              let shape: unknown;
               try {
                 const message = JSON.parse(text) as {
                   id?: string;
                   type?: string;
                   method?: string;
                   event?: string;
+                  params?: Record<string, unknown>;
+                  payload?: Record<string, unknown>;
                 };
                 requestId = message.id;
                 if (message.method && requestId) {
@@ -878,9 +1155,73 @@ async function runWorker() {
                   (requestId ? methods.get(requestId) : undefined) ??
                   message.type ??
                   "unknown";
-              } catch {
-                /* Payload contents never enter the report. */
-              }
+                if (name === "sessions.messages.subscribe" || name === "chat.history") {
+                  const payload = message.params ?? message.payload ?? {};
+                  shape = {
+                    fields: Object.fromEntries(
+                      Object.entries(payload).map(([key, value]) => [
+                        key,
+                        {
+                          bytes: Buffer.byteLength(JSON.stringify(value) ?? ""),
+                          count: Array.isArray(value) ? value.length : undefined,
+                          keys:
+                            value && typeof value === "object" && !Array.isArray(value)
+                              ? Object.keys(value)
+                              : undefined,
+                        },
+                      ]),
+                    ),
+                    sessionKey: message.params?.sessionKey ?? message.params?.key,
+                    initialHistory: message.params?.initialHistory,
+                    includeApprovals: message.params?.includeApprovals,
+                    history: (() => {
+                      const initial = message.payload?.initialHistory as
+                        | { payload?: Record<string, unknown> }
+                        | undefined;
+                      const history =
+                        initial?.payload ?? (name === "chat.history" ? message.payload : undefined);
+                      if (!history) {
+                        return undefined;
+                      }
+                      const rows = Array.isArray(history.messages) ? history.messages : [];
+                      const messageFields: Record<string, number> = {};
+                      for (const row of rows) {
+                        if (!row || typeof row !== "object") {
+                          continue;
+                        }
+                        for (const [key, value] of Object.entries(row)) {
+                          messageFields[key] =
+                            (messageFields[key] ?? 0) +
+                            Buffer.byteLength(JSON.stringify(value) ?? "");
+                        }
+                      }
+                      return {
+                        kind: history.kind ?? "page",
+                        bytes: Buffer.byteLength(JSON.stringify(history)),
+                        fields: Object.fromEntries(
+                          Object.entries(history).map(([key, value]) => [
+                            key,
+                            {
+                              bytes: Buffer.byteLength(JSON.stringify(value) ?? ""),
+                              count: Array.isArray(value) ? value.length : undefined,
+                            },
+                          ]),
+                        ),
+                        messageFields,
+                        metadataFields:
+                          history.metadata && typeof history.metadata === "object"
+                            ? Object.fromEntries(
+                                Object.entries(history.metadata).map(([key, value]) => [
+                                  key,
+                                  Buffer.byteLength(JSON.stringify(value) ?? ""),
+                                ]),
+                              )
+                            : undefined,
+                      };
+                    })(),
+                  };
+                }
+              } catch {}
               decoded.push({
                 direction,
                 atMs: performance.now(),
@@ -889,6 +1230,7 @@ async function runWorker() {
                 name,
                 requestId,
                 digest: createHash("sha256").update(text).digest("hex"),
+                shape,
               });
             });
           }
@@ -897,12 +1239,21 @@ async function runWorker() {
             name: string,
             action: () => Promise<Response | null | void>,
             kind: ReadinessKind = "chat",
-            details?: Record<string, unknown>,
+            readDetails?: () => Promise<Record<string, unknown>>,
           ) {
-            // A fresh inspector agent owns counters for this action even when Chrome
-            // keeps the renderer for a navigation; a retained agent accumulates them.
             const performanceSession = await context.newCDPSession(page);
             await performanceSession.send("Performance.enable", { timeDomain: "threadTicks" });
+            const traceEvents: unknown[] = [];
+            const trace = values.timeline && (name === "session-switch" || name === "reconnect");
+            if (trace) {
+              performanceSession.on("Tracing.dataCollected", ({ value }) =>
+                traceEvents.push(...value),
+              );
+              await performanceSession.send("Tracing.start", {
+                categories: "devtools.timeline,v8,blink.user_timing",
+                transferMode: "ReportEvents",
+              });
+            }
             try {
               const gatewayCpuBefore = process.cpuUsage();
               const startedAtMs = performance.now();
@@ -962,7 +1313,6 @@ async function runWorker() {
                 readiness.transcriptVisibleMs === null
                   ? null
                   : actionBrowserStartMs + readiness.transcriptVisibleMs;
-              // Retain a bounded post-ready tail so queued bytes are not mistaken for delivery.
               await page.waitForTimeout(750);
               const httpSettled = await page
                 .waitForLoadState("networkidle", { timeout: 5_000 })
@@ -972,6 +1322,17 @@ async function runWorker() {
                 );
               const settledCpu = (await performanceSession.send("Performance.getMetrics")).metrics;
               const settledElapsedMs = performance.now() - startedAtMs;
+              if (trace) {
+                const completed = new Promise<void>((resolve) => {
+                  performanceSession.once("Tracing.tracingComplete", () => resolve());
+                });
+                await performanceSession.send("Tracing.end");
+                await completed;
+                await writeFile(
+                  path.join(sampleOutput, `${name}-trace.json`),
+                  JSON.stringify({ traceEvents }),
+                );
+              }
               const observed = decoded.slice(decodedStart);
               const arrivals = new Map<WireFrame, (typeof observed)[number]>();
               for (const event of observed) {
@@ -986,7 +1347,6 @@ async function runWorker() {
                 }
                 arrivals.set(frame, event);
               }
-              // Include work requested before this action but delivered during its interval.
               const frames = proxy.frames
                 .filter((frame) => frame.atMs >= startedAtMs || arrivals.has(frame))
                 .map((frame) => {
@@ -1005,6 +1365,29 @@ async function runWorker() {
                       received && transcriptVisibleBrowserTimestampMs !== null
                         ? received.browserTimestampMs <= transcriptVisibleBrowserTimestampMs
                         : false,
+                    shape: received?.shape,
+                    packets: proxy.packets
+                      .filter(
+                        (packet) =>
+                          packet.direction === frame.direction &&
+                          packet.connection === frame.connection &&
+                          packet.streamEnd > frame.streamStart &&
+                          packet.streamStart < frame.streamEnd,
+                      )
+                      .map((packet) => ({
+                        direction: packet.direction,
+                        connection: packet.connection,
+                        request: packet.request,
+                        streamStart: packet.streamStart,
+                        streamEnd: packet.streamEnd,
+                        receivedAtMs: packet.receivedAtMs - startedAtMs,
+                        serialStartMs: packet.serialStartMs - startedAtMs,
+                        scheduledWriteMs: packet.scheduledWriteMs - startedAtMs,
+                        actualWriteMs:
+                          packet.actualWriteMs === undefined
+                            ? undefined
+                            : packet.actualWriteMs - startedAtMs,
+                      })),
                   });
                 });
               if (name === "cold-chat" || name === "session-switch") {
@@ -1068,6 +1451,7 @@ async function runWorker() {
                         : record.browserFinishedAtMs - actionBrowserStartMs,
                   }),
                 );
+              const details = await readDetails?.();
               samples.push({
                 name,
                 ...details,
@@ -1078,6 +1462,27 @@ async function runWorker() {
                 incompleteHttpRequests: http.filter((request) => request.finishedAtMs === undefined)
                   .length,
                 http,
+                ...(name === "reconnect"
+                  ? {
+                      websocketLifecycle: websocketLifecycle
+                        .filter(
+                          (event) =>
+                            event.atMs >=
+                            startedAtMs -
+                              (typeof details?.outageMs === "number" ? details.outageMs : 0),
+                        )
+                        .map((event) => ({
+                          event: event.event,
+                          requestId: event.requestId,
+                          status: event.status,
+                          atMs: event.atMs - startedAtMs,
+                          browserAtMs:
+                            event.browserAtMs === undefined
+                              ? undefined
+                              : event.browserAtMs - actionBrowserStartMs,
+                        })),
+                    }
+                  : {}),
                 websocketUpgrades: negotiations
                   .filter((upgrade) => upgrade.atMs >= startedAtMs)
                   .map((upgrade) =>
@@ -1095,6 +1500,41 @@ async function runWorker() {
                     }),
                   ),
                 websocket: frames,
+                transportPackets: proxy.packets
+                  .filter((packet) => packet.scheduledWriteMs >= startedAtMs)
+                  .map((packet) => ({
+                    direction: packet.direction,
+                    connection: packet.connection,
+                    request: packet.request,
+                    streamStart: packet.streamStart,
+                    streamEnd: packet.streamEnd,
+                    receivedAtMs: packet.receivedAtMs - startedAtMs,
+                    serialStartMs: packet.serialStartMs - startedAtMs,
+                    scheduledWriteMs: packet.scheduledWriteMs - startedAtMs,
+                    actualWriteMs:
+                      packet.actualWriteMs === undefined
+                        ? undefined
+                        : packet.actualWriteMs - startedAtMs,
+                  })),
+                gatewayTimeline: gatewayTimeline
+                  .filter((event) => event.atMs >= startedAtMs)
+                  .map((event) => Object.assign({}, event, { atMs: event.atMs - startedAtMs })),
+                jsonParses: values.timeline
+                  ? await page.evaluate((startMs) => {
+                      const parseSamples = Reflect.get(window, "__wireJsonParses") as Array<{
+                        startedAtMs: number;
+                        durationMs: number;
+                        bytes: number;
+                      }>;
+                      return parseSamples
+                        .filter((sample) => sample.startedAtMs >= startMs)
+                        .map((sample) => ({
+                          durationMs: sample.durationMs,
+                          bytes: sample.bytes,
+                          startedAtMs: sample.startedAtMs - startMs,
+                        }));
+                    }, readiness.startMs)
+                  : undefined,
                 summary: {
                   ...Object.fromEntries(
                     ["Script", "Stylesheet"].flatMap((type) => {
@@ -1161,13 +1601,15 @@ async function runWorker() {
             await capture("cold-chat", () =>
               page.goto(entryUrl, { waitUntil: "domcontentloaded" }),
             );
-            // Persistence is deferred beyond paint; token auth also needs its real boot receipt.
-            // Loaded hosts can delay the boot receipt behind catalog reads; setup is unmeasured.
             const snapshotDeadline = Date.now() + 60_000;
             for (;;) {
               const persisted = await page.evaluate(
                 async ({ sessionKey, bootRecordKey }) => {
-                  if (bootRecordKey && localStorage.getItem(bootRecordKey) === null) {
+                  if (
+                    bootRecordKey &&
+                    localStorage.getItem(bootRecordKey) === null &&
+                    localStorage.getItem(`${bootRecordKey}#token`) === null
+                  ) {
                     return false;
                   }
                   const databases = await indexedDB.databases();
@@ -1247,7 +1689,6 @@ async function runWorker() {
               },
               "new-session",
             );
-            // Return to the cached first pane before measuring a first visit to session B.
             await page.evaluate(
               (pathname) => window.openclawControlUi?.navigate("chat", { pathname }),
               controlUiSessionPath(sessionKeys[0]!),
@@ -1294,7 +1735,6 @@ async function runWorker() {
                 async () => {
                   await page.evaluate(() => {
                     Reflect.get(window, "__wireReadiness").reset(undefined, "settings");
-                    // Desktop /settings redirects to chat; Appearance is the default Settings page.
                     window.openclawControlUi?.navigate("appearance");
                   });
                 },
@@ -1308,32 +1748,148 @@ async function runWorker() {
                 const state = Reflect.get(window, "__wireReadiness").state;
                 return state.transcriptMs !== null && state.composerMs !== null;
               });
+              const activePane = page.locator(".chat-pane-cache__pane--active");
+              const closeDashboard = activePane.getByRole("button", {
+                name: "Close Dashboard",
+                exact: true,
+              });
+              if (await closeDashboard.isVisible()) {
+                await closeDashboard.click();
+              }
+              const reconnectLayoutHandle = await page.waitForFunction(() => {
+                const pane = document.querySelector(".chat-pane-cache__pane--active");
+                const region = pane?.querySelector<HTMLElement>(".sidebar-region");
+                const conversation = region?.querySelector<HTMLElement>(".sidebar-region__primary");
+                const dashboard = region?.querySelector<HTMLElement>(
+                  '[data-panel-slot="dashboard"]',
+                );
+                if (!region || !conversation?.checkVisibility() || dashboard?.checkVisibility()) {
+                  return null;
+                }
+                const regionBounds = region.getBoundingClientRect();
+                const conversationBounds = conversation.getBoundingClientRect();
+                if (
+                  regionBounds.width <= 0 ||
+                  Math.abs(regionBounds.left - conversationBounds.left) > 1 ||
+                  Math.abs(regionBounds.right - conversationBounds.right) > 1
+                ) {
+                  return null;
+                }
+                return {
+                  regionWidth: regionBounds.width,
+                  conversationWidth: conversationBounds.width,
+                };
+              });
+              const reconnectLayout = await reconnectLayoutHandle.jsonValue();
+              await reconnectLayoutHandle.dispose();
+              const reconnectObserver = await observeReconnect(page);
+              let reconnectWindowId: number | undefined;
+              await reconnectObserver.evaluate((observer) => observer.mark("outage-start"));
               const outageStartedAtMs = performance.now();
+              const outageStartedEpochMs = Date.now();
               proxy.setOffline(true);
               try {
+                if (values["reconnect-trigger"] === "online") {
+                  await context.setOffline(true);
+                } else if (values["reconnect-trigger"] === "visible") {
+                  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+                  const { windowId } = await cdp.send("Browser.getWindowForTarget");
+                  reconnectWindowId = windowId;
+                  await cdp.send("Browser.setWindowBounds", {
+                    windowId,
+                    bounds: { windowState: "minimized" },
+                  });
+                  await page.waitForFunction(
+                    () => document.visibilityState === "hidden",
+                    undefined,
+                    { timeout: 2_000, polling: 50 },
+                  );
+                }
                 await page.waitForFunction(
                   () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
                   undefined,
-                  { timeout: 30_000 },
+                  {
+                    timeout: 30_000,
+                    ...(values["reconnect-trigger"] === "visible" ? { polling: 50 } : {}),
+                  },
                 );
                 await page.waitForTimeout(
                   Math.max(0, 5_000 - (performance.now() - outageStartedAtMs)),
                 );
-                const reconnectDetails = { outageMs: 0 };
+                let outageMs = 0;
+                let restoredEpochMs = 0;
                 await capture(
                   "reconnect",
                   async () => {
                     await page.evaluate((key) => {
                       Reflect.get(window, "__wireReadiness").reset(key, "reconnect");
                     }, sessionKeys[1]!);
-                    reconnectDetails.outageMs = performance.now() - outageStartedAtMs;
+                    await reconnectObserver.evaluate((observer) => observer.mark("before-restore"));
+                    outageMs = performance.now() - outageStartedAtMs;
+                    restoredEpochMs = Date.now();
                     proxy.setOffline(false);
+                    await reconnectObserver.evaluate((observer) => observer.mark("link-restored"));
+                    if (values["reconnect-trigger"] === "online") {
+                      await context.setOffline(false);
+                    } else if (reconnectWindowId !== undefined) {
+                      await cdp.send("Browser.setWindowBounds", {
+                        windowId: reconnectWindowId,
+                        bounds: { windowState: "normal" },
+                      });
+                      await page.waitForFunction(
+                        () => document.visibilityState === "visible",
+                        undefined,
+                        { timeout: 2_000, polling: 50 },
+                      );
+                    }
                   },
                   "reconnect",
-                  reconnectDetails,
+                  async () => {
+                    const retrySchedule = await reconnectObserver.evaluate((observer) => {
+                      return observer.read(Reflect.get(window, "__wireReadiness").state.startMs);
+                    });
+                    const saw = (event: string, state: boolean | string) =>
+                      retrySchedule.events.some(
+                        (entry) =>
+                          entry.event === event &&
+                          entry.isTrusted === true &&
+                          (typeof state === "boolean"
+                            ? entry.online === state
+                            : entry.visibility === state),
+                      );
+                    if (
+                      (values["reconnect-trigger"] === "online" &&
+                        (!saw("offline", false) || !saw("online", true))) ||
+                      (values["reconnect-trigger"] === "visible" &&
+                        (!saw("visibilitychange", "hidden") || !saw("visibilitychange", "visible")))
+                    ) {
+                      throw new Error(
+                        "Reconnect trigger did not produce the expected browser events",
+                      );
+                    }
+                    return {
+                      outageMs,
+                      outageStartedEpochMs,
+                      restoredEpochMs,
+                      layout: reconnectLayout,
+                      reconnectTrigger: values["reconnect-trigger"],
+                      retrySchedule,
+                    };
+                  },
                 );
               } finally {
                 proxy.setOffline(false);
+                if (values["reconnect-trigger"] === "online") {
+                  await context.setOffline(false);
+                } else if (reconnectWindowId !== undefined) {
+                  await cdp.send("Browser.setWindowBounds", {
+                    windowId: reconnectWindowId,
+                    bounds: { windowState: "normal" },
+                  });
+                  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+                }
+                await reconnectObserver.evaluate((observer) => observer.dispose());
+                await reconnectObserver.dispose();
               }
             }
             await writeFile(
@@ -1343,11 +1899,19 @@ async function runWorker() {
                   format: "control-ui-real-wire-v1",
                   profile: values.profile,
                   networkProfile,
+                  proxyNagle: values["proxy-nagle"],
+                  timeline: values.timeline,
                   extendedFlows: values["extended-flows"],
+                  reconnectTrigger: values["reconnect-trigger"],
                   revision,
                   dirty,
                   bundle,
-                  fixture: { sessions: 2, messagesEach: 120, auth: values.auth },
+                  fixture: {
+                    sessions: 2,
+                    messagesEach: 120,
+                    auth: values.auth,
+                    historyFormat: values["history-format"],
+                  },
                   measurement:
                     "Real Gateway. Synthetic offline-owned state. TCP proxy measures RFC6455 headers/payloads before delivery. HTTP bytes and wire-request counts are page-observed lower bounds: encodedDataLength includes response headers, but underlying service-worker fetches are not captured. Service-worker delivery is recorded separately and does not itself prove a cache hit. Network profile describes shared bandwidth per direction and one-way application-stream latency; no simulated packet loss/congestion or TCP handshake latency. Readiness is first animation frame with visible enabled selectors; reconnect additionally requires a fresh handshake and roster. Reconnect timing starts at link restoration, excluding the separately reported outage. Board is the session Dashboard face with an empty Board; Settings is Appearance. Screenshots are outside the timed interval.",
                   samples,
@@ -1381,7 +1945,11 @@ async function runWorker() {
             );
             throw error;
           } finally {
-            await context.close();
+            if (observation) {
+              await observation.close();
+            } else {
+              await context.close();
+            }
           }
           if (commandIterator) {
             console.log(
@@ -1389,24 +1957,24 @@ async function runWorker() {
             );
           }
         }
-        // Keep shutdown work out of the other source's final measured sample.
         if (commandIterator && !(await commandIterator.next()).done) {
           throw new Error("Expected end of controlled worker input after final sample");
         }
       } finally {
         commands?.close();
-        await browser.close();
+        await browser?.close();
       }
     } finally {
       await proxy.close();
     }
   } finally {
+    rpcChannel.unsubscribe(observeGateway);
+    stageChannel.unsubscribe(observeGateway);
     await gateway.close({ reason: "Wire benchmark complete", exitAfterClose: true });
   }
 }
 
 if (values.worker) {
-  // Snapshot staging requires a private temp ancestor; proof/state can stay on an external disk.
   const cacheRoot = await mkdtemp(path.join(tmpdir(), "openclaw-wire-cache-"));
   process.env.XDG_CACHE_HOME = cacheRoot;
   try {
@@ -1439,7 +2007,6 @@ if (values.worker) {
   }
   const reports: unknown[] = [];
   if (otherSource && otherSource !== ownSource) {
-    // A task-owned baseline checkout runs identical instrumentation against its source.
     for (const relative of [
       "scripts/bench-control-ui-wire.ts",
       "scripts/lib/control-ui-wire-link.ts",
@@ -1517,6 +2084,10 @@ if (values.worker) {
       values.profile,
       "--auth",
       values.auth,
+      "--history-format",
+      values["history-format"],
+      "--reconnect-trigger",
+      values["reconnect-trigger"],
       "--output",
       workerOutput,
     ];
@@ -1531,6 +2102,12 @@ if (values.worker) {
     }
     if (values["extended-flows"]) {
       args.push("--extended-flows");
+    }
+    if (values.timeline) {
+      args.push("--timeline");
+    }
+    if (values["proxy-nagle"]) {
+      args.push("--proxy-nagle");
     }
     const child = spawn(process.execPath, args, {
       cwd: source,
@@ -1581,7 +2158,6 @@ if (values.worker) {
         resolve(exitCode);
       });
     });
-    // Readiness can fail before the caller starts waiting for process completion.
     void completion.catch(() => {});
     child.stdin?.on("error", fail);
     const notices = controlled

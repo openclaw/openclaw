@@ -1,9 +1,8 @@
-import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
-import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginSetupPreparation } from "../plugins/plugin-setup-module.js";
-import { detectPluginAutoEnableCandidates } from "./plugin-auto-enable.detect.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { detectPluginAutoEnableCandidatesWithRegistry } from "./plugin-auto-enable.detect.js";
 import { materializePluginAutoEnableCandidatesInternal } from "./plugin-auto-enable.materialize.js";
 import {
   preparePluginAutoEnableSetup,
@@ -11,25 +10,16 @@ import {
 } from "./plugin-auto-enable.shared.js";
 import type {
   PluginAutoEnableCandidate,
+  PluginAutoEnableConfigCache,
+  PluginAutoEnableDiscoveryCache,
   PluginAutoEnableResult,
+  PluginAutoEnableRuntimePreparation,
 } from "./plugin-auto-enable.types.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
-
-type PluginAutoEnableCacheEntry = {
-  candidates: PluginDiscoveryResult["candidates"];
-  plugins: PluginManifestRegistry["plugins"];
-  ambientEnvTriggers: AmbientEnvTriggerPolicy;
-  result: PluginAutoEnableResult;
-};
-type PluginAutoEnableDiscoveryCache = WeakMap<object, PluginAutoEnableCacheEntry>;
-type PluginAutoEnableRegistryCache = WeakMap<object, PluginAutoEnableDiscoveryCache>;
-type PluginAutoEnableEnvCache = WeakMap<object, PluginAutoEnableRegistryCache>;
-type PluginAutoEnableConfigCache = WeakMap<object, PluginAutoEnableEnvCache>;
 
 let sameTurnApplyCache: PluginAutoEnableConfigCache | undefined;
 let sameTurnApplyCacheClearScheduled = false;
 
-// Metadata snapshots are replaced; mutable discovery is invalidated by its lifecycle owner.
 registerPluginMetadataProcessMemoLifecycleClear(() => {
   sameTurnApplyCache = undefined;
 });
@@ -39,7 +29,6 @@ function scheduleSameTurnApplyCacheClear(): void {
     return;
   }
   sameTurnApplyCacheClearScheduled = true;
-  // process.env and discovery inputs can mutate; only dedupe one RPC fanout turn.
   const handle = setImmediate(() => {
     sameTurnApplyCache = undefined;
     sameTurnApplyCacheClearScheduled = false;
@@ -59,7 +48,6 @@ function getOrCreateWeakMap<K extends object, ChildKey extends object, V>(
   return child;
 }
 
-/** Applies already detected plugin auto-enable candidates to config. */
 export function materializePluginAutoEnableCandidates(params: {
   config?: OpenClawConfig;
   candidates: readonly PluginAutoEnableCandidate[];
@@ -91,20 +79,29 @@ export function materializePluginAutoEnableCandidates(params: {
 }
 
 export function applyPluginAutoEnable(
-  params: Parameters<typeof detectPluginAutoEnableCandidates>[0],
+  params: Parameters<typeof detectPluginAutoEnableCandidatesWithRegistry>[0] & {
+    runtimePreparation?: PluginAutoEnableRuntimePreparation;
+  },
 ): PluginAutoEnableResult {
   const config = params.config;
   const ambientEnvTriggers = params.ambientEnvTriggers ?? "allow";
+  const env = params.env ?? process.env;
+  const runtime = params.runtimePreparation;
+  const capturedConfig = runtime?.capturedConfig;
+  const discoveryKey = runtime?.metadataKey ?? params.discovery;
   let discoveryCache: PluginAutoEnableDiscoveryCache | undefined;
-  if (config && typeof config === "object" && params.manifestRegistry && params.discovery) {
-    const env = params.env ?? process.env;
-    const envCache = getOrCreateWeakMap((sameTurnApplyCache ??= new WeakMap()), config);
-    const registryCache = getOrCreateWeakMap(envCache, env);
+  if (config && params.manifestRegistry && discoveryKey) {
+    const envCache = getOrCreateWeakMap(
+      runtime?.cache ?? (sameTurnApplyCache ??= new WeakMap()),
+      config,
+    );
+    const registryCache = getOrCreateWeakMap(envCache, runtime?.envKey ?? env);
     discoveryCache = getOrCreateWeakMap(registryCache, params.manifestRegistry);
-    const cached = discoveryCache.get(params.discovery);
+    const cached = discoveryCache.get(discoveryKey);
     if (
       cached &&
-      cached.candidates === params.discovery.candidates &&
+      cached.capturedConfig === capturedConfig &&
+      cached.candidates === params.discovery?.candidates &&
       cached.plugins === params.manifestRegistry.plugins &&
       cached.ambientEnvTriggers === ambientEnvTriggers
     ) {
@@ -112,26 +109,39 @@ export function applyPluginAutoEnable(
     }
   }
 
-  const candidates = detectPluginAutoEnableCandidates(params);
+  const preparationConfig = capturedConfig ?? config;
+  const { candidates, manifestRegistry } = detectPluginAutoEnableCandidatesWithRegistry({
+    ...params,
+    config: preparationConfig,
+  });
   const result = materializePluginAutoEnableCandidates({
-    config,
+    config: preparationConfig,
     candidates,
     env: params.env,
-    manifestRegistry: params.manifestRegistry,
+    manifestRegistry,
   });
-  if (discoveryCache && params.discovery && params.manifestRegistry) {
-    discoveryCache.set(params.discovery, {
-      candidates: params.discovery.candidates,
+  if (runtime) {
+    if (result.config === capturedConfig) {
+      result.config = config!;
+    } else {
+      freezeJsonSnapshot(result.config);
+    }
+  }
+  if (discoveryCache && discoveryKey && params.manifestRegistry) {
+    discoveryCache.set(discoveryKey, {
+      capturedConfig,
+      candidates: params.discovery?.candidates,
       plugins: params.manifestRegistry.plugins,
       ambientEnvTriggers,
       result,
     });
-    scheduleSameTurnApplyCacheClear();
+    if (!runtime) {
+      scheduleSameTurnApplyCacheClear();
+    }
   }
   return result;
 }
 
-/** Prepare setup probes before applying the same synchronous activation policy. */
 export async function applyPluginAutoEnableAsync(
   params: Parameters<typeof applyPluginAutoEnable>[0],
 ): Promise<PluginAutoEnableResult> {

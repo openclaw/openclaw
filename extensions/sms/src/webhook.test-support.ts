@@ -13,7 +13,6 @@ const SMS_TEST_WEBHOOK = "https://gateway.example.com/webhooks/sms";
 const SMS_TEST_FROM = "+15557654321";
 const SMS_TEST_TO = "+15551234567";
 
-// Separate account IDs keep rate-limiter buckets isolated between tests.
 export const advanceSmsTestAccountId = (): string => `test-${++testAccountSequence}`;
 
 export const createSmsTestAccount = (overrides: Partial<Account> = {}): Account => ({
@@ -48,7 +47,6 @@ export const createSmsTestDeliveryRecorder = (
   })),
 ): SmsDeliveryRecorder & { record: typeof record } => ({ record });
 
-// Raw provider input shared by webhook and transport tests, never normalized by production code.
 export const createSmsTestForm = (fields: Form = {}, account = createSmsTestAccount()): Form => ({
   AccountSid: account.accountSid,
   From: "+15551234567",

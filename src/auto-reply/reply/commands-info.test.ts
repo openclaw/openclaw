@@ -1,7 +1,7 @@
-// Tests info-style command responses, including effective tool inventory.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EffectiveToolInventoryResult } from "../../agents/tools-effective-inventory.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -19,14 +19,16 @@ import {
 import { buildStatusPluginsReply, buildStatusReply } from "./commands-status.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { handleWhoamiCommand } from "./commands-whoami.js";
-
-// Tests info-style commands that report context, status, skills, and session exports.
+import { buildCommandTestParams } from "./commands.test-harness.js";
 
 const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "exported" })),
 );
 const buildExportSessionReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "session exported" })),
+);
+const buildSkillsListChannelData = vi.hoisted(() =>
+  vi.fn((): { telegram: { buttons: never[] } } | null => ({ telegram: { buttons: [] } })),
 );
 const prepareSkillCommandsForAgentsMock = vi.hoisted(() => vi.fn(async () => []));
 const buildCommandsMessagePaginatedMock = vi.hoisted(() =>
@@ -45,6 +47,17 @@ vi.mock("./commands-status.js", () => ({
   buildStatusPluginsReply: vi.fn(async () => ({ text: "plugins status reply" })),
   buildStatusReply: vi.fn(async () => ({ text: "status reply" })),
 }));
+
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../channels/plugins/index.js")>();
+  return {
+    ...actual,
+    getChannelPlugin: (id: string) =>
+      id === "skill-buttons"
+        ? { commands: { buildSkillsListChannelData } }
+        : actual.getChannelPlugin(id),
+  };
+});
 
 vi.mock("../../skills/discovery/chat-commands.js", async () => {
   const actual = await vi.importActual<typeof import("../../skills/discovery/chat-commands.js")>(
@@ -207,6 +220,71 @@ describe("info command handlers", () => {
     expect(result?.reply?.text).toContain("Available: demo-skill");
   });
 
+  it("lists and searches skills with channel buttons", async () => {
+    const cfg = { commands: { text: true } } as OpenClawConfig;
+    const skillCommands = ["email-plan", "trip-draft", "trip-plan"].map((skillName) => ({
+      name: skillName.replace("-", "_"),
+      skillName,
+      description: `Handles ${skillName}`,
+    }));
+    const run = async (body: string) => {
+      const params = buildInfoParams(body, cfg, { Surface: "skill-buttons" });
+      params.skillCommands = skillCommands;
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    expect(await run("/skill")).toContain("Skills (1/1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        skills: skillCommands.map(({ name, skillName }) => ({ name, label: skillName })),
+      }),
+    );
+    expect(await run("/skill plan trip")).toContain("matching “plan trip” (1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ skills: [{ name: "trip_plan", label: "trip-plan" }] }),
+    );
+    expect(await run("/skill nothing")).toContain("No skills match “nothing”");
+    expect(await run("/skill trip_plan to Goa")).toBeUndefined();
+  });
+
+  it("lists every skill as text when the chat cannot use buttons", async () => {
+    buildSkillsListChannelData.mockReturnValueOnce(null);
+    const params = buildInfoParams("/skill", { commands: { text: true } } as OpenClawConfig, {
+      Surface: "skill-buttons",
+    });
+    params.skillCommands = Array.from({ length: 9 }, (_, index) => ({
+      name: `demo_${index}`,
+      skillName: `demo-${index}`,
+      description: "Demo",
+    }));
+
+    const reply = (await handleSkillCommandUsage(params, true))?.reply;
+
+    expect(reply?.text).toContain("Skills (1/1)");
+    expect(reply?.text).toContain("demo-8");
+    expect(reply?.text).not.toContain("Tap a skill");
+    expect(reply?.channelData).toBeUndefined();
+  });
+
+  it("shows the name to type for skills with spaces when buttons are off", async () => {
+    const run = async (body: string) => {
+      buildSkillsListChannelData.mockReturnValueOnce(null);
+      const params = buildInfoParams(body, { commands: { text: true } } as OpenClawConfig, {
+        Surface: "skill-buttons",
+      });
+      params.skillCommands = [
+        { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
+        { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
+      ];
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    const list = await run("/skill");
+    expect(list).toContain("• daily_brief (Daily Brief) - Sums up the day");
+    expect(list).toContain("• trip-plan - Plans a trip");
+    expect(await run("/skill brief")).toContain("• daily_brief (Daily Brief)");
+  });
+
   it("loads skills when named /skill receives an empty precomputed command list", async () => {
     const params = buildInfoParams("/skill demo_skill input", {
       commands: { text: true },
@@ -355,8 +433,6 @@ describe("info command handlers", () => {
     expect(listParams.agentIds).toEqual(["target"]);
   });
 });
-
-// Tests tool listing in info command responses.
 
 function makeInventoryEntry(params: {
   id: string;
@@ -575,7 +651,6 @@ describe("handleToolsCommand", () => {
       params.model = "gpt-4.1";
       params.sessionEntry = { sessionId: "tools-session", updatedAt: 1 };
       if (scenario.requiredTarget) {
-        // Command ownership cannot relax the canonical target's sandbox requirement.
         params.command.senderIsOwner = true;
         params.sessionEntry = { sessionId: "wrapper-session", updatedAt: 1, sandboxMode: "off" };
         params.sessionStore = {
@@ -599,7 +674,6 @@ describe("handleToolsCommand", () => {
             }
           : undefined,
       );
-      // Only the host's runtime identity is relevant; no Gateway method executes.
       const gateway = { localEmbedded: scenario.localEmbedded } as GatewayRequestContext;
       const result = await withPluginRuntimeGatewayContextResolver(
         scenario.unbound ? undefined : () => gateway,
@@ -823,5 +897,68 @@ describe("handleToolsCommand", () => {
     await handleToolsCommandImpl(params, true);
 
     expect(resolveToolsArg(toolsTestState.resolveToolsMock).accountId).toBe("work");
+  });
+});
+
+describe("denied /status", () => {
+  const controlUiOwner: Partial<MsgContext> = {
+    Provider: "webchat",
+    Surface: "webchat",
+    GatewayClientScopes: ["operator.admin"],
+    TurnGrant: decideTurnGrant(["operator.admin"]),
+  };
+
+  it.each<{
+    name: string;
+    ctx: Partial<MsgContext>;
+    allowFrom: Record<string, string[]>;
+    reply: unknown;
+  }>([
+    {
+      name: "runs for an admitted operator.admin Control UI turn outside commands.allowFrom",
+      ctx: controlUiOwner,
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "names the policy for a non-admin Control UI turn outside commands.allowFrom",
+      ctx: {
+        ...controlUiOwner,
+        GatewayClientScopes: ["operator.write"],
+        TurnGrant: decideTurnGrant(["operator.write"]),
+      },
+      allowFrom: { "*": ["someone-else"] },
+      reply: {
+        text: expect.stringContaining("`commands.allowFrom` does not include this Gateway client"),
+      },
+    },
+    {
+      name: "runs for a Control UI owner when commands.allowFrom only lists other channels",
+      ctx: controlUiOwner,
+      allowFrom: { whatsapp: ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "refuses a native command from a denied channel sender",
+      ctx: { CommandSource: "native" },
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "You are not authorized to use this command." },
+    },
+    {
+      name: "stays silent for a denied channel text sender",
+      ctx: {},
+      allowFrom: { "*": ["someone-else"] },
+      reply: undefined,
+    },
+  ])("$name", async ({ ctx, allowFrom, reply }) => {
+    const params = buildCommandTestParams(
+      "/status",
+      { commands: { text: true, allowFrom }, channels: { whatsapp: { allowFrom: ["*"] } } },
+      ctx,
+    );
+
+    const result = await handleStatusCommand(params, true);
+
+    expect(result).toEqual({ shouldContinue: false, ...(reply ? { reply } : {}) });
   });
 });

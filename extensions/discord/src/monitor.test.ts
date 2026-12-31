@@ -145,7 +145,6 @@ it.each([
   ).toMatchObject(expected);
 });
 
-// The listener's earlier ingress gate masks these direct notification-policy denials.
 it.each(["off", "all", "own"] as const)("denies restricted notification mode %s", (mode) => {
   expect(
     shouldEmitDiscordReactionNotification({

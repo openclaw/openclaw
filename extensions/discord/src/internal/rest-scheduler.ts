@@ -10,6 +10,9 @@ import {
 
 export type RequestPriority = "critical" | "standard" | "background";
 export type RequestQuery = Record<string, string | number | boolean>;
+
+type ScheduledRequestState = "queued" | "dispatched" | "settled";
+
 type ScheduledRequest<TData> = {
   method: string;
   path: string;
@@ -18,8 +21,12 @@ type ScheduledRequest<TData> = {
   query?: RequestQuery;
   routeKey: string;
   retryCount: number;
+  seq: number;
+  state: ScheduledRequestState;
+  signal?: AbortSignal;
+  detachAbort?: () => void;
   resolve: (value?: unknown) => void;
-  reject: (reason?: unknown) => void;
+  reject: (reason: Error) => void;
 };
 
 type LaneQueues<TData> = Record<RequestPriority, Array<ScheduledRequest<TData>>>;
@@ -54,12 +61,25 @@ function countPending<TData>(bucket: BucketState<TData>): number {
   return requestPriorities.reduce((count, lane) => count + bucket.pending[lane].length, 0);
 }
 
+function insertQueuedRequest<TData>(
+  queue: Array<ScheduledRequest<TData>>,
+  request: ScheduledRequest<TData>,
+): void {
+  let index = queue.length;
+  while (index > 0 && queue[index - 1]!.seq > request.seq) {
+    index -= 1;
+  }
+  queue.splice(index, 0, request);
+}
+
 export class RestScheduler<TData> {
   private activeWorkers = 0;
   private buckets = new Map<string, BucketState<TData>>();
   private drainTimer: NodeJS.Timeout | undefined;
+  private drainTimerAt: number | undefined;
   private globalRateLimitUntil = 0;
   private laneCursor = 0;
+  private nextRequestSeq = 0;
   private queuedByLane: Record<RequestPriority, number> = {
     critical: 0,
     standard: 0,
@@ -76,24 +96,73 @@ export class RestScheduler<TData> {
     data?: TData;
     priority: RequestPriority;
     query?: RequestQuery;
+    signal?: AbortSignal;
   }): Promise<unknown> {
     if (this.queuedRequests >= MAX_QUEUE_SIZE) {
       throw new Error("Discord request queue is full");
     }
+    const signal = params.signal;
+    if (signal?.aborted) {
+      return Promise.reject(abortReason(signal));
+    }
     const routeKey = createRouteKey(params.method, params.path);
     const bucket = this.getBucket(this.routeBuckets.get(routeKey) ?? routeKey);
     return new Promise((resolve, reject) => {
-      this.queuedRequests += 1;
-      this.queuedByLane[params.priority] += 1;
-      bucket.pending[params.priority].push({
+      const request: ScheduledRequest<TData> = {
         ...params,
         routeKey,
         retryCount: 0,
-        resolve,
-        reject,
-      });
+        seq: this.nextRequestSeq++,
+        state: "queued",
+        resolve: (value) => {
+          this.settleRequest(request);
+          resolve(value);
+        },
+        reject: (reason) => {
+          this.settleRequest(request);
+          reject(reason);
+        },
+      };
+      if (signal) {
+        const onAbort = () => this.cancelQueuedRequest(request);
+        signal.addEventListener("abort", onAbort, { once: true });
+        request.detachAbort = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.queuedRequests += 1;
+      this.queuedByLane[params.priority] += 1;
+      bucket.pending[params.priority].push(request);
       this.drainQueues();
     });
+  }
+
+  private settleRequest(request: ScheduledRequest<TData>): void {
+    if (request.state === "settled") {
+      return;
+    }
+    request.state = "settled";
+    request.detachAbort?.();
+    request.detachAbort = undefined;
+    this.queuedRequests = Math.max(0, this.queuedRequests - 1);
+  }
+
+  private cancelQueuedRequest(request: ScheduledRequest<TData>): void {
+    if (request.state !== "queued") {
+      return;
+    }
+    for (const bucket of this.buckets.values()) {
+      for (const lane of requestPriorities) {
+        const queue = bucket.pending[lane];
+        const index = queue.indexOf(request);
+        if (index < 0) {
+          continue;
+        }
+        queue.splice(index, 1);
+        this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
+        request.reject(abortReason(request.signal));
+        return;
+      }
+    }
+    request.reject(abortReason(request.signal));
   }
 
   private getBucket(key: string): BucketState<TData> {
@@ -118,7 +187,9 @@ export class RestScheduler<TData> {
     const routeBucket = this.buckets.get(routeKey);
     if (routeBucket && routeBucket !== target) {
       for (const lane of requestPriorities) {
-        target.pending[lane].push(...routeBucket.pending[lane]);
+        for (const pending of routeBucket.pending[lane]) {
+          insertQueuedRequest(target.pending[lane], pending);
+        }
         routeBucket.pending[lane] = [];
       }
       if (routeBucket.active === 0) {
@@ -172,16 +243,20 @@ export class RestScheduler<TData> {
   }
 
   private scheduleDrain(delayMs = 0): void {
+    const timeoutMs = resolveTimerTimeoutMs(delayMs, 0, 0);
+    const targetAt = Date.now() + timeoutMs;
     if (this.drainTimer) {
-      return;
+      if (this.drainTimerAt !== undefined && this.drainTimerAt <= targetAt) {
+        return;
+      }
+      clearTimeout(this.drainTimer);
     }
-    this.drainTimer = setTimeout(
-      () => {
-        this.drainTimer = undefined;
-        this.drainQueues();
-      },
-      resolveTimerTimeoutMs(delayMs, 0, 0),
-    );
+    this.drainTimerAt = targetAt;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      this.drainTimerAt = undefined;
+      this.drainQueues();
+    }, timeoutMs);
     this.drainTimer.unref();
   }
 
@@ -249,6 +324,7 @@ export class RestScheduler<TData> {
         if (!queued) {
           continue;
         }
+        queued.state = "dispatched";
         this.queuedByLane[lane] = Math.max(0, this.queuedByLane[lane] - 1);
         this.laneCursor = (this.laneCursor + laneOffset + 1) % laneSchedule.length;
         return { bucket, queued };
@@ -261,37 +337,38 @@ export class RestScheduler<TData> {
     queued: ScheduledRequest<TData>,
     bucket: BucketState<TData>,
   ): Promise<void> {
-    let requeued = false;
     try {
       queued.resolve(await this.executor(queued));
     } catch (error) {
       if (error instanceof RateLimitError && this.requeueRateLimitedRequest(queued)) {
-        requeued = true;
         return;
       }
-      queued.reject(error);
+      queued.reject(error instanceof Error ? error : new Error(String(error)));
     } finally {
       bucket.active = Math.max(0, bucket.active - 1);
       this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-      if (!requeued) {
-        this.queuedRequests = Math.max(0, this.queuedRequests - 1);
-      }
       this.drainQueues();
     }
   }
 
   private requeueRateLimitedRequest(queued: ScheduledRequest<TData>): boolean {
-    if (queued.retryCount >= MAX_RATE_LIMIT_RETRIES) {
+    if (queued.signal?.aborted || queued.retryCount >= MAX_RATE_LIMIT_RETRIES) {
       return false;
     }
     const bucketKey = this.routeBuckets.get(queued.routeKey) ?? queued.routeKey;
-    this.getBucket(bucketKey).pending[queued.priority].push({
-      ...queued,
-      retryCount: queued.retryCount + 1,
-    });
+    queued.retryCount += 1;
+    queued.state = "queued";
+    insertQueuedRequest(this.getBucket(bucketKey).pending[queued.priority], queued);
     this.queuedByLane[queued.priority] += 1;
     return true;
   }
+}
+
+function abortReason(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  return reason instanceof Error
+    ? reason
+    : new DOMException("The operation was aborted.", "AbortError");
 }
 
 function isGlobalRateLimit(parsed: unknown): boolean {

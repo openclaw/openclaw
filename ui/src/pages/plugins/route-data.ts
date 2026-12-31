@@ -10,18 +10,31 @@ import {
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
 
+export type PluginsInventoryRead = {
+  readonly gateway: ApplicationContext["gateway"];
+  readonly gatewaySnapshot: ApplicationGatewaySnapshot;
+  readonly generation: number | undefined;
+  readonly signal: AbortSignal;
+  readonly result: Promise<{ value: PluginListResult } | { error: unknown }>;
+};
+
 export type PluginsRouteData = {
-  gateway: ApplicationContext["gateway"];
-  gatewaySnapshot: ApplicationGatewaySnapshot;
-  result: PluginListResult | null;
-  error: string | null;
   location: RouteLocation;
+  inventory?: PluginsInventoryRead;
 };
 
 export function pluginsRouteLocation(location: RouteLocation): RouteLocation {
   return restoreBridgedRouteLocation(
     restoreBridgedRouteLocation(location, INTERNAL_PLUGINS_PATH_PARAM),
     INTERNAL_PLUGIN_SETTINGS_PATH_PARAM,
+  );
+}
+
+export function isPluginPromptLink(location: RouteLocation | undefined, basePath = "") {
+  return Boolean(
+    location?.search.includes("tryPrompt") &&
+    new URLSearchParams(location.search).has("tryPrompt") &&
+    pluginCatalogIdFromPath(location.pathname, basePath)?.startsWith("ch_"),
   );
 }
 
@@ -33,11 +46,10 @@ export function canonicalPluginsRouteLocation(
   const settingsPath = pathForRoute("plugin-settings", basePath);
   const legacyTab = searchParams.get("tab");
   const supportedAdvancedTab = location.pathname === settingsPath && legacyTab === "advanced";
-  const hadLegacyTab = searchParams.has("tab") && !supportedAdvancedTab;
+  const hadLegacyTab = legacyTab !== null && !supportedAdvancedTab;
   if (hadLegacyTab) {
     searchParams.delete("tab");
   }
-  const search = searchParams.toString();
   const isLegacyDiscoverPath = location.pathname === `${settingsPath}/discover`;
   const legacyDiscover = isLegacyDiscoverPath || legacyTab === "discover";
   const catalogId = pluginCatalogIdFromPath(location.pathname, basePath);
@@ -46,10 +58,13 @@ export function canonicalPluginsRouteLocation(
     : catalogId
       ? pathForPluginCatalogEntry(catalogId, basePath)
       : location.pathname;
-  const canonical: RouteLocation = {
+  if (!hadLegacyTab && pathname === location.pathname) {
+    return null;
+  }
+  const search = searchParams.toString();
+  return {
     pathname,
     search: search ? `?${search}` : "",
     hash: location.hash,
   };
-  return hadLegacyTab || pathname !== location.pathname ? canonical : null;
 }

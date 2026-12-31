@@ -46,7 +46,11 @@ import {
   type BoardWidgetCellProps,
 } from "./board-widget-cell-options.ts";
 import { BoardWidgetError } from "./board-widget-error.tsx";
-import { createBoardWidgetFrame, BoardWidgetFrame } from "./board-widget-frame.tsx";
+import {
+  createBoardWidgetFrame,
+  BoardWidgetFrame,
+  BoardWidgetSandboxUnavailableError,
+} from "./board-widget-frame.tsx";
 import { BoardWidgetMenu } from "./board-widget-menu.tsx";
 import { CoreBoardWidget } from "./core-board-widget.tsx";
 
@@ -80,7 +84,6 @@ function BoardWidgetCellContent(
       ] as const,
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
   );
-  // A pending receipt would hold sibling bridge roots; observe only settled failures here.
   const [actionFailure, setActionFailure] = createSignal<Promise<void> | undefined>(() => {
     actionBinding();
     return undefined;
@@ -92,7 +95,6 @@ function BoardWidgetCellContent(
   const [actionPending, setActionPending] = createSignal(false);
   const [widgetRoot, setWidgetRoot] = createSignal<HTMLElement>();
   let mcpElement: HTMLElementTagNameMap["mcp-app-view"] | undefined;
-  // Signals commit later; admission must reject a second action in the same tick.
   let actionInFlight = false;
   let menu: MenuHandle | undefined;
   let connected = true;
@@ -101,8 +103,6 @@ function BoardWidgetCellContent(
   const canGrant = () => props.canGrant !== false;
   const plugins = context?.plugins ? sharedPluginsProjection(context.plugins) : undefined;
   const gateway = context ? projectGateway(context.gateway) : undefined;
-  // Usage and other Gateway publications do not change a frame's connection
-  // authority. Sample mutable lifecycle facts before comparing the binding.
   const gatewayBinding = createMemo(
     () => {
       const snapshot = gateway?.read().snapshot;
@@ -117,7 +117,6 @@ function BoardWidgetCellContent(
     },
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
   );
-  // A replacement binding retries a failed body; healthy bindings retain their subtree.
   const [bodyError, setBodyError] = createSignal<{ error: unknown } | undefined>(
     () => {
       void props.widget;
@@ -130,8 +129,6 @@ function BoardWidgetCellContent(
     { ownedWrite: true },
   );
   const bodyErrored = () => bodyError() !== undefined;
-  // Unticketed native widgets do not need these owners. Retain the pair for
-  // the cell lifetime, including HTML/MCP/native transitions and body retries.
   const needsResources = createMemo((previous = false) => {
     void props.boardRevision;
     return (
@@ -142,13 +139,11 @@ function BoardWidgetCellContent(
     );
   });
   let disconnectFrame: (() => void) | undefined;
-  // Constructor inputs stay deferred so this memo tracks only the latch.
   const resources = createMemo(
     () => {
       if (!needsResources()) {
         return undefined;
       }
-      // Retain the MCP renderer until its teardown acknowledgement releases it.
       const [renderedMcp, setRenderedMcp] = createSignal(
         (previous = false) => props.widget?.contentKind === "mcp-app" || previous,
       );
@@ -188,12 +183,12 @@ function BoardWidgetCellContent(
       ? getPluginWidgetKindContribution(props.widget.pluginKind, activeKinds())
       : null,
   );
+  const layoutWidget = () => props.layoutPreview ?? props.widget;
   const fixedReport = () =>
     props.widget?.heightMode === "fixed" && contribution()?.kind === "session:report";
   const [reportEntered, setReportEntered] = createSignal(false);
-  // Fixed reports already reserve their full height. Build nearby bodies once,
-  // then let the existing core-widget latch retain them across tab switches.
-  // Observe the card because the display:contents host has no intersection box.
+  const needsGrantNotice = () =>
+    props.widget?.grantState === "pending" || props.widget?.grantState === "rejected";
   createIntersectionObserver(
     () => (fixedReport() && !reportEntered() && widgetRoot() ? [widgetRoot()!] : []),
     (entries) => {
@@ -210,7 +205,6 @@ function BoardWidgetCellContent(
     }
     actionInFlight = true;
     const binding = actionBinding();
-    // A cell-local action would hold the shared owner's busy updates across bridge roots.
     setActionPending(true);
     setActionFailure(undefined);
     menu?.close();
@@ -229,7 +223,7 @@ function BoardWidgetCellContent(
         void setActionFailure(completion);
       }
       if (failureMessage) {
-        showToast({ message: failureMessage });
+        showToast({ severity: "error", message: failureMessage });
       }
     });
   }
@@ -248,7 +242,7 @@ function BoardWidgetCellContent(
         ([preset]) => preset === value.slice(7),
       )?.[1];
       if (size) {
-        runAction(() => callbacks.resizeTo(widget, size.w, size.h));
+        runAction(() => callbacks.resizeTo(widget, size.w, size.h, "preset"));
       }
     } else if (value === "height:auto") {
       runAction(() =>
@@ -258,8 +252,7 @@ function BoardWidgetCellContent(
   }
   const presentationReady = () =>
     !props.widget?.viewTicket ||
-    props.widget.grantState === "pending" ||
-    props.widget.grantState === "rejected" ||
+    needsGrantNotice() ||
     bodyErrored() ||
     (resources()?.frame.presentationReady ?? false);
   cells.set(host, {
@@ -272,7 +265,6 @@ function BoardWidgetCellContent(
     restartAfterTeardown: () => mcpElement?.restartAfterTeardown(),
   });
   createEffect(
-    // Native widgets retain identity history without subscribing to frame activity.
     () =>
       resources()
         ? ([props.widget, resources(), props.boardRevision, active(), gatewayBinding()] as const)
@@ -371,7 +363,6 @@ function BoardWidgetCellContent(
     </Show>
   );
   const currentFrameWidget = () => {
-    // Reused widget objects still change with board and gateway bindings.
     void props.boardRevision;
     gatewayBinding();
     return props.widget!;
@@ -495,9 +486,7 @@ function BoardWidgetCellContent(
           />
         )}
       </Match>
-      <Match
-        when={props.widget?.grantState === "pending" || props.widget?.grantState === "rejected"}
-      >
+      <Match when={needsGrantNotice()}>
         <AccessNotice />
       </Match>
       <Match when={props.widget?.contentKind === "plugin" && !props.widget.frameUrl}>
@@ -529,8 +518,7 @@ function BoardWidgetCellContent(
   const scrollable = () =>
     bodyErrored() ||
     actionFailed() ||
-    props.widget?.grantState === "pending" ||
-    props.widget?.grantState === "rejected" ||
+    needsGrantNotice() ||
     props.widget?.contentKind === "mcp-app" ||
     (props.widget?.contentKind === "plugin" && !props.widget.frameUrl);
   const style = (): SolidJSX.CSSProperties => {
@@ -539,7 +527,7 @@ function BoardWidgetCellContent(
       props.dragging || props.pageChrome || props.widget!.contentKind !== "html"
         ? undefined
         : exactBoardWidgetHeightPx(
-            props.widget!,
+            layoutWidget()!,
             props.contentHeightPx,
             boardChromeRowPx(),
             props.fitAutoContent ? BOARD_DOCUMENT_AUTO_MAX_ROWS : undefined,
@@ -590,6 +578,7 @@ function BoardWidgetCellContent(
             "board-widget--page-chrome": props.pageChrome,
             "board-widget--dragging": props.dragging,
             "board-widget--fixed-report": fixedReport(),
+            "board-widget--fit-content": contribution()?.fitsContent === true,
           },
           presentation() && `board-widget--${presentation()}`,
         ]}
@@ -610,12 +599,14 @@ function BoardWidgetCellContent(
       >
         <Show when={!props.pageChrome}>
           <div class="board-widget__chrome">
-            <header class="board-widget__bar">
-              <Show when={canMutate()}>
+            <header
+              class="board-widget__bar"
+              style={props.fillsPage ? { "padding-inline-start": "16px" } : undefined}
+            >
+              <Show when={canMutate() && !props.fillsPage}>
                 <span
                   class="board-widget__drag-handle"
                   aria-hidden="true"
-                  title={t("board.widget.moveHandle", { title: label() })}
                   onPointerDown={(event) => props.callbacks!.movePointerDown(props.widget!, event)}
                 >
                   <span aria-hidden="true">⠿</span>
@@ -624,17 +615,17 @@ function BoardWidgetCellContent(
               <span class="board-widget__title" title={label()}>
                 {label()}
               </span>
-              <span class="board-widget__kind">
-                {props.widget!.contentKind === "mcp-app"
-                  ? t("board.widget.kindMcp")
-                  : props.widget!.contentKind === "plugin"
-                    ? contribution()?.label || t("board.widget.kindPlugin")
-                    : t("board.widget.kindHtml")}
-              </span>
+              <Show when={props.widget!.contentKind !== "plugin" || contribution()}>
+                <span class="board-widget__kind">
+                  {props.widget!.contentKind === "mcp-app"
+                    ? t("board.widget.kindMcp")
+                    : contribution()?.label || t("board.widget.kindHtml")}
+                </span>
+              </Show>
               <BoardGrantedCapabilities widget={props.widget!} />
               <Show when={canMutate() && (!fixedReport() || reportEntered())}>
                 <BoardWidgetMenu
-                  widget={props.widget!}
+                  widget={layoutWidget()!}
                   tabs={props.tabs ?? []}
                   disabled={props.busy || actionPending()}
                   onSelect={selectMenuItem}
@@ -657,7 +648,16 @@ function BoardWidgetCellContent(
           ]}
         >
           <Show when={bodyError()} fallback={<BodyBoundary />}>
-            {(failure) => <BoardWidgetError error={failure().error} />}
+            {(failure) => (
+              <BoardWidgetError
+                error={failure().error}
+                onRetry={
+                  failure().error instanceof BoardWidgetSandboxUnavailableError
+                    ? () => void props.callbacks?.frameLoadFailed(props.widget!.name)
+                    : undefined
+                }
+              />
+            )}
           </Show>
           <Show when={actionFailed() && props.widget!.grantState !== "pending"}>
             <div class="board-widget__error-overlay">
@@ -669,11 +669,10 @@ function BoardWidgetCellContent(
             </div>
           </Show>
         </div>
-        <Show when={canMutate() && !props.pageChrome}>
+        <Show when={canMutate() && !props.pageChrome && !props.fillsPage}>
           <span
             class="board-widget__resize-handle"
             aria-hidden="true"
-            title={t("board.widget.resizeHandle", { title: label() })}
             onPointerDown={(event) => props.callbacks!.resizePointerDown(props.widget!, event)}
           />
         </Show>
@@ -691,11 +690,13 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
   {
     properties: {
       widget: { default: undefined, attribute: false },
+      layoutPreview: { default: undefined, attribute: false },
       boardRevision: { default: 0, type: Number },
       rect: { default: undefined, attribute: false },
       contentHeightPx: { default: undefined, attribute: false },
       fitAutoContent: { default: false, type: Boolean },
       pageChrome: { default: false, type: Boolean },
+      fillsPage: { default: false, type: Boolean },
       tabs: { default: [], attribute: false },
       session: { default: { sessionKey: "" }, attribute: false },
       sessionKey: { default: "", attribute: false },
@@ -715,9 +716,7 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
     methods: {
       focusWidget: (host) => cells.get(host)?.focusWidget(),
       selectMenuItem: (host, value) => cells.get(host)?.selectMenuItem(value),
-      teardown: async (host) => {
-        await cells.get(host)?.teardown();
-      },
+      teardown: async (host) => cells.get(host)?.teardown(),
       restartAfterTeardown: (host) => cells.get(host)?.restartAfterTeardown(),
     },
   },

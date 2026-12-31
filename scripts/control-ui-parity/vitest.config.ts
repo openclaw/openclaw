@@ -1,7 +1,6 @@
 import { defineConfig } from "vitest/config";
 import { sharedVitestConfig } from "../../test/vitest/vitest.shared.config.ts";
 
-// Opt-in artifact generation: never adds a screenshot matrix to routine CI.
 export default defineConfig({
   ...sharedVitestConfig,
   cacheDir: ".artifacts/control-ui-parity-vite",

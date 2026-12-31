@@ -1,12 +1,88 @@
 import { createSignal, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
+import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
-import { createMarkdownRef } from "./markdown-dom-ref.ts";
+import { createMarkdownRef, type MarkdownContentValue } from "./markdown-dom-ref.ts";
 import { updateLinkReaderDisplay } from "./markdown-link-display.ts";
 import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
-import { partitionMarkdownHtml, toSanitizedMarkdownHtml } from "./markdown.ts";
+import {
+  partitionMarkdownHtml,
+  toSanitizedMarkdownContent,
+  toSanitizedMarkdownHtml,
+} from "./markdown.ts";
+
+function mountMarkdown(content: MarkdownContentValue) {
+  return renderSolidRef(() => createMarkdownRef(() => ({ content })), {
+    targetElement: document.createElement("div"),
+  });
+}
+
+it("reuses sanitized HTML without retaining mounted DOM", () => {
+  const marker = "html-only-visible-fragment";
+  const source = `### ${marker}\n\n| State |\n| --- |\n| Ready |\n\n<img src="x" onerror="alert(1)"><script>alert(2)</script>`;
+  const html = vi.spyOn(Element.prototype, "innerHTML", "set");
+  onTestFinished(() => html.mockRestore());
+  const parses = () =>
+    html.mock.calls.filter(
+      ([value], index) =>
+        html.mock.contexts[index] instanceof HTMLTemplateElement && value.includes(marker),
+    ).length;
+  const first = mountMarkdown(toSanitizedMarkdownContent(source));
+  expect(first.container.querySelector("h3")?.textContent).toBe(marker);
+  expect(first.container.querySelector("td")?.textContent).toBe("Ready");
+  expect(first.container.querySelector("script, [onerror]")).toBeNull();
+  expect(parses()).toBe(1);
+  first.container.querySelector("h3")!.textContent = "Mounted decoration";
+  first.unmount();
+
+  const second = mountMarkdown(toSanitizedMarkdownContent(source));
+  expect(second.container.querySelector("h3")?.textContent).toBe(marker);
+  expect(second.container.querySelector("td")?.textContent).toBe("Ready");
+  expect(second.container.querySelector("script, [onerror]")).toBeNull();
+  expect(parses()).toBe(2);
+});
+
+it("isolates ordinary and progress policies", () => {
+  const source =
+    '<progress value="2" max="5">fragment-policy-progress</progress><img src="x" onerror="alert(1)"><a href="javascript:alert(2)">Link</a>';
+  const ordinary = toSanitizedMarkdownHtml(source);
+  const progress = toSanitizedMarkdownHtml(source, { progressBars: true });
+  expect(ordinary).not.toContain("<progress");
+  expect(progress).toContain('<progress value="2" max="5">');
+  for (const html of [ordinary, progress]) {
+    const view = document.createElement("div");
+    view.innerHTML = html;
+    expect(view.querySelector("[onerror], a[href^='javascript:']")).toBeNull();
+  }
+  expect(toSanitizedMarkdownContent(source)).toBe(ordinary);
+  expect(toSanitizedMarkdownContent(source, { progressBars: true })).toBe(progress);
+});
+
+it("mounts settled Markdown from one parse and preserves encoded carriage returns", () => {
+  const content =
+    '<p title="settled-parse&#13;title">settled-parse&#13;text</p><ul><li>settled-parse item</li></ul>';
+  const html = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
+  let parses = 0;
+  Object.defineProperty(Element.prototype, "innerHTML", {
+    ...html,
+    set(value: string) {
+      if (this instanceof HTMLTemplateElement && value.includes("settled-parse")) {
+        parses++;
+      }
+      html.set!.call(this, value);
+    },
+  });
+  onTestFinished(() => {
+    Object.defineProperty(Element.prototype, "innerHTML", html);
+  });
+  const view = mountMarkdown(content);
+  expect(view.container.querySelector("p")?.textContent).toBe("settled-parse\rtext");
+  expect(view.container.querySelector("p")?.getAttribute("title")).toBe("settled-parse\rtitle");
+  expect(view.container.querySelector("li")?.textContent).toBe("settled-parse item");
+  expect(parses).toBe(1);
+});
 
 it("publishes only differing PR facts and excludes query-bearing URLs from the cache", () => {
   const pr = "https://github.com/example/project/pull/42";
@@ -94,6 +170,49 @@ it("commits Markdown before onUpdate and retires a replaced island", () => {
   expect(replacement.childNodes).toHaveLength(0);
 });
 
+it("keeps reusable prepared Markdown isolated from mounted decorations", () => {
+  const fragment = document.createDocumentFragment();
+  const paragraph = document.createElement("p");
+  paragraph.textContent = "Prepared paragraph";
+  const list = document.createElement("ul");
+  list.innerHTML = "<li>Prepared item</li>";
+  fragment.append(paragraph, list);
+  const content = { html: paragraph.outerHTML + list.outerHTML, fragment };
+  const first = mountMarkdown(content);
+  first.container.querySelector("p")!.textContent = "Mounted decoration";
+  const second = mountMarkdown(content);
+  expect(second.container.querySelector("p")?.textContent).toBe("Prepared paragraph");
+  expect(second.container.querySelector("li")?.textContent).toBe("Prepared item");
+  expect(fragment.firstChild).toBe(paragraph);
+  expect(fragment.lastChild).toBe(list);
+  expect(paragraph.textContent).toBe("Prepared paragraph");
+});
+
+it("mounts prepared blocks without per-block templates and registers root and nested titles", () => {
+  const template = document.createElement("template");
+  template.innerHTML =
+    '<a class="markdown-session-link">Root title</a><p><a data-session-href="nested">Nested title</a></p><pre>Code</pre>';
+  const content = { html: template.innerHTML, fragment: template.content };
+  const create = vi.spyOn(document, "createElement");
+  const release = vi.fn();
+  const register = vi.fn((_target: HTMLElement, _label: HTMLElement) => release);
+  const target = document.createElement("div");
+  const reconciler = new MarkdownDomReconciler(target, register);
+  onTestFinished(() => reconciler.dispose());
+
+  reconciler.updateHtml(content);
+
+  expect(create.mock.calls.filter(([tag]) => tag === "template")).toHaveLength(1);
+  expect(register.mock.calls.map(([element]) => element.textContent)).toEqual([
+    "Root title",
+    "Nested title",
+  ]);
+  expect(target.textContent).toBe("Root titleNested titleCode");
+  expect(content.fragment.textContent).toBe(target.textContent);
+  reconciler.dispose();
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ["paragraph", "A growing reply", "p"],
   ["list", "- First item\n- Growing item", "ul"],
@@ -138,9 +257,9 @@ it("retires retained media when the Solid owner unmounts", () => {
       return { dispose, setConnected };
     },
   };
-  const read = () => ({ content: "<p>MEDIA0END</p>", media });
+  const read = () => ({ content: "<p>Before MEDIA0END after</p>", media });
   const view = renderSolidRef(() => createMarkdownRef(read), { targetElement: target });
-  expect(target.textContent).toBe("Attachment");
+  expect(target.textContent).toBe("Before Attachment after");
   expect(setConnected).toHaveBeenCalledWith(true);
   view.unmount();
   expect(dispose).toHaveBeenCalledOnce();

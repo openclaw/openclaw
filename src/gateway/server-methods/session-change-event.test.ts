@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveChatPaneDesktopTarget } from "../../../ui/src/components/desktop/desktop-source.js";
@@ -22,9 +23,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
-import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
   bindSessionRowProjection,
@@ -47,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   loadRow: vi.fn(),
   rowLabel: "first",
 }));
+let unblockBurst: (() => void) | undefined;
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -158,7 +158,6 @@ function preparePlacementProjection(
       throw new Error("missing resident placement row");
     }
     const placement = placements.get(record.entry.sessionId);
-    // Simulate committed owner facts without reading the placement store during event snapshots.
     record.materialized = replaceSessionRowFacts(record.materialized, {
       placement: placement ? projectWorkerSessionPlacement(placement) : undefined,
     });
@@ -169,7 +168,6 @@ function preparePlacementProjection(
 
 beforeEach((context) => {
   vi.useFakeTimers();
-  // Publication budgets must advance on the same clock as debounce timers.
   const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   context.onTestFinished(() => {
     clock.mockRestore();
@@ -183,38 +181,15 @@ beforeEach((context) => {
 });
 
 afterEach(async () => {
+  // A timed-out burst must release its held row before the global publication drain.
+  unblockBurst?.();
+  unblockBurst = undefined;
   await flushPendingSessionsChangedEvents();
   clearRuntimeConfigSnapshot();
   vi.useRealTimers();
 });
 
 describe("sessions.changed coalescing", () => {
-  it("publishes catalog-only changes without invalidating session projections or access", async () => {
-    const context = createContext();
-    const changed = vi.fn();
-    const unsubscribe = sessionChanges.subscribe(changed);
-    onTestFinished(unsubscribe);
-    const initialAccessRevision = readGatewayAccessRevision();
-
-    await emitAndSettleLeading(context, { reason: "groups" }, { catalogOnly: true });
-
-    expect(changed).not.toHaveBeenCalled();
-    expect(context.mentionInbox?.invalidateAsync).not.toHaveBeenCalled();
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision);
-    expect(context.broadcastToConnIds).toHaveBeenCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ reason: "groups" }),
-      expect.any(Set),
-      expect.any(Object),
-    );
-
-    // Rename/delete use the same public reason but can change member rows.
-    await emitAndSettleLeading(context, { reason: "groups" });
-    expect(changed).toHaveBeenCalledWith({ all: true, scope: "sessions" });
-    expect(context.mentionInbox?.invalidateAsync).toHaveBeenCalledOnce();
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision + 1);
-  });
-
   it("makes the session desktop ready during roster backoff and fences late list responses", async () => {
     const context = createContext();
     const sessionKey = "agent:main:cloud";
@@ -335,8 +310,26 @@ describe("sessions.changed coalescing", () => {
         entered.resolve();
         return ready ? undefined : preparation;
       });
-      projection.withPreparedExactRows = (queries, consume) =>
-        placement.withPreparedRows(
+      const lastPublished = createDeferred();
+      unblockBurst = () => {
+        release.resolve();
+        lastPublished.resolve();
+      };
+      onTestFinished(() => {
+        placement.dispose();
+        projection.dispose();
+      });
+      vi.mocked(context.broadcastToConnIds).mockImplementation((_event, payload) => {
+        if (isRecord(payload) && payload.sessionKey === keys.at(-1)) {
+          lastPublished.resolve();
+        }
+      });
+      projection.withPreparedExactRows = async (queries, consume) => {
+        // Different sessions progress independently while an earlier row is still preparing.
+        if (queries(projection.state.cfg)[0]?.key === keys[0]) {
+          await lastPublished.promise;
+        }
+        return placement.withPreparedRows(
           projection,
           () => true,
           (query) => projection.capture(query),
@@ -344,30 +337,31 @@ describe("sessions.changed coalescing", () => {
           () => undefined,
           consume,
         );
+      };
       const producer = new AsyncWorkScope();
-      try {
-        binding.run("publisher", () =>
-          producer.run(() => {
-            for (const sessionKey of keys) {
-              emitSessionsChanged(context, { reason: "patch", sessionKey });
-            }
+      binding.run("publisher", () =>
+        producer.run(() => {
+          for (const sessionKey of keys) {
+            emitSessionsChanged(context, { reason: "patch", sessionKey });
+          }
+        }),
+      );
+      if (when === "during") {
+        await entered.promise;
+      }
+      await producer.drain();
+      release.resolve();
+      await flushPendingSessionsChangedEvents(context);
+      expect(preparationBindings).toEqual(new Set(["publisher"]));
+      const payloads = broadcasts(context).map(([, payload]) => payload);
+      expect(payloads).toHaveLength(keys.length);
+      for (const key of keys) {
+        expect(payloads).toContainEqual(
+          expect.objectContaining({
+            sessionKey: key,
+            session: expect.objectContaining({ key, label: "committed" }),
           }),
         );
-        if (when === "during") {
-          await entered.promise;
-        }
-        await producer.drain();
-        release.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        expect(preparationBindings).toEqual(new Set(["publisher"]));
-        expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject(
-          keys.map((key) => ({ sessionKey: key, session: { key, label: "committed" } })),
-        );
-      } finally {
-        release.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        placement.dispose();
-        projection.dispose();
       }
     },
   );
@@ -489,6 +483,54 @@ describe("sessions.changed coalescing", () => {
     expect(drains[0]?.[2]).toEqual(new Set(["list-reader", "message-reader", "both"]));
   });
 
+  it.each(["row", "transport"] as const)(
+    "does not repeat a reset drain or a started publication after a %s failure",
+    async (failure) => {
+      const context = createContext();
+      if (failure === "row") {
+        mocks.loadRow.mockImplementationOnce(() => {
+          throw new Error("synthetic row presentation failure");
+        });
+      } else {
+        vi.mocked(context.broadcastToConnIds).mockImplementation((event) => {
+          if (event === "sessions.changed") {
+            throw new Error("synthetic transport failure");
+          }
+        });
+      }
+      emitSessionsChanged(context, { reason: "reset", sessionKey: "agent:main:main" });
+      await flushPendingSessionsChangedEvents(context);
+      expect(broadcasts(context).map(([event, , recipients]) => [event, recipients.size])).toEqual(
+        failure === "row"
+          ? [
+              ["socket.drain", 1],
+              ["sessions.changed", 0],
+              ["sessions.changed", 1],
+            ]
+          : [
+              ["socket.drain", 1],
+              ["sessions.changed", 1],
+            ],
+      );
+    },
+  );
+
+  it("leaves synchronous row failure with the caller that owns the prepared publication", () => {
+    const context = createContext();
+    const error = new Error("synthetic row presentation failure");
+    mocks.loadRow.mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() =>
+      emitSessionsChanged(
+        context,
+        { reason: "patch", sessionKey: "agent:main:main" },
+        { preparedPublication: true },
+      ),
+    ).toThrow(error);
+    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
+  });
+
   it("joins a different session admitted while shutdown is draining", async () => {
     const context = createContext();
     const first = createDeferred();
@@ -510,45 +552,6 @@ describe("sessions.changed coalescing", () => {
     expect(drainedBeforeSecond).toBe(false);
     expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("emits a leading row and one trailing row with the latest state", async () => {
-    const context = createContext();
-    const initialAccessRevision = readGatewayAccessRevision();
-
-    await emitAndSettleLeading(context, { reason: "create", sessionKey: "agent:main:chat" });
-    mocks.rowLabel = "latest";
-    await emitAndSettleLeading(context, {
-      reason: "patch",
-      sessionKey: "agent:main:chat",
-      catalogChanged: true,
-    });
-    await emitAndSettleLeading(context, { reason: "send", sessionKey: "agent:main:chat" });
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
-    expect(broadcasts(context)[1]?.[1]).toMatchObject({
-      label: "latest",
-      reason: "send",
-      catalogChanged: true,
-    });
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision + 3);
-    await emitAndSettleLeading(context, { reason: "patch", sessionKey: "agent:main:chat" });
-    expect(broadcasts(context).at(-1)?.[1]).not.toHaveProperty("catalogChanged");
-  });
-
-  it("refreshes metadata projections without expiring access when nobody receives events", async () => {
-    const context = createContext(new Set());
-    const sessionKey = "agent:main:metadata";
-    const initialAccessRevision = readGatewayAccessRevision();
-    await emitAndSettleLeading(context, { reason: "patch", sessionKey }, { accessChanged: false });
-
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision);
-    expect(context.mentionInbox?.invalidateAsync).toHaveBeenCalledOnce();
-    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-    expect(mocks.loadRow).not.toHaveBeenCalled();
   });
 
   it("emits the latest trailing row by the sustained-mutation deadline", async () => {

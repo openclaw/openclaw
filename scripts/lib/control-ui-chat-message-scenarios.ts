@@ -37,7 +37,6 @@ function transcript() {
 }
 
 const fixture: NonNullable<EngineScenario["fixtureOverrides"]> = (_sandbox, base) => ({
-  // A single canonical source lets the mock's setHistoryMessages model rewind.
   historyMessages: transcript(),
   sessionTranscripts: {},
   sessions: base.sessions.map((row) => ({ ...row, reasoningLevel: "on" })),
@@ -59,7 +58,6 @@ function group(page: Page, id: string) {
 
 async function revealActions(page: Page, id = answerId) {
   const target = bubble(page, id);
-  // Touch exposes the same footer through the product's tap-to-reveal behavior.
   if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) {
     await target.tap();
   } else {
@@ -83,7 +81,6 @@ async function contextMenu(page: Page, target: Locator) {
   await target.click({ button: "right" });
   const menu = page.locator(".chat-reply-context-menu");
   await menu.waitFor({ state: "visible" });
-  // The menu installs outside-click and Escape dismissal on the next frame.
   await frames(page);
   return menu;
 }
@@ -96,8 +93,6 @@ async function noRequests(gateway: MockGatewayControls, method: string) {
 
 async function preparePreviousMessages(page: Page) {
   await prepareChat(page);
-  // The long final answer can occupy the virtualizer's entire window. Scroll to
-  // its leading edge before looking up predecessor rows that are not mounted yet.
   await page.locator(`${activePane} .chat-thread`).evaluate((thread, entryId) => {
     const answer = thread.querySelector(`[data-entry-id="${entryId}"]`);
     if (!answer) {
@@ -117,7 +112,6 @@ async function prepareToolRows(page: Page) {
     .last();
   await work.click();
   await expectExpanded(work, true);
-  // Expansion can leave the tool rows outside the mobile virtualizer's window.
   await work.scrollIntoViewIfNeeded();
   await frames(page);
   const activity = page
@@ -184,7 +178,6 @@ function workTranscript() {
     });
   }
   work.push(message("assistant", "The five deployment reports passed validation.", 397));
-  // The settled answer keeps prepareChat's shared readiness witness.
   return [
     ...prefix,
     ...work,
@@ -193,10 +186,8 @@ function workTranscript() {
   ];
 }
 
-const workFixture: EngineScenario["fixtureOverrides"] = (sandbox, base) => ({
+const workFixture: NonNullable<EngineScenario["fixtureOverrides"]> = (sandbox, base) => ({
   ...fixture(sandbox, base),
-  // Completed-work rollups belong to dashboard sessions; channel-shaped keys
-  // intentionally retain their uncollapsed canonical transcript.
   sessionKey: workSessionKey,
   sessions: base.sessions.map((row) =>
     Object.assign({}, row, {
@@ -207,7 +198,6 @@ const workFixture: EngineScenario["fixtureOverrides"] = (sandbox, base) => ({
   historyMessages: workTranscript(),
 });
 
-/** Real message UI paths; clipboard transport is a deterministic OS boundary in both engines. */
 export function createChatMessageScenarios(): readonly EngineScenario[] {
   const scenarios: EngineScenario[] = [
     {
@@ -254,7 +244,6 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
         await revealActions(page);
       },
       run: async (page, gateway) => {
-        // The success label changes to "Copied!", so retain the control by its stable class.
         const copy = group(page, answerId).locator(".chat-copy-btn");
         await copy.click();
         await page.waitForFunction(
@@ -372,14 +361,14 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
       fixtureOverrides: (sandbox, base) => ({
         ...fixture(sandbox, base),
         sessionTranscripts: {
-          [forkKey]: { messages: [message("assistant", "Fork target ready.", 0)] },
+          [forkKey]: { messages: createEngineTranscript(398) },
         },
         methodResponses: {
           "sessions.fork": { sessionKey: forkKey, editorText: userText, editorAttachments: [] },
         },
       }),
       expected:
-        "Fork from the user message changes to the returned session and restores its prompt.",
+        "Fork preserves the preceding 398 messages in the returned session and restores the selected prompt.",
       prepare: async (page) => {
         await preparePreviousMessages(page);
         await bubble(page, userId).scrollIntoViewIfNeeded();
@@ -388,7 +377,8 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
         const menu = await contextMenu(page, bubble(page, userId));
         await menu.getByRole("menuitem", { name: "Fork from here", exact: true }).click();
         await gateway.waitForRequest("sessions.fork", { match: { sessionKey, entryId: userId } });
-        await page.locator(activePane).getByText("Fork target ready.", { exact: true }).waitFor();
+        await page.waitForURL((url) => url.pathname === controlUiSessionPath(forkKey));
+        await bubble(page, "interaction-0-397").waitFor({ state: "visible" });
         await page.waitForFunction(
           (text) =>
             document.querySelector<HTMLTextAreaElement>(
@@ -427,6 +417,8 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
     },
     {
       id: "chat-actions-reasoning-toggle",
+      diagnostic:
+        "Compound expand/collapse cycle includes driver and assertion gaps; use the single-action reasoning cases to attribute disclosure latency.",
       route: controlUiSessionPath(workSessionKey),
       fixtureOverrides: workFixture,
       expected:
@@ -488,6 +480,8 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
     },
     {
       id: "chat-actions-tool-toggle",
+      diagnostic:
+        "Compound expand/collapse cycle includes driver and assertion gaps; use the single-action tool cases to attribute disclosure latency.",
       route: controlUiSessionPath(workSessionKey),
       fixtureOverrides: workFixture,
       expected: "The first grouped tool disclosure opens and closes without sending a request.",
@@ -513,5 +507,77 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
       },
     },
   ];
+  for (const kind of ["reasoning", "tool"] as const) {
+    for (const length of ["short", "long"] as const) {
+      for (const action of ["expand", "collapse"] as const) {
+        const toggle = (page: Page) =>
+          kind === "reasoning"
+            ? page.locator(`${activePane} .chat-work-group > .chat-activity-group__summary`).last()
+            : page.locator(`${activePane} .chat-tool-row__toggle`).first();
+        const output = (page: Page) =>
+          kind === "reasoning"
+            ? page.locator(`${activePane} .chat-thinking`).filter({ hasText: reasoningText })
+            : bubble(page, "interaction-0-387").locator(".chat-tool-msg-body");
+        const activate = async (page: Page) => {
+          if (kind === "reasoning") {
+            await toggle(page).click();
+          } else {
+            await toggle(page).press("Space");
+          }
+        };
+        const scenario: EngineScenario = {
+          id: `chat-actions-${kind}-${action}-${length}`,
+          route: controlUiSessionPath(workSessionKey),
+          fixtureOverrides: (sandbox, base) => ({
+            ...workFixture(sandbox, base),
+            historyMessages: length === "short" ? workTranscript().slice(385) : workTranscript(),
+          }),
+          expected: `One ${action} of ${kind} in a ${length} transcript, without a request.`,
+          prepare: async (page) => {
+            if (kind === "reasoning") {
+              await preparePreviousMessages(page);
+              await toggle(page).scrollIntoViewIfNeeded();
+            } else {
+              await prepareToolRows(page);
+            }
+            if (
+              (await toggle(page).getAttribute("aria-expanded")) !== String(action === "collapse")
+            ) {
+              await activate(page);
+            }
+            await expectExpanded(toggle(page), action === "collapse");
+            await output(page).waitFor({ state: action === "collapse" ? "visible" : "hidden" });
+          },
+          run: async (page, gateway) => {
+            await activate(page);
+            await expectExpanded(toggle(page), action === "expand");
+            await output(page).waitFor({ state: action === "expand" ? "visible" : "hidden" });
+            await noRequests(gateway, "chat.send");
+            return {
+              disclosureToggles: 1,
+              transcriptMessages: length === "short" ? 15 : 400,
+            };
+          },
+        };
+        scenarios.push(scenario);
+        if (kind === "tool" && action === "expand") {
+          scenarios.push({
+            ...scenario,
+            id: `chat-actions-tool-reopen-${length}`,
+            expected: `Reopening loaded tool content in a ${length} transcript without a request.`,
+            prepare: async (page, gateway) => {
+              await scenario.prepare(page, gateway);
+              await activate(page);
+              await expectExpanded(toggle(page), true);
+              await output(page).waitFor({ state: "visible" });
+              await activate(page);
+              await expectExpanded(toggle(page), false);
+              await output(page).waitFor({ state: "hidden" });
+            },
+          });
+        }
+      }
+    }
+  }
   return scenarios.map((scenario) => Object.assign({}, scenario, { explicitOnly: true }));
 }
