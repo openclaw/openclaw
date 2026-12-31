@@ -1,10 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import {
-  DEFAULT_ACCOUNT_ID,
-  normalizeAccountId,
-  resolveAccountKey,
-} from "openclaw/plugin-sdk/account-resolution";
-import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  OpenClawConfig,
+  SlackAccountConfig,
+  SlackChannelConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import {
   createSetupTranslator,
   parseMentionOrPrefixedId,
@@ -14,6 +13,7 @@ import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
+import { mergeSlackBoundChannelEntries } from "./channel-policy-state.js";
 
 export const SLACK_CHANNEL = "slack" as const;
 
@@ -145,61 +145,50 @@ export function buildSlackSetupLines(): string[] {
 export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
-  channelKeys: SlackChannelSelection[],
+  channelKeys: string[],
   existingChannels: NonNullable<SlackAccountConfig["channels"]> = {},
+  resolved: ReadonlyMap<string, string> = new Map(),
 ): OpenClawConfig {
-  const selections = channelKeys.map((entry) =>
-    typeof entry === "string" ? { input: entry, id: entry } : entry,
-  );
-  const selectedInputs = new Set(selections.map((entry) => entry.input));
-  const channels = Object.fromEntries([
-    ...Object.entries(existingChannels).filter(
-      ([key, rule]) => rule.enabled === false && !selectedInputs.has(key),
+  const selected = new Set(channelKeys);
+  const channels = new Map(
+    Object.entries(existingChannels).filter(
+      ([key, rule]) => selected.has(key) || rule.enabled === false,
     ),
-    ...selections.map(({ input, id: key }) => {
-      const saved = Object.hasOwn(existingChannels, key)
-        ? existingChannels[key]
-        : Object.hasOwn(existingChannels, input)
-          ? existingChannels[input]
-          : undefined;
-      return [
-        key,
-        saved?.enabled === false ? { ...saved, enabled: true } : (saved ?? { enabled: true }),
-      ];
+  );
+  for (const input of selected.keys()) {
+    const saved = channels.get(input);
+    channels.set(
+      input,
+      saved?.enabled === false ? { ...saved, enabled: true } : (saved ?? { enabled: true }),
+    );
+  }
+  const bindings = new Map(
+    [...channels.keys()].flatMap((key): [string, string][] => {
+      const id = resolved.get(key);
+      return id ? [[key, id]] : [];
     }),
-  ]);
-  return patchSlackChannelAccess(cfg, accountId, { channels });
-}
-
-export type SlackChannelSelection = string | { input: string; id: string };
-
-export type SlackChannelAllowlist = {
-  entries: SlackChannelSelection[];
-  preserveRules: boolean;
-};
-
-export function patchSlackChannelAccess(
-  cfg: OpenClawConfig,
-  accountId: string,
-  patch: Pick<SlackAccountConfig, "channels" | "groupPolicy">,
-): OpenClawConfig {
-  const accounts = cfg.channels?.slack?.accounts;
-  const accountKey = resolveAccountKey(accounts, accountId);
-  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
+  );
+  const merged = mergeSlackBoundChannelEntries(Object.fromEntries(channels), bindings) ?? {};
   return patchChannelConfigForAccount({
     cfg,
     channel: SLACK_CHANNEL,
     accountId,
-    patch:
-      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
-      accountKey &&
-      account &&
-      (Object.hasOwn(account, "channels") ||
-        Object.keys(patch).every((field) => Object.hasOwn(account, field)))
-        ? { accounts: { ...accounts, [accountKey]: { ...account, ...patch } } }
-        : patch,
+    patch: {
+      channels: Object.fromEntries(
+        [...channels].map(([key, rule]): [string, SlackChannelConfig] => {
+          const id = bindings.get(key);
+          return [id ?? key, merged[id?.toUpperCase() ?? key] ?? rule];
+        }),
+      ),
+    },
   });
 }
+
+export type SlackChannelAllowlist = {
+  entries: string[];
+  preserveRules: boolean;
+  bindings?: ReadonlyMap<string, string>;
+};
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {
   return describeAccountSnapshot({
