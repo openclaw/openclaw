@@ -109,7 +109,7 @@ internal fun completedToolGroupSummary(
           val bits = phases[kind] ?: return@mapNotNull null
           if (bits == completed && ((kind == ToolHeadlineKind.Other && meaningfulWork) || (kind == ToolHeadlineKind.Searches && hasCompletedFileWork))) return@mapNotNull null
           val category = if (kind == ToolHeadlineKind.Reads && combineFiles) ToolHeadlineKind.ReadChanges else kind
-          category to if (kind == ToolHeadlineKind.Other && bits == pending) ToolHeadlinePhase.Summary else phase(bits)
+          category to phase(bits)
         }
       nativeString(labels.getValue(label.first.name.replaceFirstChar { it.lowercase() } + label.second.name))
     }

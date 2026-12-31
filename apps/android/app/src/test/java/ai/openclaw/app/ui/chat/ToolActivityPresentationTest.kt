@@ -19,6 +19,7 @@ class ToolActivityPresentationTest {
       "readsPending" to "File reads",
       "searchesSummary" to "Searched",
       "otherSummary" to "Used tools",
+      "otherPending" to "Tool calls",
     )
 
   @Test
@@ -29,6 +30,12 @@ class ToolActivityPresentationTest {
     assertEquals("Read and changed files, ran commands", completedToolGroupSummary(group, labels))
     val browser = entries.single { it.activity.name == "browser" }
     assertEquals("Used tools", completedToolGroupSummary(group.copy(tools = listOf(browser)), labels))
+    val skipped =
+      browser.copy(
+        activity = browser.activity.copy(activity = ChatAgentActivity("browser-id", "tool", "end", "Browser", status = "skipped"), activityPrepared = true, isError = true),
+        recordedResultFailed = true,
+      )
+    assertEquals("Tool calls", completedToolGroupSummary(group.copy(tools = listOf(skipped)), labels))
     val poll = ChatTimelineTool("poll", tool("process", result = "No new output").copy(activityPrepared = true), recordedResultFailed = false)
     assertEquals("", completedToolGroupSummary(group.copy(tools = listOf(poll)), labels))
   }
