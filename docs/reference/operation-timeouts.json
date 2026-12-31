@@ -150,6 +150,7 @@
     {"surface":"config","key":"tools.web.search.timeoutSeconds","unit":"s","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
     {"surface":"config","key":"tools.web.search.timeoutSeconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["extensions/searxng/src/searxng-client.ts:165","src/config/schema.help.runtime.ts:664","src/config/schema.labels.ts:278"]},
     {"surface":"config","key":"tts.timeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
+    {"surface":"desktop","key":"desktop.linux-link-lookup","unit":"ms","fallback":5000,"locations":["apps/linux/src-tauri/src/deep_links.rs:2250"]},
     {"surface":"env","key":"OPENCLAW_ADDITIONAL_BOUNDARY_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["scripts/run-additional-boundary-checks.mts:567"]},
     {"surface":"env","key":"OPENCLAW_APNS_RELAY_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/infra/push-apns.relay.ts:90"]},
     {"surface":"env","key":"OPENCLAW_BROWSER_AUTO_START_TIMEOUT_MS","unit":"ms","fallback":12000,"locations":["scripts/sandbox-browser-entrypoint.sh:23"]},
