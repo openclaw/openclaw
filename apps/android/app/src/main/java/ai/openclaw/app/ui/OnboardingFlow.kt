@@ -434,13 +434,11 @@ fun OnboardingFlow(
           modifier = modifier,
           onBack = ::goBack,
           onManual = {
-            val nearbyGateway = gateways.firstOrNull()
-            if (nearbyGateway == null) {
-              attemptedGatewayName = null
-            } else {
-              val tls = nearbyGatewayManualTls(nearbyGateway)
-              manualForm.prefill(gatewayManualAddressForEditing(nearbyGateway.host, nearbyGatewayManualPort(nearbyGateway), tls), tls)
-              attemptedGatewayName = nearbyGateway.name
+            if (manualForm.address.isBlank()) {
+              gateways.firstOrNull()?.let {
+                val tls = nearbyGatewayManualTls(it)
+                manualForm.prefill(gatewayManualAddressForEditing(it.host, it.port.toString(), tls), tls)
+              }
             }
             step = OnboardingStep.Manual
           },
@@ -1031,8 +1029,6 @@ internal fun canFinishNodeCapabilityApproval(
 ): Boolean =
   isOperatorConnected && isNodeConnected &&
     (approval == GatewayNodeCapabilityApproval.Approved || approval == GatewayNodeCapabilityApproval.Unsupported)
-
-internal fun nearbyGatewayManualPort(endpoint: GatewayEndpoint): String = endpoint.port.toString()
 
 internal fun nearbyGatewayManualTls(endpoint: GatewayEndpoint): Boolean =
   endpoint.tlsEnabled ||

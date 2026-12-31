@@ -99,6 +99,7 @@ internal fun GatewayDestinationReview(
   viewModel: MainViewModel,
   state: GatewayDestinationReviewState,
   onCancel: () -> Unit,
+  onBack: () -> Unit = onCancel,
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
   error: String? = null,
@@ -139,7 +140,7 @@ internal fun GatewayDestinationReview(
   val connect = confirmBrowserExit(action != GatewayProxyAuthAction.Browser && viewModel.leavesBrowserLogin(endpoint, action)) { onConnect(action, null) }
   ConnectPage(
     title = nativeString("Connect to Gateway?"),
-    onBack = onCancel,
+    onBack = onBack,
     modifier = modifier,
     secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it, enabled = enabled) },
     primary = {
