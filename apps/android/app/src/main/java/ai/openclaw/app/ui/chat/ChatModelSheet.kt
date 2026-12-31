@@ -21,6 +21,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
 import ai.openclaw.app.ui.foldAwareSheet
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,7 +61,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +75,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -392,12 +396,13 @@ private fun ChatModelMenu(
   onUseDefault: () -> Unit,
 ) {
   val title = nativeString("More providers")
+  val shape = RoundedCornerShape(ClawTheme.radii.card)
   Surface(
-    modifier = modifier.width(260.dp).semantics { paneTitle = title },
-    shape = RoundedCornerShape(ClawTheme.radii.card),
+    modifier = modifier.width(260.dp).dropShadow(shape, Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 4.dp))).semantics { paneTitle = title },
+    shape = shape,
     color = ClawTheme.colors.surfaceRaised,
     contentColor = ClawTheme.colors.text,
-    shadowElevation = 8.dp,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
   ) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
       if (hasFavorites) ChatModelMenuRow(R.drawable.ic_symbol_star, nativeString("Favorites"), scope == CHAT_MODEL_FAVORITES, onFavorites)
