@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -64,6 +67,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
@@ -99,6 +103,7 @@ private data class SettingsDensity(
   val large: Boolean = false,
   val narrow: Boolean = false,
   val hideIcons: Boolean = false,
+  val stackSegments: Boolean = false,
   val plain: Boolean = false,
 ) {
   val rowInset: Dp get() = if (plain || large || narrow) 12.dp else 16.dp
@@ -155,7 +160,7 @@ internal fun SettingsPage(
         val fontScale = LocalDensity.current.fontScale
         val large = fontScale >= LARGE_TEXT
         val narrow = this.maxWidth <= 350.dp
-        val density = SettingsDensity(large = large, narrow = narrow, hideIcons = large && this.maxWidth <= 450.dp)
+        val density = SettingsDensity(large = large, narrow = narrow, hideIcons = large && this.maxWidth <= 450.dp, stackSegments = large && this.maxWidth <= 540.dp)
         val gutter =
           when {
             narrow -> 0.dp
@@ -591,6 +596,65 @@ private fun SettingsRowLayout(
         }
       }
     }
+  }
+}
+
+/** Names a control that is not a [SettingsGroup]. */
+@Composable
+internal fun SettingsLabel(text: String) {
+  ClawSectionLabel(text, SettingsMargin(top = 18.dp, bottom = 6.dp).then(Modifier.padding(horizontal = if (LocalSettingsDensity.current.narrow) 12.dp else 16.dp)))
+}
+
+/** Two or three short exclusive choices side by side, stacked when large text needs the width. */
+@Composable
+internal fun <T> SettingsSegments(
+  options: List<T>,
+  selected: T,
+  onSelect: (T) -> Unit,
+  label: (T) -> String,
+) {
+  val stacked = LocalSettingsDensity.current.stackSegments
+  val margin = SettingsMargin(top = 2.dp, bottom = 2.dp).then(Modifier.fillMaxWidth().padding(horizontal = 4.dp).selectableGroup())
+  if (stacked) {
+    Column(margin, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      options.forEach { SettingsSegment(label(it), it == selected, RoundedCornerShape(12.dp), Modifier.fillMaxWidth()) { onSelect(it) } }
+    }
+  } else {
+    Row(margin.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+      options.forEachIndexed { index, option ->
+        val start = if (index == 0) 26.dp else 8.dp
+        val end = if (index == options.lastIndex) 26.dp else 8.dp
+        SettingsSegment(label(option), option == selected, RoundedCornerShape(start, end, end, start), Modifier.weight(1f).fillMaxHeight()) { onSelect(option) }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingsSegment(
+  text: String,
+  selected: Boolean,
+  restingShape: Shape,
+  modifier: Modifier,
+  onClick: () -> Unit,
+) {
+  val colors = ClawTheme.colors
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = if (selected) RoundedCornerShape(26.dp) else restingShape
+  val color = if (selected) colors.selectedText else colors.text
+  Row(
+    modifier
+      .clip(shape)
+      .background(if (selected) colors.accentSoft else colors.surface)
+      .clawFocusRing(interactionSource, shape)
+      .selectable(selected, interactionSource, LocalIndication.current, role = Role.RadioButton, onClick = onClick)
+      .heightIn(min = ClawTheme.spacing.touchTarget)
+      .padding(horizontal = if (LocalSettingsDensity.current.narrow) 4.dp else 12.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (selected) Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(18.dp), tint = color)
+    Text(text, style = ClawTheme.type.label.copy(lineHeight = 21.sp), color = color, textAlign = TextAlign.Center)
   }
 }
 
