@@ -71,7 +71,7 @@ internal fun ChatProviderAccountsPage(
   onOpen: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
+  Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
     if (errorText != null) {
       ClawStatusStrip(
         errorText,

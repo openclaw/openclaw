@@ -139,7 +139,7 @@ private object CatalogColumnScope : ColumnScope {
 }
 
 @Composable
-private fun CatalogColumn(
+internal fun CatalogColumn(
   modifier: Modifier,
   content: @Composable ColumnScope.() -> Unit,
 ) {

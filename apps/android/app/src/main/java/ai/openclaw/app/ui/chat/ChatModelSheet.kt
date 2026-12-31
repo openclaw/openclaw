@@ -21,6 +21,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
 import ai.openclaw.app.ui.foldAwareSheet
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,7 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +75,8 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -299,6 +304,13 @@ internal fun ChatModelSheetContent(
         }
         BoxWithConstraints(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
           val footerLimit = (maxHeight - 132.dp).coerceAtLeast(160.dp)
+          val controlsScroll = state.lockedModel == null && maxHeight < 320.dp
+          val controls: (@Composable () -> Unit)? =
+            if (state.levels.isNotEmpty() || state.fastSupported) {
+              { ChatModelControls(state, onSelectLevel, onFastChange, if (controlsScroll) null else footerLimit) }
+            } else {
+              null
+            }
           Column {
             if (page == ChatModelPage.Accounts) {
               accountsPage(Modifier.weight(1f, fill = false))
@@ -338,12 +350,11 @@ internal fun ChatModelSheetContent(
                 },
                 onOpenProviders = onOpenProviders,
                 onToggleFavorite = onToggleFavorite,
+                footer = controls.takeIf { controlsScroll },
                 modifier = Modifier.weight(1f, fill = shown == ChatModelPage.All),
               )
             }
-            if (page != ChatModelPage.Accounts && (state.levels.isNotEmpty() || state.fastSupported)) {
-              ChatModelControls(state, onSelectLevel, onFastChange, Modifier.heightIn(max = footerLimit))
-            }
+            if (page != ChatModelPage.Accounts && !controlsScroll) controls?.invoke()
           }
         }
       }
@@ -417,12 +428,13 @@ private fun ChatModelMenu(
   onUseDefault: () -> Unit,
 ) {
   val title = nativeString("More providers")
+  val shape = RoundedCornerShape(ClawTheme.radii.card)
   Surface(
-    modifier = modifier.width(260.dp).semantics { paneTitle = title },
-    shape = RoundedCornerShape(ClawTheme.radii.card),
+    modifier = modifier.width(260.dp).dropShadow(shape, Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 4.dp))).semantics { paneTitle = title },
+    shape = shape,
     color = ClawTheme.colors.surfaceRaised,
     contentColor = ClawTheme.colors.text,
-    shadowElevation = 8.dp,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
   ) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
       if (hasFavorites) ChatModelMenuRow(R.drawable.ic_symbol_star, nativeString("Favorites"), scope == CHAT_MODEL_FAVORITES, onFavorites)
@@ -466,11 +478,11 @@ private fun ChatModelControls(
   state: ChatModelSheetState,
   onSelectLevel: (String) -> Unit,
   onFastChange: (Boolean) -> Unit,
-  modifier: Modifier,
+  maxHeight: Dp?,
 ) {
-  Column(modifier.fillMaxWidth()) {
+  Column(Modifier.fillMaxWidth().then(if (maxHeight == null) Modifier else Modifier.heightIn(max = maxHeight))) {
     HorizontalDivider(thickness = 1.dp, color = ClawTheme.colors.border)
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)) {
+    Column((if (maxHeight == null) Modifier else Modifier.verticalScroll(rememberScrollState())).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)) {
       if (state.levels.isNotEmpty()) {
         Text(
           nativeString("Effort"),
