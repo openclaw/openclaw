@@ -1,0 +1,101 @@
+import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { it, vi } from "vitest";
+
+const TITLE="reads the selected skill bytes across a shadow edit and a precedence fallback";
+const target="folio-copper",control="folio-linen",description="Read the local folio label.";
+function bytes(name:string,line:string){return Buffer.from("---\nname: "+name+"\ndescription: "+description+"\n---\n\n"+line+"\n","utf8");}
+const known={winner:bytes(target,"The copper label reads café."),shadow:bytes(target,"The copper label reads thé."),
+  edited:bytes(target,"The copper label now reads citron — révisé."),control:bytes(control,"The linen label stays crème.")};
+type Key=keyof typeof known;
+const stamp=(b:Buffer)=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
+function need(v:unknown):asserts v{if(!v)throw Error("Incomplete local skill observation");}
+function object(v:unknown):Record<string,unknown>{need(v && typeof v==="object" && !Array.isArray(v));return v as Record<string,unknown>;}
+async function absent(file:string){
+  try{await fs.lstat(file);return false;}catch(e){if(e && typeof e==="object" && "code" in e && e.code==="ENOENT")return true;throw e;}
+}
+async function measured(file:string,want:Key){
+  need((await fs.lstat(file)).isFile());
+  const data=await fs.readFile(file);
+  need(data.equals(known[want]) && data.at(-1)===10);
+  return stamp(data);
+}
+it(TITLE,{timeout:120000,retry:0},async()=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),"folio-skills-"));
+  const home=path.join(root,"home"),agent=path.join(root,"agent"),execution=path.join(root,"execution"),park=path.join(root,"parked");
+  const skillFile=(dir:string,name:string)=>path.join(dir,"skills",name,"SKILL.md");
+  const paths={winner:skillFile(agent,target),shadow:skillFile(execution,target),control:skillFile(agent,control),parked:path.join(park,target,"SKILL.md")};
+  const label=(file:string)=>{if(file===paths.winner)return "agent-target";if(file===paths.shadow)return "execution-target";if(file===paths.control)return "agent-control";throw Error("Unexpected source");};
+  const history:unknown[]=[];let stage="setup",phase="baseline",refreshes=0,publications=0;
+  let stop=()=>{},close=async()=>{};
+  try{
+    for(const dir of [home,agent,execution,park,path.join(home,"state"),path.join(home,"bundled"),path.join(home,"plugins")])await fs.mkdir(dir,{recursive:true});
+    for(const [k,v] of Object.entries({HOME:home,USERPROFILE:home,OPENCLAW_HOME:home,OPENCLAW_STATE_DIR:path.join(home,"state"),
+      OPENCLAW_BUNDLED_SKILLS_DIR:path.join(home,"bundled"),OPENCLAW_BUNDLED_PLUGINS_DIR:path.join(home,"plugins"),XDG_CONFIG_HOME:path.join(home,".config")}))vi.stubEnv(k,v);
+    for(const k of ["winner","shadow","control"] as const){
+      await fs.mkdir(path.dirname(paths[k]),{recursive:true});await fs.writeFile(paths[k],known[k],{flag:"wx"});
+    }
+    const {closeSkillsWatchers,refreshSkillsDiscovery}=await import("./refresh.js");close=()=>closeSkillsWatchers(true);
+    const {registerSkillsChangeListener}=await import("./refresh-state.js");
+    const {resolveReusableWorkspaceSkillSnapshot:resolveSnapshot}=await import("./session-snapshot.js");
+    const {prepareInstalledSkillCatalog}=await import("../../agents/installed-skill-runtime.js");
+    const {createInstalledSkillTools}=await import("../../agents/tools/installed-skill-tools.js");
+    const config={plugins:{enabled:false},skills:{load:{watch:false}}};
+    const params={workspaceDir:agent,executionWorkspaceDir:execution,executionWorkspaceFileHost:"gateway" as const,config};
+    let prior:Awaited<ReturnType<typeof resolveSnapshot>>["snapshot"]|undefined;
+    stop=registerSkillsChangeListener(event=>{if(event.workspaceDir===agent && event.reason==="manual")publications++;});
+    for(const state of ["baseline","shadow-edit","winner-parked"] as const){
+      phase=state;stage="mutation";
+      if(state==="shadow-edit")await fs.writeFile(paths.shadow,known.edited,{flag:"w"});
+      if(state==="winner-parked"){
+        need(await absent(paths.parked));
+        await fs.rename(path.dirname(paths.winner),path.dirname(paths.parked));
+      }
+      stage="source-files";
+      const edited=state!=="baseline",parked=state==="winner-parked",expected=parked?"edited":"winner";
+      const files={
+        winner:parked?null:await measured(paths.winner,"winner"),
+        shadow:await measured(paths.shadow,edited?"edited":"shadow"),
+        control:await measured(paths.control,"control"),
+        parked:parked?await measured(paths.parked,"winner"):null,
+      };
+      need(parked?await absent(paths.winner):await absent(paths.parked));
+      stage="refresh";
+      if(edited){
+        need(prior);const before=publications;
+        await refreshSkillsDiscovery({workspaceDir:agent,reason:"manual"});
+        need(publications===before+1);refreshes++;
+      }else need(prior===undefined);
+      stage="snapshot";
+      const {snapshot}=await resolveSnapshot({...params,existingSnapshot:prior});
+      need(snapshot.skillRoots?.agentWorkspaceDir===agent && snapshot.skillRoots.executionWorkspaceDir===execution);
+      stage="catalog";const catalog=prepareInstalledSkillCatalog({snapshot,workspaceDir:agent});
+      const tools=createInstalledSkillTools(catalog),readers=tools.filter(t=>t.name==="skills_read");need(readers.length===1);
+      async function read(name:string,want:Key,wantedPath:string){
+        stage="selected";
+        const selected=snapshot.resolvedSkills?.filter(s=>s.name===name),candidates=(snapshot.discoverySkills??snapshot.resolvedSkills)?.filter(s=>s.name===name);
+        need(selected?.length===1 && candidates?.length===1);
+        const selectedPath=selected[0]!.filePath;
+        need(selectedPath===wantedPath && selected[0]!.description===description && candidates[0]!.filePath===selectedPath);
+        const entries=catalog.filter(s=>s.name===name);need(entries.length===1);const entry=entries[0]!;
+        need(entry.source.filePath===selectedPath && entry.location===selectedPath);
+        stage="reader";const result=await readers[0]!.execute("read-"+state+"-"+name,{name}),details=object(result.details);
+        need(details.name===name && details.location===entry.location && typeof details.content==="string" && details.relativePath===undefined);
+        stage="bytes";const tool=Buffer.from(details.content,"utf8"),disk=await fs.readFile(selectedPath);
+        need(disk.equals(known[want]) && tool.equals(disk) && tool.equals(known[want]) && tool.at(-1)===10);
+        return {snapshot:label(selectedPath),catalog:label(entry.source.filePath),location:label(details.location),disk:stamp(disk),tool:stamp(tool),exact:true,finalLf:true};
+      }
+      const selected=await read(target,expected,parked?paths.shadow:paths.winner),unchanged=await read(control,"control",paths.control);
+      history.push({phase:state,prior:prior!==undefined,refreshes,publications,files,selected,control:unchanged});prior=snapshot;
+    }
+    stage="witness";need(history.length===3 && refreshes===2 && publications===2);
+    const data=JSON.stringify({...bind,states:history});need(Buffer.byteLength(data)<=6000);
+    await fs.writeFile("/evidence/case.tmp",data,{flag:"wx"});await fs.rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    try{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,phase,done:history.length,refreshes:Math.min(refreshes,3),publications:Math.min(publications,3)}),{flag:"wx"});}
+    finally{try{stop();await close();}finally{vi.unstubAllEnvs();await fs.rm(root,{recursive:true,force:true});}}
+  }
+});
