@@ -381,7 +381,8 @@ export async function persistCliAssistantTranscript(params: {
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
-  const hidden = usageOnly || runParams.privateCompletion === true;
+  const privateExecFinal = runParams.privateExecWake !== undefined && !params.interim && !narration;
+  const hidden = usageOnly || runParams.privateCompletion === true || privateExecFinal;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({

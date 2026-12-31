@@ -139,6 +139,28 @@ it("saves missing narration outside model context and gives transcript hooks eac
   ]);
 });
 
+it.each([undefined, "unmarked", "withheld"] as const)(
+  "keeps the exec final on record and respects its display policy (%s)",
+  async (privateExecWake) => {
+    const { target, runParams, persist, updates } = await transcriptFixture("exec-wake");
+    await persist({
+      runParams: {
+        ...runParams,
+        privateExecWake,
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      },
+      text: "command result",
+    });
+    const messages = await transcriptMessages(target);
+    expect(messages).toMatchObject([{ role: "assistant", content: [{ text: "command result" }] }]);
+    expect(Reflect.get(messages[0]!, "display") === false).toBe(privateExecWake !== undefined);
+    expect(updates).toHaveLength(1);
+    expect(Reflect.get(updates[0]!.message!, "display") === false).toBe(
+      privateExecWake !== undefined,
+    );
+  },
+);
+
 it.each([
   { sourceTool: "sessions_send", hidden: true },
   { sourceTool: "subagent_announce", hidden: false },
