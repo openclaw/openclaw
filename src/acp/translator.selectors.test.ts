@@ -276,7 +276,7 @@ it("publishes current effort choices after a prompt changes the model", async ()
   }
 });
 
-it.each(["pending", "drained"])(
+it.each(["pending", "drained", "next input cycle"])(
   "admits cancellation with the first picker notification %s",
   async (phase) => {
     const { gateway, request } = fixture();
@@ -287,9 +287,12 @@ it.each(["pending", "drained"])(
       const { sessionId } = await bridge.newSession(createNewSessionRequest());
       connection["__sessionUpdateMock"].mockImplementationOnce(() => gate.promise);
       const pending = bridge.prompt(createPromptRequest(sessionId, "hello"));
-      if (phase === "drained") {
+      if (phase !== "pending") {
         gate.resolve();
         await nextEventLoopTurn();
+        if (phase === "next input cycle") {
+          await nextEventLoopTurn();
+        }
       }
       const cancel = bridge.cancel({ sessionId });
       gate.resolve();

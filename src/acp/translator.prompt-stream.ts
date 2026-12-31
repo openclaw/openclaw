@@ -41,6 +41,11 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
+async function allowPendingStdioRead() {
+  await nextTurn();
+  await nextTurn();
+}
+
 type ChatSendAck = {
   runId?: unknown;
   status?: unknown;
@@ -440,7 +445,7 @@ export class AcpTranslatorPromptStream {
               sessionId: params.sessionId,
               update: { sessionUpdate: "config_option_update", configOptions: controls },
             })
-            .then(() => nextTurn()),
+            .then(allowPendingStdioRead),
           admission.closure.promise,
         ]);
         if (!this.ownsPromptAdmission(admission)) {
