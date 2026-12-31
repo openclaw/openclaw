@@ -139,7 +139,7 @@ it.each(["stored", "not stored", "waits again", "stopped", "two commands"] as co
       runId: "first",
       targetAgentId: "main",
       targetSessionKey: "B",
-      getSourceReplyDeliveryMode: () => undefined,
+      getSourceReplyDeliveryMode: () => "automatic",
       custody: { ...owner.request.custody, signal: controller.signal, release: noop },
     });
     source.markAccepted("first");

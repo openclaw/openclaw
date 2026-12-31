@@ -14,6 +14,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
+import * as execProgress from "../../agents/exec-progress-draft.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   createAgentRunDirectAbortError,
@@ -42,6 +43,7 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { createExecRequestOwner, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   registerSessionBindingAdapter,
@@ -73,6 +75,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
@@ -248,11 +251,15 @@ describe("session event target custody", () => {
     },
   );
 
-  it.for(["allowed", "denied"] as const)(
-    "gives a waiting request only an answer that the resumed turn may send (%s)",
+  it.for(["allowed", "denied", "not stored"] as const)(
+    "answers a waiting request and keeps the reply outstanding until it is stored (%s)",
     async (policy, { receiptState: { env, storePath } }) => {
-      const answerCommand = vi.fn<SessionFollowupCompletion["answerCommand"]>(async () => true);
-      using _waiting = vi.spyOn(SessionFollowupCompletion, "waitingForCommand").mockReturnValue({
+      const answerCommand = vi.fn<SessionFollowupCompletion["answerCommand"]>(
+        async () => policy === "allowed",
+      );
+      const owner = createExecRequestOwner({ runId: "waiting" });
+      owner.unansweredUserReply = true;
+      using waiting = vi.spyOn(SessionFollowupCompletion, "waitingForCommand").mockReturnValue({
         answerCommand,
         request: { getSourceReplyDeliveryMode: () => "automatic" },
       } as never);
@@ -268,17 +275,47 @@ describe("session event target custody", () => {
         });
         throw new Error("stop after the terminal hook");
       });
-      await enqueueCompletion(target, { resumesRunId: "waiting" }).settled;
+      await enqueueCompletion(target, withExecRequestOwners({ resumesRunId: "waiting" }, [owner]))
+        .settled;
+      expect(waiting).toHaveBeenCalledWith("waiting");
+      expect(owner.unansweredUserReply).toBe(policy !== "allowed");
       expect(answerCommand).toHaveBeenCalledExactlyOnceWith(
         "resumed",
         expect.objectContaining({
           preparedReply: expect.objectContaining({
-            payloads: policy === "allowed" ? [{ text: "answer" }] : [],
+            payloads: policy === "denied" ? [] : [{ text: "answer" }],
           }),
         }),
       );
     },
   );
+
+  it("keeps a waiting status on the progress card when the request does not take the answer", async ({
+    receiptState: { env },
+  }) => {
+    using waiting = vi.spyOn(SessionFollowupCompletion, "waitingForCommand").mockReturnValue({
+      answerCommand: async () => false,
+      request: {},
+    } as never);
+    const carry = vi.fn(() => true);
+    using progress = vi
+      .spyOn(execProgress, "joinExecWakeProgress")
+      .mockReturnValue({ carry, leave: () => {} });
+    const target = await captureTarget("main", sessionKey, { env });
+    dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      execution.onStarted("resumed");
+      const status = setReplyPayloadMetadata({ text: "waiting" }, { continuationStatus: true });
+      await dispatcherOptions.deliver(status, { kind: "final" });
+      expect(carry).not.toHaveBeenCalled();
+      await execution.onTerminal("resumed", "completed", { payloads: [status] });
+      throw new Error("stop after the terminal hook");
+    });
+    await enqueueCompletion(target, { resumesRunId: "waiting" }).settled;
+    expect(waiting).toHaveBeenCalledWith("waiting");
+    expect(progress).toHaveBeenCalledExactlyOnceWith("waiting", "resumed");
+    expect(carry).toHaveBeenCalledOnce();
+  });
 
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },

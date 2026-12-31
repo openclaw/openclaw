@@ -210,7 +210,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     expect(primary).not.toHaveBeenCalled();
     return;
   }
-  const confirmAnswer = vi.spyOn(owner, "confirmAnswerStored");
+  using confirmAnswer = vi.spyOn(SessionFollowupCompletion.prototype, "confirmAnswerStored");
   if (mode === "later denial") {
     older.mockRejectedValueOnce(new Error("older request was not stored"));
     replaceSessionEntrySync(chat, { ...entry, sendPolicy: "deny" });

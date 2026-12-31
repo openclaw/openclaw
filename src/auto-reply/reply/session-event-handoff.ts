@@ -799,7 +799,7 @@ export function enqueueSessionEventForHost(
     answeredRequest = false;
     for (const [payload, kind] of held) {
       try {
-        await delivery.deliver(payload, kind);
+        await deliver(payload, kind);
       } catch (error) {
         failure ??= error instanceof Error ? error : String(error);
       }
