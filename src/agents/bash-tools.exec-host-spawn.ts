@@ -41,7 +41,7 @@ export async function prepareHostExecSpawn(
     workdir: string;
     shellPathBaseline?: string;
     usePty: boolean;
-    acceptsInput?: boolean;
+    durable?: boolean;
   },
 ) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
@@ -70,7 +70,7 @@ export async function prepareHostExecSpawn(
     const argv0 = params.reviewedShell?.argv0;
     if (
       argv0 &&
-      (params.usePty || params.githubProfileDir) &&
+      (params.usePty || params.githubProfileDir || params.durable) &&
       shellArgs.at(-1) === "-c" &&
       argv0 !== "fish" &&
       isPosixScriptShell(argv0)
@@ -78,7 +78,7 @@ export async function prepareHostExecSpawn(
       shellArgv.push(argv0);
     }
     const tokenProfileDir =
-      params.acceptsInput && !params.usePty && process.platform !== "win32"
+      params.durable === false && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
         : undefined;
     return {

@@ -92,7 +92,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it.each(["child", "pty", "wrapped"])(
+  it.each(["child", "pty", "wrapped", "durable", "fallback"])(
     "binds a bare shell before applying command prefixes for %s",
     async (mode) => {
       vi.stubEnv("SHELL", "bash");
@@ -120,13 +120,27 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
               }
             : undefined,
       });
-      await tool.execute("login-path", { command: "/bin/bash -lc true", pty: mode === "pty" });
-      expect(spawn).toHaveBeenCalledTimes(1);
-      const input = spawn.mock.calls[0]?.[0];
+      const durable = await import("./bash-process-durable.js");
+      using available = vi
+        .spyOn(durable, "canStartDurableExecProcess")
+        .mockResolvedValue(mode === "durable");
+      using launch = vi
+        .spyOn(durable, "startDurableExecProcess")
+        .mockImplementation(async (_, input) => runtimeManagedRun(input));
+      const background = mode === "durable" || mode === "fallback";
+      await tool.execute("login-path", {
+        command: "/bin/bash -lc true",
+        pty: mode === "pty",
+        background,
+      });
+      expect(available).toHaveBeenCalledTimes(background ? 1 : 0);
+      expect(launch).toHaveBeenCalledTimes(mode === "durable" ? 1 : 0);
+      expect(spawn).toHaveBeenCalledTimes(mode === "durable" ? 0 : 1);
+      const input = launch.mock.calls[0]?.[1] ?? spawn.mock.calls[0]?.[0];
       expect(input?.env?.OPENCLAW_PREPEND_PATH).toBe(binDir);
       const shell = [reviewed, "--noprofile", "--norc", "-c", expect.any(String)];
-      if (mode === "child") {
-        expect(input).toMatchObject({ mode, argv: shell, argv0: "bash" });
+      if (mode === "child" || mode === "fallback") {
+        expect(input).toMatchObject({ mode: "child", argv: shell, argv0: "bash" });
       } else {
         const named = [...shell, "bash"];
         const argv = input && "argv" in input ? input.argv : [];
@@ -134,6 +148,41 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       }
     },
   );
+
+  it("reuses saved login consent only in the original working directory", async () => {
+    const cwd = path.join(root, "work");
+    const original = path.join(root, "original");
+    fs.mkdirSync(cwd);
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "save-login" }
+        : { decision: "allow-always" },
+    );
+    const run = async (id: string, nonInteractiveApproval = true) => {
+      const tool = createExecTool({
+        host: "gateway",
+        agentId: "main",
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        messageProvider: "webchat",
+        nonInteractiveApproval,
+      });
+      return (await tool.execute(id, { command: "/bin/sh -lc '/bin/echo ok'" })).details.status;
+    };
+    expect(await run("save", false)).toBe("completed");
+    vi.mocked(callGatewayTool).mockClear();
+    expect(await run("repeat")).toBe("completed");
+    fs.renameSync(cwd, original);
+    fs.mkdirSync(cwd);
+    expect(await run("replacement")).toBe("failed");
+    expect(spawn).toHaveBeenCalledTimes(2);
+    fs.renameSync(cwd, path.join(root, "replacement"));
+    fs.renameSync(original, cwd);
+    expect(await run("restore")).toBe("completed");
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
 
   it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {
     vi.stubEnv("SHELL", undefined);

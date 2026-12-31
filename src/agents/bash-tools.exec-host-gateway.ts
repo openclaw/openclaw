@@ -169,6 +169,7 @@ export async function processGatewayAllowlist(
           : { kind: "shell", text: params.command },
         argv: buildShellCommandInvocation(params.command, reviewedShell).argv,
         cwd: approvedCwdSnapshot?.cwd ?? params.workdir,
+        approvedCwdSnapshot,
         env: params.env,
         overrides: params.requestedEnv,
         agentId: params.agentId,

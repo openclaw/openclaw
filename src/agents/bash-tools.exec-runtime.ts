@@ -598,7 +598,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, durable: Boolean(durable) });
   };
 
   let durable: DurableExecOptions | undefined;
