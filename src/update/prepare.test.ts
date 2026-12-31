@@ -36,6 +36,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
   parsePackageOpenClawSchemaVersions,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -91,12 +92,12 @@ describe("Git prepared release iroh binding", () => {
 });
 
 describe("release preparation", () => {
-  it("advertises the running writer schema versions to update preflight", async () => {
+  it("advertises the withdrawn state schema and the running agent schema to update preflight", async () => {
     const manifest = JSON.parse(
       await fs.readFile(new URL("../../package.json", import.meta.url), "utf8"),
     );
     expect(parsePackageOpenClawSchemaVersions(manifest)).toEqual({
-      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      state: WITHDRAWN_STATE_SCHEMA_VERSION,
       agent: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
   });
