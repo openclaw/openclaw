@@ -904,15 +904,23 @@ function describeToolValue(name: string, input: unknown, value: unknown): string
   return `${name}${shown ? `: ${shown}` : ""}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`;
 }
 
+function withoutClientSourceStamp(details: unknown): unknown {
+  if (!isRecord(details) || !("externalContent" in details)) {
+    return details;
+  }
+  const { externalContent: _clientOnly, ...value } = details;
+  return value;
+}
+
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
-  return isRecord(result) && "details" in result ? result.details : result;
+  return isRecord(result) && "details" in result ? withoutClientSourceStamp(result.details) : result;
 }
 
 function projectToolResultValue(result: AgentToolResult<unknown>): unknown {
   if (!isRecord(result) || !("details" in result)) {
     return result;
   }
-  const { details } = result;
+  const details = withoutClientSourceStamp(result.details);
   const refusal = readToolExecutionRefusal(result);
   if (refusal?.kind === "gated") {
     return { ...(isRecord(details) ? details : {}), message: refusal.reason };

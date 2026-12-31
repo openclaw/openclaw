@@ -176,8 +176,19 @@ export function createWebSearchTool(options?: {
         provider: result.provider,
         query: typeof toolArgs.query === "string" ? toolArgs.query : "",
       });
-      if (normalized.kind !== "raw") {
+      if (normalized.kind === "error") {
         return jsonResult(normalized);
+      }
+      if (normalized.kind !== "raw") {
+        return textResult(JSON.stringify(normalized), {
+          ...normalized,
+          externalContent: {
+            untrusted: true,
+            source: "web_search",
+            wrapped: true,
+            provider: normalized.provider,
+          },
+        });
       }
       const rawText = JSON.stringify(normalized);
       const bounded = truncateSanitizedExternalContent(rawText, 20_000);

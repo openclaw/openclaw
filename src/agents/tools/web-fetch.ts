@@ -413,6 +413,12 @@ async function buildWebFetchPayload(params: {
     extractMode: params.extractMode,
     extractor: boundedExtractor,
     ...(params.providerId ? { provider: params.providerId } : {}),
+    externalContent: {
+      untrusted: true,
+      source: "web_fetch",
+      wrapped: true,
+      ...(params.providerId ? { provider: params.providerId } : {}),
+    },
     truncated: content.truncated || metadataTruncated,
     length: content.length,
     rawLength: providerRawLength,
@@ -887,6 +893,7 @@ export function createWebFetchTool(options?: {
         const {
           extractor: _extractor,
           provider: _provider,
+          externalContent: _externalContent,
           length: _length,
           rawLength: _rawLength,
           fetchedAt: _fetchedAt,

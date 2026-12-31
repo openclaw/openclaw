@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { ToolInputError } from "../tool-input-error.js";
+import { resolveToolSearchConfig } from "../tool-search-config.js";
+import { ToolSearchRuntime } from "../tool-search-runtime.js";
+import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "../tool-search.js";
 import { createWebSearchTool } from "./web-search.js";
 
 const mocks = vi.hoisted(() => ({
@@ -164,4 +167,24 @@ it("bounds hostile 16 MiB raw model output without changing structured compatibi
 
 it("bounds raw provider model text after special-token sanitization expands it", async () => {
   expectBounded(await rawText({ custom: "<s>".repeat(5_000) }), "<s>");
+});
+
+it("stamps search details for client source previews but not the model text or Code Mode value", async () => {
+  mocks.runWebSearch.mockResolvedValue({
+    provider: "brave",
+    result: { results: [{ title: "Guide", url: "https://example.com/guide", snippet: "Route" }] },
+  });
+  const result = await execute();
+  const stamp = { untrusted: true, source: "web_search", wrapped: true, provider: "brave" };
+  expect(result?.details).toMatchObject({ kind: "results", externalContent: stamp });
+  const text = result?.content.find((block) => block.type === "text");
+  expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
+
+  const tool = createWebSearchTool({ config: { tools: { web: { search: { provider: "brave" } } } } });
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: tool ? [tool] : [] });
+  const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig());
+  const value = await runtime.callValue("web_search", { query: "openclaw" });
+  expect(value).toMatchObject({ kind: "results" });
+  expect(value).not.toHaveProperty("externalContent");
 });

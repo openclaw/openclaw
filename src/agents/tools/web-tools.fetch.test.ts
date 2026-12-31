@@ -241,6 +241,16 @@ describe("web_fetch extraction fallbacks", () => {
     expect(spilledText).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it("stamps fetch details for client source previews but not the model text", async () => {
+    installResponse("Readable page text");
+    const { result, details } = await fetchPage("stamped");
+    expect(details).toMatchObject({
+      externalContent: { untrusted: true, source: "web_fetch", wrapped: true },
+    });
+    const text = result?.content.find((block) => block.type === "text");
+    expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
+  });
+
   it("fetches a page again after the response stream breaks and caches the complete retry", async () => {
     const interrupted = new ReadableStream<Uint8Array>({
       start(controller) {
