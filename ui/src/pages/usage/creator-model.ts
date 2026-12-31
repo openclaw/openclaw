@@ -30,27 +30,30 @@ export function createCreatorModelScope(
       }
     | undefined;
 
+  function matchesOverview(result: SessionsUsageResult) {
+    return Boolean(result.comparisonRevision && result.comparisonRevision === overviewRevision());
+  }
+  function isPartial(result: SessionsUsageResult) {
+    return Boolean(result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"));
+  }
   function accept(query: SessionUsageQuery, result: SessionsUsageResult, page?: SessionUsageQuery) {
     const usage = result.overview?.creatorModelUsage;
-    const partial = Boolean(
-      result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"),
-    );
+    const partial = isPartial(result);
+    const mismatch = !matchesOverview(result);
     if (
       usage &&
       (!sameCreatorModel(usage, model) ||
-        (result.comparisonRevision !== overviewRevision() &&
-          (!page || !result.comparisonRevision || partial || !publishOverview(page, result))))
+        (mismatch && !partial && (!page || !publishOverview(page, result))))
     ) {
       report = undefined;
-      if (overviewLoading()) {
-        requested = undefined;
-      }
+      requested = undefined;
       return;
     }
+    const withheld = mismatch && partial;
     report = {
       query,
-      usage,
-      groups: result.aggregates.byCreator,
+      usage: withheld ? undefined : usage,
+      groups: withheld ? undefined : result.aggregates.byCreator,
       partialMessage: result.partial?.message ?? result.cacheStatus?.partial?.message,
       partial,
     };
@@ -65,8 +68,8 @@ export function createCreatorModelScope(
       if (
         signal.aborted ||
         !result.overview?.creatorModelUsage ||
-        !result.comparisonRevision ||
-        result.comparisonRevision === overviewRevision()
+        isPartial(result) ||
+        matchesOverview(result)
       ) {
         return { query: args.query, result };
       }
@@ -134,7 +137,7 @@ export function createCreatorModelScope(
         cancel();
         report = undefined;
       }
-      if (!requested) {
+      if (!requested || (report?.partial && !request.pending)) {
         load();
       }
     },

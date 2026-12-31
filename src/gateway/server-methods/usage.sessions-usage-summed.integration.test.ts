@@ -439,6 +439,38 @@ async function rebuildUsageSummaries(config: ReturnType<typeof getRuntimeConfig>
   return db;
 }
 
+it("does not reuse a comparison revision across an append before the SQL snapshot", async () => {
+  await withOpenClawTestState({ label: "usage-revision-append" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const target = dashboardScope(
+      "intervening-write",
+      path.join(state.sessionsDir("main"), "sessions.json"),
+    );
+    const now = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    await writeUsage(target, state.workspaceDir, 100, now);
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const query = { agentId: "main", range: "7d", projection: "overview" };
+    const before = await readUsage(query, undefined, config);
+    expect(before.totals.totalTokens).toBe(100);
+    expect(before.comparisonRevision).toEqual(expect.any(String));
+    const readSql = usageOverviewSql.loadUsageOverviewSqlAgents;
+    using load = vi
+      .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+      .mockImplementationOnce(async (params) => {
+        await writeUsage(target, state.workspaceDir, 20, now + 10);
+        return readSql(params);
+      });
+    const pair = { provider: "fixture", model: "usage-model" };
+    const scoped = await readUsage({ ...query, creatorModel: pair }, undefined, config);
+    expect(load).toHaveBeenCalledOnce();
+    expect(scoped.totals.totalTokens).toBe(120);
+    expect(scoped.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens: 120 }]);
+    expect(scoped.comparisonRevision).not.toBe(before.comparisonRevision);
+  });
+});
+
 it.each(["separate", "same", "tie", "repeated"] as const)(
   "keeps the dominant measured session group while comparing exact recorded models (%s)",
   async (scenario) => {

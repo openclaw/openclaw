@@ -52,8 +52,9 @@ import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-s
 const costUsageCache = new Map<string, UsageCacheEntry<CostUsageSummary>>();
 export type SessionsUsageSnapshot = Pick<
   SessionsUsageResult,
-  "updatedAt" | "sessions" | "cacheStatus" | "partial" | "comparisonRevision"
+  "updatedAt" | "sessions" | "cacheStatus" | "partial"
 > & {
+  comparisonSourceRevision?: string;
   scopedCreatorKey?: string;
   sources: UsageSessionSelection[];
   overviewUsage?: UsageOverviewUsage;
@@ -262,20 +263,33 @@ function sessionsUsageRevision(
   return `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
 }
 
-export function usageComparisonRevision(
+export function usageComparisonSourceRevision(
   configRef: OpenClawConfig,
   sessionRevision: number,
   visibilityIdentity?: string,
 ) {
-  return hash(
-    "sha256",
-    JSON.stringify([
-      sessionsUsageRevision({ configRef, visibilityIdentity }),
-      sessionRevision,
-      readGatewayAccessRevision(),
-      visibilityIdentity,
-    ]),
-  );
+  return JSON.stringify([
+    sessionsUsageRevision({ configRef, visibilityIdentity }),
+    sessionRevision,
+    readGatewayAccessRevision(),
+    visibilityIdentity,
+  ]);
+}
+
+export function usageComparisonRevision(
+  configRef: OpenClawConfig,
+  source: string | undefined,
+  totalTokens: number,
+  visibilityIdentity?: string,
+) {
+  if (
+    !source ||
+    source !==
+      usageComparisonSourceRevision(configRef, readSessionRowChangeRevision(), visibilityIdentity)
+  ) {
+    return undefined;
+  }
+  return hash("sha256", JSON.stringify([source, totalTokens]));
 }
 
 export async function loadSessionsUsageSnapshotCached(

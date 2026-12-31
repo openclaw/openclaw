@@ -487,25 +487,29 @@ it("shows measured history without a selectable session as not recorded", async 
   );
 });
 
-it("preserves the scoped time-budget recovery hint without changing the full report", async () => {
-  const hint =
-    "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
-  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
-    method !== "sessions.usage"
-      ? { providers: [] }
-      : params?.creatorModel
-        ? { ...report(params), partial: { reason: "time-budget", message: hint } }
-        : report(params),
-  );
-  await pick(page.element, "shared, first");
-  await waitForSolid(() =>
-    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(hint),
-  );
-  expect(cells(page.element)).toEqual(["81"]);
-  expect(page.read().data.partialNotice).toBeNull();
-  await pick(page.element, "All models and providers");
-  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
-});
+it.each(["initial", "newer"])(
+  "preserves the scoped time-budget recovery hint without mixing revisions (%s)",
+  async (revision) => {
+    const hint =
+      "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
+    const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+      method !== "sessions.usage"
+        ? { providers: [] }
+        : params?.creatorModel
+          ? { ...report(params, rows, revision), partial: { reason: "time-budget", message: hint } }
+          : report(params),
+    );
+    await pick(page.element, "shared, first");
+    await waitForSolid(() =>
+      expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(hint),
+    );
+    expect(cells(page.element)).toEqual(revision === "initial" ? ["81"] : []);
+    expect(page.read().data.totals?.totalTokens).toBe(227);
+    expect(page.read().data.partialNotice).toBeNull();
+    await pick(page.element, "All models and providers");
+    expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
+  },
+);
 
 it("makes both sides of a merged legacy identity reachable without inventing a split", async () => {
   const source = [
