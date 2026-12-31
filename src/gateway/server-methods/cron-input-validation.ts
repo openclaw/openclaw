@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertValidCronAnnounceDelivery,
   assertValidCronFailureAlert,
+  resolveCronFailureValidationRoute,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
 import {
@@ -32,7 +33,10 @@ import {
 } from "../../cron/run-authority.js";
 import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
+import {
+  isFailureAlertEnabled,
+  retargetFailureDelivery,
+} from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
 import {
   assertFailureDestinationSupport,
@@ -222,9 +226,24 @@ export async function assertValidCronUpdatePatch(params: {
   const failureAlertRoutingPatched =
     failureAlertPatch &&
     ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
-  const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
-  const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
-  const alertNewlyEnabled = currentAlert === null && nextAlert !== null;
+  const currentAlert = resolveCronFailureValidationRoute({
+    cfg: params.cfg,
+    owner: params.currentJob,
+    delivery: params.currentJob.delivery,
+    failureAlert: params.currentJob.failureAlert,
+    defaultAgentId: params.defaultAgentId,
+  });
+  const nextAlert = resolveCronFailureValidationRoute({
+    cfg: params.cfg,
+    owner: nextJob,
+    delivery: effectiveDelivery,
+    failureAlert: nextJob.failureAlert,
+    defaultAgentId: params.defaultAgentId,
+  });
+  const alertNewlyEnabled =
+    isFailureAlertEnabled(params.cfg.cron, nextJob.failureAlert) &&
+    (!isFailureAlertEnabled(params.cfg.cron, params.currentJob.failureAlert) ||
+      (currentAlert === null && nextAlert !== null));
   const alertRouteChanged =
     currentAlert?.mode !== nextAlert?.mode ||
     currentAlert?.channel !== nextAlert?.channel ||

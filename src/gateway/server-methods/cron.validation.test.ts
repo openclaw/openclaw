@@ -2402,6 +2402,81 @@ describe("cron method validation", () => {
     },
   );
 
+  it.each([
+    [{ enabled: true, after: 2 }, true],
+    [{ enabled: true, after: 2, to: "123" }, false],
+    [{ enabled: true, after: 2, to: "telegram:123" }, true],
+  ] as const)(
+    "distinguishes main-reminder policy from an explicit failure recipient: %j",
+    async (failureAlert, accepted) => {
+      setRuntimeConfig({ ...telegramSlackConfig(), cron: { failureAlert } });
+      const { context, respond } = await invokeCronAdd(
+        agentTurnCronParams({
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "Reminder" },
+        }),
+      );
+      if (accepted) {
+        expect(context.cron.add).toHaveBeenCalled();
+        expectCronSuccess(respond);
+      } else {
+        expect(context.cron.add).not.toHaveBeenCalled();
+        expectResponseError(respond, failureAlertChannelError);
+      }
+    },
+  );
+
+  it.each([
+    ["123", false],
+    ["telegram:123", true],
+  ] as const)(
+    "validates an agent move from explicit last to recipient %s",
+    async (to, accepted) => {
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        agents: { entries: { main: {}, other: {} } },
+        cron: {
+          agents: {
+            main: { failureAlert: { channel: "last", to: "123" } },
+            other: { failureAlert: { to } },
+          },
+        },
+      });
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { agentId: "other" } },
+        createCronJob({ agentId: "main", delivery: { mode: "none" } }),
+      );
+      if (accepted) {
+        expect(context.cron.update).toHaveBeenCalled();
+        expectCronSuccess(respond);
+      } else {
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, failureAlertChannelError);
+      }
+    },
+  );
+
+  it("revalidates a failure route when an agent move loses the saved creator conversation", async () => {
+    setRuntimeConfig({ ...telegramSlackConfig(), agents: { entries: { main: {}, other: {} } } });
+    const current = {
+      ...createCronJob({
+        agentId: "main",
+        failureAlert: {},
+        delivery: { mode: "none", failureDestination: nestedAnnouncement },
+      }),
+      sourceConversation: {
+        sessionKey: "agent:main:telegram:direct:123",
+        sessionId: "saved-conversation",
+      },
+    };
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { agentId: "other" } },
+      current,
+    );
+    expect(context.cron.update).not.toHaveBeenCalled();
+    expectResponseError(respond, failureAlertChannelError);
+  });
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

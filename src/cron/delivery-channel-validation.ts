@@ -134,7 +134,7 @@ function failureAlertValidationJob(params: CronDeliveryValidation) {
   };
 }
 
-function inheritedFailureRoute(params: CronDeliveryValidation) {
+export function resolveCronFailureValidationRoute(params: CronDeliveryValidation) {
   const route = resolveFailureAlertRoute(
     { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
     failureAlertValidationJob(params),
@@ -206,7 +206,7 @@ export async function assertValidCronAnnounceDelivery(
       !failureDestination.to &&
       (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
     ) {
-      const inherited = inheritedFailureRoute(params);
+      const inherited = resolveCronFailureValidationRoute(params);
       if (inherited?.mode === "webhook") {
         return;
       }
@@ -228,8 +228,11 @@ export async function assertValidCronFailureAlert(
   if (!isFailureAlertEnabled(params.cfg.cron, params.failureAlert)) {
     return;
   }
-  const failureAlert = inheritedFailureRoute(params);
-  if (!failureAlert) {
+  const failureAlert = resolveCronFailureValidationRoute(params);
+  if (
+    !failureAlert ||
+    (!failureAlert.alternateRoute && !failureAlert.channel && !failureAlert.to)
+  ) {
     return;
   }
   if (failureAlert.mode === "webhook") {
