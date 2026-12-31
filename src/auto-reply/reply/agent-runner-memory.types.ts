@@ -34,6 +34,7 @@ export type MemoryFlushRunParams = {
   runtimePolicySessionKey?: string;
   storePath?: string;
   replyOperation?: ReplyOperation;
+  watchdog?: ReplyOperation["watchdog"];
   abortSignal?: AbortSignal;
   attemptSignal?: AbortSignal;
   beforeFlush?: () => Promise<void>;

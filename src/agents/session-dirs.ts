@@ -11,7 +11,10 @@ import {
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import {
   assertSupportedAgentSchemaVersion,
@@ -73,12 +76,13 @@ export function isLeftoverFolder(folder: string, configured: readonly string[]):
       return false;
     }
     if (hasContent("-wal")) {
-      ({ owner, used } = hasContent("-shm")
-        ? readInPlace(resolveReadOnlyShmSqliteFileUri(file))
-        : withArtifactPreservingStateReads(
-            () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
-            { agentDatabases: true },
-          ));
+      ({ owner, used } =
+        hasContent("-shm") && (owner || !isArtifactPreservingStateRead("agent"))
+          ? readInPlace(resolveReadOnlyShmSqliteFileUri(file))
+          : withArtifactPreservingStateReads(
+              () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
+              { agentDatabases: true },
+            ));
     }
     if (
       !owner ||
