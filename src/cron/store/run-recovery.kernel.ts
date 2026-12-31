@@ -67,7 +67,8 @@ function recordInterruptedRun(params: {
         error: STARTUP_INTERRUPTED_ERROR,
         delivered: false,
         deliveryStatus: interrupted.deliveryStatus ?? "unknown",
-        deliveryError: STARTUP_INTERRUPTED_ERROR,
+        deliveryError:
+          interrupted.deliveryStatus === "not-requested" ? undefined : STARTUP_INTERRUPTED_ERROR,
         failureNotificationDelivery: job ? failureNotificationDeliveryFromJobState(job) : undefined,
         runId: interrupted.runId,
         runAtMs: interrupted.runAtMs,
