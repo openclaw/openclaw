@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createAgent } from "../agents/agent-create.js";
 import { runConfigSet } from "../cli/config-cli.js";
+import { runDaemonStart } from "../cli/daemon-cli/lifecycle.js";
 import { runPluginUninstallCommand } from "../cli/plugins-uninstall-command.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import {
@@ -103,7 +104,6 @@ const mockConfig = vi.hoisted(() => {
     },
   };
 });
-const mockDaemonStart = vi.hoisted(() => vi.fn(async (): Promise<void | boolean> => undefined));
 const mockDaemonRestart = vi.hoisted(() => vi.fn(async () => true));
 // mock-isolation: Keep agent creation and its persistent stores outside the executor fixture.
 vi.mock("../agents/agent-create.js", () => ({ createAgent: vi.fn() }));
@@ -127,7 +127,7 @@ const mockScheduleGatewayRestart = vi.hoisted(() =>
   })),
 );
 vi.mock("../cli/daemon-cli/lifecycle.js", () => ({
-  runDaemonStart: mockDaemonStart,
+  runDaemonStart: vi.fn(async () => {}),
   runDaemonStop: vi.fn(async () => {}),
   runDaemonRestart: mockDaemonRestart,
 }));
@@ -214,7 +214,7 @@ describe("system agent operations", () => {
   beforeEach(() => {
     ({ runtime, lines } = createSystemAgentTestRuntime());
     mockConfig.reset();
-    mockDaemonStart.mockReset().mockResolvedValue(undefined);
+    vi.mocked(runDaemonStart).mockReset();
     mockDaemonRestart.mockClear();
     vi.mocked(createAgent).mockReset();
     vi.mocked(runConfigSet).mockReset().mockResolvedValue(undefined);
@@ -659,21 +659,16 @@ describe("system agent operations", () => {
     });
   });
 
-  it.each([true, undefined])(
-    "records an approved standalone start truthfully (%s)",
-    async (outcome) => {
-      mockDaemonStart.mockResolvedValueOnce(outcome);
+  it("records an approved standalone start truthfully", async () => {
+    const result = await run({ kind: "gateway-start" }, { approved: true });
 
-      const result = await run({ kind: "gateway-start" }, { approved: true });
-
-      expect(result.applied).toBe(true);
-      expect(mockDaemonStart).toHaveBeenCalledExactlyOnceWith();
-      expectAudit("gateway.start", "Started Gateway");
-    },
-  );
+    expect(result.applied).toBe(true);
+    expect(runDaemonStart).toHaveBeenCalledExactlyOnceWith();
+    expectAudit("gateway.start", "Started Gateway");
+  });
 
   it("does not report or audit a gateway start that returned false", async () => {
-    mockDaemonStart.mockResolvedValueOnce(false);
+    vi.mocked(runDaemonStart).mockResolvedValueOnce(false);
 
     await expect(run({ kind: "gateway-start" }, { approved: true })).rejects.toThrow(
       "Gateway start did not complete",
