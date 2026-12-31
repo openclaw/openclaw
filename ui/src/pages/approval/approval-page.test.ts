@@ -772,7 +772,7 @@ it.each([
     "Update this app to decide.",
   ],
 ] as const)(
-  "says nothing about a %s until a read finds the approval %s",
+  "calls a %s unknown until trying again finds the approval %s",
   async (_name, status, failure, reason) => {
     let readable = true;
     let decided = false;
@@ -787,16 +787,20 @@ it.each([
       }
       return get(decided && status === "allowed" ? terminal() : pendingApproval());
     });
-    const { page, source } = await createPage(request);
+    const { page } = await createPage(request);
     decision(page).click();
     await waitForSolid(() => expect(busy(page)).toBe("false"));
     const alerts = () =>
       [...page.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent?.trim());
-    expect(alerts()).toHaveLength(1);
-    expect(alerts()[0]).toContain("Disconnected");
+    expect(alerts()).toEqual([
+      expect.stringContaining("Disconnected"),
+      "Couldn’t check whether your decision was saved.",
+    ]);
+    expect(decision(page).disabled).toBe(true);
     readable = true;
-    source.update({ phase: "reconnecting" });
-    source.update({ phase: "connected" });
+    [...page.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Try again")!
+      .click();
     await waitForSolid(() => expect(alerts()).toEqual(reason ? [reason] : []));
     if (status === "allowed") {
       expect(text(page, "h1")).toBe("Approved");
@@ -805,7 +809,38 @@ it.each([
   },
 );
 
-it("says nothing about a decision while the connection is lost", async () => {
+it("lets people try again within thirty seconds when the record never arrives", async () => {
+  vi.useFakeTimers();
+  let decided = false;
+  const request = vi.fn(
+    (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) => {
+      if (method === "approval.resolve") {
+        decided = true;
+        return Promise.reject(new Error("request timed out"));
+      }
+      return decided
+        ? new Promise((_resolve, reject) => {
+            if (options?.timeoutMs) {
+              setTimeout(() => reject(new Error("request timed out")), options.timeoutMs);
+            }
+          })
+        : Promise.resolve(get());
+    },
+  );
+  const { page } = await createPage(request as unknown as GatewayRequestHandler);
+  decision(page).click();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await settle(page, 3);
+  const retry = [...page.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "Try again",
+  );
+  expect(retry?.disabled).toBe(false);
+  expect(decision(page).disabled).toBe(true);
+  expect(page.textContent).toContain("Couldn’t check whether your decision was saved.");
+  expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+});
+
+it("calls a decision unknown while the connection is lost", async () => {
   const held = Promise.withResolvers<ApprovalResolveResult>();
   const { page, source } = await createPage(decisionRequest(held.promise));
   decision(page).click();
@@ -814,6 +849,7 @@ it("says nothing about a decision while the connection is lost", async () => {
   held.reject(new Error("gateway closed (1006)"));
   await settle(page, 3);
   expect(page.textContent).not.toContain("wasn’t saved");
+  expect(page.textContent).toContain("Couldn’t check whether your decision was saved.");
   source.update({ phase: "connected" });
   await waitForSolid(() =>
     expect(text(page, '[role="alert"]')).toBe("Your decision wasn’t saved. Choose again."),

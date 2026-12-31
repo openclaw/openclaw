@@ -62,8 +62,8 @@ const replyRequest = (response: Promise<unknown>) =>
 const reviewOnly =
   "You can review this request, but you don’t have permission to approve or deny it.";
 registerApprovalsEnglish();
-const unconfirmed =
-  "Couldn’t confirm your decision. Refresh to check its status before trying again.";
+const unconfirmed = "Couldn’t check whether your decision was saved.";
+const checking = "Checking whether your decision was saved…";
 const notSaved = "Your decision wasn’t saved. Choose again.";
 const notFound = () =>
   Object.assign(new Error("approval not found"), { details: { reason: "APPROVAL_NOT_FOUND" } });
@@ -814,7 +814,7 @@ describe("application approval overlays", () => {
     ]);
   });
 
-  it("accepts a new decision within thirty seconds when the record never arrives", async () => {
+  it("offers another check within thirty seconds when the record never arrives", async () => {
     vi.useFakeTimers();
     const request = vi.fn(
       (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) =>
@@ -833,15 +833,17 @@ describe("application approval overlays", () => {
     void overlays.decideApproval("allow-once", "silent");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(overlays.snapshot.approvalBusy).toBe(false);
-    expectError(overlays, "silent", unconfirmed);
-    void overlays.decideApproval("allow-once", "silent");
+    expectError(overlays, "silent", checking);
+    void overlays.checkDecision("silent");
     await vi.advanceTimersByTimeAsync(24_000);
-    expect(decisionsSent(request)).toBe(1);
+    expect(readsSent(request)).toBe(1);
     await vi.advanceTimersByTimeAsync(1_000);
     expectError(overlays, "silent", unconfirmed);
-    void overlays.decideApproval("allow-once", "silent");
+    void overlays.checkDecision("silent");
     await vi.advanceTimersByTimeAsync(0);
-    expect(decisionsSent(request)).toBe(2);
+    expectError(overlays, "silent", checking);
+    expect(readsSent(request)).toBe(2);
+    expect(decisionsSent(request)).toBe(1);
   });
 
   it("keeps reading one approval back while a decision on another fails", async () => {
@@ -908,6 +910,23 @@ describe("application approval overlays", () => {
       "Allowed: echo first",
     ]);
     expect(decisionsSent(request)).toBe(2);
+  });
+
+  it("does not leave a card checking after approval rights are withdrawn", async () => {
+    const request = vi.fn<RequestFn>(async (method) => {
+      if (method === "approval.resolve") {
+        throw new Error("request timed out");
+      }
+      return method === "approval.get" ? new Promise(() => {}) : [approval("open", 1_000)];
+    });
+    const { harness, overlays } = fixture(request, ["operator.approvals"]);
+    await flushMicrotasks();
+    void overlays.decideApproval("allow-once", "open");
+    await vi.waitFor(() => expectError(overlays, "open", checking));
+    harness.setScopes(["operator.read"]);
+    harness.setScopes(["operator.approvals"]);
+    await vi.waitFor(() => expectQueue(overlays, "open"));
+    expect(overlays.snapshot.approvalErrors.size).toBe(0);
   });
 
   it("reads two lost decisions back after one reconnect", async () => {
@@ -980,7 +999,7 @@ describe("application approval overlays", () => {
     await decision;
     expectQueue(overlays, "lost");
     expect(readsSent(request)).toBe(0);
-    expectError(overlays, "lost", unconfirmed);
+    expectError(overlays, "lost", checking);
 
     harness.update({ phase: "connected" });
 
@@ -1004,31 +1023,51 @@ describe("application approval overlays", () => {
     ]);
   });
 
-  it("keeps a projected approval open when its record cannot be read", async () => {
-    vi.useFakeTimers();
-    let available = false;
-    const request = vi.fn<RequestFn>(async (method, params) => {
-      if (method.startsWith("approval.") && !available) {
-        throw new Error("gateway unavailable");
+  it.each([
+    [
+      "allowed",
+      record("projected", "allowed", "allow-once"),
+      undefined,
+      ["Allowed: echo projected"],
+    ],
+    ["still open", record("projected", "pending"), notSaved, []],
+  ] as const)(
+    "finds a projected approval %s by checking again after three failed reads",
+    async (_name, reply, error, toasts) => {
+      vi.useFakeTimers();
+      vi.mocked(showToast).mockClear();
+      let available = false;
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method.startsWith("approval.") && !available) {
+          throw new Error("gateway unavailable");
+        }
+        return method === "approval.get" ? reply : [];
+      });
+      const { overlays } = fixture(request);
+      const projected = { ...approval("projected", 1_000), kind: "exec" as const };
+
+      const decision = overlays.decideApproval("allow-once", projected.id, projected);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await decision;
+      expect(readsSent(request)).toBe(3);
+      expectError(overlays, projected.id, unconfirmed);
+      expect(overlays.snapshot.approvalBusy).toBe(false);
+
+      available = true;
+      await overlays.decideApproval("deny", projected.id, projected);
+      expect(decisionsSent(request)).toBe(1);
+      await overlays.checkDecision(projected.id);
+      expect(readsSent(request)).toBe(4);
+      expect(decisionsSent(request)).toBe(1);
+      expect(overlays.snapshot.approvalErrors.get(projected.id)).toBe(error);
+      expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual(toasts);
+
+      if (error) {
+        await overlays.decideApproval("deny", projected.id, projected);
+        expect(decisionsSent(request)).toBe(2);
       }
-      return successfulReply(method, params);
-    });
-    const { overlays } = fixture(request);
-    const projected = { ...approval("projected", 1_000), kind: "exec" as const };
-
-    const decision = overlays.decideApproval("allow-once", projected.id, projected);
-    await vi.advanceTimersByTimeAsync(3_000);
-    await decision;
-
-    expect(request.mock.calls.filter(([method]) => method === "approval.get")).toHaveLength(3);
-    expectError(overlays, projected.id, unconfirmed);
-    expect(overlays.snapshot.approvalBusy).toBe(false);
-    expect(decisionsSent(request)).toBe(1);
-
-    available = true;
-    await overlays.decideApproval("allow-once", projected.id, projected);
-    expect(overlays.snapshot.approvalErrors.has(projected.id)).toBe(false);
-  });
+    },
+  );
 });
 
 registerOverlayPairingAccessTests();

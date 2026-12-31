@@ -89,7 +89,9 @@ suite.define(() => {
         await card.waitFor({ state: "detached" });
       }
       await capture();
-      expect(await page.getByText("Couldn’t confirm your decision").count()).toBe(0);
+      expect(await page.getByText("Couldn’t check whether your decision was saved.").count()).toBe(
+        0,
+      );
       expect(await gateway.getRequests("approval.resolve")).toHaveLength(1);
     });
   });

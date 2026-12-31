@@ -98,8 +98,9 @@ function renderSurface(
   presentation?: "mobile",
   canGrant = true,
   application?: ApplicationContext,
+  error: string | null = null,
 ) {
-  const props = { ...ready, approval: request, canGrant };
+  const props = { ...ready, approval: request, canGrant, error };
   const surface = () =>
     variant === "sidebar"
       ? createComponent(SidebarApprovalRow, {
@@ -513,6 +514,39 @@ describe("exec approval card", () => {
       );
     },
   );
+
+  it.each([
+    ["inline", "exec"],
+    ["modal", "exec"],
+    ["modal", "plugin"],
+    ["sidebar", "exec"],
+  ] as const)("only offers to check an unknown decision (%s, %s)", (variant, kind) => {
+    const request = plugin({ title: "Review command", description: "Run the test suite" }, true);
+    const approval = { ...request, kind } as ExecApprovalRequest;
+    const checkDecision = vi.fn(async () => undefined);
+    const onDecision = vi.fn();
+    renderSurface(
+      approval,
+      variant,
+      onDecision,
+      undefined,
+      true,
+      { overlays: { checkDecision } } as unknown as ApplicationContext,
+      "Couldn’t check whether your decision was saved.",
+    );
+    const check = buttons().find((button) => button.textContent?.trim() === "Check again");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn’t check whether your decision was saved.",
+    );
+    for (const button of buttons()) {
+      if (/Allow|Deny/u.test(button.textContent ?? "")) {
+        expect(button.disabled).toBe(true);
+      }
+    }
+    check!.click();
+    expect(checkDecision).toHaveBeenCalledExactlyOnceWith(approval.id);
+    expect(onDecision).not.toHaveBeenCalled();
+  });
 
   it("shows the full plugin request detail as plain text in the modal card", () => {
     const detail = `  Command: pnpm test\n${"review context\n".repeat(700)}<script>blocked()</script>`;
