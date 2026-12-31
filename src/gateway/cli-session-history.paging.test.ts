@@ -159,30 +159,57 @@ function readPreparedPage(
   });
 }
 
-it("keeps independent native replies beside a legacy delivery mirror", async () => {
-  await withPagingHistory("cli-legacy-mirror", async (fixture) => {
-    const saved = local("legacy", null, "Status.\n\n**Ready.**", 3000);
-    await fixture.setEvents([
-      {
-        ...saved,
-        message: {
-          ...saved.message,
-          provider: "openclaw",
-          model: "delivery-mirror",
-          __openclaw: cliMeta("ready", fixture.nativeId),
+it.each(["legacy", "recorded"] as const)(
+  "keeps independent native replies beside a %s delivery mirror",
+  async (mode) => {
+    await withPagingHistory("cli-mirror-coverage", async (fixture) => {
+      const recorded = mode === "recorded";
+      const text = recorded ? "Ready.".repeat(500) : "Status.\n\n**Ready.**";
+      const saved = local("mirror", null, text, 3000);
+      await fixture.setEvents([
+        {
+          ...saved,
+          message: {
+            ...saved.message,
+            provider: "openclaw",
+            model: "delivery-mirror",
+            __openclaw: {
+              ...cliMeta("ready", fixture.nativeId),
+              ...(recorded && { cliCoveredExternalIds: ["ready"] }),
+            },
+          },
         },
-      },
-    ]);
-    await fs.writeFile(
-      fixture.filePath,
-      [native("status", "Status.", 1000), native("ready", "Ready.", 2000)].join("\n"),
-    );
-    const page = await fixture.owner.run(fixture.target.database, () =>
-      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
-    );
-    expect(page.messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "legacy"]);
-  });
-});
+      ]);
+      await fs.writeFile(
+        fixture.filePath,
+        [
+          native("status", recorded ? text : "Status.", 1000),
+          native("ready", recorded ? text : "Ready.", 2000),
+          ...(recorded ? [native("short", "Independent.", 2500)] : []),
+        ].join("\n"),
+      );
+      const page = await fixture.owner.run(fixture.target.database, () =>
+        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+      );
+      expect(page.messages.map(readChatHistoryMessageId)).toEqual(
+        recorded ? ["status", "short", "mirror"] : ["status", "ready", "mirror"],
+      );
+      expect(extractAssistantTranscriptSourceText(page.messages.at(-1))).toBe(text);
+      if (recorded) {
+        const limited = await fixture.owner.run(fixture.target.database, () =>
+          withCliReader(historyParams(fixture, fixture.homeDir), fixture.readers, (cli) =>
+            cli.readers.readSessionMessagesPageWithStatsAsync(fixture.scope, {
+              offset: 0,
+              maxMessages: 3,
+              maxBytes: 2000,
+            }),
+          ),
+        );
+        expect(limited.messages.map(readChatHistoryMessageId)).toEqual(["mirror"]);
+      }
+    });
+  },
+);
 
 it("keeps clipped native markup out of reopened history", async () => {
   await withPagingHistory("cli-clipped", async (fixture) => {

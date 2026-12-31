@@ -59,6 +59,7 @@ export type CliHistoryReaders = SessionTranscriptPageReader & {
 };
 type Readers = CliHistoryReaders;
 type CachedIndex = {
+  mirrorBytes: Map<number, number>;
   database?: EngineConnection;
   key: string;
   index: CliHistoryIndex;
@@ -151,7 +152,7 @@ function nativeAnswerCoverage() {
     match(message: unknown, localId: number) {
       const row = asOptionalRecord(message);
       if (row?.role !== "assistant") {
-        return;
+        return undefined;
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
@@ -168,12 +169,12 @@ function nativeAnswerCoverage() {
             covered.set(index, localId);
           }
         }
-        return;
+        return isOpenClawDeliveryMirrorAssistantMessage(row) ? row : undefined;
       }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
       if (!group || !source?.text || !source.supported || source.thinking) {
-        return;
+        return undefined;
       }
       const digest = hash(source.text.trimEnd()).digest("hex");
       if (digest === group.whole) {
@@ -183,6 +184,7 @@ function nativeAnswerCoverage() {
       } else if (digest === group.tail) {
         covered.set(group.indices.at(-1)!, localId);
       }
+      return undefined;
     },
   };
 }
@@ -295,12 +297,17 @@ export async function prepareCliSessionHistoryReader(
       let activeSource = false;
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
+      const mirrorBytes = new Map<number, number>();
       const localRow = (message: unknown) => {
         const seq = readChatHistoryMessageSeq(message);
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
-        coverage.match(message, seq - 1);
+        const mirror = coverage.match(message, seq - 1);
+        if (mirror) {
+          mirrorBytes.set(seq, Buffer.byteLength(JSON.stringify(mirror)));
+          return { message: { ...mirror, content: undefined, text: undefined }, seq };
+        }
         return { message, seq };
       };
       for (;;) {
@@ -355,6 +362,7 @@ export async function prepareCliSessionHistoryReader(
       index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
+          mirrorBytes,
           database: revision?.database,
           key,
           index,
@@ -370,7 +378,15 @@ export async function prepareCliSessionHistoryReader(
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          index,
+          mirrorBytes,
+          readWindow,
+          displaySource,
+          leafEventId,
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
@@ -404,6 +420,13 @@ export async function prepareCliSessionHistoryReader(
   };
   const readRange = async (start: number, end: number, maxBytes = Number.POSITIVE_INFINITY) => {
     const selected = index.rows(start, end);
+    if (cached.mirrorBytes.size) {
+      for (const row of selected) {
+        if (row.local_seq !== null) {
+          row.bytes = cached.mirrorBytes.get(row.local_seq) ?? row.bytes;
+        }
+      }
+    }
     let bytes = 0;
     let first = selected.length;
     while (
