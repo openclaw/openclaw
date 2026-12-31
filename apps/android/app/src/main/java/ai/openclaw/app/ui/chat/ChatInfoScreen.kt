@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatArtifact
 import ai.openclaw.app.chat.ChatSessionDevice
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
@@ -46,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,7 @@ internal data class ChatInfoState(
   val archived: Boolean = false,
   val canManage: Boolean = false,
   val canReset: Boolean = false,
+  val canExport: Boolean = false,
   val contextUsage: ChatContextUsage? = null,
   val device: ChatSessionDevice? = null,
   val deviceName: String? = null,
@@ -105,6 +108,7 @@ internal class ChatInfoActions(
   val onMove: () -> Unit,
   val onSetArchived: (Boolean) -> Unit,
   val onReset: () -> Unit,
+  val onExport: () -> Unit,
 )
 
 /** Details of the open chat. The chat stays composed below, so its draft and reading position survive. */
@@ -148,6 +152,14 @@ internal fun ChatInfoScreen(
 
   val people by viewModel.chatPeople.collectAsState()
   var peopleOpen by remember(owner) { mutableStateOf(false) }
+  val messages by viewModel.chatMessages.collectAsState()
+  val historyPaging by viewModel.chatHistoryPaging.collectAsState()
+  var filesAttempt by remember(owner) { mutableIntStateOf(0) }
+  val files = rememberChatInfoFiles(viewModel, owner, connection.isConnected, filesAttempt)
+  var filesOpen by rememberSaveable(sessionKey) { mutableStateOf(false) }
+  var openArtifact by remember(owner) { mutableStateOf<ChatArtifact?>(null) }
+  var exportOpen by remember(owner) { mutableStateOf(false) }
+  val title = chatInfoTitle(session, main = isMainChat(session, sessionKey, mainSessionKey), agentName = agentName)
   var resetSessionId by remember(owner) { mutableStateOf<String?>(null) }
   var resetting by remember(owner) { mutableStateOf(false) }
   var resetFailed by remember(owner) { mutableStateOf(false) }
@@ -168,7 +180,7 @@ internal fun ChatInfoScreen(
   ChatInfoContent(
     state =
       ChatInfoState(
-        title = chatInfoTitle(session, main = isMainChat(session, sessionKey, mainSessionKey), agentName = agentName),
+        title = title,
         agentName = agentName,
         agent = agent,
         folder = session?.category?.trim()?.takeIf(String::isNotEmpty),
@@ -176,6 +188,7 @@ internal fun ChatInfoScreen(
         archived = session?.archived == true,
         canManage = session != null && canManageChat(session, scopes),
         canReset = session?.sessionId != null && canManageChat(session, scopes) && canResetChat,
+        canExport = messages.isNotEmpty(),
         contextUsage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions),
         device = session?.device,
         deviceName = deviceName,
@@ -194,13 +207,41 @@ internal fun ChatInfoScreen(
         onOpenChanges = { reviewDiff.open(owner, sessionKey) },
         onRetryChanges = { changesRefresh++ },
         onMove = { session?.let(sessionActions::move) },
+        onExport = { exportOpen = true },
         onReset = {
           resetFailed = false
           resetSessionId = session?.sessionId
         },
         onSetArchived = { archived -> session?.let { sessionActions.setArchived(it, archived) } },
       ),
+    files = {
+      ChatInfoRecentFiles(
+        files = files,
+        loadImage = viewModel::loadChatImageArtifact,
+        onOpen = { openArtifact = it },
+        onSeeAll = { filesOpen = true },
+        onRetry = { filesAttempt++ },
+      )
+    },
   )
+
+  if (filesOpen) {
+    ChatInfoFilesScreen(
+      files = files,
+      messages = messages,
+      connected = connection.isConnected,
+      loadImage = viewModel::loadChatImageArtifact,
+      onOpen = { openArtifact = it },
+      onRetry = { filesAttempt++ },
+      onBack = { filesOpen = false },
+    )
+  }
+  openArtifact?.let { item ->
+    ChatArtifactViewer(item, viewModel, connection.isConnected, onDismiss = { openArtifact = null })
+  }
+  if (exportOpen) {
+    ChatExportSheet(title, agentName, messages, hasOlderMessages = historyPaging.hasOlder, onDismiss = { exportOpen = false })
+  }
 
   if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
   resetSessionId?.let { expectedSessionId ->
@@ -283,6 +324,7 @@ internal fun canManageChat(
 internal fun ChatInfoContent(
   state: ChatInfoState,
   actions: ChatInfoActions,
+  files: @Composable () -> Unit = {},
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column(Modifier.fillMaxSize()) {
@@ -299,6 +341,7 @@ internal fun ChatInfoContent(
           ChatInfoIdentity(state)
           ChatInfoControls(state, actions)
           ChatInfoCode(state, actions)
+          files()
           ChatInfoManagement(state, actions)
         }
       }
@@ -417,8 +460,11 @@ private fun ChatInfoManagement(
 ) {
   val files = state.canManage && !state.main
   val resets = state.canReset && !state.archived
-  if (!files && !resets) return
+  if (!files && !resets && !state.canExport) return
   HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+  if (state.canExport) {
+    ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_ios_share), title = nativeString("Export chat"), onClick = actions.onExport)
+  }
   if (files && !state.archived) {
     ClawRow(
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_drive_file_move),
