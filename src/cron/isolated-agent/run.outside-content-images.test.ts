@@ -51,7 +51,9 @@ describe("runCronIsolatedAgentTurn local image paths in outside content", () => 
   it("scans a path the job author wrote", async () => {
     await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({
-        job: { payload: { kind: "agentTurn", message: `Describe ${image}` } },
+        job: makeIsolatedAgentJobFixture({
+          payload: { kind: "agentTurn", message: `Describe ${image}` },
+        }),
         sessionKey: "cron:outside-content-images",
       }),
     );
@@ -61,13 +63,13 @@ describe("runCronIsolatedAgentTurn local image paths in outside content", () => 
   it("does not scan a path named in a webhook message", async () => {
     await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({
-        job: {
+        job: makeIsolatedAgentJobFixture({
           payload: {
             kind: "agentTurn",
             message: `Describe ${image}`,
             externalContentSource: "webhook",
           },
-        },
+        }),
         sessionKey: "hook:webhook:outside-content-images",
       }),
     );
