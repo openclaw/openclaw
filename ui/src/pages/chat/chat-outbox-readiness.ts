@@ -314,6 +314,7 @@ export async function reconcileStoredChatOutboxHead(
   scheduleRetry: (delayMs: number) => void,
   ownsDelivery?: () => boolean,
   description?: Promise<ChatHistoryResult["sessionInfo"]>,
+  idleSignal?: AbortSignal,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -361,6 +362,7 @@ export async function reconcileStoredChatOutboxHead(
   const reconcile = observation?.captureReconcile();
   const isCurrent = () =>
     ownerIsCurrent() &&
+    !idleSignal?.aborted &&
     (ownsDelivery?.() ?? true) &&
     !holdReason(host, route, false, outbox.agentId);
   const ownsRecovery = () =>
@@ -395,7 +397,7 @@ export async function reconcileStoredChatOutboxHead(
               : {}),
             limit: 1,
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, signal: idleSignal },
         );
     if (!ownerIsCurrent()) {
       return "stop";

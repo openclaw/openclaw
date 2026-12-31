@@ -116,6 +116,7 @@ export type ChatOutboxDrainDependencies = {
 type StoredChatOutboxDrainLane = {
   owner: { host: ChatHost; connectionEpoch: number | undefined };
   freshAdmissions: Set<string>;
+  idleCheck?: { id: string; controller: AbortController };
   host: ChatHost;
   outcomes: Map<string, QueuedChatSendResult>;
   pendingOptions: Map<string, QueuedChatSendOptions>;
@@ -158,7 +159,7 @@ async function reconcileStoredChatOutboxHead(
   dependencies: ChatOutboxDrainDependencies,
   reconcileActiveRun = false,
   ownsOfflineDelivery?: () => boolean,
-  verifyRetry = false,
+  { verifyRetry, idleSignal }: { verifyRetry?: boolean; idleSignal?: AbortSignal } = {},
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
@@ -268,6 +269,7 @@ async function reconcileStoredChatOutboxHead(
     (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
     ownsOfflineDelivery,
     description,
+    idleSignal,
   );
 }
 
@@ -611,6 +613,14 @@ async function drainStoredChatOutbox(
       lane.reconcileActiveRun = false;
     }
     if (!backgroundRetry && (!freshAdmission || !visible)) {
+      if (
+        visible &&
+        !reviewedRetry &&
+        !storedItem.offlineTarget &&
+        chatOutboxRequiresIdle(storedItem)
+      ) {
+        lane.idleCheck = { id: storedItem.id, controller: new AbortController() };
+      }
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -618,7 +628,9 @@ async function drainStoredChatOutbox(
         dependencies,
         reconcileActiveRun,
         offline?.isCurrent,
+        { idleSignal: lane.idleCheck?.controller.signal },
       );
+      lane.idleCheck = undefined;
       if (reconciled === "stop" || reconciled === "blocked") {
         if (offline && !offline.isCurrent() && transferOfflineHead()) {
           continue;
@@ -670,7 +682,7 @@ async function drainStoredChatOutbox(
                 dependencies,
                 reconcileActiveRun,
                 offline?.isCurrent,
-                true,
+                { verifyRetry: true },
               )
             : Promise.resolve("stop" as const)
       : undefined;
@@ -814,6 +826,16 @@ export async function scheduleStoredChatOutboxDrain(
     }
     if (itemId) {
       existing.freshAdmissions.add(itemId);
+      if (options?.userInitiated && existing.idleCheck?.id === itemId) {
+        const item = readQueuedMessageById(host, itemId);
+        if (
+          item?.queueMode === "steer" &&
+          !item.sendAttempts &&
+          item.sendRequestStartedAtMs === undefined
+        ) {
+          existing.idleCheck.controller.abort();
+        }
+      }
     }
     const isCurrent = captureChatConnectionOwner(host);
     const ownerKey = outboxOwnerKey(host);
