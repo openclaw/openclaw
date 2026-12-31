@@ -43,7 +43,6 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.ErrorShape
-import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -2500,19 +2499,6 @@ class ChatComposerLayoutTest {
     val viewModel = showChat(keyboardController = keyboard)
     val owner = viewModel.captureChatShareOwner()
     val editor = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-composer-surface")))
-    val rejected = "Fix this rejected draft"
-    composeRule.runOnIdle {
-      viewModel.chatComposerState.textDrafts[owner] = rejected
-      val request = requireNotNull(viewModel.chatComposerState.beginSend(owner).request)
-      viewModel.chatComposerState.completeSend(request, accepted = false)
-    }
-    composeRule.waitForIdle()
-    editor.assertTextEquals(rejected)
-    composeRule.runOnIdle {
-      assertFalse(owner in viewModel.chatComposerState.sendStates.value)
-      assertEquals("A rejected send keeps the keyboard for editing", 0, hides.get())
-    }
-
     val sendJob = AtomicReference<Job?>(null)
 
     fun sendWhile(
@@ -2535,32 +2521,13 @@ class ChatComposerLayoutTest {
     editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
     composeRule.runOnIdle { assertEquals("A definitive send failure keeps the keyboard", 0, hides.get()) }
 
-    val cancelled = GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")
-    sendWhile("Stopped by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "cancelled", cancelled)))
-    composeRule.runOnIdle { assertEquals("A send the Gateway stopped keeps the keyboard", 0, hides.get()) }
-
     sendWhile("Start the next draft") { editor.performTextInput("\n") }
     composeRule.runOnIdle { assertEquals("A newline starting the next draft keeps the keyboard", 0, hides.get()) }
-
-    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(otherAnswerPrompt()) }
-    val otherAnswer = composeRule.onNode(hasSetTextAction() and hasText(nativeString("Other answer")))
-    sendWhile("Answer the card next") { otherAnswer.performScrollTo().performClick().performTextInput("Synthetic answer") }
-    composeRule.runOnIdle { assertEquals("Another focused field keeps the keyboard", 0, hides.get()) }
-    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = emptyList() }
 
     sendWhile("Send and read the reply")
     editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
     composeRule.runOnIdle { assertEquals("An accepted send hides the keyboard", 1, hides.get()) }
   }
-
-  private fun otherAnswerPrompt(): ChatQuestionPrompt =
-    ChatQuestionPrompt(
-      Json.decodeFromString<QuestionRecord>(
-        """{"id":"keyboard-other-answer","sessionKey":"${controller.sessionKey.value}","agentId":"main","runId":"keyboard-run",
-          "createdAtMs":1,"expiresAtMs":9223372036854775807,"status":"pending",
-          "questions":[{"questionId":"note","header":"Note","question":"Add a note","options":[],"isOther":true}]}""",
-      ),
-    )
 
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},

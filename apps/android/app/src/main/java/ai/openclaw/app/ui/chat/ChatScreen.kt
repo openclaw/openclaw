@@ -1276,6 +1276,7 @@ internal fun ChatScreen(
         sendCheckpointFull = false
         inputDrafts[composerOwner] = it
       },
+      readEditorFocused = { composerFocused },
       onEditorFocusChanged = { composerFocused = it },
       attachments = attachments,
       thinkingLevel = effortPreview ?: thinkingLevel,
@@ -3623,6 +3624,7 @@ private fun ChatComposer(
   onFocusEnd: () -> Unit,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
+  readEditorFocused: () -> Boolean,
   onEditorFocusChanged: (Boolean) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
@@ -3750,9 +3752,8 @@ private fun ChatComposer(
     val onOpenDetails: (() -> Unit)? = if (compactHeight) ({ onDetailsExpandedChange(true) }) else null
     val hardwareEnterHandler = remember { PhysicalChatSendKeyHandler() }
     val focusManager = LocalFocusManager.current
-    var editorFocused by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-      if (editorFocused) focusManager.clearFocus()
+      if (readEditorFocused()) focusManager.clearFocus()
     }
     var voiceOptionsExpanded by remember { mutableStateOf(false) }
     val draftStyle = chatDraftStyle()
@@ -3838,10 +3839,7 @@ private fun ChatComposer(
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
                     .semantics(mergeDescendants = true) {}
-                    .onFocusChanged {
-                      editorFocused = it.isFocused
-                      onEditorFocusChanged(it.isFocused)
-                    }
+                    .onFocusChanged { onEditorFocusChanged(it.isFocused) }
                     .onPreInterceptKeyBeforeSoftKeyboard { event ->
                       inputEnabled &&
                         hardwareEnterHandler.handle(
