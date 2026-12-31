@@ -233,12 +233,12 @@ function valueKey(node) {
   );
 }
 
-function projectionText(map, targets, strings) {
+function projectionText(map, targets, strings, flattened) {
   const seen = new Set();
   let node = map;
   while (isMap(node) && !seen.has(node)) {
     seen.add(node);
-    const field = node.items.find(({ key }) => {
+    const field = (flattened.get(node)?.entries ?? node.items).find(({ key }) => {
       const target = targets.get(key) ?? key;
       return valueKey(target) && !strings.has(target);
     });
@@ -257,55 +257,68 @@ function constructedNodes(doc, targets, projected, merges) {
   const live = new Set();
   const strings = new Set();
   const pending = [];
-  function mappingEntries(map) {
-    const flattened = new Set();
-    const pending = [map];
-    const entries = [];
-    while (pending.length) {
-      const source = pending.pop();
-      if (isPair(source)) {
-        entries.push(source);
+  const flattened = new Map();
+  function flattenMapping(map) {
+    let view = flattened.get(map);
+    if (view?.arity !== undefined) return view;
+    if (!view) {
+      view = { entries: map.items.slice() };
+      flattened.set(map, view);
+    }
+    const merged = [];
+    for (let index = 0; flattened.get(map) === view && index < view.entries.length;) {
+      const pair = view.entries[index];
+      const key = targets.get(pair.key) ?? pair.key;
+      if (!isMergeKey(key)) {
+        if (valueKey(key)) strings.add(key);
+        index++;
         continue;
       }
-      if (!isMap(source) || flattened.has(source)) continue;
-      flattened.add(source);
-      const merged = [];
-      const mergeKeys = [];
-      const own = [];
-      for (const pair of source.items) {
-        const key = targets.get(pair.key) ?? pair.key;
-        if (valueKey(key)) strings.add(key);
-        if (isMergeKey(key)) {
-          mergeKeys.push({ key: pair.key, value: pair.value, add: key.addToJSMap });
-          live.add(pair.key);
-          live.add(key);
-          const merge = targets.get(pair.value) ?? pair.value;
-          if (isMap(merge)) merged.push(merge);
-          else if (isCollection(merge)) {
-            for (let index = merge.items.length - 1; index >= 0; index--) {
-              const item = merge.items[index];
-              merged.push(targets.get(item) ?? item);
-            }
-          }
-        } else own.push(pair);
-      }
-      if (mergeKeys.length) merges.set(source, mergeKeys);
-      // Flatten merges before explicit fields. The first map in a merge
-      // sequence wins, so construct the sequence's last map first.
-      for (let index = own.length - 1; index >= 0; index--) pending.push(own[index]);
-      for (let index = merged.length - 1; index >= 0; index--) pending.push(merged[index]);
+      // A recursive merge sees the remaining entries after the current key
+      // has been removed. Keep the syntax tree intact for alias resolution.
+      view.entries.splice(index, 1);
+      live.add(pair.key);
+      live.add(key);
+      if (!merges.has(map)) merges.set(map, []);
+      merges.get(map).push({ key: pair.key, value: pair.value, add: key.addToJSMap });
+      const operand = targets.get(pair.value) ?? pair.value;
+      if (isMap(operand)) merged.push(flattenMapping(operand));
+      else if (isSeq(operand)) {
+        const sources = operand.items.map((item) => {
+          const source = targets.get(item) ?? item;
+          if (!isMap(source)) throw new Error("Merge requires a mapping");
+          return flattenMapping(source);
+        });
+        // Flatten in source order. Earlier sequence operands take precedence.
+        for (let i = sources.length - 1; i >= 0; i--) merged.push(sources[i]);
+      } else throw new Error("Merge requires a mapping or sequence of mappings");
     }
-    return entries;
+    const own = flattened.get(map);
+    if (!merged.length) {
+      own.arity ??= Math.min(2, own.entries.length);
+      return own;
+    }
+    const entries = new Set();
+    let arity = 0;
+    // Constructors visit a node once. Tuple wrappers still distinguish zero,
+    // one and multiple entries, including repeated references to the same pair.
+    for (const part of [...merged, own]) {
+      arity = Math.min(2, arity + (part.arity ?? part.entries.length));
+      for (const entry of part.entries) entries.add(entry);
+    }
+    const result = { entries: [...entries], arity };
+    flattened.set(map, result);
+    return result;
   }
   function construct(node) {
-    // A merge key is consumed by mappingEntries. A reference to the same
+    // A merge key is consumed by flattenMapping. A reference to the same
     // anchor in a value or tuple position still needs its own role check.
     if (isMergeKey(targets.get(node) ?? node)) throw new Error("Merge tag requires a mapping key");
     if (!node || live.has(node)) return;
     live.add(node);
     if (isAlias(node)) return construct(targets.get(node));
     if (projected.has(node)) {
-      const text = projectionText(node, targets, strings);
+      const text = projectionText(node, targets, strings, flattened);
       const constructor = doc.schema.tags.find(
         (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
       );
@@ -329,17 +342,19 @@ function constructedNodes(doc, targets, projected, merges) {
     if (isSeq(coll) && pairSequenceTags.has(coll.tag)) {
       for (const child of coll.items) {
         const item = targets.get(child) ?? child;
-        if (!isMap(item) || item.items.length !== 1)
+        const view = flattened.get(item);
+        if (!isMap(item) || (view?.arity ?? item.items.length) !== 1)
           throw new Error("Expected a single mapping entry in pairs or omap");
         // PyYAML constructs these as tuples. The enclosing mapping is only
         // constructed as a dictionary if another reference requests it.
-        construct(item.items[0].key);
-        construct(item.items[0].value);
+        const [entry] = view?.entries ?? item.items;
+        construct(entry.key);
+        construct(entry.value);
       }
       continue;
     }
     if (isMap(coll)) {
-      for (const entry of mappingEntries(coll)) {
+      for (const entry of flattenMapping(coll).entries) {
         const key = targets.get(entry.key) ?? entry.key;
         if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
         construct(entry.key);
@@ -380,7 +395,9 @@ function constructFields(doc, source) {
         throw new Error("Implicit mapping key is too long");
     },
     Node(_position, node) {
-      nodes.push(node);
+      // A flow sequence can wrap a pair in a synthetic map beginning at its
+      // key. Only the real source node owns diagnostics at that position.
+      if (node.srcToken || !isMap(node)) nodes.push(node);
       if (node.anchor) {
         if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
         anchors.set(node.anchor, node);

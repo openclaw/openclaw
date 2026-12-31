@@ -88,6 +88,21 @@ describe("detached skill-creator CLI", () => {
 
   const cases: [string, boolean, string][] = [
     [
+      "name: valid\ndescription: useful\nmetadata: !!pairs [2026-02-30: note]",
+      false,
+      "Invalid YAML",
+    ],
+    [
+      "name: valid\nmetadata: !!pairs [&entry {<<: {description: Useful}}]\n<<: *entry",
+      true,
+      "valid",
+    ],
+    [
+      "name: valid\nmetadata: !!pairs [&entry {<<: *entry, description: Useful}]\n<<: *entry",
+      false,
+      "Invalid YAML",
+    ],
+    [
       "name: valid\ndescription: !!str {=: Useful, ignored: &m <<}\nmetadata: {*m : {k: v}}",
       true,
       "valid",
