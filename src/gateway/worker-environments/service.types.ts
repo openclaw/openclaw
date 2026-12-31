@@ -5,6 +5,7 @@ import type { WorkerExecutionMode, WorkerProfile } from "../../plugins/types.js"
 import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerEnvironmentNodeTunnel } from "./environment-access.js";
+import type { GuestWorkerRoute } from "./guest-queue.js";
 import type { WorkerInferenceStore } from "./inference-store.js";
 import type { WorkerLiveEventReceiver } from "./live-events.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
@@ -51,6 +52,7 @@ export type WorkerEnvironmentServiceOptions = WorkerProviderLifecycleInputOption
     stopNodeWorkerBundleTransfers?: () => void | Promise<void>;
     maintainProviders?: (signal: AbortSignal) => Promise<void>;
     scheduler: GatewayScheduler;
+    guestWorkers?: GuestWorkerRoute;
     reconcileIntervalMs?: number;
     bootstrapCallTimeoutMs?: number;
     workerCredentialTtlMs?: number;

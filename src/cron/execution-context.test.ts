@@ -5,7 +5,6 @@ import {
   type ScheduledAdmissionFacts,
   type ScheduledExecutionFacts,
 } from "./execution-context.js";
-import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const PARENT_KEY = "agent:main:dashboard:parent";
@@ -51,7 +50,7 @@ function parentLinked(overrides: Partial<CronStoredJob> = {}) {
 function facts(overrides: Partial<ScheduledAdmissionFacts> = {}): ScheduledAdmissionFacts {
   return {
     trigger: "cron",
-    occurrence: { runId: "run-1", executionRevision: "exec-1" },
+    occurrence: { runId: "run-1" },
     agentId: "main",
     runSessionKey: RUN_KEY,
     agentMainSessionKey: MAIN_KEY,
@@ -132,38 +131,12 @@ describe("buildScheduledExecutionContext principals", () => {
 
   it("fails closed when the caller did not run the requester check", () => {
     const context = ready(parentLinked(), facts({ requesterCheck: undefined }));
-    expect(context.authority).toMatchObject({ owner: false, basis: "none" });
+    expect(context.authority).toMatchObject({ owner: false, basis: "profile-role" });
   });
 
   it("treats a requester who no longer passes as non-owner", () => {
     const context = ready(parentLinked(), facts({ requesterCheck: { owner: false } }));
-    expect(context.authority).toMatchObject({ owner: false, basis: "none" });
-  });
-
-  it("prefers the operator source and names its exact incarnation", () => {
-    const stored = parentLinked({
-      sessionTarget: `session:${PARENT_KEY}`,
-      operatorSource: createTestCronOperatorSource(PARENT_KEY),
-    });
-    const context = ready(stored, facts({ runSessionKey: PARENT_KEY }));
-    expect(context.principal).toMatchObject({
-      kind: "parent",
-      parent: { sessionKey: PARENT_KEY, sessionId: "parent-session", lifecycleRevision: "rev-1" },
-      requester: { kind: "operator-source" },
-    });
-    expect(context.placement).toBe("in-session");
-    expect(context.authority.basis).toBe("operator-source");
-  });
-
-  it("fails an occurrence whose stored operator source does not decode", () => {
-    const stored = parentLinked({
-      operatorSource: { executionRevision: "x", source: { version: 2 } } as never,
-    });
-    expect(buildScheduledExecutionContext(stored, facts())).toEqual({
-      status: "fail",
-      error:
-        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
-    });
+    expect(context.authority).toMatchObject({ owner: false, basis: "profile-role" });
   });
 
   it("requires admission for a recorded requester without a parent incarnation", () => {
@@ -180,7 +153,7 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
       owner: false,
-      basis: "none",
+      basis: "profile-role",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -232,7 +205,7 @@ describe("buildScheduledExecutionContext principals", () => {
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "profile-role" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 

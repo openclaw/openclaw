@@ -82,6 +82,7 @@ export interface StreamOptions {
   onProviderWait?: (reason: "response" | "slot" | null) => void;
   onActiveResponse?: (control: {
     steer(messages: readonly UserMessage[]): Promise<boolean>;
+    prepareSteer?(messages: readonly UserMessage[]): Promise<(() => Promise<boolean>) | undefined>;
     needsContinuation?: () => boolean;
   }) => (() => void) | void;
   asyncToolExecution?: boolean;
@@ -110,6 +111,7 @@ export interface ImagesOptions {
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
 export interface SimpleStreamOptions extends StreamOptions {
+  openclawProviderRetryManaged?: boolean;
   serviceTier?: "default" | "priority";
   reasoning?: ModelThinkingLevel;
   thinkingBudgets?: ThinkingBudgets;
@@ -223,8 +225,17 @@ export type PricingTier = ModelCostRates & {
 
 export type RawPricingTier = ModelDataRawPricingTier;
 
-export type ModelCostConfig = ModelCostRates & { tieredPricing?: PricingTier[] };
-export type RawModelCostConfig = ModelCostRates & { tieredPricing?: RawPricingTier[] };
+type ModelCostCoverage = {
+  /** Numeric transport placeholders for these buckets do not declare a price. */
+  unpriced?: (keyof ModelCostRates)[];
+};
+/** Normalized pricing used by token accounting and usage summaries. */
+export type ModelCostConfig = ModelCostRates &
+  ModelCostCoverage & { tieredPricing?: PricingTier[] };
+export type RawModelCostConfig = ModelCostRates &
+  ModelCostCoverage & {
+    tieredPricing?: RawPricingTier[];
+  };
 
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 
@@ -470,13 +481,31 @@ export interface Context {
 export type AssistantMessageEvent =
   | { type: "start"; partial: AssistantMessage }
   | { type: "text_start"; contentIndex: number; partial: AssistantMessage }
-  | { type: "text_delta"; contentIndex: number; delta: string; partial?: AssistantMessage }
+  | {
+      type: "text_delta";
+      contentIndex: number;
+      delta: string;
+      partial?: AssistantMessage;
+      buffered?: true;
+    }
   | { type: "text_end"; contentIndex: number; content: string; partial: AssistantMessage }
   | { type: "thinking_start"; contentIndex: number; partial: AssistantMessage }
-  | { type: "thinking_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
+  | {
+      type: "thinking_delta";
+      contentIndex: number;
+      delta: string;
+      partial: AssistantMessage;
+      buffered?: true;
+    }
   | { type: "thinking_end"; contentIndex: number; content: string; partial: AssistantMessage }
-  | { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage }
-  | { type: "toolcall_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
+  | { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage; buffered?: true }
+  | {
+      type: "toolcall_delta";
+      contentIndex: number;
+      delta: string;
+      partial: AssistantMessage;
+      buffered?: true;
+    }
   | { type: "toolcall_end"; contentIndex: number; toolCall: ToolCall; partial: AssistantMessage }
   | {
       type: "done";

@@ -25,7 +25,7 @@ OpenClaw uses OpenAI embeddings by default. To use another provider, set it:
 }
 ```
 
-`provider` can also name a custom `models.providers.<id>` entry, such as `ollama-5080`. Set that entry's `api` to `"ollama"` or another provider with embedding support. Entries with `api: "openai-completions"`, `api: "openai-responses"`, or only a `baseUrl` are treated as OpenAI-compatible. For ClawRouter, see [Text embeddings for memory](/providers/clawrouter#text-embeddings-for-memory).
+`provider` can also name a custom `models.providers.<id>` entry, such as `ollama-5080`. Set that entry's `api` to `"ollama"` or another provider with embedding support. Entries with `api: "openai-completions"`, `api: "openai-responses"`, or only a `baseUrl` are treated as OpenAI-compatible. For ClawRouter, see [Text embeddings for memory](/providers/clawrouter#text-embeddings-for-memory). If the agent doesn't chat with that `model` and the entry uses its own key, an environment key, or no key, the Models page access check sends an embeddings request instead of a chat request, so an embedding-only provider can pass.
 
 For local embeddings without an API key, choose llama.cpp in interactive setup, then set `provider: "local"`. Setup installs `llama-server` and downloads the embedding model.
 

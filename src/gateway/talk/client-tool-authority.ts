@@ -14,23 +14,30 @@ import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../talk/agent-con
 import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
+import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
+import type { GatewayUiCommandTarget } from "../ui-command-target.types.js";
 
 export type TalkAgentConsultAuthority = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   senderIsOwner: boolean;
   toolsAllow?: string[];
-  replyCaller?: ReturnType<typeof resolveChatSendCallerContext>;
+  replyCaller?: ReturnType<typeof resolveChatSendCallerContext> & {
+    GatewayUiCommandTarget?: GatewayUiCommandTarget;
+  };
 };
 
 export function resolveTalkAgentConsultAuthority(
   client?: Parameters<typeof resolveChatSendCallerContext>[0],
 ): TalkAgentConsultAuthority {
   const senderIsOwner = readGatewayRequestAdmission(client).grant.owner;
-  const replyCaller = client ? resolveChatSendCallerContext(client) : undefined;
+  const replyCaller: TalkAgentConsultAuthority["replyCaller"] = client
+    ? resolveChatSendCallerContext(client)
+    : undefined;
   if (replyCaller) {
     replyCaller.GatewayClientCaps = replyCaller.GatewayClientCaps?.filter(
       (cap) => cap !== GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
     );
+    replyCaller.GatewayUiCommandTarget = captureGatewayUiCommandTarget(client);
   }
   if (senderIsOwner || client?.connect?.scopes?.includes(WRITE_SCOPE) === true) {
     return { senderIsOwner, ...(replyCaller ? { replyCaller } : {}) };

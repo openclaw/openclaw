@@ -27,7 +27,7 @@ import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
   resolveTrustedWindowsCmdExe,
-  resolveWindowsCommandShim,
+  resolveWindowsChildCommand,
 } from "../../windows-command.js";
 import { createOutputRelay } from "../service-child-output-relay.js";
 import type {
@@ -46,7 +46,6 @@ class WindowsJobUnavailable extends Error {}
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
 const FORCED_WINDOWS_CLOSE_SETTLE_MS = 250;
-const WINDOWS_PACKAGE_MANAGER_SHIMS = ["npm", "pnpm", "yarn", "npx"] as const;
 
 function resolveChildInvocation(params: {
   argv: string[];
@@ -67,13 +66,7 @@ function resolveChildInvocation(params: {
         : undefined,
   });
   const args = [...candidate.leadingArgv, ...params.argv.slice(1)];
-  const resolvedCommand =
-    candidate.resolution === "direct" && candidate.command === command
-      ? resolveWindowsCommandShim({
-          command,
-          cmdCommands: WINDOWS_PACKAGE_MANAGER_SHIMS,
-        })
-      : candidate.command;
+  const resolvedCommand = resolveWindowsChildCommand(command, candidate);
   if (!isWindowsBatchCommand(resolvedCommand)) {
     return {
       command: resolvedCommand,
@@ -88,10 +81,11 @@ function resolveChildInvocation(params: {
   };
 }
 
-type ChildAdapter = SpawnProcessAdapter<NodeJS.Signals | null> &
-  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
+export type ChildAdapter = SpawnProcessAdapter<NodeJS.Signals | null> &
+  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">> & {
+    readonly jobKillOnClose?: true;
+  };
 type WorkerChildAdapter = ChildAdapter & {
-  readonly jobKillOnClose?: true;
   closeStartGate?: () => void;
   openStartGate?: () => Promise<void>;
 };

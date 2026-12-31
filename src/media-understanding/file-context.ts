@@ -182,7 +182,7 @@ export async function extractFileContext(params: {
     assertCurrent?.();
     return {
       outcome: resolveFileExtractionOutcome({
-        text: extracted?.text?.trim(),
+        text: extracted?.text?.trimEnd(),
         images: extracted?.images,
         metadata: extracted?.metadata,
       }),

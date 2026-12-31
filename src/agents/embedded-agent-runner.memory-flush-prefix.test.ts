@@ -28,8 +28,10 @@ it.each([
   "file",
   "code-mode",
   "scheduled-personal-plugin",
+  "scheduled-code-mode-plugin",
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
+  "before-compaction",
   "overflow",
   "different-model",
   "rate-limited",
@@ -37,8 +39,8 @@ it.each([
   "selects the cache-eligible prefix without widening the %s flush",
   { timeout: 180_000 },
   async (arm) => {
-    const pluginPlan = arm === "scheduled-personal-plugin";
-    const codeMode = arm === "code-mode";
+    const pluginPlan = arm === "scheduled-personal-plugin" || arm === "scheduled-code-mode-plugin";
+    const codeMode = arm === "code-mode" || arm === "scheduled-code-mode-plugin";
     const cold =
       arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
     await withOpenClawTestState({ label: "flush-wire" }, async (state) => {
@@ -162,7 +164,9 @@ it.each([
                 {
                   name: "exec",
                   args: {
-                    code: `return await write({ path: ${JSON.stringify(relativePath)}, content: "Cedar" });`,
+                    code: pluginPlan
+                      ? "return await note_save({});"
+                      : `return await write({ path: ${JSON.stringify(relativePath)}, content: "Cedar" });`,
                   },
                 },
               ]
@@ -207,7 +211,10 @@ it.each([
         model,
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
-          pluginPlan || arm === "scheduled-different-profile" || arm === "overflow"
+          pluginPlan ||
+          arm === "scheduled-different-profile" ||
+          arm === "before-compaction" ||
+          arm === "overflow"
             ? sessionUserProfileId
             : undefined,
         thinkLevel: "off" as const,
@@ -268,7 +275,10 @@ it.each([
         } else {
           const result = await runMemoryFlushIfNeeded({
             cfg: config,
-            ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
+            ...(arm === "overflow" || arm === "before-compaction"
+              ? { recoveryContextTokenBudget: 64_000 }
+              : {}),
+            ...(arm === "before-compaction" ? { reuseChatPrompt: true } : {}),
             defaultModel: provider + "/" + model,
             sessionEntry: entry,
             sessionStore: { [sessionKey]: entry },

@@ -803,6 +803,22 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readTaskPublicationRevision: revisions.taskPublication,
     hasLogicalChildEntries: (parent: Pick<records.Row, "agentId" | "key">) =>
       byParent.has(records.logicalSessionRowIdentity(parent.agentId, parent.key)),
+    selectedSessionStore(config: typeof cfg, locator: string, agentId: string, key: string) {
+      if (!isReady() || cfg !== config) {
+        return undefined;
+      }
+      const selected = scope.selectedStore(locator, agentId);
+      const matches = byKey.get(records.logicalSessionRowIdentity(agentId, key));
+      if (
+        !selected ||
+        (matches &&
+          (matches.size !== 1 ||
+            rows.get(matches.values().next().value!)?.storeTarget.storePath !== selected))
+      ) {
+        return undefined;
+      }
+      return stores.get(selected)?.filename;
+    },
     get physicalPaths() {
       return scope.physicalPaths;
     },

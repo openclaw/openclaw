@@ -136,7 +136,7 @@ function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
 
 function hasDeliveryNotSentProof(
   candidates: readonly unknown[],
-  requireConnectionWait = false,
+  waitFor?: "retryWhenConnected" | "retryAfterReview",
 ): boolean {
   let foundNotSentProof = false;
   for (const candidate of candidates) {
@@ -145,10 +145,7 @@ function hasDeliveryNotSentProof(
     }
     const code = extractErrorCode(candidate)?.trim().toUpperCase();
     if (isPlatformMessageNotDispatchedError(candidate) || isProvenPreConnectCandidate(candidate)) {
-      if (
-        requireConnectionWait &&
-        !(isPlatformMessageNotDispatchedError(candidate) && candidate.retryWhenConnected)
-      ) {
+      if (waitFor && !(isPlatformMessageNotDispatchedError(candidate) && candidate[waitFor])) {
         return false;
       }
       foundNotSentProof = true;
@@ -180,9 +177,12 @@ export function isProvenDeliveryNotSentError(err: unknown): boolean {
   return hasDeliveryNotSentProof(collectErrorGraphCandidates(err, nestedErrorCandidates));
 }
 
-export function isDeliveryWaitingForConnection(err: unknown): boolean {
+export function isDeliveryDeferred(
+  err: unknown,
+  waitFor: "retryWhenConnected" | "retryAfterReview",
+): boolean {
   const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
-  return hasDeliveryNotSentProof(candidates, true) && !hasDeliverySendEvidence(candidates);
+  return hasDeliveryNotSentProof(candidates, waitFor) && !candidates.some(isSendEvidence);
 }
 
 export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
@@ -225,21 +225,24 @@ function deliveryNotSentRetryability(err: unknown, requireMarker: boolean): bool
   if (
     (requireMarker && !candidates.some(isPlatformMessageNotDispatchedError)) ||
     !hasDeliveryNotSentProof(candidates) ||
-    hasDeliverySendEvidence(candidates)
+    candidates.some(isSendEvidence)
   ) {
     return undefined;
   }
   return !candidates.some(isPlatformMessageRejectedError);
 }
 
-function hasDeliverySendEvidence(candidates: readonly unknown[]): boolean {
-  return candidates.some(
-    (candidate) =>
-      isRecord(candidate) &&
-      (candidate.sentBeforeError === true ||
-        candidate.visibleReplySent === true ||
-        (isRecord(candidate.deliveryResult) && candidate.deliveryResult.visibleReplySent === true)),
+function isSendEvidence(candidate: unknown): boolean {
+  return (
+    isRecord(candidate) &&
+    (candidate.sentBeforeError === true ||
+      candidate.visibleReplySent === true ||
+      (isRecord(candidate.deliveryResult) && candidate.deliveryResult.visibleReplySent === true))
   );
+}
+
+export function hasDeliverySendEvidence(err: unknown): boolean {
+  return collectErrorGraphCandidates(err, nestedErrorCandidates).some(isSendEvidence);
 }
 
 export function isRetryableDeliveryNotSentError(err: unknown): boolean {

@@ -327,6 +327,7 @@ async function runPreparedUsageCostWorker(
       capturedOperation.kind === "refresh"
         ? await prepareSessionCostUsageRefreshLock(location.agentId, location.databasePath, {
             env: location.env,
+            storePaths: stores.map((store) => store.database.path),
             assertCurrent,
           })
         : undefined;
@@ -552,6 +553,6 @@ async function runPreparedUsageCostWorker(
         });
       }
     }
-    return result;
+    return result.kind === "refresh" && lock?.claimedMoved ? { ...result, changed: true } : result;
   });
 }

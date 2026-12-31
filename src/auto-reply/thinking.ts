@@ -4,7 +4,7 @@ import {
 } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   listDeclaredModelThinkingLevels,
-  listMappedModelThinkingLevels,
+  listMappedAdvancedThinkingLevels,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -299,9 +299,7 @@ function resolveModelThinkingProfile(
       : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
-      ? listMappedModelThinkingLevels(context).filter(
-          (level) => level === "xhigh" || level === "max",
-        )
+      ? listMappedAdvancedThinkingLevels(context)
       : [];
   if (
     pluginProfile &&
@@ -454,15 +452,20 @@ export function resolveProviderThinkingLevel(
     level?: ThinkLevel;
   },
 ): ProviderThinkLevel | undefined {
-  if (params.level === "persistent") {
-    return undefined;
+  return projectProviderLevel(params.level, () => {
+    const query = { ...params, catalog: params.catalog?.map(toThinkingCatalogEntry) };
+    return resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
+  });
+}
+
+function projectProviderLevel(
+  level: ThinkLevel | undefined,
+  readProfile: () => ResolvedThinkingProfile,
+): ProviderThinkLevel | undefined {
+  if (level !== "ultra") {
+    return level === "persistent" ? undefined : level;
   }
-  if (params.level !== "ultra") {
-    return params.level;
-  }
-  const catalog = params.catalog?.map(toThinkingCatalogEntry);
-  const query = { ...params, catalog };
-  const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
+  const profile = readProfile();
   return profile.levels
     .filter((entry): entry is RankedThinkingLevelOption & { id: ProviderThinkLevel } =>
       isProviderThinkLevel(entry.id),
@@ -543,6 +546,7 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
   return {
     supports,
     retryOnLevel: profile.retryOnLevel,
+    providerLevel: (level?: ThinkLevel) => projectProviderLevel(level, () => profile),
     canRetry: (level: ThinkLevel) =>
       !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),

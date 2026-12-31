@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import {
   merge,
-  For,
   Loading,
   Show,
   lazy,
@@ -65,6 +64,7 @@ import {
   ChatHistoryBoundary,
 } from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
+import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -194,11 +194,13 @@ export function ChatThread(input: ChatThreadInput) {
           return (
             <>
               {ready() ? (
-                <ChatThreadContent
-                  {...input}
-                  presented={isPresented()}
-                  projectAutomations={projectAutomations()}
-                />
+                <ChatErrorBoundary>
+                  <ChatThreadContent
+                    {...input}
+                    presented={isPresented()}
+                    projectAutomations={projectAutomations()}
+                  />
+                </ChatErrorBoundary>
               ) : (
                 <div
                   class={[
@@ -625,17 +627,6 @@ function ChatThreadContent(
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
           </Show>
-        </span>
-        <span
-          class="chat-delivery-announcement sr-only"
-          role="status"
-          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
-          aria-atomic="false"
-          aria-relevant="additions"
-        >
-          <For each={current().projection.pendingDeliveryKeys}>
-            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
-          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

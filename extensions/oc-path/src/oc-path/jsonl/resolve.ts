@@ -5,7 +5,7 @@ import type { JsonlAst } from "./ast.js";
 import { pickJsonlLine } from "./line.js";
 
 export function resolveJsonlOcPath(ast: JsonlAst, path: OcPath) {
-  const head = path.section;
+  const [head, ...segments] = splitOcPathSlots(path.section, path.item, path.field);
   if (head === undefined) {
     return { kind: "root", node: ast } as const;
   }
@@ -15,7 +15,7 @@ export function resolveJsonlOcPath(ast: JsonlAst, path: OcPath) {
     return null;
   }
 
-  if (path.item === undefined && path.field === undefined) {
+  if (segments.length === 0) {
     return { kind: "line", node: lineEntry } as const;
   }
 
@@ -23,7 +23,7 @@ export function resolveJsonlOcPath(ast: JsonlAst, path: OcPath) {
     return null;
   }
 
-  const match = resolveJsoncValueOcPath(lineEntry.value, splitOcPathSlots(path.item, path.field));
+  const match = resolveJsoncValueOcPath(lineEntry.value, segments);
   if (match === null) {
     return null;
   }

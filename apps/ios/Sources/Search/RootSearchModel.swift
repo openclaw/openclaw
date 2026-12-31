@@ -233,6 +233,8 @@ final class RootSearchModel {
 
     private(set) var messages: [RootSearchMessage] = []
     private(set) var messagePhase: Phase = .idle
+    private(set) var searchedRecentOnly = false
+    private(set) var isIndexing = false
     private(set) var skills: [RootSearchPage] = []
     private(set) var plugins: [RootSearchPage] = []
     private var isOffline = false
@@ -287,6 +289,8 @@ final class RootSearchModel {
         let phase: Phase = self.asksServer ? .loading : .idle
         self.archivedPhase = phase
         self.messagePhase = phase
+        self.searchedRecentOnly = false
+        self.isIndexing = false
     }
 
     typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
@@ -402,6 +406,8 @@ final class RootSearchModel {
     private struct TranscriptResult: Decodable {
         let results: [RootSearchTranscriptHit]
         let sessions: [OpenClawChatSessionEntry]?
+        let truncated: Bool?
+        let indexing: Bool?
     }
 
     private static func loadArchived(
@@ -448,6 +454,8 @@ final class RootSearchModel {
             sessions: CommandCenterTab.listedSessions(found.sessions ?? [])
                 .filter { !ChatSessionSidebarModel.isHiddenInternalSession($0.key) },
             excluding: Set(self.sessionKeys).union(self.archived.map(\.key)))
+        self.searchedRecentOnly = found.truncated == true
+        self.isIndexing = found.indexing == true
         self.messagePhase = .done
     }
 }

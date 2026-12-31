@@ -7,6 +7,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -70,6 +71,7 @@ import {
   formatNoChangedTestTargetLines,
   isTestFileTarget,
   listFullExtensionVitestProjectConfigs,
+  listUnrunnableVitestConfigTargets,
   orderFullSuiteSpecsForParallelRun,
   parseTestProjectsArgs,
   resolveParallelFullSuiteConcurrency,
@@ -383,14 +385,24 @@ export async function runTestProjects(
     process.cwd(),
   );
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
-  if (unmatchedExplicitTargets.length > 0) {
+  const unrunnableConfigs = listUnrunnableVitestConfigTargets(targetArgs, process.cwd());
+  if (unmatchedExplicitTargets.length > 0 || unrunnableConfigs.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
       const suffix = unmatched.includePattern ? ` (tried: ${unmatched.includePattern})` : "";
       console.error(
         `[test] explicit test target matched no test files: ${unmatched.target}${suffix}`,
       );
     }
-    printTestSummary("failed", 1, performance.now() - suiteStartedAt);
+    for (const config of unrunnableConfigs) {
+      console.error(
+        `[test] ${config} cannot run through test-projects; no tests were started. If it is a standalone config, use \`node scripts/run-vitest.mjs ${nativeCommand === "list" ? "list" : "run"} --config <config>\` with the working directory, build and environment it needs.`,
+      );
+    }
+    printTestSummary(
+      "failed",
+      unmatchedExplicitTargets.length > 0 ? 1 : 0,
+      performance.now() - suiteStartedAt,
+    );
     process.exitCode = 1;
     return;
   }
@@ -442,7 +454,9 @@ export async function runTestProjects(
   );
 
   if (runSpecs.length === 0) {
-    printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    if (targetArgs.length === 0) {
+      printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    }
     const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
     if (listingCode !== null) {
       process.exitCode = listingCode;
@@ -451,6 +465,14 @@ export async function runTestProjects(
         0,
         performance.now() - suiteStartedAt,
       );
+      return;
+    }
+    if (targetArgs.length > 0) {
+      const files = loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv);
+      const selection = files ? ` (files: ${files.join(", ") || "none"})` : "";
+      console.error(`[test] planned 0 test runs for ${targetArgs.join(", ")}${selection}`);
+      process.exitCode = 1;
+      printTestSummary("failed", 0, performance.now() - suiteStartedAt);
       return;
     }
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);
@@ -660,6 +682,14 @@ export async function runTestProjects(
       !runSpecs.some((spec) => spec.watchMode);
     const isParallelShardRun =
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
+    const hostedCi = baseEnv.GITHUB_ACTIONS === "true";
+    const consoleDefaults =
+      !hostedCi &&
+      !runSpecs.some((spec) => /e2e|package-contract|tui-pty/u.test(spec.config)) &&
+      runnable.every(({ execution }) => {
+        const { api, inspect, inspectBrk } = execution!.options;
+        return !api && !inspect && !inspectBrk;
+      });
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -668,7 +698,7 @@ export async function runTestProjects(
       baseEnv.OPENCLAW_TEST_PROJECTS_SERIAL !== "1" &&
       shouldUseDetachedVitestProcessGroup() &&
       runnable.every(({ execution }) =>
-        canParallelizeVitestOutput(execution!.options, reports !== null),
+        canParallelizeVitestOutput(execution!.options, reports !== null, consoleDefaults),
       ) &&
       runSpecs.every((spec) => spec.cacheAssignment?.kind === "scheduler");
     let scheduledSpecs = runSpecs;
@@ -676,6 +706,7 @@ export async function runTestProjects(
       ? resolveCiVitestPlanConcurrency(runSpecs.length, {
           logicalCpuCount: os.availableParallelism(),
           totalMemoryBytes: os.totalmem(),
+          ...(hostedCi ? {} : { memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes }),
         })
       : isParallelShardRun
         ? resolveParallelFullSuiteConcurrency(runSpecs.length, baseEnv)

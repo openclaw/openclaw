@@ -24,7 +24,6 @@ struct ChatDelegatedActivityRow: View {
                         ? .restart : .asset("bot"),
                     title: Self.wakeTitle(source),
                     detail: self.delay)
-                    .padding(.vertical, 3)
             case let .resumed(yieldedAt, resumedAt):
                 self.resumed(self.handoffSessions(from: yieldedAt, to: resumedAt))
             }
@@ -131,7 +130,6 @@ struct ChatDelegatedActivityRow: View {
     private func resumed(_ sessions: [HandoffSession]) -> some View {
         if sessions.isEmpty {
             ChatDelegatedLine(icon: .asset("bot"), title: String(localized: "Resumed"), detail: self.delay)
-                .padding(.vertical, 3)
         } else {
             let title = sessions.count == 1 ? String(localized: "Resumed · 1 session") :
                 String(format: String(localized: "Resumed · %lld sessions"), sessions.count)
@@ -289,7 +287,7 @@ private struct ChatDelegatedLine: View {
             .font(OpenClawChatTypography.transcriptBody)
         }
         .foregroundStyle(Color(uiColor: .secondaryLabel))
-        .frame(maxWidth: .infinity, minHeight: self.chevron == nil ? nil : 44, alignment: .leading)
+        .chatActionRow()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
