@@ -2902,6 +2902,7 @@
     "native.apple.3daa9d32e2ab1652": "الاتصال تلقائيًا عند التشغيل",
     "native.apple.3dbb1cd8e1596c66": "جارٍ تحضير التشغيل…",
     "native.apple.3dcede2497f8ebb1": "التبديل إلى الكاميرا الأمامية",
+    "native.apple.3dda6bca69adb7ac": "تعذّر حفظ مفتاح API. حاول مرة أخرى.",
     "native.apple.3de95899b3297585": "وقت إرسال رسالة Watch غير صالح.",
     "native.apple.3df678808ee7c528": "إعادة تسمية",
     "native.apple.3df72eeef2997669": "فعّل TLS لـ Gateway، أو أدخل مضيف HTTPS الخاص بـ Tailscale Serve في الإعداد اليدوي. لا تستخدم «غير مشفّر» إلا مع عنوان شبكة LAN خاصة موثوق.",
