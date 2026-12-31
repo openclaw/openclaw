@@ -204,6 +204,7 @@ export async function assertValidCronUpdatePatch(params: {
     await assertValidCronAnnounceDelivery({
       cfg: params.cfg,
       delivery: effectiveDelivery,
+      failureAlert: nextJob.failureAlert,
       owner: nextJob,
       defaultAgentId: params.defaultAgentId,
     });

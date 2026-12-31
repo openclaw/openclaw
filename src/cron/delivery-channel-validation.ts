@@ -114,6 +114,7 @@ function assertCompatibleAnnounceTarget(params: {
 type CronDeliveryValidation = {
   cfg: OpenClawConfig;
   delivery?: CronDelivery;
+  failureAlert?: CronFailureAlert | false;
   owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
     Partial<Pick<CronStoredJob, "createdActor">>;
   defaultAgentId?: string;
@@ -137,11 +138,16 @@ function resolveValidationAlert(
 }
 
 function inheritedFailureChannel(params: CronDeliveryValidation) {
-  const route = resolveValidationAlert(params, {});
-  if (route?.mode === "announce" && route.channel !== "last") {
+  const route = resolveValidationAlert(params, params.failureAlert);
+  if (
+    route?.mode === "announce" &&
+    (route.channel !== "last" ||
+      route.to ||
+      (params.failureAlert && params.failureAlert.channel === "last"))
+  ) {
     return route.channel;
   }
-  return params.delivery && params.delivery.mode !== "webhook"
+  return params.delivery?.mode === "announce"
     ? resolveAnnounceValidationChannel(params.delivery)
     : undefined;
 }
@@ -197,7 +203,6 @@ export async function assertValidCronAnnounceDelivery(params: CronDeliveryValida
 
 export async function assertValidCronFailureAlert(
   params: CronDeliveryValidation & {
-    failureAlert?: CronFailureAlert | false;
     previousWebhookTo?: string;
   },
 ) {
@@ -229,7 +234,13 @@ export async function assertValidCronCreateDelivery(
   job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor">>,
   defaultAgentId?: string,
 ) {
-  const validation = { cfg, delivery: job.delivery, owner: job, defaultAgentId };
+  const validation = {
+    cfg,
+    delivery: job.delivery,
+    failureAlert: job.failureAlert,
+    owner: job,
+    defaultAgentId,
+  };
   await assertValidCronAnnounceDelivery(validation);
-  await assertValidCronFailureAlert({ ...validation, failureAlert: job.failureAlert });
+  await assertValidCronFailureAlert(validation);
 }

@@ -2157,6 +2157,40 @@ describe("cron method validation", () => {
     });
   });
 
+  failureAlertUpdateAccepted(
+    "keeps a job alert ahead of an unconfigured agent channel when editing a nested topic",
+    { delivery: { failureDestination: { mode: "announce", threadId: 41 } } },
+    createCronJob({
+      agentId: "main",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+      failureAlert: { channel: "telegram", to: "456" },
+    }),
+    {
+      ...telegramSlackConfig(),
+      cron: { agents: { main: { failureAlert: { channel: "discord", to: "channel:987" } } } },
+    },
+  );
+
+  it("rejects a mode-only alert that would borrow a muted report channel", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { delivery: { failureDestination: nestedAnnouncement } } },
+      createCronJob({
+        delivery: {
+          mode: "none",
+          channel: "telegram",
+          to: "123",
+          failureDestination: { mode: "webhook", to: "https://example.test/notify" },
+        },
+      }),
+    );
+    expect(context.cron.update).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "delivery.failureDestination.channel",
+    });
+  });
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",
