@@ -129,7 +129,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   const source = await discoverClaudeSource(ctx.source);
   if (!hasClaudeSource(source)) {
     throw new Error(
-      `Claude state was not found at ${source.root}. Pass --from <path> if it lives elsewhere.`,
+      `Claude state was not found at ${source.root}. If it lives elsewhere, pass its path with --from (openclaw migrate) or --import-source (openclaw onboard).`,
     );
   }
   const targets = resolvePlannedMigrationTargets(ctx);
