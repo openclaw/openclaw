@@ -215,7 +215,7 @@ suite.define(() => {
     }
     expect(await gw.getRequests("chat.send")).toHaveLength(0);
   });
-  it.each(["search", "inline", "replacement", "rename"])(
+  it.each(["search", "inline", "replacement", "rename", "late rename"])(
     "reveals the %s selection after Retry Earlier loads the older page",
     async (source) => {
       const context = await suite.newBrowserContext({
@@ -254,15 +254,15 @@ suite.define(() => {
         totalMessages: tail.totalMessages + 1,
       };
       const match = { cursor: tail.olderCursor };
-      const session =
-        source === "rename"
-          ? createControlUiSessionRow(
-              "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
-              "Field trip planning",
-              time,
-              { sessionId },
-            )
-          : row;
+      const renaming = source === "rename" || source === "late rename";
+      const session = renaming
+        ? createControlUiSessionRow(
+            "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
+            "Field trip planning",
+            time,
+            { sessionId },
+          )
+        : row;
       const gw = await installMockGateway(page, {
         ...scenario,
         sessionKey: session.key,
@@ -287,7 +287,7 @@ suite.define(() => {
           },
         },
       });
-      if (source === "rename") {
+      if (renaming) {
         await page.goto(
           suite.server.baseUrl +
             "chat/main/field-trip-planning-12345678?message=budget-decision-17&transcript=field-notes-november#hit=entry",
@@ -338,16 +338,18 @@ suite.define(() => {
         expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
         expect(await retry.isEnabled()).toBe(true);
       }
-      const rename = async (displayName: string, pathname: string) => {
-        const { search, hash } = new URL(page.url());
-        await gw.emitGatewayEvent("sessions.changed", {
+      const notifyTitle = (displayName: string) =>
+        gw.emitGatewayEvent("sessions.changed", {
           sessionKey: session.key,
           reason: "title",
           session: { ...session, displayName, updatedAt: Date.now() },
         });
+      const rename = async (displayName: string, pathname: string) => {
+        const { search, hash } = new URL(page.url());
+        await notifyTitle(displayName);
         await waitForControlUiRoute(page, { routeId: "chat", pathname, search, hash });
       };
-      if (source === "rename") {
+      if (renaming) {
         await rename("Trip expenses", "/chat/main/trip-expenses-12345678");
         await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
         expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
@@ -368,12 +370,22 @@ suite.define(() => {
 
       await retry.click({ timeout: 5_000 });
       await gw.waitForRequest("chat.history", { match, after: failedAttempts });
+      const finalPath = "/chat/main/final-expenses-12345678";
       if (source === "rename") {
-        await rename("Final expenses", "/chat/main/final-expenses-12345678");
+        await rename("Final expenses", finalPath);
         await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=17"));
+      } else if (source === "late rename") {
+        await page.evaluate((path) => {
+          history.replaceState(history.state, "", path + location.search + location.hash);
+        }, finalPath);
       }
       await gw.resolveDeferred("chat.history", older, { match });
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
+      if (source === "late rename") {
+        await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+        await notifyTitle("Final expenses");
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+      }
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
       const selectedEntry = `[data-entry-id="${expected["__openclaw"].id}"]`;
       await pane
@@ -390,8 +402,8 @@ suite.define(() => {
           }),
         )
         .toBe(true);
-      if (source === "rename") {
-        expect(new URL(page.url()).pathname).toBe("/chat/main/final-expenses-12345678");
+      if (renaming) {
+        expect(new URL(page.url()).pathname).toBe(finalPath);
       }
       await expect
         .poll(() => {
