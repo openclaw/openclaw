@@ -1081,6 +1081,12 @@ openclaw-chat-files-panel,
   overflow: hidden;
 }
 
+openclaw-chat-files-panel [role="alert"],
+.chat-files-panel__reader .empty-state__description,
+openclaw-session-diff [role="alert"] {
+  white-space: pre-line;
+}
+
 .chat-files-panel__page[hidden] {
   display: none;
 }

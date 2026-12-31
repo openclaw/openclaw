@@ -403,12 +403,15 @@ suite.define(() => {
       await gateway.deferNext("sessions.files.list");
       await gateway.emitChatFinal({ runId: "files-revision", text: "Checklist updated." });
       await expect.poll(listRequests).toHaveLength(2);
+      const reason =
+        "Session workspace changed during file read.\nRetry after the workspace is ready.";
       await gateway.rejectDeferred("sessions.files.list", {
         code: "UNAVAILABLE",
-        message: "Session workspace changed during file read",
+        message: reason,
       });
-      const error = rail.getByText("Session workspace changed during file read", { exact: true });
-      await error.waitFor();
+      const error = rail.getByRole("alert");
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
+      await expect.poll(() => error.innerText()).toBe(reason);
       await selectChatLayoutAction(page, "Collapse session workspace");
       await rail.waitFor({ state: "hidden" });
       await openChatSidePanelType(page, "Files");

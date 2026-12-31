@@ -1291,7 +1291,7 @@ it.each([false, true])(
       });
     }
     const detail =
-      /openclaw sandbox recreate --runtime old-shared --original-docker-daemon <id>[\s\S]*openclaw sandbox recreate --runtime old-browser-shared --browser --original-docker-daemon <id>/u;
+      /Shared sandbox recovery is required\.\n\nStop the Gateway\..*\n\nRun the matching commands below\.\n• openclaw sandbox recreate --runtime old-shared --original-docker-daemon <id>\n• openclaw sandbox recreate --runtime old-browser-shared --browser --original-docker-daemon <id>/u;
     const error = await expectSandboxWorkspaceRecovery(prepare(), detail);
     if (otherFailure) {
       expect(error).toMatchObject({
@@ -1454,12 +1454,12 @@ it("requires recovery when the original registered shared Podman runtime is miss
       sessionKey: "agent:main:private",
       workspaceDir,
     }),
-    /old-shared needs recovery.*--original-podman-store <path>/u,
+    /old-shared needs recovery.*--original-podman-store <path>/su,
   );
   sdkOnlyLegacy = false;
   await expectSandboxWorkspaceRecovery(
     prepare(),
-    /old-shared needs recovery.*original engine.*--original-podman-store <path>.*Podman account and storage configuration/u,
+    /old-shared needs recovery\.\n\nStop the Gateway and restore the original engine.*\nopenclaw sandbox recreate --runtime old-shared --original-podman-store <path>\n\nCheck the original Podman account and storage configuration/su,
   );
   await expect(removeSandboxContainer(name)).rejects.toThrow(/--original-podman-store/u);
   await expect(removeSandboxContainer(name, undefined, {})).rejects.toThrow(
@@ -1575,7 +1575,7 @@ it("keeps current shared runtimes running", async () => {
 
 it("checks a current registry owner against a previous runtime on the selected engine", async () => {
   await updateRegistry({ ...legacy(), configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current` });
-  await expectSandboxWorkspaceRecovery(prepare(), /old-shared needs recovery.*does not match/u);
+  await expectSandboxWorkspaceRecovery(prepare(), /old-shared needs recovery.*does not match/su);
   expect(running).toBe(true);
 });
 
@@ -1608,7 +1608,7 @@ it.each(["browser", "container"] as const)(
       }
       return response;
     });
-    await expectSandboxWorkspaceRecovery(prepare(), /former-prefix-shared.*does not match/u);
+    await expectSandboxWorkspaceRecovery(prepare(), /former-prefix-shared.*does not match/su);
     expect(running).toBe(false);
     expect(
       vi
@@ -1668,7 +1668,7 @@ it("retires a recorded runtime independently of a previous browser with no recor
   });
   await expectSandboxWorkspaceRecovery(
     prepare(),
-    /old-browser-shared.*--original-docker-daemon <id>/u,
+    /old-browser-shared.*--original-docker-daemon <id>/su,
   );
   expect({ running, restart }).toEqual({ running: false, restart: "no" });
   expect((await readBrowserRegistry()).entries.map((entry) => entry.containerName)).toEqual([
@@ -1725,7 +1725,7 @@ it("retires a verified runtime when another registration on its engine has confl
     }
     return original(engine, args, options);
   });
-  await expectSandboxWorkspaceRecovery(prepare(), /conflicting-shared.*does not match/u);
+  await expectSandboxWorkspaceRecovery(prepare(), /conflicting-shared.*does not match/su);
   expect({ running, restart }).toEqual({ running: false, restart: "no" });
   expect(await readRegistryEntry("conflicting-shared")).not.toBeNull();
 });

@@ -428,6 +428,19 @@ suite.define(() => {
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
+  it("preserves line breaks in workspace recovery instructions", async () => {
+    const reason =
+      "This workspace needs recovery.\nRun the named recovery command.\nRetry when ready.";
+    const { page, gateway } = await openDiff({
+      "sessions.diff": { __mockError: { code: "UNAVAILABLE", message: reason } },
+    });
+    await openChatSidePanelType(page, "Review");
+    const alert = page.locator(".session-diff").getByRole("alert");
+    // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
+    await expect.poll(() => alert.innerText()).toContain(reason);
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
+  });
+
   it("returns to All changes when the selected commit is unavailable", async () => {
     const commit = { sha: "abc1234", subject: "Earlier review change" };
     const { page, gateway } = await openDiff({
