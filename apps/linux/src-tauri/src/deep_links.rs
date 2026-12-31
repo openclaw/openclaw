@@ -961,7 +961,7 @@ fn nested_match(
         .split_once('-')
         .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."))
         .map(|(dir, file)| Path::new(dir).join(file));
-    any_desktop_file(roots, |root, path, index| {
+    any_desktop_file(roots, Some(id), |root, path, index| {
         let child = path
             .strip_prefix(root)
             .expect("entry below application directory");
@@ -1117,6 +1117,7 @@ fn backup_conflict(roots: impl Iterator<Item = PathBuf>, mime: &str, exclude: &[
 #[cfg(target_os = "linux")]
 fn any_desktop_file(
     roots: impl Iterator<Item = PathBuf>,
+    nested_id: Option<&str>,
     mut visit: impl FnMut(&Path, &Path, bool) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
     use std::{collections::HashSet, os::unix::fs::MetadataExt};
@@ -1140,7 +1141,24 @@ fn any_desktop_file(
             if !visited.insert((metadata.dev(), metadata.ino())) && !at_root {
                 continue;
             }
-            for item in std::fs::read_dir(dir)? {
+            let entries = match std::fs::read_dir(&dir) {
+                Err(error) if !at_root && error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    // xdg-open tries the known filename before listing children.
+                    // A directory can be searchable without being listable.
+                    // Ownership checks reserve an uncertain ID and full scans fail.
+                    let Some(id) = nested_id else {
+                        return Err(error);
+                    };
+                    for path in generic_paths(&dir, id) {
+                        if visit(&root, &path, false)? {
+                            return Ok(true);
+                        }
+                    }
+                    continue;
+                }
+                result => result?,
+            };
+            for item in entries {
                 let item = item?;
                 count += 1;
                 if count > 4096 {
@@ -1183,7 +1201,7 @@ fn declared_backup(
     let mut remaining = 16 * 1024 * 1024;
     let token = format!("{mime};");
     let mut bytes = Vec::new();
-    any_desktop_file(roots, |root, path, index| {
+    any_desktop_file(roots, None, |root, path, index| {
         let id = path
             .strip_prefix(root)
             .expect("entry below application directory")
@@ -1390,6 +1408,7 @@ fn local_fallbacks(
     let mut bytes = Vec::new();
     let incomplete = any_desktop_file(
         std::iter::once(applications.to_owned()),
+        None,
         |root, path, index| {
             if index {
                 return Ok(false);

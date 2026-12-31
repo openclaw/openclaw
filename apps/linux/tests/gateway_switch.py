@@ -1639,16 +1639,24 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         # After withdrawal the system index can serve both generic
         # openers while GIO keeps using the quoted image in the user row.
         chosen = applications / target.name
-        for image, order in (
-            (generated, f"{launcher.name};{generated.name};{remaining.name};"),
-            (chosen, f"{chosen.name};{launcher.name};"),
+        restricted = applications / "unrelated"
+        for image, order, blocked in (
+            (generated, f"{launcher.name};{generated.name};{remaining.name};", False),
+            (chosen, f"{chosen.name};{launcher.name};", False),
+            (chosen, f"{chosen.name};{launcher.name};{remaining.name};", True),
         ):
             if image == generated:
                 image.symlink_to(target)
             else:
                 image.write_bytes(target.read_bytes())
             cache.write_text(f"[MIME Cache]\n{mime}={order}\n")
-            links.restart_for_registration()
+            if blocked:
+                restricted.mkdir(mode=0)
+            try:
+                links.restart_for_registration()
+            finally:
+                if blocked:
+                    restricted.rmdir()
             links.expect_handler(image.name)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Package removal displaced the quoted image in GIO")
