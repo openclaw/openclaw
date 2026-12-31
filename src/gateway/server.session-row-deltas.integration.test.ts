@@ -313,6 +313,9 @@ test("capable and legacy sockets produce identical session payloads and consumer
   ];
   const capable = await harness.openClient({ caps: deltaCaps });
   const legacy = await harness.openClient({ caps: ["session-scoped-events"] });
+  const mobile = await harness.openClient({
+    caps: ["session-scoped-events", "session-event-field-refs"],
+  });
   const roster = await harness.openClient({ caps: deltaCaps });
   const keys = Array.from({ length: 5 }, (_, depth) => `agent:main:row-delta-depth-${depth}`);
   const key = expectDefined(keys.at(-1), "nested leaf");
@@ -338,7 +341,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
       { key: target.sessionKey, agentId: "main", storePath: target.storePath },
       summaryContext,
     );
-  const drain = async (sockets = [capable.ws, legacy.ws, roster.ws]) => {
+  const drain = async (sockets = [capable.ws, legacy.ws, mobile.ws, roster.ws]) => {
     await flushPendingSessionsChangedEvents(kernel.gatewayRequestContext);
     await drainSessionEventPublications(projection);
     for (const ws of sockets) {
@@ -348,8 +351,10 @@ test("capable and legacy sockets produce identical session payloads and consumer
   await drain();
   // Legacy encoding is the baseline here, so it requests the bodies capable exact observers get.
   await request(capable.ws, "sessions.subscribe");
-  await request(legacy.ws, "sessions.subscribe", { includeMessageBodies: true });
-  for (const { ws } of [capable, legacy]) {
+  for (const { ws } of [legacy, mobile]) {
+    await request(ws, "sessions.subscribe", { includeMessageBodies: true });
+  }
+  for (const { ws } of [capable, legacy, mobile]) {
     await request(ws, "sessions.messages.subscribe", { key });
   }
   await request(roster.ws, "sessions.subscribe");
@@ -367,6 +372,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
   });
   const initialRows = expectDefined(initial.payload, "roster");
   const streams = [collectSessionRowFrames(capable.ws), collectSessionRowFrames(legacy.ws)];
+  const mobileFrames = collectSessionRowFrames(mobile.ws);
   const rosterFrames = collectSessionRowFrames(roster.ws);
   let fullBodiesFrom = Number.POSITIVE_INFINITY;
   let finishSubagents = () => {};
@@ -568,7 +574,22 @@ test("capable and legacy sockets produce identical session payloads and consumer
   disposeConsumers = () => consumers.forEach((consumer) => consumer.dispose());
   let patches = 0;
   const resolvedBaseline = resolveLegacyAncestorRefs(baseline);
+  expect(mobileFrames).toHaveLength(baseline.length);
+  const referenced = mobileFrames
+    .map((frame) => asOptionalRecord(frame.payload))
+    .find(
+      (payload) => Array.isArray(payload?.sessionFieldRefs) && payload.sessionFieldRefs.length > 0,
+    );
+  expect(referenced?.session).toMatchObject({
+    key: expect.any(String),
+    sessionId: expect.any(String),
+  });
+  const mobileDecoder = new GatewayChatEvents(reconnect);
+  const resolvedMobile = resolveLegacyAncestorRefs(
+    mobileFrames.map((frame) => decodeFrame(mobileDecoder, frame)),
+  );
   for (const [index, frame] of encoded.entries()) {
+    expect(resolvedMobile[index]?.payload).toEqual(resolvedBaseline[index]?.payload);
     const original = expectDefined(baseline[index], "corresponding legacy frame");
     patches += JSON.stringify(frame.payload).includes('"base":') ? 1 : 0;
     const decoded = decodeFrame(decoder, frame);
@@ -652,6 +673,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
     decoder,
     "base",
   );
+  await closeSessionRowSocket(mobile.ws);
   await closeSessionRowSocket(roster.ws);
   await closeSessionRowSocket(capable.ws);
   const reopened = await harness.openClient({

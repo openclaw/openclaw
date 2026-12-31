@@ -47,6 +47,7 @@ export type AgentTurnCompaction = {
 type AbortedAgentTurn = {
   kind: "aborted";
   reason: "user" | "restart" | "superseded";
+  partialRejected?: true;
   sessionWriter?: CompactionAccountingTarget;
   compaction?: AgentTurnCompaction;
 };

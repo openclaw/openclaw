@@ -624,7 +624,6 @@ struct ChatSessionRoutingRestoreTests {
         try await fixture.connectRoster(gate: gate)
         await app.refreshGatewayOverviewIfConnected()
         app.setSelectedAgentId("alpha")
-        // Cold launch restores the selection, not the separate in-app Gateway switch target.
         GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: saved)
         try #require(app.chatSessionKey == "agent:alpha:main")
         await app.refreshSidebarAgentRoster()
@@ -796,6 +795,35 @@ struct ChatSessionRoutingRestoreTests {
         #expect(chat.sessionKey != original)
         #expect(chat.currentSessionSnapshot().deliveryAgentID == "main")
         #expect(chat.outbox == nil)
+    }
+
+    @Test @MainActor func `a roster permission refusal retires Home authority through a disconnect`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        let gate = RoutingRestoreGate()
+        defer {
+            gate.release()
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try await fixture.connectRoster(gate: gate, forbidden: true)
+        await app.refreshGatewayOverviewIfConnected()
+        await app.refreshSidebarAgentRoster()
+        owner.sync(appModel: app, restoring: [])
+        let chat = try #require(owner.viewModel)
+        try #require(app.allowsChatSubmission(in: chat))
+        gate.release()
+        await app.refreshSidebarAgentRoster()
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(!app.canStartNewChat)
+        #expect(!app.allowsChatSubmission(in: chat))
+        #expect(GatewaySettingsStore.lastHome(stableID: fixture.gatewayID)?.agentID == nil)
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(!app.canStartNewChat)
+        #expect(!app.allowsChatSubmission(in: chat))
     }
 
     @Test @MainActor func `only local new can leave a removed draft for an allowed agent`() async throws {
@@ -1268,9 +1296,28 @@ private final class RoutingRestoreFixture {
         return identity
     }
 
+    private nonisolated static func shareDescription(_ message: URLSessionWebSocketTask.Message) throws -> String {
+        let data: Data = switch message {
+        case let .data(bytes): bytes
+        case let .string(text): Data(text.utf8)
+        @unknown default: throw CocoaError(.coderInvalidValue)
+        }
+        let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let params = frame?["params"] as? [String: Any]
+        return switch params?["key"] as? String {
+        case "agent:charlie:main":
+            #"{"session":{"key":"agent:charlie:main","lastChannel":"fixture","lastTo":"charlie-inbox"}}"#
+        case "main":
+            #"{"session":{"key":"agent:alpha:main","lastChannel":"fixture","lastTo":"alpha-inbox"}}"#
+        default:
+            #"{"session":null}"#
+        }
+    }
+
     func connectRoster(
         gate: RoutingRestoreGate,
         failRefresh: Bool = false,
+        forbidden: Bool = false,
         shareSwitch: Bool = false,
         empty: Bool = false,
         profile: String? = nil) async throws
@@ -1287,19 +1334,20 @@ private final class RoutingRestoreFixture {
                 return count
             }
             if attempt == 3 { await gate.didLoad() }
+            if forbidden, attempt == 3 {
+                let error = #"{"code":"FORBIDDEN","message":"Denied"}"#
+                socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)","ok":false,"error":\#(error)}"#))
+                return
+            }
             if (empty && attempt == 2) || (shareSwitch && attempt == 5) {
                 let agents = empty ? "[]" : #"[{"id":"alpha"}]"#
                 let data = #"{"scope":"per-sender","mainKey":"main","defaultId":"alpha","agents":\#(agents)}"#
                 socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(data)}"#))
                 return
             }
-            if shareSwitch, method == "sessions.list" || attempt == 3 {
-                let data = method == "sessions.list"
-                    ? #"""
-                    {"sessions":[
-                      {"key":"agent:charlie:main","lastChannel":"fixture","lastTo":"charlie-inbox"},
-                      {"key":"agent:alpha:main","lastChannel":"fixture","lastTo":"alpha-inbox"}]}
-                    """#
+            if shareSwitch, method == "sessions.describe" || attempt == 3 {
+                let data = method == "sessions.describe"
+                    ? try Self.shareDescription(message)
                     : #"{"scope":"per-sender","mainKey":"main","defaultId":"alpha","agents":[{"id":"charlie"}]}"#
                 socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(data)}"#))
                 return
@@ -1313,7 +1361,7 @@ private final class RoutingRestoreFixture {
             if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
             return .data(GatewayWebSocketTestSupport.connectOkData(
                 id: socket.snapshotConnectRequestID() ?? "connect",
-                methods: ["agents.list"],
+                methods: ["agents.list", "sessions.describe"],
                 scopes: ["operator.sessions.read", "operator.sessions.write"]))
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions

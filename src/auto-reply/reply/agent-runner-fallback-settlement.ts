@@ -81,7 +81,7 @@ export async function settleAgentFallbackCycle(params: {
     : undefined;
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
-    deferredLifecycleError,
+    settledLifecycleTerminal,
     terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );

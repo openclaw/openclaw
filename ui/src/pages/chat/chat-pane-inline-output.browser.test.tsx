@@ -445,13 +445,8 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
         candidate.textContent?.includes("Earlier message ") && intersectsReader(candidate),
     );
   await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
-  // Folding the held margin into scrollTop can start a second scroll cycle
-  // in the frame after idle. Keep the output assertions outside this wait.
   const readerIsIdle = () =>
-    readerStart === undefined &&
-    !scrolling &&
-    !pane.transcript.isProgrammaticScroll &&
-    thread.querySelector<HTMLElement>(".chat-virtual-sizer")?.style.marginTop === "";
+    readerStart === undefined && !scrolling && !pane.transcript.isProgrammaticScroll;
   const settleReader = () =>
     expect
       .poll(async () => {
@@ -632,6 +627,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   state.chatReadingHistory = true;
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "progress history policy pane renders").toBe(0);
+  await settleReader();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
     for (let gesture = 0; gesture < 2; gesture++) {

@@ -807,6 +807,7 @@ it.each(["committed", "payload failure", "metadata failure", "unrelated send"])(
     const newerReply = { messageId: "newer-quote", text: "Newer quote" };
     const newerMentions = [{ profileId: "alex", start: 0, end: 5 }];
     if (outcome === "unrelated send") {
+      host.chatFollowUpMode = "queue";
       host.connected = true;
       host.chatMessage = "Older text-only send";
       host.chatAttachments = [];

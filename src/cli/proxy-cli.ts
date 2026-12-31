@@ -4,6 +4,7 @@ import { captureQueryPresetSchema } from "../proxy-capture/cli-contract.js";
 import type { CaptureQueryPreset } from "../proxy-capture/types.js";
 import { collectOption } from "./program/helpers.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { isProxyMachineOutput } from "./proxy-output-mode.js";
 
 function parseIntegerOption(value: string | undefined, flag: string): number {
@@ -35,6 +36,7 @@ export function registerProxyCli(program: Command) {
     .command("proxy")
     .description("Run the OpenClaw debug proxy and inspect captured traffic");
   setCommandJsonMode(proxy, "output", ({ argv }) => isProxyMachineOutput(argv));
+  applyParentDefaultHelpAction(proxy.helpCommand(true));
 
   proxy
     .command("start")

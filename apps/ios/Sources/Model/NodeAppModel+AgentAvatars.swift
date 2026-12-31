@@ -61,6 +61,14 @@ final class IOSCachedAgentIdentities {
 }
 
 extension NodeAppModel {
+    func chatAgentPresentation() -> @MainActor (String) -> (name: String?, image: UIImage?)? {
+        let owner = self.chatViewModelOwnerID
+        return { [weak self] id in
+            guard let self, self.chatViewModelOwnerID == owner else { return nil }
+            return (self.chatAgentKnownName(for: id), self.agentAvatarImage(for: id))
+        }
+    }
+
     var agentAvatarRequest: IOSAgentAvatarRequest {
         IOSAgentAvatarRequest(
             ownerID: self.chatViewModelOwnerID,

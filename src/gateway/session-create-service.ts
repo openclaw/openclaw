@@ -26,6 +26,7 @@ import { buildSessionParentLink } from "../config/sessions/session-entry-lineage
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
+import { SessionForkTooLargeError } from "../config/sessions/session-mutation-conflict-error.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -245,7 +246,11 @@ async function createGatewaySessionInScope(
   if (params.initialEntry?.pluginOwnerId && !authorizedPluginCreation) {
     return invalidSessionRequest("trusted plugin session owner is not authorized");
   }
-  const explicitTarget = await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
+  const explicitTarget =
+    params.requestedTarget?.canonicalKey === explicitTargetKey &&
+    params.requestedTarget?.agentId === agentId
+      ? params.requestedTarget
+      : await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
   const initialTargetEntry = explicitTarget?.entry;
   if (params.deferInitialization && initialTargetEntry) {
     return invalidSessionRequest("deferred initialization requires a new ordinary session");
@@ -1088,7 +1093,10 @@ async function createGatewaySessionInScope(
         ...(runtimeCwd ? { cwd: runtimeCwd } : {}),
       },
     ).catch((error: unknown) => {
-      if (error instanceof Error && error.name === "SessionLabelConflictError") {
+      if (
+        error instanceof SessionForkTooLargeError ||
+        (error instanceof Error && error.name === "SessionLabelConflictError")
+      ) {
         return { ...invalidSessionRequest(error.message), phase: "entry" as const };
       }
       throw error;

@@ -3,7 +3,7 @@ import type { UnlinkResult } from "../gateway/openclaw-id/service-unlink.js";
 import type { UnlinkPreview } from "../gateway/openclaw-id/unlink-operations.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
-import { promptYesNo } from "./prompt.js";
+import { PromptInputClosedError, promptYesNo } from "./prompt.js";
 
 type UnlinkOpts = GatewayRpcOpts & { json?: boolean; yes?: boolean };
 
@@ -91,7 +91,18 @@ export async function runUnlink(
     process.stdout.write(`${describeUnlinkWarning(preview)}\n`);
   }
   if (!opts.yes) {
-    if (!(await promptYesNo("Unlink this claw?"))) {
+    let confirmed: boolean;
+    try {
+      confirmed = await promptYesNo("Unlink this claw?");
+    } catch (error) {
+      if (!(error instanceof PromptInputClosedError)) {
+        throw error;
+      }
+      throwExpectedCliError(
+        "Unlinking this claw asks for confirmation, but stdin closed before an answer was received. Re-run in an interactive terminal, or add `--yes` to your original command after checking the details above.",
+      );
+    }
+    if (!confirmed) {
       write({ unlinked: false }, "Not unlinked. Nothing changed.");
       return;
     }

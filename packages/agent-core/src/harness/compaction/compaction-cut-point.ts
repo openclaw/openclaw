@@ -11,6 +11,7 @@ import {
   type ToolPairingMessageFact,
 } from "../session/tool-pairing-facts.js";
 import { collectToolPairingMessageFact } from "../session/tool-result-pairing.js";
+import { isCompletedModelReply } from "../session/transcript-model.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   formatCompactionUserLabel,
@@ -142,6 +143,7 @@ function findPreviousTurnStart(
 export interface CompactionRetentionConstraints {
   storedHistory?: {
     maxBytes: number;
+    targetBytes: number;
     maxEvents: number;
     entryBytes: ReadonlyMap<string, number>;
     emptyTailEntryId: string;
@@ -165,6 +167,7 @@ export type CompactionCutEntryFact = {
   isTurnStart: boolean;
   isBackgroundResultPlacement: boolean;
   hasImageResult: boolean;
+  releasesImages: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -182,6 +185,9 @@ export function collectCompactionCutEntryFact(
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     hasImageResult:
       message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
+    releasesImages:
+      message?.role === "assistant" &&
+      (message.stopReason === "error" || isCompletedModelReply(message)),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -274,7 +280,7 @@ function findUnseenImageStart(
   endIndex: number,
   resolveCutPoint: (index: number) => number,
 ): number {
-  for (let i = endIndex - 1; i >= startIndex && entries[i]?.pairing?.role !== "assistant"; i--) {
+  for (let i = endIndex - 1; i >= startIndex && !entries[i]?.releasesImages; i--) {
     if (entries[i]?.hasImageResult) {
       return resolveCutPoint(i);
     }
@@ -447,9 +453,10 @@ export function findCutPointFromFacts(
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
       retainedEvents++;
+      const maxBytes = fittingCut === endIndex ? stored.maxBytes : stored.targetBytes;
       if (
         (unseenStart < cutIndex || i < unseenStart) &&
-        (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents)
+        (retainedBytes > maxBytes || retainedEvents > stored.maxEvents)
       ) {
         break;
       }

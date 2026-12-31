@@ -110,6 +110,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCompositionContext
 import androidx.compose.ui.AbsoluteAlignment
@@ -140,6 +141,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -371,10 +373,17 @@ class ChatComposerLayoutTest {
     }
     observe("agent-atlas", "Message Atlas")
     val atlasOwner = model.captureChatShareOwner()
-    editor.performTextReplacement("  Atlas draft\nkeep spacing  ")
+    editor.assertIsNotFocused().performClick().performTextReplacement("  Atlas draft\nkeep spacing  ")
+    composeRule.runOnIdle {
+      val lifecycle = (chatActivity as LifecycleOwner).lifecycle as LifecycleRegistry
+      lifecycle.currentState = Lifecycle.State.CREATED
+      lifecycle.currentState = Lifecycle.State.RESUMED
+    }
+    editor.assertIsNotFocused().assertTextEquals("  Atlas draft\nkeep spacing  ")
+    editor.performSemanticsAction(SemanticsActions.OnClick).assertIsFocused()
     composeRule.runOnIdle { model.switchChatSession("agent:lyra:placeholder", "lyra") }
     observe("agent-lyra", "Message Lyra")
-    editor.performTextReplacement("Lyra draft")
+    editor.assertIsNotFocused().performTextReplacement("Lyra draft")
     composeRule.runOnIdle { model.switchChatSession(originalSession, "main") }
     editor.assertTextEquals("  Atlas draft\nkeep spacing  ")
     composeRule.runOnIdle {
@@ -2828,6 +2837,7 @@ class ChatComposerLayoutTest {
             Box(Modifier.size(720.dp)) {
               ChatScreen(
                 viewModel = model,
+                offlineNotice = ChatOfflineNoticeKind.None,
                 talkActive = false,
                 showSidebarButton = true,
                 onOpenSidebar = {},
@@ -5646,7 +5656,7 @@ class ChatComposerLayoutTest {
     withDeferredPickerAttachment(caption) { model, attachment, release ->
       val owner = model.captureChatShareOwner()
       val editor = composerEditor()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsNotEnabled()
       composeRule.runOnIdle {
@@ -5659,7 +5669,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(attachment.fileName).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertDoesNotExist()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
       composeRule.runOnIdle {
         val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
@@ -5684,7 +5694,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(nativeString("Could not stage an attachment for sending.")).assertIsDisplayed()
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
-      composerEditor().assertTextEquals(caption)
+      composerEditor().assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     }
   }
@@ -6796,7 +6806,7 @@ class ChatComposerLayoutTest {
       )
     val entered = CompletableDeferred<Unit>()
     val release = CompletableDeferred<PendingAttachment>()
-    composerEditor().performTextReplacement(caption)
+    composeRule.runOnIdle { model.chatComposerState.textDrafts[owner] = caption }
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
@@ -6840,6 +6850,32 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithText(nativeString("Queuing message…")).assertDoesNotExist()
     if (text.isNotEmpty()) editor.assertTextEquals(text)
     attachment?.let { composeRule.onNodeWithText(it.fileName).assertIsDisplayed() }
+  }
+
+  @Test
+  @Config(qualifiers = "w800dp-h800dp-mdpi")
+  fun shortComposerShowsRetryWithDetailsClosedAndKeepsDraftAndSendVisible() {
+    val height = mutableStateOf(720.dp)
+    val notice = mutableStateOf(ChatOfflineNoticeKind.Reconnecting)
+    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, useChatShell = true, shellOfflineNotice = { notice.value })
+    val editor = composerEditor()
+    editor.performClick().performTextReplacement("Draft during retry")
+    applyChatImeInsets()
+    composeRule.runOnIdle { height.value = 360.dp }
+    composeRule.runOnUiThread { model.disconnect() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
+    composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Reconnecting…")) and hasClickAction()).assertIsDisplayed()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertDoesNotExist()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNodeWithText(nativeString("Fix connection")).performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Copy diagnostics")).performScrollTo().assertIsDisplayed()
   }
 
   @Test
@@ -7594,6 +7630,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    shellOfflineNotice: () -> ChatOfflineNoticeKind? = { null },
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -7643,6 +7680,7 @@ class ChatComposerLayoutTest {
                   .clipToBounds()
                   .testTag("chat-viewport"),
               ) {
+                val notice = shellOfflineNotice() ?: resolveChatOfflineNotice(viewModel.gatewayConnectionDisplay.collectAsState().value, null)
                 if (useChatShell) {
                   val features = displayFeatures?.invoke().orEmpty()
                   val shell: @Composable (TabletopPaneBounds?) -> Unit = { panes ->
@@ -7653,8 +7691,9 @@ class ChatComposerLayoutTest {
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
-                      allowDesktopHandoffPresentation = true,
+                      chatUnobscured = true,
                       tabletopPanes = panes,
+                      offlineNotice = notice,
                       features = features,
                     )
                   }
@@ -7666,6 +7705,7 @@ class ChatComposerLayoutTest {
                 } else {
                   ChatScreen(
                     viewModel = viewModel,
+                    offlineNotice = notice,
                     talkActive = talkActive,
                     showSidebarButton = true,
                     onOpenSidebar = onOpenSidebar,
