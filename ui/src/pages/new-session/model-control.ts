@@ -544,6 +544,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted &&
       this.modelDefaultsPolicy !== "configured" &&
       this.modelDefaultsPolicy !== null;
+    const repairs = settles && (this.modelChosen || !this.hasExplicitSelection);
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -553,7 +554,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      settles && (this.modelChosen || !this.hasExplicitSelection),
+      repairs,
     );
     if (settles) {
       this.pendingPreference = {
@@ -561,7 +562,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: this.selected,
         agentRuntime: this.agentRuntime,
         thinkingLevel: this.thinkingLevel,
+        fastMode: this.fastMode,
       };
+      const saved = this.savedModel;
+      const listed = this.catalog.some(
+        (entry) =>
+          entry.id === saved || buildQualifiedChatModelValue(entry.id, entry.provider) === saved,
+      );
+      if (repairs || !listed) {
+        this.savedModel = this.selected;
+      }
     }
     if (changed) {
       this.notify();
@@ -579,12 +589,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
       return true;
     }
-    if (!this.savedModel || this.savedModel === this.selected) {
-      return false;
-    }
-    return (
-      this.metadataState.status !== "ready" ||
-      Boolean(this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length)
+    return Boolean(
+      this.savedModel && this.savedModel !== this.selected && this.selected !== this.initialModel,
     );
   }
 
