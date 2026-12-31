@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
-import path from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "acorn";
 import { APIError } from "openai";
@@ -45,12 +45,12 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
   async ({ signal }) => {
     const repoRoot = process.cwd();
     await verifyBuiltGatewayHead(repoRoot, signal);
-    const dist = path.join(repoRoot, "dist");
+    const dist = join(repoRoot, "dist");
     const chunks = await fs.readdir(dist);
     const candidates = [];
     for (const chunk of chunks) {
       if (chunk.startsWith("embedded-agent-") && chunk.endsWith(".mjs")) {
-        const entry = path.join(dist, chunk);
+        const entry = join(dist, chunk);
         const source = await fs.readFile(entry, "utf8");
         if (source.includes("prompt profile failure mark failed:")) {
           candidates.push({ entry, source });
