@@ -18,6 +18,7 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -156,7 +157,7 @@ internal fun ConnectorsUnavailable(
 ) {
   ClawStatusStrip(
     nativeString("Connectors unavailable"),
-    modifier,
+    modifier.border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card)),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_extension),
     actionLabel = nativeString("Retry"),
     onAction = onRetry,
