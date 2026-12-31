@@ -263,15 +263,28 @@ The launcher can start the Gateway, but root package updates require `ExecStart=
 
 **Root-owned global npm installs only**
 
-Use the installation's root login environment with a trusted `PATH`. **Before running npm or Node as root**, require absolute, root-owned paths for Node, npm on `PATH`, and `openclaw.mjs`, including symlinks and their targets. The service account must not be able to modify them or write to any parent directory.
+Use a trusted root login and `PATH`. **Before running Node, npm or OpenClaw as root**, verify the Node binary, npm and all its code, and the entire OpenClaw package (including nested `node_modules`). Require absolute, root-owned paths, including symlinks and targets. The service account must not be able to modify them or write to any parent directory.
 
-Inspect the paths and permissions (substitute your package path):
+Use installation records, not npm, to substitute both package paths below. Inspect the executables and parents:
 
 ```bash
 namei -l "$(command -v node)" "$(command -v npm)" "/usr/local/lib/node_modules/openclaw/openclaw.mjs"
 ```
 
-This lists permissions; it does not enforce them. Check any ACLs separately. If any path fails these requirements or you are unsure, **stop**. Use a root-owned system Node and npm, correct the installation and recheck before continuing. For a custom `--prefix`, set `export npm_config_prefix="/your/install/prefix"` before the probe.
+Check both trees with GNU find and Bash. Use physical directories without trailing slashes:
+
+```bash
+for tree in "/usr/local/lib/node_modules/openclaw" "/usr/local/lib/node_modules/npm"; do
+  find -P "$tree" \( ! -user root -o ! -type l -perm /022 -o \
+    -type l ! -exec bash -c '
+      target=$(realpath -e -- "$2") && [[ $2 != "$1" && $target == "$1/"* ]]
+    ' _ "$tree" {} \; \) -print
+done
+```
+
+**Stop** on any error, unexpected permissions or output from `find`. It reports non-root owners, group or other write access (excluding symlink modes), symlinked roots and links that fail to resolve inside their tree. Check ACLs and intermediate symlink paths separately. For split npm installations, verify dependencies outside the tree with your distribution's package manager. If unsure, use a root-owned system Node and reinstall from a trusted source, then repeat both checks.
+
+For a custom `--prefix`, set `export npm_config_prefix="/your/install/prefix"` before the probe.
 
 From that root shell, check both paths as the unit's `User=` (replace `gateway` with that account):
 
@@ -287,7 +300,7 @@ sh -ec '
 '
 ```
 
-Only edit or restart after you see the version and verify both printed paths against the ownership requirements. If Node is private to root, put a compatible root-owned system Node first on `PATH` and repeat both checks with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat the check there.
+Proceed only if the version appears and both printed paths match the installation you checked. If Node is private to root, put a compatible root-owned system Node first on `PATH` and repeat both checks with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat both checks there.
 
 Replace `ExecStart=` using the two verified paths. Keep the quotes:
 
@@ -316,7 +329,7 @@ systemctl daemon-reload &&
 
 **Repair and updates: root-owned global npm installs only**
 
-If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, repeat the ownership and permission checks above for Node, npm and `openclaw.mjs`. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. For routine updates, run only the last command, including the selector:
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, repeat the full checks above for Node and both package trees. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. The updater manages that unit, but other Gateways sharing the package can restart when they detect its replacement. Keep your profile and update options. For routine updates, run only the last command, including the selector:
 
 ```bash
 systemctl daemon-reload &&
