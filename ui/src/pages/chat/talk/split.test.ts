@@ -362,10 +362,10 @@ function streamDelta(h: ReturnType<typeof harness>, text: string) {
   });
 }
 
-async function finishPlayback(clips = 3) {
+async function finishPlayback(clipCount = 3) {
   await vi.advanceTimersByTimeAsync(0);
   const audio = expectDefined(audios[0], "speech playback");
-  for (let i = 0; i < clips; i++) {
+  for (let i = 0; i < clipCount; i++) {
     audio.dispatchEvent(new Event("ended"));
     await vi.advanceTimersByTimeAsync(0);
   }
