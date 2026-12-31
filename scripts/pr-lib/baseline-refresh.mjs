@@ -1648,6 +1648,36 @@ function baselineCoauthors(source, requested) {
   return coauthors;
 }
 
+async function baselineSigningPayload(treeOid, source, baseline, message) {
+  const author = git(["var", "GIT_AUTHOR_IDENT"]);
+  const env = { ...process.env };
+  if (!env.GIT_AUTHOR_DATE && !env.GIT_COMMITTER_DATE) {
+    env.GIT_COMMITTER_DATE = author.subarray(author.lastIndexOf("> ") + 2, -1).toString("ascii");
+  }
+  const committer = git(["var", "GIT_COMMITTER_IDENT"], { env });
+  const encoding = decoder
+    .decode(git(["config", "--default", "UTF-8", "--get", "i18n.commitEncoding"]))
+    .slice(0, -1);
+  if (/[\r\n]/u.test(encoding)) {
+    throw new Error("Expected a single commit encoding header.");
+  }
+  const encodingHeader = /^utf-?8$/iu.test(encoding) ? "" : `encoding ${encoding}\n`;
+  const payload = Buffer.concat([
+    Buffer.from(`tree ${treeOid}\nparent ${source}\nparent ${baseline}\nauthor `),
+    author,
+    Buffer.from("committer "),
+    committer,
+    Buffer.from(`${encodingHeader}\n${message}`),
+  ]);
+  const oid = decoder
+    .decode(await gitWithInput(["hash-object", "-t", "commit", "--stdin"], payload))
+    .trim();
+  if (!oidPattern.test(oid)) {
+    throw new Error("Invalid unsigned baseline commit identity.");
+  }
+  return payload;
+}
+
 async function create(
   pr,
   source,
@@ -1751,25 +1781,18 @@ async function create(
     ...baselineCoauthors(source, coauthors),
     "",
   ].join("\n");
-  const anchor = decoder
-    .decode(
-      await gitWithInput(
-        ["commit-tree", signer ? "--no-gpg-sign" : "-S", replay.tree, "-p", source, "-p", baseline],
-        message,
-      ),
-    )
-    .trim();
   if (signer) {
     if (!/^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40,64})$/u.test(signer)) {
       throw new Error("Expected the signing key fingerprint, not a key path or signer label.");
     }
+    const payload = await baselineSigningPayload(replay.tree, source, baseline, message);
     process.stdout.write(
       JSON.stringify({
         version: 1,
         pr,
         signer,
         binding: bytes.toString("base64"),
-        unsignedCommit: git(["cat-file", "commit", anchor]).toString("base64"),
+        unsignedCommit: payload.toString("base64"),
         evidence: await proofInventory(
           sourceAdmission ? Object.keys(sourceAdmission.evidence) : [archive],
         ),
@@ -1779,6 +1802,11 @@ async function create(
     );
     return;
   }
+  const anchor = decoder
+    .decode(
+      await gitWithInput(["commit-tree", "-S", replay.tree, "-p", source, "-p", baseline], message),
+    )
+    .trim();
   await retainedAuthority({ ...(await bindingAt(anchor, bytes)), anchor });
   process.stdout.write(
     `${JSON.stringify({ target: anchor, binding: bytes.toString("base64"), resolutions: replay.resolutions })}\n`,
