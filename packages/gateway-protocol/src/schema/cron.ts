@@ -105,11 +105,13 @@ const CronRunDiagnosticsSchema = closedObject({
   summary: Type.Optional(Type.String()),
   entries: Type.Array(CronRunDiagnosticSchema),
 });
+const CronLifetimeSchema = Type.Union([Type.Literal("temporary"), Type.Literal("lasting")]);
 const CronCommonOptionalFields = {
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   sessionKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   description: Type.Optional(Type.String()),
   enabled: Type.Optional(Type.Boolean()),
+  lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
 };
 
@@ -434,6 +436,7 @@ export const CronJobStateSchema = closedObject({
     }),
   ),
   scheduleActivatedAtMs: Type.Optional(CronDateTimestampMsSchema),
+  retiredAtMs: Type.Optional(CronDateTimestampMsSchema),
   oneShotEnded: Type.Optional(Type.Literal(true)),
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
@@ -487,6 +490,7 @@ const CronJobStatePatchSchema = closedObject(
   Type.Omit(CronJobStateSchema, [
     "admissionDeferred",
     "scheduleActivatedAtMs",
+    "retiredAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
     "review",
@@ -530,6 +534,7 @@ const CronJobResultSchema = closedObject({
   name: NonEmptyString,
   description: Type.Optional(Type.String()),
   enabled: Type.Boolean(),
+  lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
   createdAtMs: CronDateTimestampMsSchema,
   updatedAtMs: CronDateTimestampMsSchema,

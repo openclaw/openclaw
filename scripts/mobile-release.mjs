@@ -224,7 +224,7 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
       return { outcome: "unchanged", groupId: facts.groupId, build, sourceSha };
     }
   }
-  if (facts.pendingBuild) {
+  if (facts.pendingBuild && sameSourceBuilds.length) {
     return {
       outcome: "deferred-review",
       groupId: facts.groupId,

@@ -128,6 +128,7 @@ import {
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import { prepareTranscriptV2Storage } from "./openclaw-agent-transcript-v2-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -352,6 +353,7 @@ function* openOpenClawAgentDatabaseSteps(
           throw error;
         });
         openedDb = selected;
+        prepareTranscriptV2Storage(selected);
         walMaintenance = {
           checkpoint: () => false,
           stop: async () => {},
@@ -468,6 +470,9 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (prepareTranscriptV2Storage(db)) {
+          reusedSchema = false;
         }
         if (preparedLease) {
           setSqliteScratchStorage(db, "MEMORY");

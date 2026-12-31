@@ -7599,10 +7599,13 @@ class NodeRuntime internal constructor(
   ): List<GatewayCronJobSummary> {
     val jobs = mutableListOf<GatewayCronJobSummary>()
     var offset = 0
-    repeat(CRON_JOBS_MAX_PAGES) {
+    var skipDeliveryPreviews = true
+
+    suspend fun requestPage(): JsonObject? {
       val listParams =
         buildJsonObject {
           put("includeDisabled", JsonPrimitive(true))
+          if (skipDeliveryPreviews) put("includeDeliveryPreviews", JsonPrimitive(false))
           put("limit", JsonPrimitive(CRON_JOBS_PAGE_SIZE))
           put("offset", JsonPrimitive(offset))
           // nextRunAtMs changes as jobs execute; name plus the server's id tie-breaker
@@ -7610,7 +7613,20 @@ class NodeRuntime internal constructor(
           put("sortBy", JsonPrimitive("name"))
           put("sortDir", JsonPrimitive("asc"))
         }.toString()
-      val listRoot = requestGatewayObject(gatewayScope, "cron.list", listParams)
+      return try {
+        requestGatewayObject(gatewayScope, "cron.list", listParams)
+      } catch (err: GatewayRequestRejected) {
+        val unsupported =
+          err.gatewayError.code == "INVALID_REQUEST" &&
+            err.gatewayError.message.contains("unexpected property 'includeDeliveryPreviews'")
+        if (!skipDeliveryPreviews || !unsupported) throw err
+        skipDeliveryPreviews = false
+        requestPage()
+      }
+    }
+
+    repeat(CRON_JOBS_MAX_PAGES) {
+      val listRoot = requestPage()
       val rawJobs = listRoot?.get("jobs") as? JsonArray
       val pageJobs = parseCronJobs(rawJobs)
       val total =

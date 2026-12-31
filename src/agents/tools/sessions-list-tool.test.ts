@@ -156,6 +156,14 @@ describe("sessions-list-tool", () => {
     const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
     expect(page).toMatchObject({ count: 200, nextOffset: 251 });
     expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+
+    const compact = vi.fn(() => true);
+    const inventory = await list({ limit: 200 }, { inventoryScan: () => ({}), compact });
+    expect(inventory).toMatchObject({ hasMore: false, sessions: [] });
+    expect(compact).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ listOffset: 251, count: 1 }),
+    );
   });
 
   it("lists an unsearched kind filter in one owner-backed page", async () => {

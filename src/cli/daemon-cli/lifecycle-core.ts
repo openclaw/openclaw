@@ -551,6 +551,7 @@ export async function runServiceRestart(params: {
   const { prepare: prepareIntent, clear: clearPreparedRestartIntent } = createServiceRestartIntent({
     ...params,
     intent: restartIntent,
+    onWait: () => stdout.write("Waiting for the Gateway to finish starting...\n"),
   });
   const prepareGatewayRestartIntent = async () => {
     await params.beforeServiceMutation?.();

@@ -141,6 +141,26 @@ struct ChatActivityRefreshTests {
         #expect(Array(model.turnToolCallsById.keys) == ["call-1"])
     }
 
+    @MainActor @Test(arguments: [nil, "exec"])
+    func `a run's start event says what woke it`(source: String?) throws {
+        let session = "agent:main:main"
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        for key in ["agent:main:other", session] {
+            var data = ["phase": AnyCodable("start")]
+            if let source { data["continuation"] = AnyCodable(["source": AnyCodable(source)]) }
+            let frame = EventFrame(type: "event", event: "agent", payload: AnyCodable([
+                "runId": AnyCodable("run-\(key)"), "seq": AnyCodable(1), "stream": AnyCodable("lifecycle"),
+                "ts": AnyCodable(1000), "sessionKey": AnyCodable(key), "agentId": AnyCodable("main"),
+                "data": AnyCodable(data),
+            ]))
+            try model.handleTransportEvent(#require(OpenClawChatGatewayPayloadCodec.event(from: frame)))
+            #expect(model.liveWake?.runID == (key == session && source != nil ? "run-\(session)" : nil))
+        }
+        #expect(model.liveWake?.source == source)
+        #expect(model.liveWake?.at == source.map { _ in 1000 })
+    }
+
     @MainActor @Test(arguments: [false, true])
     func `work that carries the chat's own ID is not followed as a separate run`(openedMidRun: Bool) async {
         let session = "agent:main:main"

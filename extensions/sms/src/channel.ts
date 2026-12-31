@@ -29,6 +29,7 @@ import {
   listSmsAccountIds,
   resolveDefaultSmsAccountId,
   resolveSmsAccount,
+  resolveSmsAccountLabel,
 } from "./accounts.js";
 import { SmsChannelConfigSchema } from "./config-schema.js";
 import { listRecentSmsDeliveryRecords } from "./delivery-observations.js";
@@ -364,7 +365,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         "SMS requires accountSid, authToken, and fromNumber or messagingServiceSid.",
       describeAccount: (account) => ({
         accountId: account.accountId,
-        name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
+        name: resolveSmsAccountLabel(account),
         configured: isSmsAccountConfigured(account),
         enabled: account.enabled,
       }),
@@ -422,7 +423,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         const configured = isSmsAccountConfigured(account);
         return {
           accountId: account.accountId,
-          name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
+          name: resolveSmsAccountLabel(account),
           enabled: account.enabled,
           configured,
           extra: {

@@ -234,20 +234,26 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
 
   const warnings: string[] = [];
   const categoricalTerms = new Map<string, UsageQueryPredicate[]>();
-  const predicates = terms.map((term) => {
+  const predicates: UsageQueryPredicate[] = [];
+  for (const term of terms) {
     const key = normalizeLowercaseStringOrEmpty(term.key ?? "");
     const predicate = prepareUsageQuery(term, key, warnings);
     if (!MULTI_VALUE_QUERY_KEYS.has(key)) {
-      return predicate;
+      predicates.push(predicate);
+      continue;
     }
-    const alternatives = categoricalTerms.get(key) ?? [];
+    const existing = categoricalTerms.get(key);
+    const alternatives = existing ?? [];
+    if (!existing) {
+      categoricalTerms.set(key, alternatives);
+      predicates.push(
+        (session) => alternatives.length === 0 || alternatives.some((match) => match(session)),
+      );
+    }
     if (term.value) {
       alternatives.push(predicate);
     }
-    categoricalTerms.set(key, alternatives);
-    return (session: SessionUsageEntry) =>
-      alternatives.length === 0 || alternatives.some((match) => match(session));
-  });
+  }
 
   const filtered = sessions.filter((session) => predicates.every((match) => match(session)));
   return { sessions: filtered, warnings };
