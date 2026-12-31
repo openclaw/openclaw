@@ -368,6 +368,7 @@ async function forward(
   }
   res.writeHead(response.status);
   if (response.body) {
+    res.flushHeaders();
     await pipeline(authorizedBody(response.body, grant), res, { signal });
   } else {
     res.end();

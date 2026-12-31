@@ -223,9 +223,9 @@ export function createCodexMcpOAuthConnector(params: {
     sockets.handleUpgrade(request, socket, head, (ws) => sockets.emit("connection", ws));
   };
 
+  const sessionId = randomUUID();
   sockets.on("connection", (socket) => {
     const active = new Map<string, http.ClientRequest>();
-    const sessionId = randomUUID();
     let initialized = false;
     const send = async (message: object) => {
       const encoded = JSON.stringify(message);
@@ -398,6 +398,11 @@ export function createCodexMcpOAuthConnector(params: {
       }
       const result = (value: object) => send({ jsonrpc: "2.0", id, result: value });
       if (message.method === "initialize" && !initialized) {
+        const resume = isRecord(message.params) ? message.params.resumeSessionId : undefined;
+        if (resume != null && resume !== sessionId) {
+          await sendError(id, -32602, "The MCP connector session is no longer available.");
+          return;
+        }
         initialized = true;
         await result({ sessionId });
         return;

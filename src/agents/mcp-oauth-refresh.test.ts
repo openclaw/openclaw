@@ -59,7 +59,11 @@ describe("MCP OAuth provider", () => {
             if (req.method === "GET") {
               streams.push(res);
               res.writeHead(200, { "Content-Type": "text/event-stream" });
-              res.write("data: ready\n\n");
+              if (streams.length === 1) {
+                res.flushHeaders();
+              } else {
+                res.write("data: ready\n\n");
+              }
               return;
             }
             expect(req.headers["mcp-param-tenant"]).toBe("fixture-tenant");
@@ -129,6 +133,9 @@ describe("MCP OAuth provider", () => {
           });
           assert(response.body);
           const reader = response.body.getReader();
+          if (streams.length === 1) {
+            streams[0]?.write("data: ready\n\n");
+          }
           expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready");
           return reader;
         };

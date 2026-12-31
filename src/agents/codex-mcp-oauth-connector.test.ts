@@ -395,7 +395,7 @@ it("cancels in-flight HTTP when the client owner aborts and leaves the HTTP list
   expect(local.server.listening).toBe(true);
 });
 
-it("does not resume or replay uncertain HTTP requests after a WebSocket disconnect", async () => {
+it("resumes the connector session without replaying HTTP requests after a disconnect", async () => {
   const started = createDeferredCore();
   const responseClosed = createDeferredCore();
   const local = await fixture((_request, response) => {
@@ -423,11 +423,14 @@ it("does not resume or replay uncertain HTTP requests after a WebSocket disconne
   const second = await local.open();
   const result = first.initialized.result;
   expect(isRecord(result)).toBe(true);
+  expect(await second.rpc("initialize", { resumeSessionId: "unknown" })).toMatchObject({
+    error: { code: -32602 },
+  });
   const resumed = await second.rpc("initialize", {
     clientName: "connector-test",
     resumeSessionId: isRecord(result) ? result.sessionId : "",
   });
-  expect(resumed.result).not.toEqual(result);
+  expect(resumed.result).toEqual(result);
   expect(await second.rpc("environment/status")).toMatchObject({ result: { status: "ready" } });
   expect(local.calls()).toBe(1);
 });
