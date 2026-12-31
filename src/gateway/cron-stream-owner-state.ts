@@ -49,6 +49,6 @@ export function stoppedSourceState(
     ? { streamStatus: "disabled", streamError: disabledError }
     : (reason === "restart-exhausted" || reason === "shutdown") && restartExhausted
       ? { streamStatus: "error", streamError: restartFailure, streamRestartExhausted: true }
-      : { streamStatus: "stopped", streamError: undefined };
+      : { streamStatus: "stopped", ...(reason !== "shutdown" && { streamError: undefined }) };
   return { ...stopped, ...(!restartExhausted ? { streamRestartExhausted: undefined } : {}) };
 }
