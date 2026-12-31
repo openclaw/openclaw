@@ -30,8 +30,9 @@ async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     sessionKey: ctx.sessionKey ?? undefined,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
   });
-  const taskId = result.meta?.taskId;
-  const readId = result.meta?.readId;
+  const { meta } = result as { meta?: { taskId?: unknown; readId?: unknown } };
+  const taskId = meta?.taskId;
+  const readId = meta?.readId;
   if (typeof taskId === "string" && typeof readId === "string") {
     readIds.set(taskId, readId);
   }
@@ -39,7 +40,7 @@ async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     ok: true,
     messageId: result.messageId,
     readAvailable: readId !== undefined,
-    ...result.meta,
+    ...meta,
   });
 }
 
@@ -216,6 +217,17 @@ describe("A2A task reads", () => {
     f.fetchMock.mockClear();
     await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("settles a send without a read ID when the peer's task ID is too long to keep", async () => {
+    const f = fixture();
+    const taskId = "t".repeat(513);
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return reply(id, { task: { id: taskId, contextId: "ctx-oc-alpha" } });
+    });
+    const sent = await handleA2aTaskAction(f.context);
+    expect(sent.details).toMatchObject({ ok: true, messageId: taskId, readAvailable: false });
   });
 
   it("preserves message whitespace and the exact task ID", async () => {
@@ -558,7 +570,6 @@ describe("A2A task reads", () => {
         id: string;
       };
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000 + 1);
-      // The ID has expired for a second request while the first is still in flight.
       await expect(f.read()).rejects.toThrow("requires the readId");
       expect(f.fetchMock).toHaveBeenCalledOnce();
       if (outcome === "transport error") {

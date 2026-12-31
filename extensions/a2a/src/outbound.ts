@@ -14,13 +14,12 @@ import { resolveA2aChannelAccount } from "./accounts.js";
 import {
   a2aPeerScope,
   currentReceiptGeneration,
-  isStorableContextId,
+  isStorablePeerId,
   issueTaskReadId,
   revokeTaskReceipts,
 } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
-const A2A_ERROR_BODY_IDLE_MS = 2_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
 
 const A2aOutboundResponseSchema = z.object({
@@ -147,25 +146,19 @@ export async function requestA2aPeer(params: {
         body: JSON.stringify(request),
       },
     });
-    const readBody = (chunkTimeoutMs = timeoutMs) =>
-      readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
-        requestHeaders: headers,
-        chunkTimeoutMs,
-        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
-      });
     try {
       if (!response.ok) {
-        if (!reading) {
-          const body = await readBody(A2A_ERROR_BODY_IDLE_MS).catch(() => undefined);
-          params.onRejectedResult?.(reportedResult(body));
-        }
         const message = `outbound A2A request to peer ${peer.name} failed (HTTP ${response.status})`;
         throw reading
           ? new A2aPeerReadError(message, [408, 429, 500, 502, 503, 504].includes(response.status))
           : new Error(message);
       }
 
-      const body = await readBody();
+      const body = await readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
+        requestHeaders: headers,
+        chunkTimeoutMs: timeoutMs,
+        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
+      });
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
         params.onRejectedResult?.(reportedResult(body));
@@ -253,23 +246,24 @@ export async function sendA2aChannelText(params: {
 
   const task = accepted.data.task;
   const contextId = task?.contextId === undefined ? sentContextId : task.contextId;
-  const storableContextId = isStorableContextId(contextId) ? contextId : undefined;
+  const storableContextId = isStorablePeerId(contextId) ? contextId : undefined;
   let readId: string | undefined;
-  if (task?.id && correlated && storableContextId) {
+  const taskId = task?.id;
+  if (isStorablePeerId(taskId) && correlated && storableContextId) {
     readId = issueTaskReadId({
       peerScope: peer.scope,
-      taskId: task.id,
+      taskId,
       contextId: storableContextId,
       sessionKey: params.sessionKey,
       generation,
     });
-  } else if (task?.id) {
-    revokeTaskReceipts(peer.scope, task.id);
+  } else if (taskId) {
+    revokeTaskReceipts(peer.scope, taskId);
   }
   return {
     to: params.to,
-    messageId: task?.id || messageId,
-    ...(correlated && task?.id ? { taskId: task.id } : {}),
+    messageId: taskId || messageId,
+    ...(correlated && taskId ? { taskId } : {}),
     ...(storableContextId ? { contextId: storableContextId } : {}),
     ...(readId ? { readId } : {}),
   };

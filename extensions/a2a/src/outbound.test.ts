@@ -212,12 +212,10 @@ describe("A2A outbound channel delivery", () => {
   });
 
   it.each([
-    ["an error", 200, { error: { code: -32000, message: "Peer refused" } }],
-    ["a method rejection", 200, { error: { code: -32601, message: "Method not found" } }],
-    ["a malformed error", 200, { error: { code: "invalid" } }],
-    ["an HTTP error", 500, {}],
-    ["an HTTP error labelled as text", 500, {}, "text/plain"],
-  ])("revokes the read ID of a task reported alongside %s", async (_name, status, fields, type) => {
+    ["an error", { error: { code: -32000, message: "Peer refused" } }],
+    ["a method rejection", { error: { code: -32601, message: "Method not found" } }],
+    ["a malformed error", { error: { code: "invalid" } }],
+  ])("revokes the read ID of a task reported alongside %s", async (_name, fields) => {
     const { url } = createA2aOutboundConfig().channels!.a2a!.peers!.hermes!;
     const peerScope = a2aPeerScope({
       accountId: "default",
@@ -235,18 +233,15 @@ describe("A2A outbound channel delivery", () => {
       }),
     );
     fetchMock.mockImplementationOnce(async (_url, init) =>
-      Response.json(
-        {
-          jsonrpc: "2.0",
-          id: parseA2aRequestBody(init?.body).id,
-          result: { task: { id: "reassigned", contextId: "ctx" } },
-          ...fields,
-        },
-        { status, ...(type ? { headers: { "content-type": type } } : {}) },
-      ),
+      Response.json({
+        jsonrpc: "2.0",
+        id: parseA2aRequestBody(init?.body).id,
+        result: { task: { id: "reassigned", contextId: "ctx" } },
+        ...fields,
+      }),
     );
 
-    await expect(send()).rejects.toThrow(status === 500 ? "HTTP 500" : undefined);
+    await expect(send()).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(getTaskReceipt(reassigned!)).toBeUndefined();
     expect(getTaskReceipt(untouched!)).toBeDefined();

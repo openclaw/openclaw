@@ -13,18 +13,18 @@ type TaskReceipt = {
 const receipts = new Map<string, TaskReceipt>();
 const MAX_RECEIPTS = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_CONTEXT_ID_BYTES = 512;
+const MAX_PEER_ID_BYTES = 512;
 let generation: symbol | undefined;
 
 function isExpired(receipt: TaskReceipt): boolean {
   return Date.now() - receipt.createdAt >= RECEIPT_TTL_MS;
 }
 
-export function isStorableContextId(value: unknown): value is string {
+export function isStorablePeerId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    Buffer.byteLength(value, "utf8") <= MAX_CONTEXT_ID_BYTES &&
+    Buffer.byteLength(value, "utf8") <= MAX_PEER_ID_BYTES &&
     /^[\x20-\x7e]+$/.test(value)
   );
 }
