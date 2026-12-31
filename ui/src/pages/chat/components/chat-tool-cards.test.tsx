@@ -5,11 +5,11 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { projectAgentActivityItem } from "../../../../../src/agents/agent-activity-presentation.js";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
-import { iconData } from "../../../components/icon-data.ts";
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
 } from "../../../components/mcp-app-pane-events.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
@@ -54,15 +54,9 @@ function mountTool(
 }
 
 it("shows the claw icon on the OpenClaw tool row", async () => {
-  const container = await mountTool(
-    "openclaw",
-    { live: true },
-    { expanded: false, runActive: true },
-  );
-  const paths = container.querySelectorAll(".chat-tool-msg-summary__icon svg path");
-  expect(Array.from(paths, (path) => path.getAttribute("d"))).toEqual(
-    iconData.claw.children.map(([, attributes]) => attributes.d),
-  );
+  const row = await mountTool("openclaw", { live: true });
+  const claw = mountComponent(Icon, { name: "claw" });
+  expect(query(row, ".chat-tool-msg-summary__icon svg")).toEqual(claw.container.firstElementChild);
 });
 
 it.each(["image", "music", "video"])("labels an implicit %s generation call", async (kind) => {
