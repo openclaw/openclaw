@@ -829,9 +829,7 @@ export function formatToolSearchControlResult<T>(
     content: options.modelContent ?? [
       {
         type: "text",
-        text: JSON.stringify(
-          "modelPayload" in options ? options.modelPayload : payload,
-        ),
+        text: JSON.stringify("modelPayload" in options ? options.modelPayload : payload),
       },
     ],
     details: payload,

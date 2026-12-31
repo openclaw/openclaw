@@ -472,7 +472,9 @@ async function runCronIsolatedAgentTurnInTrace(
                   cfg: params.cfg,
                   job: params.job,
                   trigger: params.trigger,
-                  message: params.message,
+                  ...(params.authorMessage !== undefined
+                    ? { authorMessage: params.authorMessage }
+                    : {}),
                   deliveryAttemptFence: params.deliveryAttemptFence,
                   lane: params.lane,
                   agentVerboseDefault: prepared.context.agentCfg?.verboseDefault,

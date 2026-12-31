@@ -458,9 +458,7 @@ export class CodeModeOutputState {
             ...(params.value === undefined ? {} : { value: null }),
             ...(params.error === undefined ? {} : { error: null }),
           };
-          const measured = jsonBudget(
-            JSON.stringify({ ...metadata, ...placeholders }),
-          );
+          const measured = jsonBudget(JSON.stringify({ ...metadata, ...placeholders }));
           const nullChars = Object.keys(placeholders).length * 4;
           envelopeBudget = {
             chars: measured.chars - nullChars,

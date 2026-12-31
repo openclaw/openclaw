@@ -44,7 +44,6 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { resolveCronImagePrompt } from "../run-prompt.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import {
   resolveScheduledRunMemoryReceipt,
@@ -52,6 +51,7 @@ import {
 } from "../execution-context-registry.js";
 import { resolveCronSavedSubscription } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
+import { resolveCronImagePrompt } from "../run-prompt.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
@@ -102,7 +102,7 @@ export function createCronPromptExecutor(
   const imagePrompt = resolveCronImagePrompt({
     job: params.job,
     hookExternalContentSource: params.cronSession.sessionEntry.hookExternalContentSource,
-    authorMessage: trigger === "event" ? params.message : undefined,
+    authorMessage: params.authorMessage,
   });
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??

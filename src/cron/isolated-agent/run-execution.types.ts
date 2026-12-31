@@ -52,7 +52,7 @@ export type CronRunExecutionParams = Pick<
     | "admissionSource"
     | "deliveryAttemptFence"
     | "occurrence"
-    | "message"
+    | "authorMessage"
   > & {
     runId: string;
     agentVerboseDefault: AgentDefaultsConfig["verboseDefault"];

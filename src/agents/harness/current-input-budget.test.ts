@@ -4,8 +4,7 @@ import { readMediaBuffer } from "../../media/store.js";
 import { fitOversizedCurrentInput } from "./current-input-budget.js";
 
 const instruction = "Reply with exactly ZEBRA-4217.";
-const prompt =
-  `${instruction}\n<page>\n${"b".repeat(20_000)}\n</page>\nCollect results in this turn.`;
+const prompt = `${instruction}\n<page>\n${"b".repeat(20_000)}\n</page>\nCollect results in this turn.`;
 
 function expectInstructionAndMarkers(fitted: string) {
   expect(fitted.length).toBeLessThanOrEqual(2_000);

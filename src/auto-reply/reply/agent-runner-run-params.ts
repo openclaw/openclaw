@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import { selectHostSavedImagePaths } from "../../agents/embedded-agent-runner/run/images.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catalog-lookup.js";
 import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
@@ -14,12 +15,11 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import { selectHostSavedImagePaths } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
+import { resolveCronImagePrompt } from "../../cron/run-prompt.js";
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
-import { resolveCronImagePrompt } from "../../cron/run-prompt.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
@@ -187,7 +187,8 @@ function resolveRelayedContentImagePrompt(
   run: FollowupRun["run"],
   body: string,
 ): string | undefined {
-  const provenance = run.inputProvenance?.kind === "internal_system" ? run.inputProvenance : undefined;
+  const provenance =
+    run.inputProvenance?.kind === "internal_system" ? run.inputProvenance : undefined;
   if (provenance?.sourceTool === "device") {
     return "";
   }

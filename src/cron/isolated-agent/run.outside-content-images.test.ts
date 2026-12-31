@@ -34,7 +34,7 @@ async function runEventJob() {
           payload: { attachment: image },
         }),
       },
-      message,
+      authorMessage: message,
       trigger: "event",
       sessionKey: "cron:outside-content-images",
     }),

@@ -80,7 +80,8 @@ export function resolveCronImagePrompt(params: {
 }): string | undefined {
   if (
     params.hookExternalContentSource !== undefined ||
-    (params.job.payload.kind === "agentTurn" && params.job.payload.externalContentSource !== undefined)
+    (params.job.payload.kind === "agentTurn" &&
+      params.job.payload.externalContentSource !== undefined)
   ) {
     return "";
   }

@@ -191,23 +191,16 @@ describe("Code Mode JSON normalization", () => {
       const original = new CodeModeOutputState(1_024, budget).takeResult(metadata, { value });
       expect(original).toMatchObject({ status: "completed", value: { truncated: true } });
       const release = vi.fn();
-      const output = new CodeModeOutputState(1_024, budget).takeResult(
-        metadata,
-        { value },
-        () =>
-          failure === "capacity"
-            ? {
-                reason:
-                  "Not retained: result-store capacity exceeded. Delete references or return less data.",
-              }
-            : {
-                reference: reference(
-                  4_011,
-                  "sample",
-                  "result_00000000-0000-0000-0000-000000000000",
-                ),
-                release,
-              },
+      const output = new CodeModeOutputState(1_024, budget).takeResult(metadata, { value }, () =>
+        failure === "capacity"
+          ? {
+              reason:
+                "Not retained: result-store capacity exceeded. Delete references or return less data.",
+            }
+          : {
+              reference: reference(4_011, "sample", "result_00000000-0000-0000-0000-000000000000"),
+              release,
+            },
       );
       expect(output).toMatchObject({
         status: "completed",
