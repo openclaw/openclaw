@@ -6,7 +6,7 @@ type MarkdownCodeRegion = {
   end: number;
   block: boolean;
   fence?: { openEnd: number; closeStart?: number };
-  indentedText?: string;
+  indented?: { lineStart: number; text: string };
 };
 
 export function findMarkdownCodeRegions(
@@ -49,7 +49,7 @@ export function findMarkdownCodeRegions(
   const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
   const regions: MarkdownCodeRegion[] = [];
   let imageDepth = 0;
-  let indented: MarkdownCodeRegion | undefined;
+  let indented: MarkdownCodeRegion["indented"];
   for (const [phase, token, context] of events) {
     if (indented) {
       if (phase === "exit" && token.type === "codeIndented") {
@@ -58,7 +58,7 @@ export function findMarkdownCodeRegions(
         phase === "enter" &&
         (token.type === "codeFlowValue" || token.type === "lineEnding")
       ) {
-        indented.indentedText += context.sliceSerialize(token);
+        indented.text += context.sliceSerialize(token);
       }
       continue;
     }
@@ -87,8 +87,8 @@ export function findMarkdownCodeRegions(
         block: token.type !== "codeText",
       };
       if (options?.includeIndentedText && token.type === "codeIndented") {
-        region.indentedText = "";
-        indented = region;
+        indented = { lineStart: token.start.offset - (token.start.column - 1), text: "" };
+        region.indented = indented;
       }
       regions.push(region);
     }

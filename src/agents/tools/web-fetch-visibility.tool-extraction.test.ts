@@ -67,6 +67,11 @@ const RESPONSES = [
     'Read [docs](guide.md).\n\n    def label(online):\n        if online:\n            return "[docs](guide.md)"\n        return "offline"\n\nDone.',
     'Read docs.\n\ndef label(online):\n    if online:\n        return "[docs](guide.md)"\n    return "offline"\n\nDone.',
   ),
+  markdown(
+    "/markdown-quoted-code",
+    'Before.\n\n>     if True:\n>         print("ok")\n\nAfter.',
+    'Before.\n\nif True:\n    print("ok")\n\nAfter.',
+  ),
   markdown("/markdown-inline-fence-prose", INLINE_FENCE),
   ...(["markdown", "text"] as const).map((mode) =>
     response(

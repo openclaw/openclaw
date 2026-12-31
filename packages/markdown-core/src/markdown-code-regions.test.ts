@@ -54,7 +54,7 @@ describe("range-only Markdown ownership", () => {
     const block = { start: 2, end: 9, block: true };
     expect(findMarkdownCodeRegions(text)).toEqual([block]);
     expect(findMarkdownCodeRegions(text, { includeIndentedText: true })).toEqual([
-      { ...block, indentedText: "  `code`" },
+      { ...block, indented: { lineStart: 0, text: "  `code`" } },
     ]);
   });
 
