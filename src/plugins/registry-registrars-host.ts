@@ -12,7 +12,7 @@ import {
   type PluginSessionSchedulerJobRegistration,
   type PluginSessionExtensionRegistration,
   type PluginToolMetadataRegistration,
-  type PluginTrustedToolPolicyRegistration,
+  type PluginTrustedToolPolicyInput,
 } from "./host-hooks.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createControlUiRegistrar } from "./registry-control-ui.js";
@@ -143,7 +143,7 @@ export function createHostRegistrars(state: PluginRegistryState) {
 
   const registerTrustedToolPolicy = (
     record: PluginRecord,
-    policy: PluginTrustedToolPolicyRegistration,
+    policy: PluginTrustedToolPolicyInput,
   ) => {
     if (!policy || typeof policy !== "object") {
       reportRegistrationError(
@@ -196,7 +196,7 @@ export function createHostRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    const normalizedPolicy: PluginTrustedToolPolicyRegistration = isProcessExecTarget
+    const normalizedPolicy: PluginTrustedToolPolicyInput = isProcessExecTarget
       ? { ...policy, id, description, target: "process.exec" }
       : { ...policy, id, description, ...(matcher ? { matcher } : {}) };
     const registration: PluginTrustedToolPolicyRegistryRegistration = createRegistration(record, {

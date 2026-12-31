@@ -21,7 +21,7 @@ import type {
   PluginSessionSchedulerJobRegistration,
   PluginSessionExtensionRegistration,
   PluginToolMetadataRegistration,
-  PluginTrustedToolPolicyRegistration,
+  PluginTrustedToolPolicyInput,
 } from "./host-hooks.js";
 import { resolvePluginCapabilityCatalogContext } from "./loader-runtime-load.js";
 import type { PluginManifestContracts } from "./manifest-types.js";
@@ -103,7 +103,7 @@ export function createCapturedPluginRegistration(params?: {
     storageProviders: new Array<StorageProvider>(),
     migrationProviders: new Array<MigrationProviderPlugin>(),
     sessionExtensions: new Array<PluginSessionExtensionRegistration>(),
-    trustedToolPolicies: new Array<PluginTrustedToolPolicyRegistration>(),
+    trustedToolPolicies: new Array<PluginTrustedToolPolicyInput>(),
     toolMetadata: new Array<PluginToolMetadataRegistration>(),
     controlUiDescriptors: new Array<PluginControlUiDescriptor>(),
     runtimeLifecycles: new Array<PluginRuntimeLifecycleRegistration>(),
@@ -210,7 +210,7 @@ export function createCapturedPluginRegistration(params?: {
         registerStorageProvider: captureInto(captured.storageProviders),
         registerMigrationProvider: captureInto(captured.migrationProviders),
         registerSessionExtension: captureInto(captured.sessionExtensions),
-        registerTrustedToolPolicy(policy: PluginTrustedToolPolicyRegistration) {
+        registerTrustedToolPolicy(policy: PluginTrustedToolPolicyInput) {
           if (policy.target === "process.exec") {
             captured.trustedToolPolicies.push({ ...policy });
             return;

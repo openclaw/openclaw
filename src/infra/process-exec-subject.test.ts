@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () => {
-  it("classifies simple commands and chains as exact", async () => {
+  it("does not claim content binding for identity-only executables", async () => {
     const cwd = await createTempDir();
     const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
 
@@ -32,7 +32,10 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
       cwd,
       env,
     });
-    expect(simple.subject.bindingLevel).toBe("exact");
+    expect(simple.mutableFileBinding?.operands.some((operand) => operand.kind === "identity")).toBe(
+      true,
+    );
+    expect(simple.subject.bindingLevel).toBe("command-only");
     expect(simple.subject.riskSignals).toEqual({
       hasPipeline: false,
       hasCwdChange: false,
@@ -49,11 +52,11 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
       cwd,
       env,
     });
-    expect(chain.subject.bindingLevel).toBe("exact");
+    expect(chain.subject.bindingLevel).toBe("command-only");
     expect(chain.subject.riskSignals.hasPipeline).toBe(false);
   });
 
-  it("hashes script operands on disk for exact binding and updates subjectDigest on edit", async () => {
+  it("hashes script operands and changes the digest on edit without overclaiming executable binding", async () => {
     const cwd = await createTempDir();
     const scriptPath = path.join(cwd, "task.py");
     await writeFile(scriptPath, "print('v1')\n", "utf8");
@@ -66,7 +69,7 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
       cwd,
       env,
     });
-    expect(first.subject.bindingLevel).toBe("exact");
+    expect(first.subject.bindingLevel).toBe("command-only");
     expect(first.subject.riskSignals.hasScriptOperand).toBe(true);
     expect(first.subject.mutableFiles?.length).toBeGreaterThan(0);
     expect(first.subject.mutableFiles?.[0]?.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
@@ -79,8 +82,24 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
       cwd,
       env,
     });
-    expect(second.subject.bindingLevel).toBe("exact");
+    expect(second.subject.bindingLevel).toBe("command-only");
     expect(second.subject.subjectDigest).not.toBe(first.subject.subjectDigest);
+  });
+
+  it("only reports exact for resolved launch inputs and content-bound operands", async () => {
+    const cwd = await createTempDir();
+    await writeFile(path.join(cwd, "ready"), "#!/bin/sh\nprintf ready\n", { mode: 0o755 });
+    const params = {
+      adapter: "gateway-exec" as const,
+      command: "./ready",
+      cwd,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    };
+    const resolved = await buildProcessExecutionSubject(params);
+    expect(resolved.mutableFileBinding).toBeDefined();
+    expect(resolved.subject.bindingLevel).toBe("exact");
+    const pending = await buildProcessExecutionSubject({ ...params, launchInputsPending: true });
+    expect(pending.subject.bindingLevel).toBe("command-only");
   });
 
   it("classifies clean literal shell pipes as command-only", async () => {
@@ -154,7 +173,7 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
         },
         stdin: "secret-stdin-payload",
       });
-      expect(sanitized.subject.bindingLevel).toBe("exact");
+      expect(sanitized.subject.bindingLevel).toBe("command-only");
       expect(sanitized.subject.riskSignals.hasShellStartupEnv).toBe(false);
       expect(sanitized.subject.environment.names).toEqual(["API_SECRET", "PATH"]);
       expect(JSON.stringify(sanitized.subject)).not.toContain("super-secret-value-never-exposed");
@@ -175,6 +194,7 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
       });
       expect(withActiveBashEnv.subject.bindingLevel).toBe("dynamic");
       expect(withActiveBashEnv.subject.riskSignals.hasShellStartupEnv).toBe(true);
+      expect(withActiveBashEnv.mutableFileBinding).toBeDefined();
     } finally {
       if (prevBashEnv === undefined) {
         delete process.env.BASH_ENV;
@@ -182,5 +202,42 @@ describe("buildProcessExecutionSubject (3-level lock + tree-sitter-bash)", () =>
         process.env.BASH_ENV = prevBashEnv;
       }
     }
+  });
+
+  it("classifies Windows PowerShell commands with PowerShell shell identity instead of POSIX /bin/sh", async () => {
+    const cwd = await createTempDir();
+    const env = { PATH: process.env.PATH ?? "C:\\Windows\\System32" };
+
+    const simple = await buildProcessExecutionSubject({
+      adapter: "gateway-exec",
+      command: "Get-ChildItem -Name",
+      cwd,
+      env,
+      platform: "win32",
+    });
+    expect(simple.subject.process.invocation).toBe("shell");
+    if (simple.subject.process.invocation === "shell") {
+      expect(simple.subject.process.shell).toBe("powershell.exe");
+    }
+
+    const encoded = await buildProcessExecutionSubject({
+      adapter: "gateway-exec",
+      command: "powershell -EncodedCommand SQBFAFgA",
+      cwd,
+      env,
+      platform: "win32",
+    });
+    expect(encoded.subject.bindingLevel).toBe("dynamic");
+    expect(encoded.subject.riskSignals.hasInlineEval).toBe(true);
+
+    const cwdChange = await buildProcessExecutionSubject({
+      adapter: "gateway-exec",
+      command: "Set-Location C:\\Temp; Get-ChildItem",
+      cwd,
+      env,
+      platform: "win32",
+    });
+    expect(cwdChange.subject.bindingLevel).toBe("dynamic");
+    expect(cwdChange.subject.riskSignals.hasCwdChange).toBe(true);
   });
 });

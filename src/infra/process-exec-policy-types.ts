@@ -49,7 +49,7 @@ export type ProcessExecutionSubjectV1 = {
   subjectDigest: `sha256:${string}`;
 };
 
-export type ProcessExecPolicyRole = "observe" | "restrict" | "authorize";
+export type ProcessExecPolicyRole = "observe" | "restrict";
 
 export type ProcessExecPolicyProposedOutcome = "allow" | "ask" | "deny";
 
@@ -57,21 +57,6 @@ export type ProcessExecRestrictEvaluation =
   | { kind: "abstain" }
   | { kind: "ask"; reason?: string }
   | { kind: "deny"; reason?: string };
-
-export type ProcessExecAuthorizeEvaluation =
-  | { kind: "abstain" }
-  | { kind: "deny"; reason?: string; decisionRef?: string }
-  | { kind: "covered"; grantAuthorizationId: string; decisionRef: string }
-  | {
-      kind: "require-external-verification";
-      label: string;
-      decisionRef: string;
-      decisions: Array<"allow-once" | "allow-always">;
-    };
-
-export type ProcessExecPolicyEvaluation =
-  | ProcessExecRestrictEvaluation
-  | ProcessExecAuthorizeEvaluation;
 
 export type ProcessExecPolicyContext = {
   role: ProcessExecPolicyRole;
@@ -90,9 +75,23 @@ export type ProcessExecAuditEvent = {
   riskSignals: ProcessExecutionRiskSignals;
   adapter: ProcessExecutionSubjectAdapter;
   decision: ProcessExecAuditDecision;
-  decisionRef?: string;
+  stage: "pending" | "final";
   policyIds?: string[];
-  reason?: string;
+  reasonCode?:
+    | "host-denied"
+    | "non-interactive-approval"
+    | "binding-unavailable"
+    | "binding-changed"
+    | "policy-denied"
+    | "standing-grant"
+    | "grant-invalidated"
+    | "auto-review-denied"
+    | "approval-denied"
+    | "approval-request-failed"
+    | "approval-state-write-failed"
+    | "run-aborted"
+    | "gateway-draining"
+    | "spawn-failed";
 };
 
 export type ToolExecPolicyConfigEntry = {
@@ -102,18 +101,3 @@ export type ToolExecPolicyConfigEntry = {
   requireExactBinding?: boolean;
   timeoutMs?: number;
 };
-
-const RFC_9562_UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function isRfc9562Uuid(value: unknown): value is string {
-  return typeof value === "string" && RFC_9562_UUID_RE.test(value.trim());
-}
-
-export function normalizeRfc9562Uuid(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return RFC_9562_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
-}

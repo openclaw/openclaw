@@ -31,6 +31,8 @@ import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -296,8 +298,12 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand) {
+async function runCron(
+  command = grantCommand,
+  processExecPolicies?: Parameters<typeof processGatewayAllowlist>[0]["processExecPolicies"],
+) {
   const result = await processGatewayAllowlist({
+    processExecPolicies,
     env: process.env as Record<string, string>,
     pty: false,
     defaultTimeoutSec: 30,
@@ -374,6 +380,36 @@ async function expectNativeDenied(execution: ReturnType<typeof runNativeCron>, r
     },
   });
 }
+
+it("checks restrictions before consuming a matching standing grant", async () => {
+  await prepareCronRun();
+  const previous = getActivePluginRegistry();
+  const registry = createEmptyPluginRegistry();
+  const evaluate = vi.fn(() => ({ kind: "deny" as const, reason: "schedule on hold" }));
+  registry.trustedToolPolicies = [
+    {
+      pluginId: "guard",
+      source: "runtime",
+      policy: { target: "process.exec", id: "hold", description: "schedule", evaluate },
+    },
+  ];
+  setActivePluginRegistry(registry);
+  try {
+    const result = await runCron(grantCommand, [
+      { plugin: "guard", policy: "hold", role: "restrict" },
+    ]);
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ proposedOutcome: "allow" }),
+    );
+    expect(JSON.stringify(result.deniedResult)).toContain("schedule on hold");
+    expect(result.revalidateBeforeExecution).toBeUndefined();
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await expectNoNativeEffects(0);
+  } finally {
+    setActivePluginRegistry(previous ?? createEmptyPluginRegistry());
+  }
+});
 
 it("executes a cron occurrence via a standing grant without prompting", async () => {
   await prepareCronRun();

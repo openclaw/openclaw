@@ -1,6 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
+import {
+  PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
+  PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  resolvePluginApprovalTimeoutMs,
+} from "../infra/plugin-approvals.js";
 import { isPlainObject } from "../utils.js";
 import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
@@ -12,11 +20,7 @@ import type {
   PluginToolMatcher,
 } from "./hook-types.js";
 import { getPluginSessionExtensionState } from "./host-hook-state.js";
-import type {
-  PluginJsonValue,
-  PluginTrustedToolHookPolicyRegistration,
-  PluginTrustedToolPolicyRegistration,
-} from "./host-hooks.js";
+import type { PluginJsonValue, PluginTrustedToolPolicyRegistration } from "./host-hooks.js";
 import type {
   PluginRegistry,
   PluginTrustedToolPolicyRegistryRegistration,
@@ -100,7 +104,7 @@ function trustedPolicyDiagnosticPluginId(registration: TrustedPolicyRegistration
 
 function readTrustedPolicy(
   registration: TrustedPolicyRegistration,
-): PluginTrustedToolHookPolicyRegistration | undefined {
+): PluginTrustedToolPolicyRegistration | undefined {
   try {
     const policy = registration.policy;
     if (!policy || policy.target === "process.exec") {
@@ -113,7 +117,7 @@ function readTrustedPolicy(
 }
 
 function readTrustedPolicyMatcher(
-  policy: PluginTrustedToolHookPolicyRegistration,
+  policy: PluginTrustedToolPolicyRegistration,
 ): PluginToolMatcher | null | undefined {
   try {
     return normalizePluginToolMatcher(policy.matcher);
@@ -165,12 +169,20 @@ const APPROVAL_SEVERITY_RANK: Record<"info" | "warning" | "critical", number> = 
 
 type TrustedToolApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 
+function clampApprovalText(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (Array.from(trimmed).length <= maxLength) {
+    return trimmed;
+  }
+  return `${truncateCodePoints(trimmed, Math.max(1, maxLength - 1))}…`;
+}
+
 function mergeTrustedToolPolicyApprovals(
   current: TrustedToolApprovalRequest,
   incoming: TrustedToolApprovalRequest,
 ): TrustedToolApprovalRequest {
-  const currentTitle = current.title.trim();
-  const incomingTitle = incoming.title.trim();
+  const currentTitle = clampApprovalText(current.title, PLUGIN_APPROVAL_TITLE_MAX_LENGTH);
+  const incomingTitle = clampApprovalText(incoming.title, PLUGIN_APPROVAL_TITLE_MAX_LENGTH);
   const incomingDescription = incoming.description.trim();
   const incomingSegment =
     incomingTitle && incomingTitle !== currentTitle && !incomingDescription.includes(incomingTitle)
@@ -180,6 +192,10 @@ function mergeTrustedToolPolicyApprovals(
   const uniqueDescriptionParts = descriptionParts.filter(
     (part, index) => descriptionParts.indexOf(part) === index,
   );
+  const mergedDescription = clampApprovalText(
+    uniqueDescriptionParts.join("\n"),
+    PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
+  );
 
   const severity =
     current.severity && incoming.severity
@@ -188,37 +204,53 @@ function mergeTrustedToolPolicyApprovals(
         : current.severity
       : (current.severity ?? incoming.severity);
 
-  const timeoutMs =
-    typeof current.timeoutMs === "number" && typeof incoming.timeoutMs === "number"
-      ? Math.min(current.timeoutMs, incoming.timeoutMs)
-      : (current.timeoutMs ?? incoming.timeoutMs);
+  const timeoutMs = Math.min(
+    resolvePluginApprovalTimeoutMs(current.timeoutMs),
+    resolvePluginApprovalTimeoutMs(incoming.timeoutMs),
+  );
 
-  let allowedDecisions = current.allowedDecisions ?? incoming.allowedDecisions;
-  if (current.allowedDecisions && incoming.allowedDecisions) {
-    const incomingSet = new Set(incoming.allowedDecisions);
-    const intersection = current.allowedDecisions.filter((decision) => incomingSet.has(decision));
-    allowedDecisions = intersection.length > 0 ? intersection : ["deny"];
-  }
+  const currentDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions({
+    allowedDecisions: current.allowedDecisions,
+  });
+  const incomingDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions({
+    allowedDecisions: incoming.allowedDecisions,
+  });
+  const incomingSet = new Set(incomingDecisions);
+  const compatibleScope =
+    current.pluginId === incoming.pluginId && isDeepStrictEqual(current.scope, incoming.scope);
+  const intersection = currentDecisions.filter(
+    (decision) => incomingSet.has(decision) && (decision !== "allow-always" || compatibleScope),
+  );
+  const allowedDecisions = intersection.length > 0 ? intersection : (["deny"] as const);
 
+  const handlers = [current.onResolution, incoming.onResolution].filter(
+    (handler): handler is NonNullable<TrustedToolApprovalRequest["onResolution"]> =>
+      typeof handler === "function",
+  );
   const onResolution =
-    current.onResolution && incoming.onResolution
-      ? async (
-          resolution: Parameters<NonNullable<TrustedToolApprovalRequest["onResolution"]>>[0],
-        ) => {
-          await current.onResolution?.(resolution);
-          await incoming.onResolution?.(resolution);
+    handlers.length > 0
+      ? (resolution: Parameters<NonNullable<TrustedToolApprovalRequest["onResolution"]>>[0]) => {
+          for (const handler of handlers) {
+            try {
+              void Promise.resolve(handler(resolution)).catch(() => undefined);
+            } catch {
+              continue;
+            }
+          }
         }
-      : (current.onResolution ?? incoming.onResolution);
+      : undefined;
 
   return {
-    ...current,
-    description: uniqueDescriptionParts.join("\n"),
+    ...(current.pluginId === incoming.pluginId ? { pluginId: current.pluginId } : {}),
+    ...(compatibleScope && current.scope ? { scope: current.scope } : {}),
+    title: currentTitle,
+    description: mergedDescription,
     ...(severity ? { severity } : {}),
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    timeoutMs,
     ...((current.timeoutReason ?? incoming.timeoutReason)
       ? { timeoutReason: current.timeoutReason ?? incoming.timeoutReason }
       : {}),
-    ...(allowedDecisions ? { allowedDecisions } : {}),
+    allowedDecisions: [...allowedDecisions],
     ...(onResolution ? { onResolution } : {}),
   };
 }
@@ -357,7 +389,7 @@ export async function runTrustedToolPolicies(
       continue;
     }
 
-    let decision: Awaited<ReturnType<PluginTrustedToolHookPolicyRegistration["evaluate"]>>;
+    let decision: Awaited<ReturnType<PluginTrustedToolPolicyRegistration["evaluate"]>>;
     try {
       if (!sessionExtensionStateCache.has(pluginId)) {
         const config = ctx.sessionKey ? resolveSessionConfig() : undefined;

@@ -519,7 +519,11 @@ it.each(["hook", "trusted"] as const)(
       if (kind === "hook") {
         registry.typedHooks[0]!.matcher = ["exec"];
       } else {
-        registry.trustedToolPolicies[0]!.policy.matcher = ["exec"];
+        const policy = registry.trustedToolPolicies[0]?.policy;
+        if (!policy || policy.target === "process.exec") {
+          throw new Error("Expected a registered tool policy");
+        }
+        policy.matcher = ["exec"];
       }
       expect(() => caller?.assertAutoApproveChangesCurrent?.()).toThrow("effective authority");
       return { reply: "Approval required." };

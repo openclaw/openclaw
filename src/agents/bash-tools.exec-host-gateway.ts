@@ -37,6 +37,7 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
+import type { ProcessExecAuditEvent } from "../infra/process-exec-policy-types.js";
 import {
   buildProcessExecutionSubject,
   type BuiltProcessExecutionSubject,
@@ -74,6 +75,10 @@ import {
 } from "./bash-tools.exec-approval-request.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
+  prepareGatewayLaunch,
+  type PreparedGatewayLaunch,
+} from "./bash-tools.exec-gateway-launch.js";
+import {
   buildGatewayExecApprovalFollowupSummary,
   createGatewayExecDenial,
   buildGatewayExecAllowlistDeniedMessage,
@@ -107,8 +112,82 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
+function createProcessExecAudit(params: ProcessGatewayAllowlistParams) {
+  let snapshot: Promise<BuiltProcessExecutionSubject> | undefined;
+  let settled = false;
+  let policyIds: string[] = [];
+  const ensureSubject = (options?: {
+    authorizationPlan?: ExecAuthorizationPlan | null;
+    mutableFileBinding?: SystemRunMutableFileBinding;
+    uncertainCwd?: boolean;
+    inlineEvalHit?: boolean;
+    shell?: string;
+    preparedLaunch?: PreparedGatewayLaunch;
+  }) =>
+    (snapshot ??= Promise.resolve().then(async () =>
+      buildProcessExecutionSubject({
+        runId: params.runId,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        adapter: "gateway-exec",
+        toolCallId: params.toolCallId,
+        command: options?.preparedLaunch?.command ?? params.command,
+        cwd: options?.preparedLaunch?.spec.cwd ?? params.workdir,
+        env: options?.preparedLaunch?.spec.env ?? params.env,
+        launchInputsPending: !options?.preparedLaunch,
+        ...options,
+        mutableFileBinding: options?.preparedLaunch?.contentBinding ?? options?.mutableFileBinding,
+        shell: options?.shell ?? (await getShellConfig()).shell,
+      }),
+    ));
+  const emit = (
+    decision: ProcessExecAuditEvent["decision"],
+    reasonCode?: ProcessExecAuditEvent["reasonCode"],
+  ) => {
+    const policies = params.processExecPolicies;
+    if (!policies?.length || settled) {
+      return;
+    }
+    settled = decision !== "ask";
+    void ensureSubject()
+      .then(({ subject }) =>
+        dispatchProcessExecAudit({
+          policies,
+          subject,
+          decision,
+          reasonCode,
+          policyIds,
+          runId: params.runId,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+        }),
+      )
+      .catch(() => undefined);
+  };
+  return {
+    ensureSubject,
+    emit,
+    recordPolicies: (ids: string[]) => {
+      policyIds = ids;
+    },
+  };
+}
+
 export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
+): Promise<ProcessGatewayAllowlistResult> {
+  const audit = createProcessExecAudit(params);
+  try {
+    return await evaluateGatewayAllowlist(params, audit);
+  } catch (error) {
+    audit.emit("deny", params.signal?.aborted ? "run-aborted" : "host-denied");
+    throw error;
+  }
+}
+
+async function evaluateGatewayAllowlist(
+  params: ProcessGatewayAllowlistParams,
+  audit: ReturnType<typeof createProcessExecAudit>,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -119,84 +198,19 @@ export async function processGatewayAllowlist(
     host: "gateway",
   });
   const processExecPolicies = params.processExecPolicies ?? [];
-  const hasProcessExecPolicies = processExecPolicies.length > 0;
+  const hasBlockingProcessExecPolicies = processExecPolicies.some(
+    (entry) => entry.role === "restrict",
+  );
   const bypassApprovals = params.bypassApprovals === true;
-  let cachedProcessExecSubject: BuiltProcessExecutionSubject | undefined;
   let processExecRestrictEvaluated = false;
   let processExecPolicyAsked = false;
-  let processExecPolicyRequiredExplicitApproval = false;
-  let processExecPolicyIds: string[] = [];
-
-  const ensureProcessExecSubject = async (overrides?: {
-    authorizationPlan?: ExecAuthorizationPlan | null;
-    mutableFileBinding?: SystemRunMutableFileBinding;
-    uncertainCwd?: boolean;
-    inlineEvalHit?: boolean;
-    shell?: string;
-  }): Promise<BuiltProcessExecutionSubject> => {
-    if (cachedProcessExecSubject) {
-      return cachedProcessExecSubject;
-    }
-    cachedProcessExecSubject = await buildProcessExecutionSubject({
-      runId: params.runId,
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      adapter: "gateway-exec",
-      toolCallId: params.toolCallId,
-      command: params.command,
-      shell: overrides?.shell,
-      cwd: params.workdir,
-      env: params.env,
-      envMode: "replace",
-      authorizationPlan: overrides?.authorizationPlan,
-      mutableFileBinding: overrides?.mutableFileBinding,
-      uncertainCwd: overrides?.uncertainCwd,
-      inlineEvalHit: overrides?.inlineEvalHit,
-    });
-    return cachedProcessExecSubject;
-  };
-
-  const emitProcessExecAudit = async (
-    decision: "allow" | "ask" | "deny",
-    options?: {
-      decisionRef?: string;
-      policyIds?: readonly string[];
-      reason?: string;
-      authorizationPlan?: ExecAuthorizationPlan | null;
-      mutableFileBinding?: SystemRunMutableFileBinding;
-      uncertainCwd?: boolean;
-      inlineEvalHit?: boolean;
-      shell?: string;
-    },
-  ) => {
-    if (!hasProcessExecPolicies) {
-      return;
-    }
-    try {
-      const built = await ensureProcessExecSubject(options);
-      dispatchProcessExecAudit({
-        policies: processExecPolicies,
-        subject: built.subject,
-        decision,
-        decisionRef: options?.decisionRef,
-        policyIds: options?.policyIds ?? processExecPolicyIds,
-        reason: options?.reason,
-        runId: params.runId,
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-      });
-    } catch {
-      // Observe/audit emission must never break exec flow.
-    }
-  };
-
   const cwdAuthorizationBound =
     !bypassApprovals && (hostSecurity === "allowlist" || hostAsk !== "off");
   const capturedCwd = cwdAuthorizationBound
     ? await captureApprovedCwdSnapshot(params.workdir)
     : undefined;
   if (capturedCwd && !capturedCwd.ok) {
-    await emitProcessExecAudit("deny", { reason: capturedCwd.message });
+    audit.emit("deny", "binding-unavailable");
     return deny(capturedCwd.message);
   }
   const approvedCwdSnapshot = capturedCwd?.snapshot;
@@ -241,12 +255,7 @@ export async function processGatewayAllowlist(
     (!analysisOk || !allowlistSatisfied) &&
     !durableApprovalSatisfied;
   if (params.participationDenyMisses && hasAllowlistMiss) {
-    await emitProcessExecAudit("deny", {
-      reason: "participant-allowlist-miss",
-      authorizationPlan: allowlistEval.authorizationPlan,
-      uncertainCwd: allowlistEval.uncertainCwd,
-      shell: shell?.shell,
-    });
+    audit.emit("deny", "host-denied");
     return deny("participant-allowlist-miss");
   }
   function emitApprovalEvent(event: {
@@ -464,6 +473,7 @@ export async function processGatewayAllowlist(
     );
   }
   if (policyRequiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
+    audit.emit("deny", "non-interactive-approval");
     return denyHeadlessApproval();
   }
   if (
@@ -479,6 +489,7 @@ export async function processGatewayAllowlist(
       severity: "medium",
       reason: deniedReason,
     });
+    audit.emit("deny", "approval-denied");
     return deny(deniedReason);
   }
   let mutableFileBinding: SystemRunMutableFileBinding | undefined;
@@ -497,6 +508,7 @@ export async function processGatewayAllowlist(
       env: params.env,
     });
     if (!prepared.ok) {
+      audit.emit("deny", "binding-unavailable");
       if (policyRequiresAsk && params.nonInteractiveApproval) {
         return denyHeadlessApproval();
       }
@@ -512,15 +524,41 @@ export async function processGatewayAllowlist(
     mutableFileBinding?.operands.some(
       (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
     ) ?? false;
-  const runProcessExecRestrictPass = async (proposedOutcome: "allow" | "ask") => {
+  const hostRequiresAsk =
+    !bypassApprovals &&
+    (policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot));
+  let preparedLaunch: PreparedGatewayLaunch | undefined;
+  const applyRestrictions = async (
+    proposedOutcome: "allow" | "ask",
+  ): Promise<ProcessGatewayAllowlistResult | undefined> => {
+    if (!hasBlockingProcessExecPolicies || processExecRestrictEvaluated) {
+      return undefined;
+    }
     processExecRestrictEvaluated = true;
-    const built = await ensureProcessExecSubject({
+    if (
+      proposedOutcome === "allow" &&
+      !hostRequiresAsk &&
+      !allowlistEval.uncertainCwd &&
+      !inlineEvalHit
+    ) {
+      preparedLaunch = await prepareGatewayLaunch(params, {
+        shell,
+        plan: allowlistEval.authorizationPlan,
+        binding: mutableFileBinding,
+        cwdSnapshot: approvedCwdSnapshot,
+        enforcedCommand: bypassApprovals ? undefined : enforcedCommand,
+        segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
+      });
+    }
+    const built = await audit.ensureSubject({
+      preparedLaunch,
       authorizationPlan: allowlistEval.authorizationPlan,
       mutableFileBinding,
       uncertainCwd: allowlistEval.uncertainCwd,
       inlineEvalHit: inlineEvalHit !== null,
       shell: shell?.shell,
     });
+    params.signal?.throwIfAborted();
     const result = await evaluateProcessExecRestrictPolicies({
       policies: processExecPolicies,
       subject: built.subject,
@@ -530,30 +568,39 @@ export async function processGatewayAllowlist(
       sessionKey: params.sessionKey,
       abortSignal: params.signal,
     });
-    processExecPolicyIds = result.policyIds;
-    return { built, result };
-  };
-
-  if (bypassApprovals && hasProcessExecPolicies) {
-    const { built, result } = await runProcessExecRestrictPass("allow");
-    if (result.decision === "abstain") {
-      await emitProcessExecAudit("allow", { policyIds: result.policyIds });
-      return {};
-    }
+    params.signal?.throwIfAborted();
+    audit.recordPolicies(result.policyIds);
     if (result.decision === "deny") {
-      await emitProcessExecAudit("deny", {
-        policyIds: result.policyIds,
-        reason: result.reason,
-      });
+      audit.emit("deny", "policy-denied");
       return deny(result.reason);
     }
-    processExecPolicyAsked = true;
-    processExecPolicyRequiredExplicitApproval = true;
-    for (const reason of result.reasons) {
-      params.warnings.push(`Process policy review: ${reason}`);
+    if (result.decision === "ask") {
+      if (!built.mutableFileBinding) {
+        audit.emit("deny", "binding-unavailable");
+        return params.nonInteractiveApproval
+          ? denyHeadlessApproval()
+          : deny(
+              built.bindingFailureMessage ??
+                "SYSTEM_RUN_DENIED: mutable file approval binding is unavailable",
+            );
+      }
+      processExecPolicyAsked = true;
+      mutableFileBinding = preparedLaunch?.binding ?? built.mutableFileBinding;
+      for (const reason of result.reasons) {
+        params.warnings.push(`Process policy review: ${reason}`);
+      }
     }
-    if (!mutableFileBinding) {
-      mutableFileBinding = built.mutableFileBinding ?? { commands: [], operands: [] };
+    return undefined;
+  };
+
+  if (bypassApprovals) {
+    const denial = await applyRestrictions("allow");
+    if (denial) {
+      return denial;
+    }
+    if (!processExecPolicyAsked) {
+      audit.emit("allow");
+      return preparedLaunch ? { preparedLaunch, execCommandOverride: preparedLaunch.command } : {};
     }
   }
 
@@ -580,33 +627,17 @@ export async function processGatewayAllowlist(
       consumeGrant = undefined;
     }
     if (consumeGrant) {
-      if (hasProcessExecPolicies && !processExecRestrictEvaluated) {
-        const { built, result } = await runProcessExecRestrictPass("allow");
-        if (result.decision === "deny") {
-          await emitProcessExecAudit("deny", {
-            policyIds: result.policyIds,
-            reason: result.reason,
-          });
-          return deny(result.reason);
-        }
-        if (result.decision === "ask") {
-          processExecPolicyAsked = true;
-          processExecPolicyRequiredExplicitApproval = true;
-          for (const reason of result.reasons) {
-            params.warnings.push(`Process policy review: ${reason}`);
-          }
-          if (!mutableFileBinding) {
-            mutableFileBinding = built.mutableFileBinding ?? { commands: [], operands: [] };
-          }
-          consumeGrant = undefined;
-        } else {
-          await emitProcessExecAudit("allow", { policyIds: result.policyIds });
-        }
+      const denial = await applyRestrictions("allow");
+      if (denial) {
+        return denial;
+      }
+      if (processExecPolicyAsked) {
+        consumeGrant = undefined;
       }
     }
     if (consumeGrant) {
       const consume = consumeGrant.consume;
-      const emitGrantEvent = (approved: boolean, reason: string) =>
+      const emitGrantEvent = (approved: boolean, reason: string) => {
         emitApprovalEvent({
           action: approved ? "exec.approval.approved" : "exec.approval.denied",
           outcome: approved ? "success" : "denied",
@@ -614,6 +645,8 @@ export async function processGatewayAllowlist(
           reason,
           decision: "standing-grant",
         });
+        audit.emit(approved ? "allow" : "deny", approved ? "standing-grant" : "grant-invalidated");
+      };
       return {
         execCommandOverride: enforcedCommand,
         assertCurrent: consumeGrant.assertCurrent,
@@ -646,36 +679,14 @@ export async function processGatewayAllowlist(
       };
     }
   }
-  let requiresAsk =
-    processExecPolicyAsked ||
-    (!bypassApprovals &&
-      (policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot)));
+  let requiresAsk = processExecPolicyAsked || hostRequiresAsk;
 
-  if (
-    !requiresAsk &&
-    !hasAllowlistMiss &&
-    hasProcessExecPolicies &&
-    !processExecRestrictEvaluated
-  ) {
-    const { built, result } = await runProcessExecRestrictPass("allow");
-    if (result.decision === "deny") {
-      await emitProcessExecAudit("deny", {
-        policyIds: result.policyIds,
-        reason: result.reason,
-      });
-      return deny(result.reason);
+  if (!requiresAsk && !hasAllowlistMiss && hasBlockingProcessExecPolicies) {
+    const denial = await applyRestrictions("allow");
+    if (denial) {
+      return denial;
     }
-    if (result.decision === "ask") {
-      processExecPolicyAsked = true;
-      processExecPolicyRequiredExplicitApproval = true;
-      requiresAsk = true;
-      for (const reason of result.reasons) {
-        params.warnings.push(`Process policy review: ${reason}`);
-      }
-      if (!mutableFileBinding) {
-        mutableFileBinding = built.mutableFileBinding ?? { commands: [], operands: [] };
-      }
-    }
+    requiresAsk = processExecPolicyAsked;
   }
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
     ? undefined
@@ -691,11 +702,12 @@ export async function processGatewayAllowlist(
   });
   const reviewedCommand =
     dispatchEligibility.eligible && reviewPlan && mutableFileBinding
-      ? buildReviewedShellCommandFromPlan({
+      ? (preparedLaunch?.reviewed ??
+        buildReviewedShellCommandFromPlan({
           plan: reviewPlan,
           binding: mutableFileBinding,
           segmentSatisfiedBy: plan?.ok ? allowlistEval.segmentSatisfiedBy : undefined,
-        })
+        }))
       : undefined;
   const boundApprovedCommand = reviewedCommand?.ok ? reviewedCommand.command : undefined;
   const approvedEnforcedCommand = boundApprovedCommand ?? autoReviewEnforcedCommand;
@@ -708,27 +720,6 @@ export async function processGatewayAllowlist(
             reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,
           }
         : dispatchEligibility;
-  const approvalAllowAlwaysPersistence =
-    params.approvalTransport ||
-    mutableFileApprovalRequiresOneShot ||
-    processExecPolicyAsked ||
-    (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
-      ? ONE_SHOT_ALLOW_ALWAYS
-      : allowAlwaysPersistence;
-  const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
-    ask: hostAsk,
-    allowAlways: evaluationPolicySnapshot.allowAlways,
-    allowAlwaysPersistence: approvalAllowAlwaysPersistence,
-  });
-  const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
-    ask: hostAsk,
-    allowAlways: evaluationPolicySnapshot.allowAlways,
-    allowAlwaysPersistence: approvalAllowAlwaysPersistence,
-  });
-  const unavailableDecisionRequestParams =
-    approvalUnavailableDecisions.length > 0
-      ? { unavailableDecisions: approvalUnavailableDecisions }
-      : {};
   if (requiresAsk) {
     const bindApprovalExecution = (execCommand: string | undefined) =>
       params.approvalTransport?.bindExecution({
@@ -739,7 +730,9 @@ export async function processGatewayAllowlist(
         pty: params.pty,
       });
     if (!mutableFileBinding) {
-      return deny("SYSTEM_RUN_DENIED: mutable file approval binding is unavailable");
+      const reason = "SYSTEM_RUN_DENIED: mutable file approval binding is unavailable";
+      audit.emit("deny", "binding-unavailable");
+      return deny(reason);
     }
     const approvalContext = {
       binding: mutableFileBinding,
@@ -840,25 +833,16 @@ export async function processGatewayAllowlist(
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
-          if (hasProcessExecPolicies && !processExecRestrictEvaluated) {
-            const { result: restrictResult } = await runProcessExecRestrictPass("allow");
-            if (restrictResult.decision === "deny") {
-              await emitProcessExecAudit("deny", {
-                policyIds: restrictResult.policyIds,
-                reason: restrictResult.reason,
-              });
-              return deny(restrictResult.reason);
-            }
-            if (restrictResult.decision === "ask") {
-              processExecPolicyRequiredExplicitApproval = true;
-              for (const reason of restrictResult.reasons) {
-                params.warnings.push(`Process policy review: ${reason}`);
-              }
-              break;
-            }
+          const denial = await applyRestrictions("allow");
+          if (denial) {
+            return denial;
+          }
+          if (processExecPolicyAsked) {
+            break;
           }
           const deniedResult = await revalidateGatewayExecApprovalBinding(approvalContext);
           if (deniedResult) {
+            audit.emit("deny", "binding-changed");
             return { deniedResult };
           }
           params.warnings.push(
@@ -870,11 +854,11 @@ export async function processGatewayAllowlist(
             severity: "medium",
             decision: "auto-review",
           });
-          await emitProcessExecAudit("allow");
           await commitExecutionAuthorization({
             source: "auto-review",
             resolvedPath: autoReviewResolvedPath,
           });
+          audit.emit("allow");
           return {
             execCommandOverride: approvedEnforcedCommand,
             assertCurrent,
@@ -888,7 +872,7 @@ export async function processGatewayAllowlist(
             severity: "medium",
             decision: "auto-review",
           });
-          await emitProcessExecAudit("deny", { reason: decision.rationale });
+          audit.emit("deny", "auto-review-denied");
           return {
             deniedResult: buildExecAutoReviewDeniedToolResult({
               command: params.command,
@@ -910,27 +894,36 @@ export async function processGatewayAllowlist(
       );
       autoReviewRequiresHumanApproval = true;
     }
-    if (hasProcessExecPolicies && !processExecRestrictEvaluated) {
-      const { result: restrictResult } = await runProcessExecRestrictPass("ask");
-      if (restrictResult.decision === "deny") {
-        await emitProcessExecAudit("deny", {
-          policyIds: restrictResult.policyIds,
-          reason: restrictResult.reason,
-        });
-        return deny(restrictResult.reason);
-      }
-      if (restrictResult.decision === "ask") {
-        processExecPolicyRequiredExplicitApproval = true;
-        for (const reason of restrictResult.reasons) {
-          params.warnings.push(`Process policy review: ${reason}`);
-        }
-      }
+    const denial = await applyRestrictions("ask");
+    if (denial) {
+      return denial;
     }
     if (params.nonInteractiveApproval) {
-      await emitProcessExecAudit("deny", { reason: "non-interactive-approval" });
+      audit.emit("deny", "non-interactive-approval");
       return denyHeadlessApproval();
     }
 
+    const approvalAllowAlwaysPersistence =
+      params.approvalTransport ||
+      mutableFileApprovalRequiresOneShot ||
+      processExecPolicyAsked ||
+      (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
+        ? ONE_SHOT_ALLOW_ALWAYS
+        : allowAlwaysPersistence;
+    const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
+      ask: hostAsk,
+      allowAlways: evaluationPolicySnapshot.allowAlways,
+      allowAlwaysPersistence: approvalAllowAlwaysPersistence,
+    });
+    const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
+      ask: hostAsk,
+      allowAlways: evaluationPolicySnapshot.allowAlways,
+      allowAlwaysPersistence: approvalAllowAlwaysPersistence,
+    });
+    const unavailableDecisionRequestParams =
+      approvalUnavailableDecisions.length > 0
+        ? { unavailableDecisions: approvalUnavailableDecisions }
+        : {};
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
@@ -969,8 +962,7 @@ export async function processGatewayAllowlist(
       register: registerGatewayApproval,
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
-      requiresExplicitApproval:
-        requiresInlineEvalApproval || processExecPolicyRequiredExplicitApproval,
+      requiresExplicitApproval: requiresInlineEvalApproval || processExecPolicyAsked,
       requiresAutoReviewHumanApproval:
         autoReviewRequiresHumanApproval ||
         requiresHeredocApproval ||
@@ -1003,10 +995,7 @@ export async function processGatewayAllowlist(
           reason: inlineDeniedReason,
           decision: preResolvedDecision,
         });
-        await emitProcessExecAudit("deny", {
-          decisionRef: approvalId,
-          reason: inlineDeniedReason,
-        });
+        audit.emit("deny", "approval-denied");
         throw execDeniedError(
           buildHeadlessExecApprovalDeniedMessage({
             trigger: params.trigger,
@@ -1020,10 +1009,7 @@ export async function processGatewayAllowlist(
 
       const deniedReason = await resolveApprovalDrift();
       if (deniedReason) {
-        await emitProcessExecAudit("deny", {
-          decisionRef: approvalId,
-          reason: deniedReason,
-        });
+        audit.emit("deny", "approval-denied");
         return deny(deniedReason, approvalId);
       }
 
@@ -1033,7 +1019,6 @@ export async function processGatewayAllowlist(
         severity: "medium",
         decision: null,
       });
-      await emitProcessExecAudit("allow", { decisionRef: approvalId });
       await commitExecutionAuthorization({
         source: "ask-fallback",
         resolvedPath: await resolveApprovalAuditTrustPath(
@@ -1041,6 +1026,7 @@ export async function processGatewayAllowlist(
           params.workdir,
         ),
       });
+      audit.emit("allow");
       const execCommandOverride =
         fallbackSecurity === "allowlist" ? fallbackEnforcedCommand : enforcedCommand;
       return {
@@ -1050,6 +1036,7 @@ export async function processGatewayAllowlist(
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };
     }
+    audit.emit("ask");
     const resolvedPath = await resolveApprovalAuditTrustPath(
       allowlistEval.segments[0]?.resolution ?? null,
       params.workdir,
@@ -1063,14 +1050,14 @@ export async function processGatewayAllowlist(
         signal: params.signal,
         askFallback,
         resolveTimedOut: applyTimedOutAllowlistFallback,
-        requiresExplicitApproval:
-          requiresInlineEvalApproval || processExecPolicyRequiredExplicitApproval,
+        requiresExplicitApproval: requiresInlineEvalApproval || processExecPolicyAsked,
         requiresAutoReviewHumanApproval:
           autoReviewRequiresHumanApproval ||
           requiresHeredocApproval ||
           timedOutFallbackRequiresHeredocApproval,
       });
       if (approvalOutcome.kind === "run-aborted") {
+        audit.emit("deny", "run-aborted");
         return {
           deniedReason: "run-aborted",
           requestFailed: false,
@@ -1087,6 +1074,7 @@ export async function processGatewayAllowlist(
           severity: "high",
           reason: "approval-request-failed",
         });
+        audit.emit("deny", "approval-request-failed");
         return {
           deniedReason: params.approvalTransport
             ? "approval-request-failed: retry from a new worker turn"
@@ -1119,6 +1107,9 @@ export async function processGatewayAllowlist(
         reason: deniedReason ?? undefined,
         decision,
       });
+      if (deniedReason) {
+        audit.emit("deny", "approval-denied");
+      }
       return {
         deniedReason,
         requestFailed: false,
@@ -1185,9 +1176,16 @@ export async function processGatewayAllowlist(
       }
 
       params.signal?.throwIfAborted();
-      await commitApprovalDecision(approvalDecision);
+      try {
+        await commitApprovalDecision(approvalDecision);
+      } catch (error) {
+        audit.emit("deny", params.signal?.aborted ? "run-aborted" : "approval-state-write-failed");
+        throw error;
+      }
       params.signal?.throwIfAborted();
+      audit.emit("allow");
       return {
+        preparedLaunch,
         execCommandOverride: approvalDecision.execCommandOverride,
         allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
         assertCurrent,
@@ -1226,6 +1224,7 @@ export async function processGatewayAllowlist(
     void (async () => {
       const approvalDecision = await resolveApprovalForExecution(sendApprovalRequestFailedFollowup);
       if (approvalDecision.requestFailed || approvalDecision.runAborted || params.signal?.aborted) {
+        audit.emit("deny", "run-aborted");
         return;
       }
 
@@ -1271,6 +1270,7 @@ export async function processGatewayAllowlist(
               spillOwner: params.spillOwner,
               command: params.command,
               title: params.title,
+              preparedLaunch,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
@@ -1319,6 +1319,7 @@ export async function processGatewayAllowlist(
         }, "exec-host:approval");
       } catch (error) {
         if (error instanceof GatewayDrainingError) {
+          audit.emit("deny", "gateway-draining");
           await sendDeniedFollowup("gateway-draining");
           return;
         }
@@ -1326,22 +1327,27 @@ export async function processGatewayAllowlist(
       }
 
       if (admitted.status === "approval-state-write-failed") {
+        audit.emit("deny", "approval-state-write-failed");
         await denyApprovalStateWriteFailure();
         return;
       }
       if (admitted.status === "run-aborted") {
+        audit.emit("deny", "run-aborted");
         return;
       }
       if (admitted.status === "operand-drift") {
+        audit.emit("deny", "binding-changed");
         await recordOutcome?.({ kind: "not-dispatched" });
         await sendExecApprovalFollowupResult(followupTarget, admitted.message);
         return;
       }
       if (admitted.status === "spawn-failed") {
+        audit.emit("deny", "spawn-failed");
         await sendDeniedFollowup("spawn-failed");
         return;
       }
 
+      audit.emit("allow");
       const { run } = admitted;
 
       const outcome = await run.promise;
@@ -1372,11 +1378,11 @@ export async function processGatewayAllowlist(
         if (gatewayInvocationStarted || params.signal?.aborted) {
           return;
         }
+        audit.emit("deny", "approval-request-failed");
         await sendApprovalRequestFailedFollowup();
       })
       .catch(() => undefined);
 
-    await emitProcessExecAudit("ask", { decisionRef: approvalId });
     return {
       pendingResult: buildExecApprovalPendingToolResult({
         host: "gateway",
@@ -1396,7 +1402,7 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    await emitProcessExecAudit("deny", { reason: "allowlist-miss" });
+    audit.emit("deny", "host-denied");
     throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval) + renewalHint());
   }
 
@@ -1407,10 +1413,11 @@ export async function processGatewayAllowlist(
       params.workdir,
     ),
   });
-  await emitProcessExecAudit("allow");
+  audit.emit("allow");
 
   return {
-    execCommandOverride: enforcedCommand,
+    preparedLaunch,
+    execCommandOverride: preparedLaunch?.command ?? enforcedCommand,
     assertCurrent,
     ...(approvedCwdSnapshot
       ? {

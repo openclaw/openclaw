@@ -2,6 +2,7 @@ import type { SafeBinProfile } from "../infra/exec-safe-bin-policy.js";
 import type { ToolExecPolicyConfigEntry } from "../infra/process-exec-policy-types.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
+import type { PreparedGatewayLaunch } from "./bash-tools.exec-gateway-launch.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type {
   DurableExecOptions,
@@ -34,6 +35,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
 };
 
 export type ProcessGatewayAllowlistResult = {
+  preparedLaunch?: PreparedGatewayLaunch;
   execCommandOverride?: string;
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;

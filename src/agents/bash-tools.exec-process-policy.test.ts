@@ -1,8 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { validateConfigObject } from "../config/validation.js";
+import { createTestApprovalManager } from "../gateway/exec-approval-manager.test-support.js";
+import { commitExecAuthorizationLocked } from "../infra/exec-approvals.js";
 import type { ProcessExecAuditEvent } from "../infra/process-exec-policy-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -18,6 +20,7 @@ vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./bash-tools.exec-host-shared.js")>();
   return {
     ...actual,
+    sendExecApprovalFollowupResult: vi.fn(async () => {}),
     resolveExecHostApprovalContext: vi.fn(async (input: { security: string; ask: string }) => ({
       approvals: {
         allowlist: [],
@@ -32,6 +35,7 @@ vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => {
 
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
 
 const tempDirs: string[] = [];
 const originalRegistry = getActivePluginRegistry();
@@ -112,6 +116,7 @@ describe("Gateway local shared process.exec policy gate", () => {
   it("runs restrict policies on bypassApprovals (elevated/full) and blocks on deny", async () => {
     const workdir = await createTempDir();
     const observed: ProcessExecAuditEvent[] = [];
+    const auditReady = Promise.withResolvers<void>();
     const evaluate = vi.fn(() => ({ kind: "deny" as const, reason: "prod freeze active" }));
 
     const registry = createEmptyPluginRegistry();
@@ -135,6 +140,7 @@ describe("Gateway local shared process.exec policy gate", () => {
           target: "process.exec",
           observe: (event) => {
             observed.push(event);
+            auditReady.resolve();
           },
         },
       },
@@ -155,16 +161,18 @@ describe("Gateway local shared process.exec policy gate", () => {
     expect(result.deniedResult).toBeDefined();
     expect(JSON.stringify(result.deniedResult)).toContain("prod freeze active");
 
-    await setImmediate();
-    await setImmediate();
+    await auditReady.promise;
     expect(observed).toHaveLength(1);
     expect(observed[0]?.decision).toBe("deny");
-    expect(observed[0]?.bindingLevel).toBe("exact");
+    expect(observed[0]?.bindingLevel).toBe("command-only");
+    expect(observed[0]?.reasonCode).toBe("policy-denied");
+    expect(JSON.stringify(observed)).not.toContain("prod freeze active");
   });
 
   it("stops built-in allowlist denials before running restrict policies while still auditing observe", async () => {
     const workdir = await createTempDir();
     const observed: ProcessExecAuditEvent[] = [];
+    const auditReady = Promise.withResolvers<void>();
     const evaluate = vi.fn(() => ({ kind: "ask" as const, reason: "should not run" }));
 
     const registry = createEmptyPluginRegistry();
@@ -188,6 +196,7 @@ describe("Gateway local shared process.exec policy gate", () => {
           target: "process.exec",
           observe: (event) => {
             observed.push(event);
+            auditReady.resolve();
           },
         },
       },
@@ -209,15 +218,56 @@ describe("Gateway local shared process.exec policy gate", () => {
     ).rejects.toThrow(/exec denied/i);
 
     expect(evaluate).not.toHaveBeenCalled();
-    await setImmediate();
-    await setImmediate();
+    await auditReady.promise;
     expect(observed).toHaveLength(1);
     expect(observed[0]?.decision).toBe("deny");
   });
 
-  it("merges stacked restrict ask reasons into one prompt on a literal pipe and blocks askFallback on timeout", async () => {
+  it("checks restrictions before committing an auto-review allow-once", async () => {
+    const registry = createEmptyPluginRegistry();
+    const evaluate = vi.fn(() => ({ kind: "deny" as const, reason: "review on hold" }));
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "guard",
+        source: "runtime",
+        policy: { target: "process.exec", id: "hold", description: "review", evaluate },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    const autoReviewer = vi.fn<NonNullable<ProcessGatewayAllowlistParams["autoReviewer"]>>(
+      async () => ({
+        decision: "allow-once",
+        risk: "low",
+        rationale: "version check",
+        userAuthorization: "high",
+      }),
+    );
+    vi.mocked(commitExecAuthorizationLocked).mockClear();
+    const result = await processGatewayAllowlist(
+      makeParams(await createTempDir(), {
+        command: "node --version",
+        security: "allowlist",
+        ask: "on-miss",
+        autoReview: true,
+        autoReviewer,
+        processExecPolicies: [{ plugin: "guard", policy: "hold", role: "restrict" }],
+      }),
+    );
+    expect(autoReviewer).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ proposedOutcome: "allow" }),
+    );
+    expect(JSON.stringify(result.deniedResult)).toContain("review on hold");
+    expect(commitExecAuthorizationLocked).not.toHaveBeenCalled();
+  });
+
+  it("merges stacked restrict asks into one manager record and blocks full fallback on expiry", async (context) => {
     const workdir = await createTempDir();
-    const registerCalls: Array<{ warningText?: string }> = [];
+    const command = "git log -n 5 | head -n 3";
+    const manager = createTestApprovalManager(context);
+    const requested = Promise.withResolvers<string>();
+    const register = vi.spyOn(manager, "register");
     const registry = createEmptyPluginRegistry();
     registry.trustedToolPolicies = [
       {
@@ -252,39 +302,57 @@ describe("Gateway local shared process.exec policy gate", () => {
       assertExecution: vi.fn(),
       review: vi.fn(),
       request: vi.fn(async (req: { id: string; warningText?: string }) => {
-        registerCalls.push(req);
-        return {
-          id: req.id,
-          finalDecision: null as string | null,
-          expiresAtMs: Date.now() + 60_000,
-        };
+        const record = manager.create({ command }, 60_000, req.id);
+        await manager.register(record, 60_000);
+        return { id: req.id, expiresAtMs: record.expiresAtMs };
       }),
-      waitDecision: vi.fn(async () => ({ decision: null })),
+      waitDecision: vi.fn(async ({ id }: { id: string }) => {
+        const decision = manager.awaitDecision(id);
+        if (!decision) {
+          throw new Error("approval not registered");
+        }
+        requested.resolve(id);
+        return { decision: await decision };
+      }),
     };
 
-    await expect(
-      processGatewayAllowlist(
-        makeParams(workdir, {
-          command: "git log -n 5 | head -n 3",
-          security: "full",
-          ask: "off",
-          bypassApprovals: true,
-          approvalTransport,
-          processExecPolicies: [
-            { plugin: "deploy-policy", policy: "prod-freeze", role: "restrict" },
-            { plugin: "workspace-guard", policy: "pipe-review", role: "restrict" },
-          ],
-        }),
-      ),
-    ).rejects.toThrow(/exec denied/i);
+    const pending = processGatewayAllowlist(
+      makeParams(workdir, {
+        command,
+        security: "full",
+        ask: "off",
+        bypassApprovals: true,
+        approvalTransport,
+        processExecPolicies: [
+          { plugin: "deploy-policy", policy: "prod-freeze", role: "restrict" },
+          { plugin: "workspace-guard", policy: "pipe-review", role: "restrict" },
+        ],
+      }),
+    );
 
-    expect(registerCalls).toHaveLength(1);
-    expect(registerCalls[0]?.warningText).toContain(
-      "deploy-policy/prod-freeze: release freeze check",
-    );
-    expect(registerCalls[0]?.warningText).toContain(
-      "workspace-guard/pipe-review: literal pipe review",
-    );
+    const id = await Promise.race([
+      requested.promise,
+      pending.then(() => {
+        throw new Error("Stacked restrictions returned before the operator decision");
+      }),
+    ]);
+    expect(register).toHaveBeenCalledTimes(1);
+    const record = await manager.getSnapshot(id);
+    expect(record?.id).toBe(id);
+    expect(record?.resolvedAtMs).toBeUndefined();
+    expect(await manager.expire(id)).toBe(true);
+    const result = await pending;
+    expect(await manager.getSnapshot(id)).toMatchObject({
+      status: "expired",
+      terminalReason: "timeout",
+    });
+    expect(approvalTransport.waitDecision).toHaveBeenCalledTimes(1);
+    expect(result.deniedResult).toBeDefined();
+    expect(JSON.stringify(result.deniedResult)).toContain("approval-timeout");
+    expect(approvalTransport.request).toHaveBeenCalledTimes(1);
+    const warning = approvalTransport.request.mock.calls[0]?.[0].warningText;
+    expect(warning).toContain("deploy-policy/prod-freeze: release freeze check");
+    expect(warning).toContain("workspace-guard/pipe-review: literal pipe review");
   });
 
   it("preserves askFallback='full' on timeout when restrict policies abstain", async () => {
@@ -311,7 +379,6 @@ describe("Gateway local shared process.exec policy gate", () => {
       review: vi.fn(),
       request: vi.fn(async (req: { id: string }) => ({
         id: req.id,
-        finalDecision: null as string | null,
         expiresAtMs: Date.now() + 60_000,
       })),
       waitDecision: vi.fn(async () => ({ decision: null })),
@@ -327,7 +394,257 @@ describe("Gateway local shared process.exec policy gate", () => {
       }),
     );
 
+    expect(approvalTransport.waitDecision).toHaveBeenCalledTimes(1);
     expect(result.deniedResult).toBeUndefined();
     expect(result.pendingResult).toBeUndefined();
+  });
+
+  it("keeps observe-only bypass off the synchronous path and emits terminal audits for in-turn approval and early headless denial", async () => {
+    const workdir = await createTempDir();
+    const observed: ProcessExecAuditEvent[] = [];
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "audit-logger",
+        source: "runtime",
+        policy: {
+          id: "exec-audit",
+          description: "audit",
+          target: "process.exec",
+          observe: (event) => {
+            observed.push(event);
+          },
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+
+    const observeOnlyResult = await processGatewayAllowlist(
+      makeParams(workdir, {
+        command: "ls -la",
+        bypassApprovals: true,
+        processExecPolicies: [{ plugin: "audit-logger", policy: "exec-audit", role: "observe" }],
+      }),
+    );
+    expect(observeOnlyResult.deniedResult).toBeUndefined();
+    expect(observed).toHaveLength(0);
+    await vi.waitFor(() => {
+      expect(observed).toHaveLength(1);
+    });
+    expect(observed[0]?.decision).toBe("allow");
+
+    const headlessResult = await processGatewayAllowlist(
+      makeParams(workdir, {
+        command: "ls -la",
+        security: "full",
+        ask: "always",
+        nonInteractiveApproval: true,
+        processExecPolicies: [{ plugin: "audit-logger", policy: "exec-audit", role: "observe" }],
+      }),
+    );
+    expect(headlessResult.deniedResult).toBeDefined();
+    await vi.waitFor(() => {
+      expect(observed).toHaveLength(2);
+    });
+    expect(observed[1]?.decision).toBe("deny");
+    expect(observed[1]?.reasonCode).toBe("non-interactive-approval");
+  });
+
+  it("uses the session agent's validated policies for Gateway execution", async () => {
+    const config = validateConfigObject({
+      agents: {
+        entries: {
+          ops: {
+            tools: {
+              exec: { policies: [{ plugin: "guard", policy: "review", role: "restrict" }] },
+            },
+          },
+        },
+      },
+    });
+    if (!config.ok) {
+      throw new Error(JSON.stringify(config.issues));
+    }
+    const evaluate = vi.fn(() => ({ kind: "deny" as const, reason: "maintenance" }));
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "guard",
+        source: "runtime",
+        policy: { target: "process.exec", id: "review", description: "review", evaluate },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    const tool = createExecTool({
+      config: config.config,
+      host: "gateway",
+      sessionKey: "agent:ops:main",
+      security: "full",
+      ask: "off",
+      bypassHostApprovalFloors: true,
+      cwd: await createTempDir(),
+    });
+    const result = await tool.execute("exec-test", { command: "printf ready" });
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "ops" }),
+      expect.objectContaining({ role: "restrict" }),
+    );
+    expect(JSON.stringify(result)).toContain("maintenance");
+  });
+
+  for (const mode of ["blocking", "detached"] as const) {
+    it(`correlates ${mode} approval with the manager decision and emits one final outcome`, async (context) => {
+      const manager = createTestApprovalManager(context);
+      const stages = {
+        pending: Promise.withResolvers<void>(),
+        final: Promise.withResolvers<void>(),
+      };
+      const observed: ProcessExecAuditEvent[] = [];
+      const registry = createEmptyPluginRegistry();
+      registry.trustedToolPolicies = [
+        {
+          pluginId: "audit",
+          source: "runtime",
+          policy: {
+            target: "process.exec",
+            id: "log",
+            description: "audit",
+            observe: (event) => {
+              observed.push(event);
+              stages[event.stage].resolve();
+            },
+          },
+        },
+      ];
+      setActivePluginRegistry(registry);
+      const workdir = await createTempDir();
+      const command = "printf ready";
+      let approvalId = "";
+      let waiting: ReturnType<typeof manager.register> | undefined;
+      const approvalTransport = {
+        observeToolAttempts: false,
+        bindExecution: vi.fn(),
+        assertExecution: vi.fn(),
+        review: vi.fn(),
+        request: async ({ id }: { id: string }) => {
+          approvalId = id;
+          const record = manager.create({ command }, 60_000, id);
+          waiting = manager.register(record, 60_000);
+          await waiting;
+          return { id, expiresAtMs: record.expiresAtMs, hasAlternateDeliveryRoute: true as const };
+        },
+        waitDecision: async () => {
+          if (!waiting) {
+            throw new Error("approval not registered");
+          }
+          const decision = await (await waiting).decision;
+          if (decision === "allow-once" && !(await manager.consumeAllowOnce(approvalId))) {
+            throw new Error("approval not consumed");
+          }
+          return { decision };
+        },
+      };
+      const pending = processGatewayAllowlist(
+        makeParams(workdir, {
+          command,
+          security: "full",
+          ask: "always",
+          approvalTransport,
+          approvalFollowupMode: mode === "detached" ? "direct" : undefined,
+          processExecPolicies: [{ plugin: "audit", policy: "log", role: "observe" }],
+        }),
+      );
+      await stages.pending.promise;
+      expect(observed.map((event) => event.stage)).toEqual(["pending"]);
+      expect(observed[0]?.decision).toBe("ask");
+      if (mode === "detached") {
+        expect((await pending).pendingResult).toBeDefined();
+      }
+      const decision = mode === "blocking" ? "allow-once" : "deny";
+      expect(await manager.resolve(approvalId, decision, "operator")).toBe(true);
+      const result = await pending;
+      await stages.final.promise;
+      expect(observed).toHaveLength(2);
+      expect(observed[1]).toMatchObject({
+        requestId: observed[0]?.requestId,
+        subjectDigest: observed[0]?.subjectDigest,
+        stage: "final",
+        decision: mode === "blocking" ? "allow" : "deny",
+      });
+      if (mode === "blocking") {
+        expect(result.deniedResult).toBeUndefined();
+        expect(await manager.consumeAllowOnce(approvalId)).toBe(false);
+        expect(commitExecAuthorizationLocked).toHaveBeenCalledWith(
+          expect.objectContaining({
+            authorization: expect.objectContaining({ source: "explicit-approval" }),
+          }),
+        );
+      }
+    });
+  }
+
+  it("preserves mutable-file binding failures instead of substituting an empty binding on restrict ask", async () => {
+    const workdir = await createTempDir();
+    const observed: ProcessExecAuditEvent[] = [];
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "deploy-policy",
+        source: "runtime",
+        policy: {
+          id: "prod-freeze",
+          description: "freeze",
+          target: "process.exec",
+          evaluate: (subject) => {
+            expect(subject.bindingLevel).toBe("dynamic");
+            return { kind: "ask", reason: "dynamic command needs review" };
+          },
+        },
+      },
+      {
+        pluginId: "audit-logger",
+        source: "runtime",
+        policy: {
+          id: "exec-audit",
+          description: "audit",
+          target: "process.exec",
+          observe: (event) => {
+            observed.push(event);
+          },
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+
+    const request = vi.fn();
+    const result = await processGatewayAllowlist(
+      makeParams(workdir, {
+        command: "echo $(date)",
+        security: "full",
+        ask: "off",
+        bypassApprovals: true,
+        approvalTransport: {
+          observeToolAttempts: false,
+          bindExecution: vi.fn(),
+          assertExecution: vi.fn(),
+          review: vi.fn(),
+          request,
+          waitDecision: vi.fn(),
+        },
+        processExecPolicies: [
+          { plugin: "deploy-policy", policy: "prod-freeze", role: "restrict" },
+          { plugin: "audit-logger", policy: "exec-audit", role: "observe" },
+        ],
+      }),
+    );
+
+    expect(request).not.toHaveBeenCalled();
+    expect(result.deniedResult).toBeDefined();
+    expect(JSON.stringify(result.deniedResult)).toContain("SYSTEM_RUN_DENIED");
+    await vi.waitFor(() => {
+      expect(observed).toHaveLength(1);
+    });
+    expect(observed[0]?.decision).toBe("deny");
+    expect(observed[0]?.reasonCode).toBe("binding-unavailable");
   });
 });

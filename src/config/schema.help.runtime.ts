@@ -111,15 +111,15 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.host":
     'Selects execution target strategy for shell commands. Use "auto" for runtime-aware behavior (sandbox when available, otherwise gateway), or pin sandbox/gateway/node explicitly when you need a fixed surface.',
   "tools.exec.policies":
-    "Host-owned process execution policies evaluated before process launch under strictest-answer-wins. Assign each enabled plugin policy one explicit role: observe (async audit only), restrict (tighten-only ask/deny), or authorize (at most one external verifier).",
+    "Host-owned Gateway process execution policies evaluated before process launch under strictest-answer-wins. Assign each enabled plugin policy one explicit role: observe (async audit only) or restrict (tighten-only ask/deny).",
   "tools.exec.policies.*.plugin":
     'Plugin ID that registered the target: "process.exec" trusted tool policy.',
   "tools.exec.policies.*.policy":
     'Policy ID registered via registerTrustedToolPolicy({ target: "process.exec" }) and declared in contracts.trustedToolPolicies.',
   "tools.exec.policies.*.role":
-    'Explicit operator role for this policy: "observe" (background audit), "restrict" (abstain/ask/deny), or "authorize" (at most one external verifier).',
+    'Explicit operator role for this policy: "observe" (background audit) or "restrict" (abstain/ask/deny).',
   "tools.exec.policies.*.requireExactBinding":
-    "When true, blocks commands whose bindingLevel is not exact (default: false so literal pipelines stay allowed).",
+    "Require a prepared launch with a bound working directory, environment and file contents (default: false). A single absolute executable with simple literal arguments, including an interpreter with a readable script, can qualify. Pipelines, PTYs, shell snapshots, late environment grants and pending built-in review do not qualify.",
   "tools.exec.policies.*.timeoutMs":
     "Per-policy evaluation timeout in milliseconds (default: 15000, maximum: 120000; combined cap across policies is 120000).",
   "tools.exec.mode":

@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import {
-  normalizeRfc9562Uuid,
   PROCESS_EXEC_POLICY_DEFAULT_TIMEOUT_MS,
   PROCESS_EXEC_POLICY_MAX_COMBINED_TIMEOUT_MS,
   PROCESS_EXEC_POLICY_MAX_TIMEOUT_MS,
@@ -70,7 +69,7 @@ export function resolveConfiguredProcessExecPolicies(
     const plugin = typeof entry.plugin === "string" ? entry.plugin.trim() : "";
     const policy = typeof entry.policy === "string" ? entry.policy.trim() : "";
     const role = entry.role;
-    if (!plugin || !policy || (role !== "observe" && role !== "restrict" && role !== "authorize")) {
+    if (!plugin || !policy || (role !== "observe" && role !== "restrict")) {
       continue;
     }
     normalized.push({
@@ -86,13 +85,6 @@ export function resolveConfiguredProcessExecPolicies(
     });
   }
   return normalized;
-}
-
-export function hasConfiguredProcessExecPolicies(
-  config: OpenClawConfig | undefined,
-  agentId?: string,
-): boolean {
-  return resolveConfiguredProcessExecPolicies(config, agentId).length > 0;
 }
 
 function findRegisteredProcessExecPolicy(
@@ -173,12 +165,18 @@ async function runWithTimeoutAndAbort<T>(
   const controller = new AbortController();
   const startedAt = Date.now();
   let timedOut = false;
-  const onParentAbort = () => {
-    controller.abort(parentSignal?.reason);
-  };
-  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
   let timer: NodeJS.Timeout | undefined;
+  let onParentAbort: (() => void) | undefined;
   try {
+    const abortPromise = parentSignal
+      ? new Promise<never>((_resolve, reject) => {
+          onParentAbort = () => {
+            controller.abort(parentSignal.reason);
+            reject(new Error("process.exec policy aborted"));
+          };
+          parentSignal.addEventListener("abort", onParentAbort, { once: true });
+        })
+      : undefined;
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(
         () => {
@@ -190,10 +188,18 @@ async function runWithTimeoutAndAbort<T>(
       );
       timer.unref?.();
     });
-    const value = await Promise.race([
-      Promise.resolve().then(() => work(controller.signal)),
-      timeoutPromise,
-    ]);
+    const workPromise = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return work(controller.signal);
+    });
+    const racers: Array<Promise<T>> = [workPromise, timeoutPromise];
+    if (abortPromise) {
+      racers.push(abortPromise);
+    }
+    const value = await Promise.race(racers);
+    if (parentSignal?.aborted) {
+      return { ok: false, kind: "aborted", elapsedMs: Date.now() - startedAt };
+    }
     return { ok: true, value };
   } catch {
     const elapsedMs = Date.now() - startedAt;
@@ -208,7 +214,9 @@ async function runWithTimeoutAndAbort<T>(
     if (timer) {
       clearTimeout(timer);
     }
-    parentSignal?.removeEventListener("abort", onParentAbort);
+    if (onParentAbort) {
+      parentSignal?.removeEventListener("abort", onParentAbort);
+    }
   }
 }
 
@@ -228,21 +236,12 @@ export async function evaluateProcessExecRestrictPolicies(params: {
   registry?: ProcessExecPolicyRegistry;
   combinedTimeoutMs?: number;
 }): Promise<ProcessExecRestrictEvaluationResult> {
-  const authorizeCount = params.policies.filter((entry) => entry.role === "authorize").length;
-  if (authorizeCount > 1) {
-    return {
-      decision: "deny",
-      reason:
-        'invalid tools.exec.policies configuration: at most one "authorize" policy is allowed',
-      policyIds: [],
-    };
-  }
-
   const restrictEntries = params.policies.filter((entry) => entry.role === "restrict");
   if (restrictEntries.length === 0) {
     return { decision: "abstain", reasons: [], policyIds: [] };
   }
 
+  const useActiveRegistry = params.registry === undefined;
   const registry = params.registry ?? getActivePluginRegistry();
   const combinedBudgetMs = Math.min(
     Math.max(1, params.combinedTimeoutMs ?? PROCESS_EXEC_POLICY_MAX_COMBINED_TIMEOUT_MS),
@@ -321,6 +320,7 @@ export async function evaluateProcessExecRestrictPolicies(params: {
         params.abortSignal,
       );
 
+      params.abortSignal?.throwIfAborted();
       if (!outcome.ok) {
         if (outcome.kind === "aborted") {
           params.abortSignal?.throwIfAborted();
@@ -338,6 +338,21 @@ export async function evaluateProcessExecRestrictPolicies(params: {
           reason: `blocked by ${label}: policy evaluation failed`,
           policyIds: evaluatedPolicyIds,
         };
+      }
+
+      if (useActiveRegistry) {
+        const currentRegistration = findRegisteredProcessExecPolicy(
+          getActivePluginRegistry(),
+          entry.plugin,
+          entry.policy,
+        );
+        if (getActivePluginRegistry() !== registry || currentRegistration !== registration) {
+          return {
+            decision: "deny",
+            reason: `blocked by ${label}: process.exec policy was unloaded or reloaded during evaluation`,
+            policyIds: evaluatedPolicyIds,
+          };
+        }
       }
 
       const parsed = parseRestrictEvaluation(outcome.value);
@@ -369,6 +384,7 @@ export async function evaluateProcessExecRestrictPolicies(params: {
   } finally {
     emitPolicyWaitPhase("policy-resolved");
   }
+  params.abortSignal?.throwIfAborted();
 
   if (askReasons.length > 0) {
     return {
@@ -388,16 +404,13 @@ export function dispatchProcessExecAudit(params: {
   policies: readonly ToolExecPolicyConfigEntry[];
   subject: ProcessExecutionSubjectV1;
   decision: ProcessExecAuditDecision;
-  decisionRef?: string;
   policyIds?: readonly string[];
-  reason?: string;
+  reasonCode?: ProcessExecAuditEvent["reasonCode"];
   runId?: string;
   sessionId?: string;
   sessionKey?: string;
   registry?: ProcessExecPolicyRegistry;
 }): ProcessExecAuditEvent {
-  const validDecisionRef = normalizeRfc9562Uuid(params.decisionRef);
-  const sanitizedReason = sanitizePolicyReason(params.reason);
   const event: ProcessExecAuditEvent = {
     phase: "process_exec_policy",
     requestId: params.subject.requestId,
@@ -406,11 +419,11 @@ export function dispatchProcessExecAudit(params: {
     riskSignals: { ...params.subject.riskSignals },
     adapter: params.subject.origin.adapter,
     decision: params.decision,
-    ...(validDecisionRef ? { decisionRef: validDecisionRef } : {}),
+    stage: params.decision === "ask" ? "pending" : "final",
     ...(params.policyIds && params.policyIds.length > 0
       ? { policyIds: [...params.policyIds] }
       : {}),
-    ...(sanitizedReason ? { reason: sanitizedReason } : {}),
+    ...(params.reasonCode ? { reasonCode: params.reasonCode } : {}),
   };
 
   if (params.runId) {

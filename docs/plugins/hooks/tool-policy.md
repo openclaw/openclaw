@@ -277,6 +277,10 @@ policy or budget enforcement.
 - Policy ids only need to be unique within your plugin.
 - `matcher` takes the same tool-id list as `before_tool_call`. Omit it to match all tools.
 
+For a [Gateway process policy](/tools/exec#gateway-process-policies), register `target: "process.exec"`, `id`, `description`, and an `evaluate(subject, context)` or `observe(event)` handler. These registrations do not run as `before_tool_call` policies. The operator selects the role in `tools.exec.policies`.
+
+A restriction returns `{ kind: "abstain" }`, `{ kind: "ask" }`, or `{ kind: "deny" }`. Keep optional `reason` text suitable for display to the operator. For `exact` binding, the subject describes the prepared launch command and includes a digest of the sanitized launch environment. Otherwise, treat it as a request, not a guarantee of the final environment. Observers can correlate `pending` and `final` decisions by `requestId`. They receive a digest and risk flags, not the command, environment values, or reviewer rationale. An `allow` reports admission, not process completion.
+
 If a `before_tool_call` hook changes the parameters, trusted policies check the new
 parameters once more. They can block the call, change the parameters again, or ask for
 approval.

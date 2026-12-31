@@ -229,7 +229,9 @@ const ToolExecSafeBinProfileSchema = z.strictObject({
 const ToolExecPolicyEntrySchema = z.strictObject({
   plugin: z.string().trim().min(1),
   policy: z.string().trim().min(1),
-  role: z.enum(["observe", "restrict", "authorize"]),
+  role: z.enum(["observe", "restrict"], {
+    error: 'Expected "observe" or "restrict"; "authorize" is not supported.',
+  }),
   requireExactBinding: z.boolean().optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
 });
@@ -285,7 +287,7 @@ function addExecPoliciesValidationIssues(
     policies?: Array<{
       plugin: string;
       policy: string;
-      role: "observe" | "restrict" | "authorize";
+      role: "observe" | "restrict";
     }>;
   },
   ctx: z.RefinementCtx,
@@ -294,7 +296,6 @@ function addExecPoliciesValidationIssues(
   if (!policies || policies.length === 0) {
     return;
   }
-  let authorizeIndex = -1;
   const seen = new Set<string>();
   for (let index = 0; index < policies.length; index += 1) {
     const entry = policies[index];
@@ -310,18 +311,6 @@ function addExecPoliciesValidationIssues(
       });
     } else {
       seen.add(key);
-    }
-    if (entry.role === "authorize") {
-      if (authorizeIndex !== -1) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["policies", index, "role"],
-          message:
-            'Only one "authorize" policy may be configured in tools.exec.policies for process.exec.',
-        });
-      } else {
-        authorizeIndex = index;
-      }
     }
   }
 }

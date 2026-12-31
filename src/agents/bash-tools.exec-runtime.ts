@@ -54,7 +54,12 @@ import {
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
-import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
+import type { PreparedGatewayLaunch } from "./bash-tools.exec-gateway-launch.js";
+import {
+  execShellRuntimeEnv,
+  prepareHostExecSpawn,
+  resolveExecLaunchEnv,
+} from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
@@ -210,6 +215,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  preparedLaunch?: PreparedGatewayLaunch;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
@@ -281,10 +287,19 @@ export async function runExecProcess({
   const { context: gatewayContext, resolveGatewayContext } =
     getPluginRuntimeGatewayRequestScope() ?? {};
   const resolveNotificationContext = resolveGatewayContext ?? (() => gatewayContext);
-  const shellRuntimeEnv: Record<string, string> = {
-    ...opts.env,
-    OPENCLAW_SHELL: "exec",
-  };
+  const preparedLaunch = opts.preparedLaunch;
+  if (
+    preparedLaunch &&
+    (opts.sandbox ||
+      opts.durable ||
+      opts.secretEgressBindings ||
+      opts.usePty ||
+      execCommand !== preparedLaunch.command ||
+      opts.workdir !== preparedLaunch.spec.cwd)
+  ) {
+    throw new Error("Gateway launch does not match prepared inputs");
+  }
+  const shellRuntimeEnv = preparedLaunch?.spec.env ?? execShellRuntimeEnv(opts.env);
 
   const taskCleanup =
     opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
@@ -596,7 +611,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    return preparedLaunch?.spec ?? prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -677,6 +692,9 @@ export async function runExecProcess({
             grant?.revoke();
           },
           assertCurrent,
+          ...(input.mode === "child" && preparedLaunch
+            ? { prepareTargetSpawn: preparedLaunch.revalidate }
+            : {}),
           ...(input.mode === "child" && prepareSandboxCurrent
             ? { prepareTargetSpawn: async () => prepareSandboxCurrent?.() }
             : {}),

@@ -3,6 +3,7 @@ import path from "node:path";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type { CommandExplanation, CommandRisk, CommandStep } from "./command-explainer/types.js";
 import { planShellAuthorization, type ExecAuthorizationPlan } from "./exec-authorization-plan.js";
+import { omitGatewayCredentialEnv } from "./host-env-security.js";
 import type {
   ProcessExecutionBindingLevel,
   ProcessExecutionRiskSignals,
@@ -14,6 +15,7 @@ import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "./system-run-approval-binding.js";
+import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 const CWD_CHANGE_COMMANDS = new Set(["cd", "pushd", "popd"]);
 
@@ -237,9 +239,9 @@ export type BuildProcessExecutionSubjectParams = {
   shell?: string;
   argv?: string[];
   cwd?: string;
-  /** Sanitized spawn environment (never raw ambient process.env). */
   env: Record<string, string>;
   envMode?: "inherit" | "replace";
+  launchInputsPending?: boolean;
   stdin?: string | Buffer;
   limits?: { timeoutMs: number; noOutputTimeoutMs?: number; maxOutputBytes?: number };
   platform?: NodeJS.Platform;
@@ -255,18 +257,90 @@ export type BuiltProcessExecutionSubject = {
   bindingFailureMessage?: string;
 };
 
+const WINDOWS_CWD_CHANGE_COMMANDS = new Set([
+  "cd",
+  "chdir",
+  "sl",
+  "set-location",
+  "pushd",
+  "push-location",
+  "popd",
+  "pop-location",
+]);
+const WINDOWS_INLINE_EVAL_RE =
+  /(?:^|\s)(?:iex|invoke-expression)\b|\s-(?:e|ec|enc|encodedcommand)\b/i;
+
+async function inspectWindowsShellCommand(params: {
+  command: string;
+  cwd?: string;
+  env: Record<string, string>;
+}): Promise<{
+  planOk: boolean;
+  hasPipeline: boolean;
+  hasCwdChange: boolean;
+  hasDynamicExpansion: boolean;
+  hasInlineEval: boolean;
+  hasShellStartupFlags: boolean;
+  hasPipedInterpreter: boolean;
+}> {
+  const analysis = await analyzeWindowsShellCommand({
+    command: params.command,
+    cwd: params.cwd,
+    env: params.env,
+    platform: "win32",
+  });
+  const hasPipeline = params.command.includes("|");
+  const hasInlineEval = WINDOWS_INLINE_EVAL_RE.test(params.command);
+  if (!analysis.ok || analysis.segments.length === 0) {
+    const [leadingCommand] = params.command.trimStart().split(/[\s;|&]/, 1);
+    return {
+      planOk: false,
+      hasPipeline,
+      hasCwdChange: WINDOWS_CWD_CHANGE_COMMANDS.has(
+        normalizeExecutableBasename(leadingCommand ?? ""),
+      ),
+      hasDynamicExpansion: true,
+      hasInlineEval,
+      hasShellStartupFlags: false,
+      hasPipedInterpreter: false,
+    };
+  }
+  const hasCwdChange = analysis.segments.some((segment) =>
+    WINDOWS_CWD_CHANGE_COMMANDS.has(normalizeExecutableBasename(segment.argv[0] ?? "")),
+  );
+  return {
+    planOk: true,
+    hasPipeline,
+    hasCwdChange,
+    hasDynamicExpansion: false,
+    hasInlineEval,
+    hasShellStartupFlags: false,
+    hasPipedInterpreter: false,
+  };
+}
+
 export async function buildProcessExecutionSubject(
   params: BuildProcessExecutionSubjectParams,
 ): Promise<BuiltProcessExecutionSubject> {
   const platform = params.platform ?? process.platform;
   const requestId = params.requestId ?? randomUUID();
+  const env = omitGatewayCredentialEnv(params.env);
 
   let explanation: CommandExplanation | undefined;
+  let windowsAnalysis: Awaited<ReturnType<typeof inspectWindowsShellCommand>> | undefined;
   if (!params.argv) {
-    try {
-      explanation = await explainShellCommand(params.command);
-    } catch {
-      explanation = undefined;
+    if (platform === "win32") {
+      windowsAnalysis = await inspectWindowsShellCommand({
+        command: params.command,
+        cwd: params.cwd,
+        env,
+      });
+    } else {
+      try {
+        explanation = await explainShellCommand(params.command);
+      } catch {
+        explanation = undefined;
+      }
     }
   }
 
@@ -279,9 +353,11 @@ export async function buildProcessExecutionSubject(
         hasShellStartupFlags: hasPosixShellStartupBeforeInlineCommand(params.argv),
         hasPipedInterpreter: false,
       }
-    : inspectAstSteps(explanation);
+    : windowsAnalysis
+      ? windowsAnalysis
+      : inspectAstSteps(explanation);
 
-  const hasShellStartupEnv = hasActiveShellStartupEnv(params.env) || ast.hasShellStartupFlags;
+  const hasShellStartupEnv = hasActiveShellStartupEnv(env) || ast.hasShellStartupFlags;
 
   let plan: ExecAuthorizationPlan | undefined = params.authorizationPlan ?? undefined;
   if (!params.argv && !plan && platform !== "win32") {
@@ -290,26 +366,26 @@ export async function buildProcessExecutionSubject(
       unknownInheritedEnv: false,
       localFileBinding: true,
       cwd: params.cwd,
-      env: params.env,
+      env,
       platform,
     });
   }
   const planOk = params.argv
     ? true
     : platform === "win32"
-      ? Boolean(explanation?.ok)
+      ? Boolean(windowsAnalysis?.planOk)
       : Boolean(plan?.ok);
 
   let mutableFileBinding = params.mutableFileBinding;
   let mutableBindingOk = mutableFileBinding !== undefined;
   let bindingFailureMessage: string | undefined;
 
-  if (!mutableFileBinding && !hasShellStartupEnv) {
+  if (!mutableFileBinding) {
     if (params.argv) {
       const prepared = await prepareSystemRunMutableFileBinding({
         command: { kind: "argv", argv: params.argv, shellCommand: params.command },
         cwd: params.cwd,
-        env: params.env,
+        env,
         platform,
       });
       if (prepared.ok) {
@@ -325,7 +401,7 @@ export async function buildProcessExecutionSubject(
       const prepared = await prepareSystemRunMutableFileBinding({
         command: { kind: "segments", segments },
         cwd: params.cwd,
-        env: params.env,
+        env,
         platform,
       });
       if (prepared.ok) {
@@ -338,7 +414,7 @@ export async function buildProcessExecutionSubject(
       const prepared = await prepareSystemRunMutableFileBinding({
         command: { kind: "shell", text: params.command },
         cwd: params.cwd,
-        env: params.env,
+        env,
         platform,
       });
       if (prepared.ok) {
@@ -351,7 +427,8 @@ export async function buildProcessExecutionSubject(
   }
 
   const mutableFiles = extractMutableFiles(mutableFileBinding);
-  const hasScriptOperand = Boolean(mutableFiles && mutableFiles.length > 0);
+  const hasScriptOperand =
+    mutableFileBinding?.operands.some((operand) => !operand.executable) ?? false;
   const hasCwdChange = ast.hasCwdChange || params.uncertainCwd === true;
   const hasInlineEval = ast.hasInlineEval || params.inlineEvalHit === true;
   const hasPipeline =
@@ -378,9 +455,11 @@ export async function buildProcessExecutionSubject(
     !mutableBindingOk
   ) {
     bindingLevel = "dynamic";
-  } else if (hasPipeline) {
-    // Clean literal pipe parsed by shell + tree-sitter-bash with no piped shell/interpreter
-    // and every segment operand verified on disk (no unpinned scripts).
+  } else if (
+    hasPipeline ||
+    params.launchInputsPending ||
+    mutableFileBinding?.operands.some((operand) => operand.kind === "identity")
+  ) {
     bindingLevel = "command-only";
   } else {
     bindingLevel = "exact";
@@ -406,11 +485,15 @@ export async function buildProcessExecutionSubject(
     },
     process: params.argv
       ? { invocation: "argv", argv: [...params.argv] }
-      : { invocation: "shell", shell: params.shell ?? "/bin/sh", command: params.command },
+      : {
+          invocation: "shell",
+          shell: params.shell ?? (platform === "win32" ? "powershell.exe" : "/bin/sh"),
+          command: params.command,
+        },
     ...(params.cwd ? { cwd: params.cwd } : {}),
     bindingLevel,
     riskSignals,
-    environment: buildSanitizedEnvSnapshot(params.env, params.envMode ?? "replace"),
+    environment: buildSanitizedEnvSnapshot(env, params.envMode ?? "replace"),
     ...(stdinBuffer
       ? { stdin: { bytes: stdinBuffer.byteLength, digest: sha256Prefixed(stdinBuffer) } }
       : {}),

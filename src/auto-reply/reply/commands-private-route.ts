@@ -193,6 +193,7 @@ export function buildCommandExecApprovalDefaults(
   privateApprovalTarget?: PrivateCommandRouteTarget,
 ): ExecToolDefaults {
   return {
+    config: commandParams.cfg,
     host: "gateway",
     security: "allowlist",
     ask: "always",

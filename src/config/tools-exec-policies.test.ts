@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { validateConfigObject } from "./validation.js";
 
 describe("tools.exec.policies config schema", () => {
-  it("accepts valid observe, restrict, and single authorize policies", () => {
+  it("accepts valid observe and restrict policies", () => {
     const result = validateConfigObject({
       tools: {
         exec: {
@@ -16,12 +16,6 @@ describe("tools.exec.policies config schema", () => {
               timeoutMs: 15_000,
             },
             {
-              plugin: "acme-approvals",
-              policy: "prod-signoff",
-              role: "authorize",
-              timeoutMs: 60_000,
-            },
-            {
               plugin: "audit-logger",
               policy: "exec-audit",
               role: "observe",
@@ -32,18 +26,15 @@ describe("tools.exec.policies config schema", () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.config.tools?.exec?.policies).toHaveLength(3);
+      expect(result.config.tools?.exec?.policies).toHaveLength(2);
     }
   });
 
-  it("rejects more than one authorize policy in tools.exec.policies", () => {
+  it("rejects the deferred authorize role until external sign-off lands", () => {
     const result = validateConfigObject({
       tools: {
         exec: {
-          policies: [
-            { plugin: "verifier-a", policy: "sign-a", role: "authorize" },
-            { plugin: "verifier-b", policy: "sign-b", role: "authorize" },
-          ],
+          policies: [{ plugin: "acme-approvals", policy: "prod-signoff", role: "authorize" }],
         },
       },
     });

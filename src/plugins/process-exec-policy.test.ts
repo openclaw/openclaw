@@ -1,22 +1,24 @@
 import { setImmediate } from "node:timers/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { observeAgentRunApprovalWait } from "../agents/agent-run-approval-wait.js";
 import {
   onAgentEventForRun,
   resetAgentEventsForTest,
   type AgentEventPayload,
 } from "../infra/agent-events.js";
-import {
-  isRfc9562Uuid,
-  type ProcessExecAuditEvent,
-  type ProcessExecutionSubjectV1,
+import type {
+  ProcessExecAuditEvent,
+  ProcessExecRestrictEvaluation,
+  ProcessExecutionSubjectV1,
 } from "../infra/process-exec-policy-types.js";
+import type { PluginTrustedProcessExecPolicyRegistration } from "./host-hooks.js";
 import {
   dispatchProcessExecAudit,
   evaluateProcessExecRestrictPolicies,
 } from "./process-exec-policy.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { registrationFixture } from "./registry-registration.test-support.js";
+import { getActivePluginRegistry, setActivePluginRegistry } from "./runtime.js";
 import {
   getTrustedToolPolicyMatcherScope,
   hasTrustedToolPolicies,
@@ -48,7 +50,10 @@ function makeSubject(
   };
 }
 
+const originalRegistry = getActivePluginRegistry();
+
 afterEach(() => {
+  setActivePluginRegistry(originalRegistry ?? createEmptyPluginRegistry());
   resetAgentEventsForTest();
 });
 
@@ -110,6 +115,133 @@ describe("trusted-tool-policy silent-drop fix & target: process.exec", () => {
     await result?.requireApproval?.onResolution?.("allow-once");
     expect(onRes1).toHaveBeenCalledWith("allow-once");
     expect(onRes2).toHaveBeenCalledWith("allow-once");
+  });
+
+  it.each([
+    ["first", "one", true],
+    ["first", "two", false],
+    ["second", "one", false],
+  ] as const)(
+    "limits durable approvals by owner %s and scope %s",
+    async (owner, target, compatible) => {
+      const registry = createEmptyPluginRegistry();
+      const scopes = [
+        ["first", "one"],
+        [owner, target],
+      ] as const;
+      registry.trustedToolPolicies = scopes.map(([pluginId, scope], index) => ({
+        pluginId,
+        source: "runtime",
+        policy: {
+          id: String(index),
+          description: "scope",
+          evaluate: () => ({
+            requireApproval: {
+              title: "review",
+              description: "review",
+              scope: { kind: "external-post", visibility: "public", target: scope },
+              allowedDecisions: ["allow-once", "allow-always", "deny"],
+            },
+          }),
+        },
+      }));
+      const result = await runTrustedToolPolicies(
+        { toolName: "read", params: {} },
+        { toolName: "read" },
+        { registry },
+      );
+      expect(result?.requireApproval?.allowedDecisions?.includes("allow-always")).toBe(compatible);
+      expect(result?.requireApproval?.scope).toEqual(
+        compatible ? { kind: "external-post", visibility: "public", target: "one" } : undefined,
+      );
+    },
+  );
+
+  it("bounds merged requireApproval text, normalizes default timeout/decisions, and isolates onResolution callbacks", async () => {
+    const onRes2 = vi.fn();
+    const onRes3 = vi.fn();
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "policy-default-timeout",
+        source: "runtime",
+        policy: {
+          id: "default-timeout",
+          description: "default timeout policy",
+          evaluate: () => ({
+            requireApproval: {
+              title: "T".repeat(120),
+              description: "A".repeat(400),
+              onResolution: () => {
+                throw new Error("first callback exploded");
+              },
+            },
+          }),
+        },
+      },
+      {
+        pluginId: "policy-long-timeout",
+        source: "runtime",
+        policy: {
+          id: "long-timeout",
+          description: "longer timeout policy",
+          evaluate: () => ({
+            requireApproval: {
+              title: "Policy 2",
+              description: "B".repeat(400),
+              timeoutMs: 180_000,
+              allowedDecisions: ["allow-once", "deny"],
+              onResolution: () => new Promise<void>(() => {}),
+            },
+          }),
+        },
+      },
+      {
+        pluginId: "policy-third",
+        source: "runtime",
+        policy: {
+          id: "third",
+          description: "third policy",
+          evaluate: () => ({
+            requireApproval: {
+              title: "Policy 3",
+              description: "Final note",
+              onResolution: onRes3,
+            },
+          }),
+        },
+      },
+    ];
+    registry.trustedToolPolicies.push({
+      pluginId: "policy-fourth",
+      source: "runtime",
+      policy: {
+        id: "fourth",
+        description: "fourth policy",
+        evaluate: () => ({
+          requireApproval: {
+            title: "Policy 4",
+            description: "Extra note",
+            onResolution: onRes2,
+          },
+        }),
+      },
+    });
+
+    const result = await runTrustedToolPolicies(
+      { toolName: "read", params: { path: "README.md" } },
+      { toolName: "read" },
+      { registry },
+    );
+    expect(result?.requireApproval?.title.length).toBeLessThanOrEqual(80);
+    expect(result?.requireApproval?.description.length).toBeLessThanOrEqual(512);
+    expect(result?.requireApproval?.timeoutMs).toBe(120_000);
+    expect(result?.requireApproval?.allowedDecisions).toEqual(["allow-once", "deny"]);
+
+    await result?.requireApproval?.onResolution?.("deny");
+    await setImmediate();
+    expect(onRes3).toHaveBeenCalledWith("deny");
+    expect(onRes2).toHaveBeenCalledWith("deny");
   });
 
   it("ignores target: process.exec registrations during before_tool_call policy runs", async () => {
@@ -223,8 +355,8 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
           id: "bad-return",
           description: "invalid",
           target: "process.exec",
-          // Deliberately return an invalid non-restrict payload to verify fail-closed runtime guard.
-          evaluate: () => ({ kind: "allow" }) as unknown as { kind: "abstain" },
+          // @ts-expect-error verify runtime rejection of non-restrict decision kinds
+          evaluate: () => ({ kind: "allow" }),
         },
       },
     ];
@@ -291,6 +423,60 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       registry,
     });
     expect(requireExactBlocks.decision).toBe("deny");
+  });
+
+  it("requires explicit evaluator decisions and shares the deadline across restrictions", async () => {
+    type Evaluator = NonNullable<PluginTrustedProcessExecPolicyRegistration["evaluate"]>;
+    expectTypeOf<Evaluator>().returns.toEqualTypeOf<
+      ProcessExecRestrictEvaluation | Promise<ProcessExecRestrictEvaluation>
+    >();
+    vi.useFakeTimers();
+    try {
+      const registry = createEmptyPluginRegistry();
+      const second = vi.fn(() => ({ kind: "abstain" as const }));
+      registry.trustedToolPolicies = [
+        {
+          pluginId: "guard",
+          source: "runtime",
+          policy: {
+            target: "process.exec",
+            id: "first",
+            description: "first",
+            evaluate: () => {
+              vi.setSystemTime(Date.now() + 100);
+              return { kind: "abstain" };
+            },
+          },
+        },
+        {
+          pluginId: "guard",
+          source: "runtime",
+          policy: {
+            target: "process.exec",
+            id: "second",
+            description: "second",
+            evaluate: second,
+          },
+        },
+      ];
+      const result = await evaluateProcessExecRestrictPolicies({
+        policies: [
+          { plugin: "guard", policy: "first", role: "restrict" },
+          { plugin: "guard", policy: "second", role: "restrict" },
+        ],
+        subject: makeSubject(),
+        proposedOutcome: "allow",
+        registry,
+        combinedTimeoutMs: 100,
+      });
+      expect(result).toMatchObject({
+        decision: "deny",
+        reason: expect.stringContaining("combined policy timeout"),
+      });
+      expect(second).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("emits waiting-policy to pause turn timers without emitting waiting-approval and blocks on timeout", async () => {
@@ -360,7 +546,79 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
     }
   });
 
-  it("validates RFC 9562 UUID decisionRef and dispatches async observe listeners without blocking", async () => {
+  it("aborts uncooperative policies immediately and fails closed on mid-evaluation reload", async () => {
+    const runId = "run-policy-abort-test";
+    const approvalWait = observeAgentRunApprovalWait({ runId });
+    const controller = new AbortController();
+    const uncooperativeRegistry = createEmptyPluginRegistry();
+    uncooperativeRegistry.trustedToolPolicies = [
+      {
+        pluginId: "hanging-policy",
+        source: "runtime",
+        policy: {
+          id: "never-resolves",
+          description: "ignores abortSignal",
+          target: "process.exec",
+          evaluate: () => new Promise(() => {}),
+        },
+      },
+    ];
+
+    try {
+      const pending = evaluateProcessExecRestrictPolicies({
+        policies: [
+          {
+            plugin: "hanging-policy",
+            policy: "never-resolves",
+            role: "restrict",
+            timeoutMs: 5_000,
+          },
+        ],
+        subject: makeSubject(),
+        proposedOutcome: "allow",
+        runId,
+        abortSignal: controller.signal,
+        registry: uncooperativeRegistry,
+      });
+      await setImmediate();
+      expect(approvalWait.pending).toBe(true);
+      controller.abort(new Error("user cancelled turn"));
+      await expect(pending).rejects.toThrow("user cancelled turn");
+      expect(approvalWait.pending).toBe(false);
+    } finally {
+      approvalWait.dispose();
+    }
+
+    const activeRegistry = createEmptyPluginRegistry();
+    activeRegistry.trustedToolPolicies = [
+      {
+        pluginId: "reload-policy",
+        source: "runtime",
+        policy: {
+          id: "check",
+          description: "reloaded mid-eval",
+          target: "process.exec",
+          evaluate: async () => {
+            setActivePluginRegistry(createEmptyPluginRegistry());
+            return { kind: "abstain" };
+          },
+        },
+      },
+    ];
+    setActivePluginRegistry(activeRegistry);
+
+    const reloaded = await evaluateProcessExecRestrictPolicies({
+      policies: [{ plugin: "reload-policy", policy: "check", role: "restrict" }],
+      subject: makeSubject(),
+      proposedOutcome: "allow",
+    });
+    expect(reloaded.decision).toBe("deny");
+    if (reloaded.decision === "deny") {
+      expect(reloaded.reason).toContain("unloaded or reloaded");
+    }
+  });
+
+  it("delivers only structured audit data asynchronously despite observer failure", async () => {
     const observed: ProcessExecAuditEvent[] = [];
     const registry = createEmptyPluginRegistry();
     registry.trustedToolPolicies = [
@@ -390,10 +648,6 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       },
     ];
 
-    const uuidV7 = "019b7a2c-4e10-7d3a-8c1f-2a9e6d4b1f03";
-    expect(isRfc9562Uuid(uuidV7)).toBe(true);
-    expect(isRfc9562Uuid("not-a-uuid-proof-blob")).toBe(false);
-
     const validAudit = dispatchProcessExecAudit({
       policies: [
         { plugin: "audit-logger", policy: "exec-audit", role: "observe" },
@@ -401,25 +655,15 @@ describe("evaluateProcessExecRestrictPolicies & dispatchProcessExecAudit", () =>
       ],
       subject: makeSubject({ bindingLevel: "command-only" }),
       decision: "allow",
-      decisionRef: uuidV7,
       registry,
     });
-    expect(validAudit.decisionRef).toBe(uuidV7);
-
-    const strippedAudit = dispatchProcessExecAudit({
-      policies: [{ plugin: "audit-logger", policy: "exec-audit", role: "observe" }],
-      subject: makeSubject(),
-      decision: "deny",
-      decisionRef: "raw-proof-payload-rejected",
-      registry,
-    });
-    expect(strippedAudit.decisionRef).toBeUndefined();
-
+    expect(validAudit.stage).toBe("final");
+    expect(observed).toHaveLength(0);
     await setImmediate();
     await setImmediate();
-    expect(observed).toHaveLength(2);
+    expect(observed).toHaveLength(1);
     expect(observed[0]?.subjectDigest).toBe("sha256:1111");
     expect(observed[0]?.bindingLevel).toBe("command-only");
-    expect(observed[0]?.decisionRef).toBe(uuidV7);
+    expect(observed[0]).toEqual(validAudit);
   });
 });

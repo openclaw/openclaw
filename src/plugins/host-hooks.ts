@@ -2,9 +2,7 @@ import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { AgentEventPayload, AgentEventStream } from "../infra/agent-events.js";
 import type {
   ProcessExecAuditEvent,
-  ProcessExecAuthorizeEvaluation,
   ProcessExecPolicyContext,
-  ProcessExecPolicyEvaluation,
   ProcessExecPolicyProposedOutcome,
   ProcessExecPolicyRole,
   ProcessExecRestrictEvaluation,
@@ -40,9 +38,7 @@ export type {
 
 export type {
   ProcessExecAuditEvent,
-  ProcessExecAuthorizeEvaluation,
   ProcessExecPolicyContext,
-  ProcessExecPolicyEvaluation,
   ProcessExecPolicyProposedOutcome,
   ProcessExecPolicyRole,
   ProcessExecRestrictEvaluation,
@@ -82,7 +78,7 @@ type PluginToolPolicyDecision =
       reason?: string;
     };
 
-export type PluginTrustedToolHookPolicyRegistration = {
+export type PluginTrustedToolPolicyRegistration = {
   id: string;
   description: string;
   target?: "tool";
@@ -100,12 +96,12 @@ export type PluginTrustedProcessExecPolicyRegistration = {
   evaluate?: (
     subject: ProcessExecutionSubjectV1,
     ctx: ProcessExecPolicyContext,
-  ) => ProcessExecPolicyEvaluation | void | Promise<ProcessExecPolicyEvaluation | void>;
+  ) => ProcessExecRestrictEvaluation | Promise<ProcessExecRestrictEvaluation>;
   observe?: (event: ProcessExecAuditEvent) => void | Promise<void>;
 };
 
-export type PluginTrustedToolPolicyRegistration =
-  | PluginTrustedToolHookPolicyRegistration
+export type PluginTrustedToolPolicyInput =
+  | PluginTrustedToolPolicyRegistration
   | PluginTrustedProcessExecPolicyRegistration;
 
 export type PluginToolMetadataRegistration = {

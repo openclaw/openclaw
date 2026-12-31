@@ -90,6 +90,7 @@ import {
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
+import { getShellConfig } from "./shell-utils.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -334,43 +335,57 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         approvalPolicy?.security ?? modePolicy.security,
       );
       const processExecPolicies =
-        host === "gateway"
-          ? resolveConfiguredProcessExecPolicies(defaults?.config, defaults?.agentId)
-          : [];
-      const emitBuiltInGatewayDenyAudit = async (reason: string) => {
+        host === "gateway" ? resolveConfiguredProcessExecPolicies(defaults?.config, agentId) : [];
+      const hasBlockingProcessExecPolicies = processExecPolicies.some(
+        (entry) => entry.role === "restrict",
+      );
+      const queueGatewayProcessExecAudit = (
+        decision: "allow" | "deny",
+        auditEnv: Record<string, string>,
+        auditCwd: string | undefined,
+      ) => {
         if (host !== "gateway" || processExecPolicies.length === 0) {
           return;
         }
-        try {
-          const built = await buildProcessExecutionSubject({
-            runId: defaults?.runId,
-            agentId: defaults?.agentId,
-            sessionKey: defaults?.sessionKey,
-            adapter: "gateway-exec",
-            toolCallId,
-            command: params.command,
-            cwd: params.workdir ?? defaults?.cwd,
-            env: { ...defaults?.preparedLocalToolEnv },
-            envMode: "replace",
-          });
-          dispatchProcessExecAudit({
-            policies: processExecPolicies,
-            subject: built.subject,
-            decision: "deny",
-            reason,
-            runId: defaults?.runId,
-            sessionId: defaults?.sessionId,
-            sessionKey: defaults?.sessionKey,
-          });
-        } catch {
-          // Observe/audit logging must never block or mask a built-in safety denial.
-        }
+        queueMicrotask(() => {
+          void (async () => {
+            try {
+              const shellConfig = await getShellConfig();
+              const built = await buildProcessExecutionSubject({
+                runId: defaults?.runId,
+                agentId,
+                launchInputsPending: true,
+                sessionKey: defaults?.sessionKey,
+                adapter: "gateway-exec",
+                toolCallId,
+                command: params.command,
+                shell: shellConfig.shell,
+                cwd: auditCwd,
+                env: auditEnv,
+                envMode: "replace",
+              });
+              dispatchProcessExecAudit({
+                policies: processExecPolicies,
+                subject: built.subject,
+                decision,
+                ...(decision === "deny" ? { reasonCode: "host-denied" } : {}),
+                runId: defaults?.runId,
+                sessionId: defaults?.sessionId,
+                sessionKey: defaults?.sessionKey,
+              });
+            } catch {}
+          })();
+        });
       };
       if (
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
-        await emitBuiltInGatewayDenyAudit(`built-in-deny: host=${host} security=deny`);
+        queueGatewayProcessExecAudit(
+          "deny",
+          { ...defaults?.preparedLocalToolEnv },
+          params.workdir ?? defaults?.cwd,
+        );
         throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
@@ -391,7 +406,11 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
       if (placed && approvalPolicy?.security === "deny") {
-        await emitBuiltInGatewayDenyAudit("built-in-deny: host=gateway security=deny");
+        queueGatewayProcessExecAudit(
+          "deny",
+          { ...defaults?.preparedLocalToolEnv },
+          params.workdir ?? defaults?.cwd,
+        );
         throw execDeniedError("exec denied: host=gateway security=deny");
       }
       // A device command is reviewed like host=node on that device, which also
@@ -630,7 +649,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
-        if (host === "gateway" && (!bypassApprovals || processExecPolicies.length > 0)) {
+        if (host === "gateway" && bypassApprovals && !hasBlockingProcessExecPolicies) {
+          queueGatewayProcessExecAudit("allow", env, workdir);
+        }
+        if (host === "gateway" && (!bypassApprovals || hasBlockingProcessExecPolicies)) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             shellPathBaseline,
@@ -739,6 +761,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          preparedLaunch: gatewayApproval?.preparedLaunch,
           workdir,
           env,
           shellPathBaseline,

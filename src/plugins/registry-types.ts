@@ -24,7 +24,7 @@ import type {
   PluginSessionSchedulerJobRegistration,
   PluginSessionExtensionRegistration,
   PluginToolMetadataRegistration,
-  PluginTrustedToolPolicyRegistration,
+  PluginTrustedToolPolicyInput,
 } from "./host-hooks.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type {
@@ -169,7 +169,7 @@ export type PluginCommandRegistration = PluginRegistrationOwner & {
 };
 
 export type PluginTrustedToolPolicyRegistryRegistration = PluginRegistrationOwner & {
-  policy: PluginTrustedToolPolicyRegistration;
+  policy: PluginTrustedToolPolicyInput;
   origin?: PluginRecord["origin"];
 };
 

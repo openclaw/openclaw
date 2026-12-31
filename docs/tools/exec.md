@@ -324,6 +324,19 @@ In [uv projects](https://docs.astral.sh/uv/guides/projects/), set `workdir` to t
 - Run Python scripts with `uv run python3 script.py`.
 ```
 
+### Gateway process policies
+
+`tools.exec.policies` is an optional list of `{ plugin, policy, role }` entries for local Gateway commands, including `/bash` and `!`. An agent's list replaces the global list. Each plugin and policy pair can appear once.
+
+- `observe` receives asynchronous audit events and cannot change a decision.
+- `restrict` can deny a command or require one-time approval, even in full mode. A denial wins over an approval request. A missing or failing restriction blocks execution. `timeoutMs` defaults to 15000 per policy, with a 120000 ms combined limit.
+
+With `requireExactBinding: true`, the Gateway runs only commands whose launch inputs it can pin and recheck. A single absolute executable with simple literal arguments can qualify, including an interpreter with a readable script. The Gateway binds the working directory, shell, executable, script and prepared environment. A changed file or directory stops launch.
+
+Pipelines, PTYs, shell snapshots, late environment grants and commands awaiting built-in review do not qualify. Leave `requireExactBinding` off if your policy needs to evaluate these requests.
+
+See [Trusted tool policies](/plugins/hooks/tool-policy#trusted-tool-policies) for registration and audit details.
+
 ## Session overrides (`/exec`)
 
 Send `/exec host=... node=...` on its own to set where commands run in this session. `security` and `ask` apply to the **current message only**, so
