@@ -552,7 +552,8 @@ function buildRoutedModel(
   const supportsPromptCache =
     provider.id === "openai" &&
     api === "openai-responses" &&
-    id.startsWith("openai/gpt-") &&
+    id === `openai/${upstream}` &&
+    upstream.startsWith("gpt-") &&
     rootUrl === normalizeClawRouterRootUrl(undefined);
   const compat = {
     ...(supportsPromptCache

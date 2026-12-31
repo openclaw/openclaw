@@ -21,7 +21,7 @@ type PromptCacheModel = Pick<Model, "id" | "provider" | "baseUrl" | "params">;
 
 function routedOpenAIModelId(model: PromptCacheModel): string | undefined {
   const upstream = model.params?.openaiPromptCacheModel;
-  return typeof upstream === "string" && model.id === `openai/${upstream}` ? upstream : undefined;
+  return typeof upstream === "string" && upstream.length > 0 ? upstream : undefined;
 }
 
 export function resolveOpenAIPromptCacheParams(
