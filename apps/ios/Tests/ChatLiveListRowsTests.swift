@@ -180,6 +180,12 @@ final class ChatLiveListRowsTests: XCTestCase {
                     search: search)
                 XCTAssertEqual(cells.last?.id, .live)
                 XCTAssertNil(cells.last?.group.runID)
+                for status in [QuestionStatus.expired, .cancelled] {
+                    let card = OpenClawQuestionCardModel(record: QuestionRecord(
+                        id: "route-choice", questions: [], runid: "route", createdatms: 200, expiresatms: 300,
+                        status: status))
+                    XCTAssertEqual(card.answerAnchor(in: cells), try XCTUnwrap(cells.first?.position))
+                }
             }
             let host = UIHostingController(rootView: OpenClawChatView(
                 viewModel: model, loadsOnAppear: false, showsComposer: false)
