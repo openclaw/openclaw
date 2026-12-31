@@ -85,6 +85,8 @@ extension ChatSessionSidebarModel {
             options: [.regularExpression, .caseInsensitive])
     }
 
+    #endif
+
     private static let sidebarChannelNames = [
         "imessage": "iMessage", "telegram": "Telegram", "discord": "Discord", "signal": "Signal",
         "slack": "Slack", "whatsapp": "WhatsApp", "matrix": "Matrix", "msteams": "Microsoft Teams",
@@ -92,10 +94,11 @@ extension ChatSessionSidebarModel {
         "irc": "IRC", "email": "Email", "sms": "SMS",
     ]
 
-    private static func sidebarChannelName(_ channel: String) -> String {
+    static func sidebarChannelName(_ channel: String) -> String {
         self.sidebarChannelNames[channel] ?? channel.prefix(1).uppercased() + String(channel.dropFirst())
     }
 
+    #if os(macOS)
     private static let sidebarDirectKey = try? NSRegularExpression(
         pattern: #"^agent:[^:]+:([^:]+)(?::([^:]+))?:(?:direct|dm):(.+)$"#)
 
