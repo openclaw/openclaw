@@ -476,7 +476,7 @@ export async function captureGeminiCliNativeTurn(params: {
       params.abortSignal?.throwIfAborted();
     }
   }
-  return undefined;
+  return { position: 0 };
 }
 
 export async function readGeminiCliNativeHistory(

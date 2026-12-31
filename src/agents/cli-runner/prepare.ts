@@ -1631,7 +1631,9 @@ async function prepareCliRunContextWithinReadFence(
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           claudeForkHistory,
-          geminiForkHistoryHome: freshFork ? geminiHistoryHome : undefined,
+          geminiForkHistoryHome: sessionEntryForkedFromParent(params.sessionEntry)
+            ? geminiHistoryHome
+            : undefined,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
