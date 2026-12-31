@@ -59,10 +59,7 @@ function splitsNumber(text: string, start: number, end: number): boolean {
   );
 }
 
-export function captureUserMessageExcerptResolver(
-  messages: readonly UserExcerptSource[],
-  resolveEarlier?: (excerpt: string) => string | undefined,
-) {
+export function captureUserMessageExcerptResolver(messages: readonly UserExcerptSource[]) {
   const timestamped = new Map<string, string>();
   const passages = messages.flatMap((source) => {
     const message = readMessage(source);
@@ -129,6 +126,6 @@ export function captureUserMessageExcerptResolver(
         return passage.slice(start, end);
       }
     }
-    return resolveEarlier?.(excerpt);
+    return undefined;
   };
 }

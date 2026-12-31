@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { storedTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry, SessionIdleSummary } from "../config/sessions/types.js";
@@ -77,6 +78,33 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
   return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
 }
 
+/** Leaves an applied summary on its session row until the turn's notes are saved. */
+export function persistAppliedIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
+  return idle.row
+    ? write(idle.row, { idleSummary: { ...storedIdleSummary(idle), applied: true } })
+    : Promise.resolve();
+}
+
+/** The history an applied summary replaced, while its notes are still due. */
+export function readOwedNotesSource(
+  entry: Pick<SessionEntry, "sessionId" | "idleSummary"> | undefined,
+) {
+  const stored = entry?.idleSummary;
+  return isStoredIdleSummary(stored) &&
+    stored.applied &&
+    stored.source.sessionId === entry?.sessionId
+    ? stored.source
+    : undefined;
+}
+
+export async function owesIdleSummaryNotes(row: SessionRow): Promise<boolean> {
+  return readOwedNotesSource(await readSessionEntryReadOnlyInWorker(row)) !== undefined;
+}
+
+export function clearOwedNotes(row: SessionRow): Promise<void> {
+  return write(row, { idleSummary: undefined });
+}
+
 // A row written before the key was reserved may hold another value under it; that one stays put.
 function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
   return (
@@ -114,7 +142,7 @@ export function restoreHeldIdleSummary(params: {
     }
     return undefined;
   }
-  if (current || !target || !isStoredIdleSummary(stored)) {
+  if (current || !target || !isStoredIdleSummary(stored) || stored.applied) {
     return current;
   }
   // Older transient checkpoints can name tools the returning agent cannot

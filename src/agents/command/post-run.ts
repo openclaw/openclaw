@@ -33,7 +33,7 @@ import {
   persistPendingFinalDeliveryMarker,
   type PendingFinalDeliverySource,
 } from "../pending-final-delivery-marker.js";
-import { owesSummaryNotes } from "../prompt-cache-keep-warm-candidates.js";
+import { owesIdleSummaryNotes } from "../prompt-cache-idle-summary-store.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import {
   prepareSessionMaintenanceRequest,
@@ -346,7 +346,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       !result.meta.aborted &&
       ((compactionFact?.count ?? 0) === 0 ||
         (sessionKey !== undefined &&
-          owesSummaryNotes(sessionAgentId, sessionKey, runOwnedSessionId) !== undefined)) &&
+          (await owesIdleSummaryNotes({ agentId: sessionAgentId, sessionKey, storePath })))) &&
       !params.preserveUserFacingSessionModelState &&
       params.opts.modelRun !== true &&
       params.opts.promptMode !== "none";

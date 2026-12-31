@@ -14,7 +14,10 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
@@ -3103,7 +3106,6 @@ describe("idle summary held by keep-warm", () => {
   const idleOn: OpenClawConfig = { agents: { defaults: { compaction: { idle: true } } } };
   afterEach(() => {
     promptCacheKeepWarmState.held.clear();
-    promptCacheKeepWarmState.notesOwed.clear();
   });
 
   const dirs = useSessionStoreTempDirs(afterAll, "openclaw-held-compaction-");
@@ -3746,14 +3748,16 @@ describe("idle summary held by keep-warm", () => {
   it("leaves the notes that need the returning owner until after a cold return", async () => {
     const checkpoint = vi.fn(async () => "flushed");
     const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    expectDefined(heldFor(f.manager), "held summary").notesDue = "return";
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.notesDue = "return";
+    held.row = f.scope;
     await f.submit("what is the codeword?");
     expect(checkpoint).not.toHaveBeenCalled();
-    const [owed] = promptCacheKeepWarmState.notesOwed.values();
-    expect(owed?.sessionId).toBe(f.manager.getSessionId());
-    expect(owed?.history?.checkpointId).toBe(compactionEntries(f.manager)[0]?.id);
-    expect(owed?.history?.findUserExcerpt("remember copper")).toBe("remember copper");
-    expect(owed?.history?.findUserExcerpt("Old detail.")).toBeUndefined();
+    expect(heldFor(f.manager)).toBeUndefined();
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
     expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 

@@ -5,10 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
-import type {
-  ServedAccount,
-  SummarizedHistory,
-} from "../../agents/prompt-cache-keep-warm-candidates.js";
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
@@ -33,6 +30,7 @@ import {
 import {
   assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
+  openSummarizedHistory,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
@@ -58,7 +56,6 @@ export async function prepareMemoryFlushAttempt(params: {
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
   recordPersistenceToolSuccess: () => void;
-  summarizedHistory?: SummarizedHistory;
 }) {
   params.assertCurrent();
   const { resolution } = params;
@@ -211,7 +208,10 @@ export async function prepareMemoryFlushAttempt(params: {
           assertCallerCurrent: params.assertCurrent,
         })
       : undefined;
-    const branch = memorySession.sessionManager[sessionManagerReadTranscriptBranch]();
+    const summarized = isToolsMemoryFlushPlan(plan)
+      ? await openSummarizedHistory(sessionEntry, params.abortSignal)
+      : undefined;
+    params.assertCurrent();
     const memoryFlushTools: MemoryFlushToolRunContext | undefined = isToolsMemoryFlushPlan(plan)
       ? {
           flushId: deriveMemoryFlushId({
@@ -220,10 +220,11 @@ export async function prepareMemoryFlushAttempt(params: {
             compactionCount: params.compactionCount,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            Array.from(iterateSessionContextMessages(branch)),
-            branch.some((entry) => entry.id === params.summarizedHistory?.checkpointId)
-              ? params.summarizedHistory?.findUserExcerpt
-              : undefined,
+            [memorySession.sessionManager, ...(summarized ? [summarized] : [])].flatMap((manager) =>
+              Array.from(
+                iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]()),
+              ),
+            ),
           ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,

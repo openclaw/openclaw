@@ -117,24 +117,6 @@ type PreparedSlot = {
   writing?: SummarizedPrefix;
 };
 
-export type SummarizedHistory = {
-  checkpointId: string;
-  findUserExcerpt: (excerpt: string) => string | undefined;
-};
-
-type SummaryNotesOwed = { sessionId: string; history?: SummarizedHistory };
-
-export function owesSummaryNotes(
-  agentId: string,
-  sessionKey: string,
-  sessionId: string,
-): SummaryNotesOwed | undefined {
-  const owed = promptCacheKeepWarmState.notesOwed.get(
-    promptCacheKeepWarmCandidateKey(agentId, sessionKey),
-  );
-  return owed?.sessionId === sessionId ? owed : undefined;
-}
-
 type SessionKeyChange = Extract<SessionRowChange, { sessionKey: string }>;
 
 function changedAgentId({ agentId, sessionKey }: SessionKeyChange) {
@@ -278,7 +260,7 @@ class HeldIdleCompactions {
     };
   }
 
-  discard(key: string, idle: PromptCacheIdleCompaction) {
+  discard(key: string, idle: PromptCacheIdleCompaction, keepRow = false) {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (slot.idle === idle) {
         if (slot.replacing) {
@@ -286,7 +268,9 @@ class HeldIdleCompactions {
         } else {
           this.#remove(key, slot);
         }
-        release(idle);
+        if (!keepRow) {
+          release(idle);
+        }
         return;
       }
     }
@@ -346,7 +330,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     nearHistoryGuard: new Set<string>(),
-    notesOwed: new Map<string, SummaryNotesOwed>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
@@ -380,7 +363,6 @@ export function clearPromptCacheKeepWarmState(): void {
   }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.nearHistoryGuard.clear();
-  promptCacheKeepWarmState.notesOwed.clear();
   promptCacheKeepWarmState.notedSkips.clear();
   promptCacheKeepWarmState.served.clear();
   promptCacheKeepWarmState.recoverAtMs = 0;

@@ -100,6 +100,7 @@ describe("shared memory idle gateway (400k)", () => {
         expect(body?.split("First question")).toHaveLength(2);
       }
       expect(compactions(key)).toBe(1);
+      expect(stored(key)?.idleSummary).toBeUndefined();
       requests.length = 0;
       await send(key, "Asked right after", 21_000);
       await waitForSessionMaintenance(key);

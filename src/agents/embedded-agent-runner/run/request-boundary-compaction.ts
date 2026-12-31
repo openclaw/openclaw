@@ -4,7 +4,6 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
-import { iterateSessionContextMessages } from "../../../../packages/agent-core/src/harness/session/session.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -34,6 +33,7 @@ import {
   readsForeignIdleSummary,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
+import { persistAppliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -69,7 +69,6 @@ import {
   sessionManagerReadTranscriptEntry,
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
-import { captureUserMessageExcerptResolver } from "../../tools/user-message-excerpt.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
@@ -317,8 +316,6 @@ export function createRequestBoundaryCompaction(params: {
       promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
     }
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
-    const manager = params.session.sessionManager;
-    let findUserExcerpt: ReturnType<typeof captureUserMessageExcerptResolver> | undefined;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
@@ -326,17 +323,10 @@ export function createRequestBoundaryCompaction(params: {
     ) => {
       if (idle) {
         if (idleKey) {
-          promptCacheKeepWarmState.held.discard(idleKey, idle);
-          if (!active && idle.notesDue === "return") {
-            const checkpoint = manager[sessionManagerReadTranscriptBranch]().findLast(
-              (entry) => entry.type === "compaction",
-            );
-            promptCacheKeepWarmState.notesOwed.set(idleKey, {
-              sessionId: params.session.sessionId,
-              ...(checkpoint && findUserExcerpt
-                ? { history: { checkpointId: checkpoint.id, findUserExcerpt } }
-                : {}),
-            });
+          const owesNotes = !active && idle.notesDue === "return";
+          promptCacheKeepWarmState.held.discard(idleKey, idle, owesNotes);
+          if (owesNotes) {
+            await persistAppliedIdleSummary(idle);
           }
         }
         log.info(active ? "Early compaction summary applied" : "Idle compaction applied", {
@@ -405,11 +395,6 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
-      if (idle?.notesDue === "return") {
-        findUserExcerpt = captureUserMessageExcerptResolver(
-          Array.from(iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]())),
-        );
-      }
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
@@ -447,6 +432,7 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
     };
+    const manager = params.session.sessionManager;
     const settleRunningSummary = async (): Promise<AnnouncedCompaction | undefined> => {
       const running = idleKey ? promptCacheKeepWarmState.summaries.get(idleKey) : undefined;
       if (

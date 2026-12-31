@@ -27,6 +27,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { createSessionTranscriptHeader } from "../../config/sessions/transcript-header.js";
 import { assertMemoryAudienceSession } from "../../plugins/memory-audience.js";
 import { clearMemoryPluginState } from "../../plugins/memory-state.test-fixtures.js";
@@ -233,9 +234,9 @@ describe("provider-owned memory flush", () => {
   });
 
   it.each([
-    { chat: "still holds the summary", rewound: false },
-    { chat: "was rewound past the summary", rewound: true },
-  ])("quotes a summarized user message only while the chat $chat", async ({ rewound }) => {
+    { chat: "the chat still holds them", rewound: false },
+    { chat: "the chat was rewound", rewound: true },
+  ])("quotes messages an idle summary replaced only while $chat", async ({ rewound }) => {
     const { entry, overrides } = await createToolsFlushFixture();
     const scope = { ...overrides, agentId: "main", sessionId: entry.sessionId };
     const transcript = SessionManager.fromEntries([
@@ -244,14 +245,37 @@ describe("provider-owned memory flush", () => {
     const summarized = "Ship the Cedar project on Friday.";
     const recent = "Rename it tomorrow.";
     await transcript.appendMessageAsync({ role: "user", content: summarized, timestamp: 1 });
+    await transcript.appendMessageAsync(
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: "Acknowledged" }],
+        stopReason: "stop",
+        errorMessage: undefined,
+      }),
+    );
     const recentId = await transcript.appendMessageAsync({
       role: "user",
       content: recent,
       timestamp: 2,
     });
-    const checkpointId = await transcript.appendCompactionAsync("Summary", recentId, 100);
+    if (!recentId) {
+      throw new Error("Missing recent message");
+    }
+    await transcript.appendCompactionAsync("Summary", recentId, 100);
     await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
     await waitForSessionTranscriptProjection(scope);
+    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: recentId });
+    if (!source) {
+      throw new Error("Missing summarized history");
+    }
+    entry.idleSummary = {
+      source: rewound ? { ...source, generation: "discarded" } : source,
+      route: { provider: "fixture", model: "active" },
+      expiresAt: 1,
+      endedAt: 1,
+      applied: true,
+      result: { summary: "Summary", firstKeptEntryId: recentId, tokensBefore: 100 },
+    };
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
     runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       const find = params.memoryFlushTools?.resolveUserMessageExcerpt;
       expect(find?.(recent)).toBe(recent);
@@ -259,14 +283,7 @@ describe("provider-owned memory flush", () => {
       return await persist(params);
     });
 
-    const result = await runDefaultMemoryFlush(entry, {
-      ...overrides,
-      compactionPending: true,
-      summarizedHistory: {
-        checkpointId: rewound ? "discarded" : checkpointId,
-        findUserExcerpt: (excerpt) => (excerpt === summarized ? excerpt : undefined),
-      },
-    });
+    const result = await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
 
     expect(result.outcome).toBe("completed");
   });

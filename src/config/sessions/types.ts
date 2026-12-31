@@ -152,6 +152,8 @@ export type SessionIdleSummary = {
   endedAt: number;
   /** The returning turn still has to save the memory notes. */
   notesOwed?: true;
+  /** The transcript holds this summary; it stays here until its notes are saved. */
+  applied?: true;
   result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
 };
 
