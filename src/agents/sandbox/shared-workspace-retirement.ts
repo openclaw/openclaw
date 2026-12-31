@@ -113,6 +113,12 @@ function unresolvedStream(runtime: Runtime, child: { name: string; id: string })
   );
 }
 
+function missingRegistryOwner(runtime: { name: string; id: string }): Error {
+  return new Error(
+    `Previous shared sandbox ${runtime.name} (${runtime.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`,
+  );
+}
+
 function missingLocalPodman(runtime: Runtime): Error {
   return recovery(
     runtime,
@@ -217,6 +223,12 @@ async function listSandboxScope(
         streamParent,
       };
     });
+}
+
+function hasPreviousStreamStore(
+  row: Awaited<ReturnType<typeof listSandboxScope>>[number],
+): boolean {
+  return !row.current && /^[a-f0-9]{64}$/u.test(row.streamStore ?? "");
 }
 
 export async function captureSandboxRecoveryGeneration(
@@ -788,12 +800,7 @@ export async function retireLegacySharedSandboxes(
         .map(({ id }) => id),
     );
     const streamScope =
-      isDocker &&
-      listed.some(
-        ({ current, streamStore }) => !current && /^[a-f0-9]{64}$/u.test(streamStore ?? ""),
-      )
-        ? await currentStreamScope()
-        : undefined;
+      isDocker && listed.some(hasPreviousStreamStore) ? await currentStreamScope() : undefined;
     const matchesStreamStore = (row: (typeof listed)[number]) =>
       streamScope !== undefined && row.streamStore === streamScope;
     const ownedStream = (row: (typeof listed)[number]) =>
@@ -830,9 +837,7 @@ export async function retireLegacySharedSandboxes(
       listed = await readInventory(selected);
     }
     for (const unknown of listed.filter(unregistered)) {
-      const error = new Error(
-        `Previous shared sandbox ${unknown.name} (${unknown.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`,
-      );
+      const error = missingRegistryOwner(unknown);
       if (ownedStream(unknown) || (recorded && sharedNames.has(unknown.name))) {
         throw error;
       }
@@ -887,7 +892,13 @@ export async function retireLegacySharedSandboxes(
       try {
         const current = await configuredDocker(signal);
         const selected = add(current.engine, current.target);
-        await checkUnpinned(selected, await readInventory(selected));
+        const listed = await readInventory(selected);
+        await checkUnpinned(selected, listed);
+        const scope = listed.some(hasPreviousStreamStore) ? await currentStreamScope() : undefined;
+        const stream = scope && listed.find((row) => !row.current && row.streamStore === scope);
+        if (stream) {
+          retainFailure(missingRegistryOwner(stream));
+        }
         docker = selected;
       } catch (error) {
         retainFailure(inventoryError("docker", unpinned, error));

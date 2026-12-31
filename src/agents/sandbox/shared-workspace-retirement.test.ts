@@ -1764,6 +1764,8 @@ it("retires a recorded runtime independently of a previous browser with no recor
   await updateRegistry(legacy());
   await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
   vi.stubEnv("DOCKER_HOST", "unix:///tmp/other-shared-test.sock");
+  const scope = createSandboxPersistentExecStore().custodyScope;
+  let ownedStream = true;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
@@ -1774,7 +1776,12 @@ it("retires a recorded runtime independently of a previous browser with no recor
         return result("other");
       }
       if (args[0] === "ps") {
-        return result();
+        return result(
+          `${"c".repeat(64)}\tother-stream\tlegacy\t${"f".repeat(64)}\t${"d".repeat(64)}\n` +
+            (ownedStream
+              ? `${"a".repeat(64)}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n`
+              : ""),
+        );
       }
       expect(args[0]).toBe("inspect");
       expect(args.at(-1)).toBe("old-browser-shared");
@@ -1786,6 +1793,8 @@ it("retires a recorded runtime independently of a previous browser with no recor
     }
     return original(engine, args, options);
   });
+  await expectSandboxWorkspaceRecovery(prepare(), /owned-stream.*no matching registry owner/u);
+  ownedStream = false;
   await expect(prepare()).resolves.toBeDefined();
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
