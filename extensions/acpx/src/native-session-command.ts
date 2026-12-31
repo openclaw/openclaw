@@ -82,7 +82,7 @@ export function createAcpxNativeSessionCommand(params: {
         workspaceDir,
     };
     const agentFlag = bound === harnessId ? "" : ` --agent ${requested}`;
-    return { chat, agent, rest, fork: args.includes("--fork"), agentFlag, entry };
+    return { chat, agent, rest, fork: args.includes("--fork"), agentFlag };
   }
 
   async function listSessions(ctx: PluginCommandContext, args: string[]): Promise<string> {
@@ -195,18 +195,7 @@ export function createAcpxNativeSessionCommand(params: {
       }`;
     };
     return fork && ctx.runtimeContext?.withIdleSession
-      ? await ctx.runtimeContext.withIdleSession(async (assertCurrent) => {
-          const current = await getSessionEntryAsync({
-            agentId: chat.agentId,
-            sessionKey: chat.sessionKey,
-            storePath: ctx.sessionTarget?.storePath,
-            hydrateSkillPromptRefs: false,
-          });
-          if (current?.sessionId !== chat.sessionId) {
-            return "The chat session changed. Retry in the current chat.";
-          }
-          return await attach(assertCurrent);
-        })
+      ? await ctx.runtimeContext.withIdleSession(attach)
       : await attach();
   }
 
@@ -226,10 +215,7 @@ export function createAcpxNativeSessionCommand(params: {
       if (typeof resolved === "string") {
         return resolved;
       }
-      const { chat, agent, entry } = resolved;
-      if (entry?.sessionId !== chat.sessionId) {
-        return "The chat session changed. Retry in the current chat.";
-      }
+      const { chat, agent } = resolved;
       const [revision, operationId] = args;
       const binding =
         refresh && revision && operationId

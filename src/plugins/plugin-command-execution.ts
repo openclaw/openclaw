@@ -196,22 +196,25 @@ async function buildRuntimeContext(
               assertOwnerCurrent();
             };
             assertCurrent();
-            const [lifecycle, paths, store] = await Promise.all([
+            const [lifecycle, paths, store, reads, view] = await Promise.all([
               import("../sessions/session-controller.lifecycle.js"),
               import("../config/sessions/paths.js"),
               import("../config/sessions/session-store-path.js"),
+              import("../plugin-sdk/session-store-runtime-internal.js"),
+              import("../config/sessions/session-entry-view.js"),
             ]);
+            const storePath = store.resolveSessionStorePathForScope({
+              agentId,
+              sessionKey,
+              storePath:
+                params.sessionTarget?.storePath ??
+                paths.resolveSessionStorePathCore(params.config.session?.store, { agentId }),
+            });
             const target = lifecycle.captureSessionTarget({
               agentId,
               sessionKey,
               incarnation: sessionId,
-              storeScope: store.resolveSessionStorePathForScope({
-                agentId,
-                sessionKey,
-                storePath:
-                  params.sessionTarget?.storePath ??
-                  paths.resolveSessionStorePathCore(params.config.session?.store, { agentId }),
-              }),
+              storeScope: storePath,
             });
             return await lifecycle.runSessionMutation({
               target,
@@ -219,7 +222,19 @@ async function buildRuntimeContext(
               policy: "wait",
               signal,
               assertCurrent,
-              run: () => run(assertCurrent),
+              run: async () => {
+                const current = await reads.getSessionEntryAsync({
+                  agentId,
+                  sessionKey,
+                  storePath,
+                  hydrateSkillPromptRefs: false,
+                });
+                assertCurrent();
+                if (!view.selectBySessionId(current, sessionId)) {
+                  throw new Error("The chat session changed. Retry in the current chat.");
+                }
+                return await run(assertCurrent);
+              },
             });
           },
         }
