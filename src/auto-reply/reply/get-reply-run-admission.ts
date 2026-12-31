@@ -51,7 +51,6 @@ import {
   prepareThinkingPolicy,
 } from "../thinking.js";
 import { removeDirectiveSpan } from "./directive-parsing.js";
-import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunContext } from "./get-reply-run-context.js";
 import {
   finishReplyPreparation,
@@ -504,12 +503,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   );
 
   preparedSessionState = resolvePreparedSessionState();
-  const currentRouteThreadId = resolveRoutedDeliveryThreadId({
-    ctx,
-    replyChannel: resolveEffectiveReplyRoute({ ctx, entry: preparedSessionState.sessionEntry })
-      .channel,
-    sessionKey,
-  });
+  const currentRouteThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const applySlackRouteThreadSteeringGuard = isSlackDirectRoutedThreadTurn(ctx);
   const resolveQueueBusyState = () => {
     const owner = resolveControllerOwner();

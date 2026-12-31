@@ -29,7 +29,7 @@ export function isSlackDirectRoutedThreadTurn(
 
 export function resolveRoutedDeliveryThreadId(params: {
   ctx: MsgContext;
-  replyChannel: string | undefined;
+  replyChannel?: string;
   sessionKey?: string;
 }): string | number | undefined {
   const threadId = params.ctx.MessageThreadId ?? params.ctx.TransportThreadId;

@@ -459,7 +459,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           params.originatingThreadId ??
           resolveRoutedDeliveryThreadId({
             ctx: params.ctx,
-            replyChannel: params.originatingChannel,
             sessionKey: deliverySessionKey,
           });
         const result = await routeReply({
