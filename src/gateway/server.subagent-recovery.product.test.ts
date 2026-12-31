@@ -831,6 +831,31 @@ it.each([
           model: session?.model,
           modelProvider: session?.modelProvider,
         }));
+        vi.spyOn(dispatch, "dispatchGatewayMethodInProcess").mockRejectedValueOnce(
+          sessionMutationForbiddenError(refusal),
+        );
+        const rejected = { status: "rejected", operation: action, target, actions: [] };
+        await expect(
+          gateway.client.request(method, { ...input, action, target }),
+        ).resolves.toMatchObject(rejected);
+        const fresh = await connectGatewayClient({
+          url: "ws://127.0.0.1:" + gateway.port,
+          token: "subagent-recovery-fixture",
+        });
+        try {
+          await expect(
+            fresh.request(method, { ...inspect, operation: action, target }),
+          ).resolves.toMatchObject(rejected);
+          await expect(fresh.request(method, inspect)).resolves.toEqual({
+            status: "available",
+            actions: ["takeover"],
+            target,
+            pending,
+          });
+          await expect(fresh.request(method, { ...inspect, ...pending })).resolves.toEqual(status);
+        } finally {
+          await disconnectGatewayClient(fresh);
+        }
         await expect(
           gateway.client.request(method, { ...input, action: "takeover", target }),
         ).resolves.toMatchObject({ status: "accepted" });

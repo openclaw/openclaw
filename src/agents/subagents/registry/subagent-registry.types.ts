@@ -165,7 +165,7 @@ export type SubagentRunRecord = Omit<
     generation: number,
     createdAt: number,
     action: "resume" | "retry",
-    admission: "accepted" | "rejected",
+    admission: "accepted" | "rejected" | "unconfirmed",
   ])[];
   recoveryAttempt?: {
     runId: string;

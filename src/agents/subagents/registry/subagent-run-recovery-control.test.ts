@@ -13,6 +13,7 @@ import {
   checkpointActions,
   pendingRecoveryCheck,
   readRecoveryCheckpoint,
+  retainedRecoveryReceipts,
   undispatchedFailureState,
 } from "./subagent-run-recovery-control.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
@@ -121,7 +122,25 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     generation: 1,
     successorRunId: "next",
   };
+  const paused = failed("later", {
+    taskRunId: "original",
+    generation: 2,
+    recoveryAttempt: { ...attempt, runId: "original", successorRunId: "later" },
+  });
   const rows = [
+    {
+      ...paused,
+      recovery: "exhausted",
+      recoveryReceipts: retainedRecoveryReceipts(paused),
+      recoveryAttempt: {
+        action: "resume",
+        runId: "later",
+        generation: 2,
+        createdAt: paused.createdAt,
+        successorRunId: "refused",
+        admission: "rejected",
+      },
+    } satisfies SubagentRunRecord,
     failed("legacy", { recovery: undefined }),
     failed("stopped-before-cleanup", { cleanupCompletedAt: undefined, watchdogStopped: true }),
     failed("unconsumed"),
@@ -150,6 +169,13 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     const restored = loadSubagentRegistryFromSqlite();
     expect(restored.size).toBe(rows.length);
     expect(restored.get("legacy")?.recovery).toBeUndefined();
+    const later = restored.get("later")!;
+    expect(pendingRecoveryCheck(later, "later")).toEqual({
+      target: { runId: "original", taskRunId: "original", generation: 1, createdAt: 100 },
+      operation: "retry",
+    });
+    expect(pendingRecoveryCheck(later, "unrelated")).toBeUndefined();
+    expect(later.recoveryAttempt?.admission).toBe("rejected");
     expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
     const next = restored.get("next")!;
     const claimed = restored.get("claimed")!;

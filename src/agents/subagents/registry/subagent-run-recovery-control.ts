@@ -40,7 +40,14 @@ function settledRecoveryReceipt(run: SubagentRunRecord): Receipt | undefined {
 export function retainedRecoveryReceipts(
   run: SubagentRunRecord,
 ): SubagentRunRecord["recoveryReceipts"] {
-  const receipt = settledRecoveryReceipt(run);
+  let receipt = settledRecoveryReceipt(run);
+  if (!receipt && run.recoveryAttempt?.successorRunId === run.runId) {
+    const pending = pendingRecoveryAttempt(run);
+    if (pending) {
+      const { runId, generation, createdAt } = pending.target;
+      receipt = [runId, generation, createdAt, pending.operation, "unconfirmed"];
+    }
+  }
   return receipt ? [...(run.recoveryReceipts ?? []), receipt] : run.recoveryReceipts;
 }
 
@@ -341,6 +348,22 @@ export function recoveryTarget(
 }
 
 export function pendingRecoveryCheck(run: SubagentRunRecord, displayedRunId?: string) {
+  if (run.recoveryAttempt && !run.recoveryAttempt.admission) {
+    return pendingRecoveryAttempt(run, displayedRunId);
+  }
+  const prior = run.recoveryReceipts?.findLast((receipt) => receipt[4] === "unconfirmed");
+  if (!prior || !run.generation || (displayedRunId && displayedRunId !== run.runId)) {
+    return undefined;
+  }
+  const [runId, generation, createdAt, operation] = prior;
+  if (runId === run.runId || generation >= run.generation) {
+    return undefined;
+  }
+  const target = recoveryTarget({ runId, generation, createdAt, taskRunId: run.taskRunId });
+  return target ? { target, operation } : undefined;
+}
+
+function pendingRecoveryAttempt(run: SubagentRunRecord, displayedRunId?: string) {
   const attempt = run.recoveryAttempt;
   if (
     !attempt ||
