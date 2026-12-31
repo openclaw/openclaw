@@ -307,11 +307,12 @@ export function prepareChatHistoryResponsePage(
       ])
     : undefined;
   const cursors = resolveChatHistoryPageCursors(
-    historyPage.anchor,
+    window,
     capped,
     normalized,
-    readPageMessageSequence(capped[0], historyPage.anchor?.messageSequences),
+    readPageMessageSequence(capped[0], window?.messageSequences),
   );
+  const hasOlder = window?.hasOlder || byteLimited;
   let candidateNextOffset: number | undefined;
   let hasMore: boolean | undefined;
   if (pagination !== undefined) {
@@ -326,14 +327,8 @@ export function prepareChatHistoryResponsePage(
       oldestSeq === undefined
         ? pagination.offset + pagination.rawPageMessages
         : Math.max(pagination.offset + 1, pagination.totalMessages - oldestSeq + 1);
-    hasMore =
-      candidateNextOffset < pagination.totalMessages &&
-      (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited);
-  } else if (
-    historyPage.anchor?.direction === "older" &&
-    historyPage.anchor.hasOlder &&
-    !cursors.olderCursor
-  ) {
+    hasMore = candidateNextOffset < pagination.totalMessages && (!window || hasOlder);
+  } else if (window?.direction === "older" && hasOlder && !cursors.olderCursor) {
     hasMore = true;
   }
   const survivors = new Set(capped);
