@@ -4,6 +4,7 @@ import ai.openclaw.app.GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeApprovalActionState
 import ai.openclaw.app.GatewayNodeCapabilityApproval
+import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
@@ -11,42 +12,33 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
-import ai.openclaw.app.ui.design.ClawIconBadge
 import ai.openclaw.app.ui.design.ClawPrimaryButton
+import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.MascotMood
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -60,16 +52,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun GatewayRecoveryScreen(
@@ -84,7 +73,6 @@ internal fun GatewayRecoveryScreen(
   onUseAuthenticatedSetup: () -> Unit,
   onConfigureProxy: () -> Unit,
   onEnterFingerprint: () -> Unit,
-  onContinue: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val recoveryState =
@@ -136,11 +124,6 @@ internal fun GatewayRecoveryScreen(
         recoveryState.message
       }
     }
-  val recoveryProgressItems =
-    gatewayRecoveryProgressItems(
-      state = recoveryState,
-      statusText = statusText,
-    )
   val primaryAction = gatewayRecoveryPrimaryAction(recoveryState, gatewayConnectionProblem)
   val showDiagnosticAction =
     gatewayRecoveryShowsDiagnosticAction(
@@ -197,7 +180,7 @@ internal fun GatewayRecoveryScreen(
             icon = action.icon,
             onClick =
               when (action) {
-                GatewayRecoveryPrimaryAction.Finish -> onContinue
+                GatewayRecoveryPrimaryAction.Finish -> onRetry
                 GatewayRecoveryPrimaryAction.Retry -> onRetry
                 GatewayRecoveryPrimaryAction.Back -> onBack
                 GatewayRecoveryPrimaryAction.UseAuthenticatedSetup -> onUseAuthenticatedSetup
@@ -221,10 +204,6 @@ internal fun GatewayRecoveryScreen(
       )
       Spacer(modifier = Modifier.height(8.dp))
       ApprovalCommandBlock(command = command, onCopy = { context.copyTextWithConfirmation("OpenClaw gateway command", command, nativeText("Command copied").resolveNativeText()) })
-    }
-    if (recoveryProgressItems.isNotEmpty()) {
-      Spacer(modifier = Modifier.height(20.dp))
-      GatewayRecoveryProgress(items = recoveryProgressItems)
     }
     if (showDiagnosticAction) {
       Spacer(modifier = Modifier.height(14.dp))
@@ -313,146 +292,147 @@ private fun GatewayRecoveryDiagnosticDialog(
   )
 }
 
+private val offeredNodeCapabilities = listOf("camera", "location", "notifications")
+
+private fun requestedNodeCapabilities(action: GatewayNodeApprovalActionState): List<String> =
+  action.pending
+    ?.let { pending -> pending.capabilities + pending.commands.map { if (it.startsWith("mobile.ui.")) "mobileUI" else it.substringBefore('.') } }
+    ?.distinct()
+    ?.sorted()
+    ?.takeIf { it.isNotEmpty() }
+    ?: offeredNodeCapabilities
+
 @Composable
-internal fun NodeApprovalScreen(
-  approval: GatewayNodeCapabilityApproval,
+private fun NodeCapabilityPanel(action: GatewayNodeApprovalActionState) {
+  ConnectPanelGroup {
+    requestedNodeCapabilities(action).forEach { capability ->
+      ClawRow(
+        title = nodeApprovalCapabilityLabel(capability).resolveNativeTextResource(),
+        icon = ImageVector.vectorResource(nodeCapabilityIcon(capability)),
+        horizontalPadding = 16.dp,
+        spacing = 14.dp,
+      )
+    }
+  }
+}
+
+/** The phone is paired and can already chat. Sharing its features is a separate, optional approval. */
+@Composable
+internal fun NodeAccessRequestScreen(
+  gatewayName: String,
   action: GatewayNodeApprovalActionState,
-  checkingApproval: Boolean,
-  checkRequested: Boolean,
-  ready: Boolean,
-  canContinueToChat: Boolean,
   onBack: () -> Unit,
   onContinueToChat: () -> Unit,
-  onCopyCommand: (String) -> Unit,
-  onCheckApproval: () -> Unit,
   onApprove: (String) -> Unit,
+  onUseComputer: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val approveCommand = recoveryNodeApprovalCommand(approvalRequestId(approval))
   val pending = action.pending
-  val canApproveHere = pending != null || action.approving
-  var waitingDialogDismissed by rememberSaveable { mutableStateOf(false) }
-  val showWaitingDialog =
-    !canApproveHere &&
-      checkRequested &&
-      !checkingApproval &&
-      !ready &&
-      nodeCapabilityApprovalNeedsUserAction(approval) &&
-      !waitingDialogDismissed
-
-  OnboardingStatusScreen(
-    modifier = modifier,
-    title = nativeText("Approve node access"),
+  ConnectPage(
+    title = nativeString("Node access"),
     onBack = onBack,
-    mood = onboardingMascotMood(step = OnboardingStep.NodeApproval),
-    headline = nativeString("Approve node access"),
-    message = nativeString("Gateway pairing is complete. Approve this phone as a node so OpenClaw can use the device capabilities you enable."),
-    actions = {
-      OnboardingActions {
-        val loading = action.approving || checkingApproval
-        ClawPrimaryButton(
-          text =
-            when {
-              canApproveHere && loading -> nativeText("Approving access…")
-              canApproveHere -> nativeText("Approve access and continue")
-              loading -> nativeText("Checking approval…")
-              else -> nativeText("I have approved")
-            }.resolveNativeTextResource(),
-          loading = loading,
-          enabled = !loading,
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-          modifier = Modifier.onboardingActionButton(),
-          onClick = {
-            // Only an explicit check may reopen feedback dismissed during background polling.
-            waitingDialogDismissed = false
-            if (pending != null) onApprove(pending.requestId) else onCheckApproval()
-          },
-        )
-        if (canContinueToChat) {
-          ClawSecondaryButton(
-            text = nativeString("Continue to chat"),
-            onClick = onContinueToChat,
-            modifier = Modifier.onboardingActionButton(),
-          )
-        }
+    modifier = modifier,
+    secondary = { ClawTextButton(text = nativeString("Continue to chat"), onClick = onContinueToChat, modifier = it) },
+    primary = {
+      when {
+        action.approving -> ClawSecondaryButton(text = nativeString("Requesting"), onClick = {}, modifier = it, enabled = false, loading = true)
+        pending != null -> ClawPrimaryButton(text = nativeString("Allow node access"), onClick = { onApprove(pending.requestId) }, modifier = it)
+        else -> ClawPrimaryButton(text = nativeString("Request node access"), onClick = onUseComputer, modifier = it)
       }
     },
   ) {
-    Spacer(modifier = Modifier.height(18.dp))
-    if (canApproveHere) {
-      Text(
-        text = nativeString("Allow your Gateway to use these capabilities on this phone. Android permissions and your settings still apply."),
-        style = ClawTheme.type.body,
-        color = ClawTheme.colors.textMuted,
-        textAlign = TextAlign.Center,
-      )
-      if (pending != null) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-          text =
-            (pending.capabilities + pending.commands.map { if (it.startsWith("mobile.ui.")) "mobileUI" else it.substringBefore('.') })
-              .distinct()
-              .sorted()
-              .map { nodeApprovalCapabilityLabel(it).resolveNativeTextResource() }
-              .joinToString(", "),
-          style = ClawTheme.type.label,
-          color = ClawTheme.colors.text,
-          textAlign = TextAlign.Center,
-        )
-      }
-    }
-    if (!canApproveHere || action.errorText != null) {
-      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-          text = nativeString("On the Gateway computer, run:"),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-          textAlign = TextAlign.Center,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        ApprovalCommandBlock(command = "openclaw nodes pending", onCopy = { onCopyCommand("openclaw nodes pending") })
-        if (approvalRequestId(approval) != null) {
-          ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
-        }
-        Text(
-          text = nativeString("Use the requestId from the pending command in the approve command."),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textSubtle,
-          textAlign = TextAlign.Center,
-          modifier = Modifier.fillMaxWidth(),
-        )
-      }
-    }
-    action.errorText?.let { error ->
-      Spacer(modifier = Modifier.height(12.dp))
-      Text(
-        text = error.resolveNativeTextResource(),
-        style = ClawTheme.type.body,
-        color = ClawTheme.colors.danger,
-        textAlign = TextAlign.Center,
-      )
-    }
-  }
-
-  if (showWaitingDialog) {
-    AppAlertDialog(
-      onDismissRequest = { waitingDialogDismissed = true },
-      title = { Text(text = nativeString("Still waiting for approval")) },
-      text = {
-        Text(
-          text = nativeString("Run the approve command on the Gateway computer, then check again."),
-          style = ClawTheme.type.body,
-          color = ClawTheme.colors.textMuted,
-        )
-      },
-      confirmButton = {
-        TextButton(onClick = { waitingDialogDismissed = true }) {
-          Text(text = nativeString("OK"))
-        }
+    ConnectHeading(
+      ImageVector.vectorResource(R.drawable.ic_symbol_smartphone),
+      nativeString("Phone paired"),
+      if (pending != null || action.approving) {
+        nativeString("Allow \$gatewayName to use these features. You’ll still choose which Android permissions to allow.", gatewayName)
+      } else {
+        nativeString("Finish approval on the computer running \$gatewayName. You’ll still choose which Android permissions to allow.", gatewayName)
       },
     )
+    NodeCapabilityPanel(action)
+    if (action.errorText != null) {
+      ClawStatusStrip(
+        text = nativeString("Couldn’t request access from \$gatewayName", gatewayName),
+        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        status = ClawStatus.Danger,
+        actionLabel = nativeString("Use computer"),
+        onAction = onUseComputer,
+      )
+    }
   }
 }
+
+/** Approval happens on the computer. This page also covers a permission change that needs approval again. */
+@Composable
+internal fun NodeApprovalScreen(
+  gatewayName: String,
+  approval: GatewayNodeCapabilityApproval,
+  action: GatewayNodeApprovalActionState,
+  checking: Boolean,
+  stillWaiting: Boolean,
+  onBack: () -> Unit,
+  onContinueToChat: (() -> Unit)?,
+  onCheckAgain: () -> Unit,
+  onApprove: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val pending = action.pending
+  // A failed approval here falls back to the computer, which can always finish it.
+  val approveHere = action.errorText == null && (pending != null || action.approving)
+  val busy = checking || action.approving
+  ConnectPage(
+    title = nativeString("Node access"),
+    onBack = onBack,
+    modifier = modifier,
+    secondary = onContinueToChat?.let { continueToChat -> { ClawTextButton(text = nativeString("Continue to chat"), onClick = continueToChat, modifier = it) } },
+    primary = {
+      when {
+        busy -> ClawSecondaryButton(text = if (approveHere) nativeString("Requesting") else nativeString("Checking"), onClick = {}, modifier = it, enabled = false, loading = true)
+        approveHere && pending != null -> ClawPrimaryButton(text = nativeString("Allow node access"), onClick = { onApprove(pending.requestId) }, modifier = it)
+        else -> ClawPrimaryButton(text = nativeString("Check again"), onClick = onCheckAgain, modifier = it)
+      }
+    },
+  ) {
+    ConnectHeading(
+      ImageVector.vectorResource(R.drawable.ic_symbol_smartphone),
+      nativeString("Approve node access"),
+      if (approveHere) {
+        nativeString("Allow \$gatewayName to use these features. Android permissions still apply.", gatewayName)
+      } else {
+        nativeString("On the computer running \$gatewayName, check the request before approving this phone.", gatewayName)
+      },
+    )
+    if (approveHere) {
+      NodeCapabilityPanel(action)
+    } else {
+      ConnectLabel(nativeString("List pending requests"))
+      ConnectCommand("openclaw nodes pending")
+      approvalRequestId(approval)?.let { requestId ->
+        ConnectLabel(nativeString("Approve this phone"))
+        ConnectCommand(recoveryNodeApprovalCommand(requestId))
+      }
+    }
+    action.errorText?.let { ConnectError(it.resolveNativeTextResource()) }
+    if (stillWaiting && !busy) ConnectError(nativeString("Still waiting for \$gatewayName", gatewayName))
+  }
+}
+
+private fun nodeCapabilityIcon(capability: String): Int =
+  when (capability) {
+    "calendar" -> R.drawable.ic_symbol_calendar_month
+    "camera" -> R.drawable.ic_symbol_photo_camera
+    "callLog" -> R.drawable.ic_symbol_call
+    "contacts" -> R.drawable.ic_symbol_person
+    "location" -> R.drawable.ic_symbol_location_on
+    "motion" -> R.drawable.ic_symbol_directions_walk
+    "notifications" -> R.drawable.ic_symbol_notifications
+    "photos" -> R.drawable.ic_symbol_photo_library
+    "sms" -> R.drawable.ic_symbol_sms
+    "talk", "voiceWake" -> R.drawable.ic_symbol_mic_none
+    else -> R.drawable.ic_symbol_smartphone
+  }
 
 private fun nodeApprovalCapabilityLabel(capability: String): NativeText =
   when (capability) {
@@ -473,74 +453,6 @@ private fun nodeApprovalCapabilityLabel(capability: String): NativeText =
     "voiceWake" -> nativeText("Voice wake")
     else -> verbatimText(capability)
   }
-
-@Composable
-private fun GatewayRecoveryProgress(items: List<GatewayRecoveryProgressItem>) {
-  val transition = rememberInfiniteTransition(label = "gateway-progress")
-  val currentAlpha by
-    transition.animateFloat(
-      initialValue = 0.36f,
-      targetValue = 1f,
-      animationSpec =
-        infiniteRepeatable(
-          animation = tween(durationMillis = 680),
-          repeatMode = RepeatMode.Reverse,
-        ),
-      label = "current-step-alpha",
-    )
-  Column(
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    items.forEach { item ->
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        GatewayRecoveryProgressDot(status = item.status, currentAlpha = currentAlpha)
-        Text(
-          text = item.label.resolveNativeTextResource(),
-          style = ClawTheme.type.caption,
-          color =
-            when (item.status) {
-              GatewayRecoveryProgressStatus.Complete -> ClawTheme.colors.success
-              GatewayRecoveryProgressStatus.Current -> ClawTheme.colors.text
-              GatewayRecoveryProgressStatus.Pending -> ClawTheme.colors.textMuted
-            },
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun GatewayRecoveryProgressDot(
-  status: GatewayRecoveryProgressStatus,
-  currentAlpha: Float,
-) {
-  Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.Center) {
-    if (status == GatewayRecoveryProgressStatus.Current) {
-      Surface(
-        modifier = Modifier.size(18.dp).alpha(currentAlpha),
-        shape = CircleShape,
-        color = ClawTheme.colors.warningSoft,
-        contentColor = Color.Transparent,
-      ) {}
-    }
-    Surface(
-      modifier = Modifier.size(if (status == GatewayRecoveryProgressStatus.Pending) 8.dp else 9.dp),
-      shape = CircleShape,
-      color =
-        when (status) {
-          GatewayRecoveryProgressStatus.Complete -> ClawTheme.colors.success
-          GatewayRecoveryProgressStatus.Current -> ClawTheme.colors.warning
-          GatewayRecoveryProgressStatus.Pending -> ClawTheme.colors.border
-        },
-      contentColor = Color.Transparent,
-    ) {}
-  }
-}
 
 @Composable
 private fun ApprovalCommandBlock(
@@ -573,152 +485,6 @@ private fun ApprovalCommandBlock(
           Icon(imageVector = Icons.Default.ContentCopy, contentDescription = nativeString("Copy approval command"), modifier = Modifier.size(18.dp))
         }
       }
-    }
-  }
-}
-
-@Composable
-internal fun PermissionSetupScreen(
-  permissionState: PermissionState,
-  onBack: () -> Unit,
-  onContinue: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  var showAdditional by rememberSaveable { mutableStateOf(false) }
-  val primaryIds = listOf(PermissionRowId.Notifications, PermissionRowId.Voice, PermissionRowId.Camera, PermissionRowId.Location)
-  val primaryRows = primaryIds.map { id -> permissionState.rows.first { it.id == id } }
-  val additionalRows = permissionState.rows.filterNot { it.id in primaryIds || it.id == PermissionRowId.NotificationListener }
-  val additionalPermissionNames = additionalRows.map { it.id.title.resolveNativeTextResource() }.joinToString(", ")
-  ClawScaffold(modifier = modifier, contentPadding = onboardingContentPadding()) {
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-      LazyColumn(
-        modifier = Modifier.weight(1f),
-        contentPadding = PaddingValues(bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        item {
-          OnboardingHeader(title = nativeText("Permissions"), onBack = onBack)
-        }
-        item {
-          Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            WelcomeLogo(mood = onboardingMascotMood(step = OnboardingStep.Permissions))
-          }
-        }
-        item {
-          Text(
-            text = nativeString("All permissions are optional. Choose what this phone can share, or continue without allowing access."),
-            style = ClawTheme.type.body,
-            color = ClawTheme.colors.textMuted,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-          )
-        }
-        item {
-          ClawSecondaryButton(
-            text = if (permissionState.requesting) nativeString("Requesting permissions…") else nativeString("Request all"),
-            enabled = permissionState.canRequestAll && !permissionState.requesting,
-            onClick = permissionState.requestAll,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Text(
-            text =
-              nativeString(
-                "Includes additional permissions: \${additionalPermissionNames}. Review Android's permission prompts. Camera and location features are enabled separately.",
-                additionalPermissionNames,
-              ),
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textMuted,
-            modifier = Modifier.padding(vertical = ClawTheme.spacing.xxs),
-          )
-          permissionState.requestError?.let { error ->
-            Text(text = error.resolveNativeTextResource(), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
-          }
-        }
-        items(primaryRows, key = { it.id.name }) { row ->
-          PermissionRow(row = row, requestPermission = permissionState.requestPermission, enabled = !permissionState.requesting)
-        }
-        item {
-          TextButton(
-            onClick = { showAdditional = !showAdditional },
-            modifier =
-              Modifier.fillMaxWidth().semantics {
-                stateDescription = if (showAdditional) nativeString("Expanded") else nativeString("Collapsed")
-              },
-          ) {
-            Text(if (showAdditional) nativeString("Hide additional features") else nativeString("Additional features"))
-          }
-        }
-        if (showAdditional) {
-          items(additionalRows, key = { it.id.name }) { row ->
-            PermissionRow(row = row, requestPermission = permissionState.requestPermission, enabled = !permissionState.requesting)
-          }
-          item {
-            Text(text = nativeString("Special access"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-            Text(
-              text = nativeString("Not included in Request all. Open Android Settings to choose notification access."),
-              style = ClawTheme.type.caption,
-              color = ClawTheme.colors.textMuted,
-              modifier = Modifier.padding(vertical = ClawTheme.spacing.xxs),
-            )
-            PermissionRow(
-              row = permissionState.rows.first { it.id == PermissionRowId.NotificationListener },
-              requestPermission = permissionState.requestPermission,
-              enabled = !permissionState.requesting,
-            )
-          }
-        }
-      }
-      OnboardingActions {
-        ClawPrimaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = Modifier.onboardingActionButton())
-      }
-    }
-  }
-}
-
-@Composable
-private fun PermissionRow(
-  row: PermissionRowModel,
-  requestPermission: (List<String>) -> Unit,
-  enabled: Boolean = true,
-) {
-  Surface(
-    onClick = row.onClick ?: { requestPermission(row.id.runtimePermissions) },
-    enabled = enabled,
-    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-    shape = RoundedCornerShape(ClawTheme.radii.control),
-    color = ClawTheme.colors.surfaceRaised,
-    contentColor = ClawTheme.colors.text,
-    border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      ClawIconBadge(row.id.icon, size = 30.dp, iconSize = 17.dp)
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = row.id.title.resolveNativeTextResource(),
-          style = ClawTheme.type.title.copy(fontSize = ClawTheme.type.section.fontSize, lineHeight = 23.sp),
-          color = ClawTheme.colors.text,
-        )
-        Text(
-          text = row.subtitle.resolveNativeTextResource(),
-          style = ClawTheme.type.body.copy(fontSize = ClawTheme.type.caption.fontSize),
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-      Text(
-        text = row.statusText.resolveNativeTextResource(),
-        style = ClawTheme.type.label,
-        color = if (row.granted) ClawTheme.colors.success else ClawTheme.colors.primary,
-      )
-      Icon(
-        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-        contentDescription = null,
-        modifier = Modifier.size(17.dp),
-        tint = ClawTheme.colors.text,
-      )
     }
   }
 }

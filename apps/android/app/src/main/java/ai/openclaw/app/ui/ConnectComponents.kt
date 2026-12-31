@@ -331,6 +331,15 @@ internal fun ConnectDialog(
   FoldAwareDialog(onDismissRequest = onDismissRequest, title = title, page = true) { Box(modifier.fillMaxSize()) { content() } }
 }
 
+@Composable
+internal fun ConnectPanelGroup(content: @Composable () -> Unit) {
+  Column(
+    SettingsMargin(top = 8.dp, bottom = 8.dp).then(
+      Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(ClawTheme.colors.surface, RoundedCornerShape(ClawTheme.radii.panel)),
+    ),
+  ) { content() }
+}
+
 /** One fact on its own surface, such as the address about to be used. */
 @Composable
 internal fun ConnectPanel(
@@ -339,11 +348,7 @@ internal fun ConnectPanel(
   modifier: Modifier = Modifier,
   detail: String? = null,
 ) {
-  Box(
-    SettingsMargin(top = 8.dp, bottom = 8.dp).then(
-      Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(ClawTheme.colors.surface, RoundedCornerShape(ClawTheme.radii.panel)),
-    ),
-  ) {
+  ConnectPanelGroup {
     ClawRow(title, modifier = modifier.padding(vertical = if (detail == null) 0.dp else 0.5.dp), detail = detail, icon = icon, horizontalPadding = 16.dp, spacing = 14.dp)
   }
 }
