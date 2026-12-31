@@ -1,6 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import type { AiTransportHost } from "../host.js";
+import type { AiTransportHost, ModelFetchOptions } from "../host.js";
 import { buildGuardedModelFetch, buildManagedModelFetch } from "./host-policy.js";
 import type { ResponsesRequestLifecycle } from "./openai-responses-request-lifecycle.js";
 
@@ -37,6 +37,7 @@ export function createResponsesRequestFetch(
   model: Model,
   options: {
     stream?: boolean;
+    matchesSelectedBearer?: ModelFetchOptions["matchesSelectedBearer"];
     lifecycle?: ResponsesRequestLifecycle;
     onSseComment?: () => void;
   },
@@ -45,6 +46,9 @@ export function createResponsesRequestFetch(
   const fetch = buildGuardedModelFetch(model, undefined, {
     formatJsonSseData: formatResponsesJsonSseData,
     onSseComment: options.stream ? options.onSseComment : undefined,
+    ...(options.matchesSelectedBearer
+      ? { matchesSelectedBearer: options.matchesSelectedBearer }
+      : {}),
   });
   const dispatchFetch = options.stream ? withDefaultResponsesStreamEncoding(fetch) : fetch;
   if (lifecycle) {

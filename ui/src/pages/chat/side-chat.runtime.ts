@@ -425,10 +425,10 @@ export function openSideChat(
   host: SideChatHost,
   question: string,
   draft: string,
-  images: SideChatInput["attachments"],
+  attachments: SideChatInput["attachments"],
 ): Promise<boolean> {
   if (forking.has(host.owner)) {
-    if (images.length) {
+    if (attachments.length) {
       showToast({ severity: "error", message: t("chat.sendErrors.newSessionLoading") });
     }
     return Promise.resolve(false);
@@ -436,7 +436,7 @@ export function openSideChat(
   const key = isIncognitoSessionKey(host.parentSessionKey)
     ? undefined
     : `agent:${host.agentId}:dashboard:${generateUUID()}`;
-  if (key && !question && !draft && !images.length) {
+  if (key && !question && !draft && !attachments.length) {
     return Promise.resolve(
       openDraft(host, {
         key,
@@ -445,8 +445,8 @@ export function openSideChat(
       }),
     );
   }
-  const input = { text: question, attachments: images, createdAt: Date.now() };
-  const turn = images.length ? prepareTurn(host.context, input) : undefined;
+  const input = { text: question, attachments, createdAt: Date.now() };
+  const turn = attachments.length ? prepareTurn(host.context, input) : undefined;
   const pendingPane = key ? openPending(host, key, input) : undefined;
   return create(host, key, pendingPane, question, turn, draft);
 }

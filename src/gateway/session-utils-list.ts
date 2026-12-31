@@ -1157,6 +1157,9 @@ export async function listProjectedSessions(params: {
               includeLastMessage: opts.includeLastMessage && includeTranscriptFields,
               includeActivitySummary: opts.includeActivitySummary === true,
               rowMode: opts.rowMode,
+              deferRuntimeSample:
+                params.acceptsSerializedJson &&
+                (opts.rowMode === "sidebar" || opts.ifRowsRevision !== undefined),
               personalPins: params.personalPins,
               omitSentinelChildren: opts.activeOnly && isSentinel,
               childArchiveFilter: opts.archived ?? false,

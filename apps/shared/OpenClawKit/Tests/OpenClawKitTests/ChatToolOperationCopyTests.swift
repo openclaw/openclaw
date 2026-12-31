@@ -497,7 +497,7 @@ struct ChatToolOperationCopyTests {
         case .running: .running
         case .succeeded: .finished
         case .failed: .failed
-        case .other: .unavailable
+        case .other, .unknown: .unavailable
         }
         for (field, prefix) in [("arguments", ""), ("input", "mcp__openclaw__"), ("args", "mcp_openclaw_")] {
             let name = prefix + item.name
