@@ -186,7 +186,7 @@ export function createProviderApiKeyAuthMethod(
       assertValidApiKey(apiKey);
       const profileIds = resolveProfileIds(params);
       const defaultModel =
-        params.selectModel && !ctx.credentialOnly
+        params.selectModel && ctx.selectSetupModel && !ctx.credentialOnly
           ? await params.selectModel(ctx, apiKey)
           : await resolveDefaultModel(params, {
               apiKey,

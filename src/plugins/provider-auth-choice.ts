@@ -165,7 +165,7 @@ export async function runProviderPluginAuthMethod(params: {
 }
 
 async function prepareProviderPluginAuthMethod(
-  params: Parameters<typeof runProviderPluginAuthMethod>[0],
+  params: Parameters<typeof runProviderPluginAuthMethod>[0] & { selectSetupModel?: boolean },
 ): Promise<{
   config: OpenClawConfig;
   defaultModel?: string;
@@ -182,6 +182,7 @@ async function prepareProviderPluginAuthMethod(
   const result = await runProviderPluginAuthMethodUnpersisted({
     config: params.config,
     existingProfiles,
+    selectSetupModel: params.selectSetupModel,
     env: params.env,
     runtime: params.runtime,
     prompter: params.prompter,
@@ -420,6 +421,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
     const { resolved } = prepared;
 
     const applied = await prepareProviderPluginAuthMethod({
+      selectSetupModel: true,
       config: nextConfig,
       providerId: resolved.provider.id,
       env: params.env,

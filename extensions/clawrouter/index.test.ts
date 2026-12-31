@@ -493,9 +493,9 @@ describe("ClawRouter plugin", () => {
   });
 
   it("returns the granted chat model to Quick start after key confirmation", async () => {
-    mockCatalogAuth();
+    const fetchMock = mockCatalogAuth();
     const { prompter } = createQueuedWizardPrompter();
-    const result = await provider.auth[0]!.run({
+    const ctx = {
       config: {},
       env: {},
       opts: { clawrouterApiKey: "test-proxy-key" },
@@ -504,7 +504,13 @@ describe("ClawRouter plugin", () => {
       isRemote: false,
       openUrl: vi.fn(),
       oauth: { createVpsAwareHandlers: vi.fn() },
-    });
+    };
+    const method = provider.auth[0]!;
+    for (const login of [ctx, { ...ctx, credentialOnly: true }]) {
+      expect((await method.run(login)).profiles).toHaveLength(1);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    const result = await method.run({ ...ctx, selectSetupModel: true });
     expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
   });
 
