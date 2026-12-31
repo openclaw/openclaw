@@ -157,7 +157,9 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
-    await service.ensure(target, entry);
+    await upsertSessionEntryCore({ agentId, sessionKey: target.key }, entry);
+    const recap = await service.ensure(target, entry);
+    expect(recap.state).not.toBe("unavailable");
     expect(catalog.authoritative).not.toBe(false);
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");

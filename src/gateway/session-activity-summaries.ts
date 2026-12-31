@@ -676,10 +676,22 @@ export function createSessionActivitySummaries(deps: {
       );
       const catalog = runtime?.readFullModelCatalog?.();
       if (catalog?.authoritative === false && !catalog.refreshFailed) {
-        await inPublishedSessionUtilityScope(async () => runtime?.loadNativeModelCatalog?.()).catch(
-          logAdmissionFailure,
-        );
-        state = admit(target, entry);
+        await inPublishedSessionUtilityScope(async () =>
+          runtime?.loadNativeModelCatalog?.(undefined, { wait: true }),
+        ).catch(logAdmissionFailure);
+        const currentEntry = await readSessionEntryReadOnlyInWorker({
+          ...scope(target),
+          projection: "list",
+        });
+        if (
+          !currentEntry ||
+          currentEntry.sessionId !== entry.sessionId ||
+          currentEntry.lifecycleRevision !== entry.lifecycleRevision
+        ) {
+          return { state: "unavailable" as const };
+        }
+        entry = currentEntry;
+        state = admit(target, currentEntry);
       }
     }
     if (runEnded) {
