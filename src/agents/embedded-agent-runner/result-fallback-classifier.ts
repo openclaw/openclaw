@@ -273,9 +273,6 @@ function classifyResultUnderPolicy(
       message: `${params.provider}/${params.model} ended with a provider error: ${rawError}`,
       reason: failoverReason,
       code: "embedded_error_payload",
-      errorType:
-        providerFailure?.errorType ??
-        (providerFailure?.code === "usage_limit_reached" ? providerFailure.code : undefined),
       rawError,
       rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
       rateLimitResetAt: providerFailure?.rateLimitResetAt,

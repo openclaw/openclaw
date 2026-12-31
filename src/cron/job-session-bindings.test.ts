@@ -126,7 +126,8 @@ async function disable(
     defaultAgentId = "main",
     sessionKeys = ["agent:main:cron:bound"],
     prepareGuard = async () => () => {},
-  }: Partial<Pick<DisableOptions, "sessionKeys" | "prepareGuard">> & {
+  }: Partial<Pick<DisableOptions, "prepareGuard">> & {
+    sessionKeys?: string[];
     defaultAgentId?: string | null;
   } = {},
 ) {
@@ -137,7 +138,7 @@ async function disable(
       getDefaultAgentId: () => defaultAgentId ?? undefined,
     },
     cfg: {},
-    sessionKeys,
+    sessions: new Map(sessionKeys.map((key) => [key, { sessionId: "creator", agentId: "main" }])),
     prepareGuard,
   });
 }
@@ -201,6 +202,36 @@ test("retries only unchanged failures once and rechecks the locked job", async (
     "retry",
     "stale",
     "stale",
+  ]);
+});
+
+test("reconciles a lost retirement acknowledgement and retries only an unchanged job", async () => {
+  const sourceConversation = { sessionKey: "agent:main:cron:bound", sessionId: "creator" };
+  const jobs = ["applied", "retry", "edited"].map((id) =>
+    job({ id, enabled: false, lifetime: "temporary", sourceConversation, state: {} }),
+  );
+  const update = fakeUpdateWithPrecondition(() => jobs);
+  update
+    .mockImplementationOnce(async () => {
+      jobs[0]!.state.retiredAtMs = 10;
+      throw new Error("lost acknowledgement");
+    })
+    .mockRejectedValueOnce(new Error("busy"))
+    .mockImplementationOnce(async () => {
+      jobs[2]!.lifetime = "lasting";
+      throw new Error("changed");
+    });
+  expect(await disable(jobs, update)).toEqual({
+    paused: 0,
+    retired: 2,
+    skipped: 0,
+    failures: { enabled: 0, disabled: 1, unknown: 0 },
+  });
+  expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
+    "applied",
+    "edited",
+    "retry",
+    "retry",
   ]);
 });
 

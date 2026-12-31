@@ -902,6 +902,19 @@ struct ChatReadingPositionTests {
         #expect(policy.anchor?.key == next.key)
     }
 
+    @Test func `a reply's unmounted original is brought under the header from a held place`() {
+        var policy = ChatReadingPolicy()
+        let held = Self.row(Self.key(), y: 1500)
+        policy.readerSettled(Self.geometry(offset: 1500, content: 3000), topRow: held)
+        let original = Self.row(Self.key(), y: 700)
+        policy.seek(original.key)
+        // The list scrolls to the original while the row the reader left is still mounted.
+        #expect(Self.layout(&policy, Self.geometry(offset: 1500, content: 3000), rows: [held], top: held) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 900, content: 3000), rows: [held, original], top: held) ==
+            ChatReadingWrite(y: 692, reason: .jump))
+        #expect(Self.layout(&policy, Self.geometry(offset: 692, content: 3000), rows: [held, original]) == nil)
+    }
+
     // MARK: Jump, reader scroll
 
     @Test func `jump to latest is one unanimated write to the bottom`() {

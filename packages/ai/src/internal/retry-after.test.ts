@@ -101,6 +101,9 @@ describe("retry header floors", () => {
 describe("provider error retry authority", () => {
   it.each<[object, number | undefined]>([
     [{}, 300],
+    [{ status: undefined, code: "rate_limit_exceeded" }, 300],
+    [{ status: undefined, code: "server_error" }, undefined],
+    [{ status: 500, code: "rate_limit_exceeded" }, undefined],
     [{ response: { headers: { "retry-after": "4" } } }, 4],
     [{ message: "Please try again in 6s." }, undefined],
     [{ message: "Please retry in 32.5s." }, undefined],

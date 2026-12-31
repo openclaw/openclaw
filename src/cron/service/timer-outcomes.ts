@@ -9,7 +9,7 @@ import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
-import { cronSchedulingInputsEqual, sameLearningTarget } from "../schedule-identity.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
 import type {
   CronRunEventPlan,
@@ -92,15 +92,6 @@ function assignNextRunAtMs(
   return nextRunAtMs;
 }
 
-function safeLearningRetryAt(result: CronJobRunResult) {
-  return (result.hadPotentialSideEffects === false || result.learningEffectsVerified === true) &&
-    result.executionStarted !== false &&
-    result.errorClassification?.kind === "reason" &&
-    result.errorClassification.reason === "rate_limit"
-    ? result.errorClassification.learningRetryAtMs
-    : undefined;
-}
-
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
@@ -146,6 +137,7 @@ export function applyJobResult(
     opts.scheduleMode === "preserve"
       ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
       : undefined;
+  const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
@@ -230,32 +222,7 @@ export function applyJobResult(
     !opts.replaySchedule &&
     !result.parentUnavailable &&
     !result.admissionDeferred;
-  const learningProviderLimit =
-    job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
-  const pendingLearningWait =
-    learning &&
-    previousConsecutiveErrors > 0 &&
-    previousScheduleState.pacedNextRunAtMs !== undefined &&
-    previousScheduleState.pacedNextRunAtMs > result.endedAt
-      ? previousScheduleState.pacedNextRunAtMs
-      : undefined;
-  const cooldownBeforeStart =
-    result.executionStarted === false &&
-    result.hadPotentialSideEffects === false &&
-    result.errorClassification?.kind === "reason" &&
-    result.errorClassification.reason === "rate_limit";
-  const learningRetryAtMs =
-    learning && runFailed
-      ? cooldownBeforeStart
-        ? pendingLearningWait
-        : safeLearningRetryAt(result)
-      : undefined;
-  const billingWait = job.state.lastErrorReason === "billing" ? pendingLearningWait : undefined;
-  const retryFloorMs =
-    result.status === "error" ? Math.max(result.rateLimitResetAt ?? 0, billingWait ?? 0) : 0;
-  const uncertainLearningWrite =
-    result.hadPotentialSideEffects === true && !result.learningEffectsVerified;
   const computeNaturalNext = (
     restartInterval: boolean,
     fromMs = Math.max(result.endedAt, retryFloorMs - 1),
@@ -286,7 +253,7 @@ export function applyJobResult(
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
-    job.state.consecutiveErrors = pendingLearningWait === undefined ? 0 : previousConsecutiveErrors;
+    job.state.consecutiveErrors = 0;
     job.state.consecutiveSkipped = (job.state.consecutiveSkipped ?? 0) + 1;
   } else {
     job.state.consecutiveErrors = 0;
@@ -363,9 +330,6 @@ export function applyJobResult(
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
-    if (billingWait !== undefined && ownsSchedule) {
-      job.state.forcePreservedNextRunAtMs = job.state.nextRunAtMs;
-    }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
         eventPlan: opts.eventPlan,
@@ -418,9 +382,6 @@ export function applyJobResult(
   };
 
   if (!ownsSchedule) {
-    if (learning) {
-      job.state.consecutiveErrors = previousConsecutiveErrors;
-    }
     job.enabled = previousScheduleState.enabled;
     job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
@@ -502,57 +463,33 @@ export function applyJobResult(
       }
     } else if (
       learning &&
-      learningRetryAtMs === undefined &&
       runFailed &&
       !occurrenceStopped &&
-      (learningProviderLimit ||
-        (pendingLearningWait !== undefined && uncertainLearningWrite) ||
+      (job.state.lastErrorReason === "rate_limit" ||
+        result.rateLimitResetAt !== undefined ||
         previousConsecutiveErrors >= 2)
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.lastError =
-        (learningProviderLimit
-          ? "Paused: provider limit reached. "
-          : "Paused after unsuccessful batches. ") + (result.error ?? "Check Recent runs.");
-      if (uncertainLearningWrite) {
-        job.state.lastError += " Verify earlier writes before enabling learning again.";
-      } else if (
-        job.state.lastErrorReason === "auth" ||
-        job.state.lastErrorReason === "auth_permanent"
-      ) {
-        job.state.lastError += " Sign in to your provider before enabling learning again.";
-      } else if (job.state.lastErrorReason === "billing") {
-        job.state.lastError +=
-          " Check billing on your provider account before enabling learning again.";
-      }
+        job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
+          ? "Paused: provider limit reached. Resume when capacity is available."
+          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
     } else if (
       learning &&
       isJobEnabled(job) &&
-      (learningRetryAtMs !== undefined ||
-        (pendingLearningWait !== undefined &&
-          billingWait === undefined &&
-          result.status !== "ok") ||
-        (result.nextCheck && result.status === "ok") ||
+      ((result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
-      const due = Math.max(
-        result.status === "ok" ? 0 : (previousScheduleState.pacedNextRunAtMs ?? 0),
-        learningRetryAtMs ?? 0,
-        retryFloorMs,
-        result.endedAt +
-          (runFailed
-            ? errorBackoffMs(job.state.consecutiveErrors ?? 1)
-            : (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS)),
-      );
+      const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(
           job.activeHours,
           due,
           due + ACTIVE_WINDOW_LOOKAHEAD_MS,
           state.deps.resolveUserTimezone?.(),
-        ) ?? computeNaturalNext(true, due - 1),
+        ) ?? computeNaturalNext(true),
       );
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
@@ -933,17 +870,11 @@ export function applyOutcomeToAuthoritativeJob(
     };
   },
 ): boolean {
-  const scheduleOwnership =
-    result.status === "error" &&
-    keepsLearning(result.job) &&
-    !sameLearningTarget(result.job, job) &&
-    !(result.hadPotentialSideEffects && !result.learningEffectsVerified)
-      ? "stale"
-      : resolveCronRunScheduleOwnership({
-          admittedJob: result.job,
-          currentJob: job,
-          activeJobMarker: result.activeJobMarker,
-        });
+  const scheduleOwnership = resolveCronRunScheduleOwnership({
+    admittedJob: result.job,
+    currentJob: job,
+    activeJobMarker: result.activeJobMarker,
+  });
   const triggerOwnership = opts.triggerStateRetired
     ? "stale"
     : resolveCronRunTriggerOwnership({
@@ -1019,13 +950,7 @@ export function applyOutcomeToAuthoritativeJob(
       opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
         ? "preserve"
         : "advance",
-    scheduleOwnership:
-      scheduleOwnership === "stale" &&
-      safeLearningRetryAt(result) !== undefined &&
-      isJobEnabled(job) &&
-      sameLearningTarget(result.job, job)
-        ? "current"
-        : scheduleOwnership,
+    scheduleOwnership,
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,

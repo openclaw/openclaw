@@ -1029,7 +1029,6 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    learningEffectsVerified?: boolean;
     previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
@@ -1049,8 +1048,18 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
+  const alertsOff =
+    params.job.failureAlert === false ||
+    (!params.job.failureAlert &&
+      resolveCronFailureAlertDefaults(
+        resolveCronDeliveryDefaultsScope(
+          state.deps.cronConfig,
+          params.job,
+          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+        ),
+      )?.enabled === false);
   const alertConfig: typeof params.alertConfig =
-    senderNotOwner && params.job.failureAlert !== false
+    senderNotOwner && !alertsOff
       ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
       : params.alertConfig;
   const missingCreatorChannel =
@@ -1093,14 +1102,7 @@ function maybeEmitFailureAlert(
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
-      params.job.failureAlert !== false &&
-      resolveCronFailureAlertDefaults(
-        resolveCronDeliveryDefaultsScope(
-          state.deps.cronConfig,
-          params.job,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        ),
-      )?.enabled !== false
+      !alertsOff
     ) {
       const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
       if (terminal) {
@@ -1266,14 +1268,7 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (
-    params.hadPotentialSideEffects &&
-    !(
-      params.learningEffectsVerified &&
-      isJobEnabled(params.job) &&
-      params.job.state.pacedNextRunAtMs !== undefined
-    )
-  ) {
+  if (params.hadPotentialSideEffects) {
     const guidance =
       "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
     alert.payload.text = `${alert.payload.text}\n${guidance}`;
@@ -1307,7 +1302,6 @@ export function finalizeCronFailureNotifications(
       interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
       hadPotentialSideEffects?: boolean;
-      learningEffectsVerified?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -1370,7 +1364,6 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
-      learningEffectsVerified: params.result.learningEffectsVerified,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

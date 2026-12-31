@@ -307,7 +307,6 @@ describe("failover-error", () => {
         reason: "rate_limit",
         status: 429,
         code: "rate_limit_exceeded",
-        errorType: "usage_limit_reached",
         rawError,
         cause,
       });
@@ -317,7 +316,6 @@ describe("failover-error", () => {
         rawError: rawError ?? message,
         status: 429,
         code: "rate_limit_exceeded",
-        errorType: "usage_limit_reached",
         reason: "rate_limit",
         rateLimitRetriesExhausted: 9,
       });

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
-import { classifyEmbeddedRunnerResultForModelFallback } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
 import { createRetryController } from "../../agents/embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
@@ -10,9 +9,6 @@ import {
   expectComplete,
   resolveTerminal,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
-import { FailoverError } from "../../agents/failover/error.js";
-import { learningProgress } from "../../agents/knowledge-scribe-scope.js";
-import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -25,7 +21,6 @@ import * as backoff from "../../infra/backoff.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { settleLearningReport } from "../conversation-learning.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -39,12 +34,12 @@ const runTurn = ({
   runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) }),
   );
-function mockAgentRun(result: Record<string, unknown> = {}, attempts: FallbackAttempt[] = []) {
+function mockAgentRun(result: Record<string, unknown> = {}) {
   harness.runWithModelFallbackMock.mockResolvedValueOnce({
     result: { result: { payloads: [], meta: {}, ...result } },
     provider: "anthropic",
     model: "claude-opus-4-8",
-    attempts,
+    attempts: [],
   });
 }
 function mockChildRun(payloads: unknown[] = [], collector = true, meta = {}) {
@@ -78,6 +73,63 @@ async function useRealOutcome() {
 
 describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   setupRunCronIsolatedAgentTurnSuite();
+
+  it.each([
+    "Rate limit reached on tokens per min (TPM): Limit 100000, Used 95000, Requested 10000. Please try again in 118ms.",
+    "This request would exceed the rate limit for your organization of 30000 input tokens per minute. Please try again in 118ms.",
+    "429 RESOURCE_EXHAUSTED: You exceeded your current quota. Please retry in 0.118s.",
+    "429 requests per minute: Limit 30, Used 30, Requested 100. Try again in 118ms.",
+  ])("bounds same-run learning retries for short refusals: %s", async (message) => {
+    harness.mockRunCronFallbackPassthrough();
+    await runTurn({
+      job: {
+        declarationKey: "knowledge:scribe:conversations",
+        payload: {
+          kind: "agentTurn",
+          message:
+            "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+        },
+      },
+    });
+    using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
+    const controller = createRetryController({
+      runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
+    });
+    const refusal = {
+      reason: "rate_limit",
+      message,
+      rejectedWithoutOutput: true,
+      retryAfterMs: 118,
+    } as const;
+    const retry = controller.maybeRetryTransient;
+    expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
+    expect(await retry({ ...refusal, reason: "server_error" })).toBe(false);
+    expect(
+      await retry({ ...refusal, code: "usage_limit_reached", errorType: "RESOURCE_EXHAUSTED" }),
+    ).toBe(false);
+    expect(await retry({ ...refusal, errorType: "usage_limit_reached" })).toBe(false);
+    expect(await retry({ ...refusal, retryAfterMs: 90_000 })).toBe(false);
+    expect(await retry({ ...refusal, maxRetryDelayMs: 50 })).toBe(false);
+    expect(
+      await retry({
+        ...refusal,
+        message: "Daily request limit exceeded. Please retry in 30s.",
+      }),
+    ).toBe(false);
+    expect(
+      await retry({
+        ...refusal,
+        message: "429 tokens per minute: Limit 1,000, Requested 2,000. Retry in 118ms.",
+      }),
+    ).toBe(false);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(await retry(refusal)).toBe(true);
+    expect(await retry(refusal)).toBe(true);
+    expect(await retry(refusal)).toBe(false);
+    controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    expect(await retry({ ...refusal, retryAfterMs: 10_000 })).toBe(true);
+    expect(sleep.mock.lastCall?.[0]).toBe(10_000);
+  });
 
   it.each([false, true])(
     "carries native-selected observations to the hook unless delivery replaces the failure (%s)",
@@ -453,246 +505,15 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     });
   });
 
-  const learningJob = {
-    declarationKey: "knowledge:scribe:conversations",
-    payload: {
-      kind: "agentTurn",
-      message:
-        "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
-    },
-  };
-  const tpmMessage =
-    "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms.";
-  const perMinuteRefusals = [
-    {
-      kind: "anthropic",
-      message:
-        "This request would exceed the rate limit for your organization of 30000 input tokens per minute. Please try again in 118ms.",
-    },
-    {
-      kind: "gemini",
-      message: `429: ${JSON.stringify({
-        error: {
-          status: "RESOURCE_EXHAUSTED",
-          message: "You exceeded your current quota. Please retry in 0.118s.",
-          details: [
-            {
-              "@type": "type.googleapis.com/google.rpc.RetryInfo",
-              retryDelay: "0.118s",
-            },
-          ],
-        },
-      })}`,
-    },
-    {
-      kind: "openrouter",
-      message: "429 requests per minute: Limit 30, Used 30, Requested 100. Try again in 118ms.",
-    },
-  ];
-
-  it.each([{ kind: "openai", message: tpmMessage }, ...perMinuteRefusals])(
-    "retries a $kind learning step twice, never across an uncertain write",
-    async ({ message }) => {
-      harness.mockRunCronFallbackPassthrough();
-      const progress = { unverifiedEffect: false };
-      await learningProgress.run(progress, async () => {
-        await runTurn({ job: learningJob });
-        using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
-        const controller = createRetryController({
-          runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
-        });
-        const refusal = {
-          reason: "rate_limit",
-          message,
-          rejectedWithoutOutput: true,
-        } as const;
-        const retry = controller.maybeRetryTransient;
-        expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
-        expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
-        expect(await retry({ ...refusal, code: "usage_limit_reached" })).toBe(false);
-        expect(await retry({ ...refusal, errorType: "usage_limit_reached" })).toBe(false);
-        expect(sleep).not.toHaveBeenCalled();
-        expect(await retry(refusal)).toBe(true);
-        expect(await retry(refusal)).toBe(true);
-        expect(await retry(refusal)).toBe(false);
-        controller.observeAttempt({ hasSuccessfulModelResponse: true });
-        expect(await retry(refusal)).toBe(true);
-        progress.unverifiedEffect = true;
-        expect(await retry(refusal)).toBe(false);
-      });
-    },
-  );
-
-  const failAfterStart =
-    (error: FailoverError) => async (params: { onExecutionStarted: () => Promise<void> }) => {
-      await params.onExecutionStarted();
-      throw error;
-    };
-
   it.each([
-    [
-      new FailoverError("Cannot start a live session", {
-        reason: "overloaded",
-        code: "cli_live_session_host_memory",
-      }),
-      false,
-    ],
-    [new FailoverError(tpmMessage, { reason: "rate_limit" }), true],
-  ] as const)("tracks possible native writes on CLI failure: %s", async (error, uncertain) => {
-    harness.mockRunCronFallbackPassthrough();
-    harness.isCliProviderMock.mockReturnValue(true);
-    harness.runCliAgentMock.mockImplementationOnce(failAfterStart(error));
-    const progress = { checkedEffect: true };
-    const res = await learningProgress.run(progress, () => runTurn({ job: learningJob }));
-    settleLearningReport(res, progress);
-    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: error.reason });
-    expect(res.hadPotentialSideEffects === true).toBe(uncertain);
-    expect(res.learningEffectsVerified).toBe(!uncertain);
-  });
-
-  const primary = {
-    provider: "synthetic",
-    model: "primary",
-    errorIsProviderDiagnostic: true,
-  } as const;
-  const longThrottle = {
-    ...primary,
-    reason: "rate_limit",
-    code: "embedded_error_payload",
-    error: tpmMessage.replace("118ms", "10 minutes"),
-  } as const;
-  const billing = { ...primary, reason: "billing", error: "Payment required" } as const;
-  const unavailable = {
-    ...primary,
-    model: "fallback",
-    reason: "server_error",
-    status: 503,
-    error: "Service unavailable",
-  } as const;
-  it.each([
-    ["returned", longThrottle],
-    ["thrown", billing],
-  ] as const)("preserves the terminal 503 after a %s refusal", async (path, first) => {
-    await useRealOutcome();
-    if (path === "thrown") {
-      harness.mockRunCronFallbackPassthrough();
-      harness.runEmbeddedAgentMock.mockImplementationOnce(
-        failAfterStart(
-          new FailoverError(unavailable.error, { ...unavailable, attempts: [first, unavailable] }),
-        ),
-      );
-    } else {
-      mockAgentRun(
-        {
-          payloads: [{ text: unavailable.error, isError: true }],
-          meta: {
-            stopReason: "error",
-            error: {
-              kind: "incomplete_turn",
-              reason: unavailable.reason,
-              message: unavailable.error,
-            },
-          },
-        },
-        [first],
-      );
-    }
-    const result = await runTurn({ job: learningJob });
-    expect(result.status).toBe("error");
-    expect(result.errorClassification).toEqual({
-      kind: "reason",
-      reason: "server_error",
-    });
-  });
-  it("accepts a successful fallback after provider refusals", async () => {
-    await useRealOutcome();
-    mockAgentRun({ payloads: [{ text: "Complete" }] }, [longThrottle, billing]);
-    expect((await runTurn({ job: learningJob })).status).toBe("ok");
-  });
-  it.each<{
-    kind: string;
-    hadPotentialSideEffects: boolean;
-    attempts?: FallbackAttempt[];
-    message?: string;
-    errorCode?: string;
-    wait?: number;
-  }>([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
-    { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
-    { kind: "plan-quota", hadPotentialSideEffects: false },
-    {
-      kind: "daily-quota",
-      hadPotentialSideEffects: false,
-      message: "Daily request limit exceeded. Please retry in 30s.",
-      errorCode: "rate_limit_exceeded",
-    },
-    {
-      kind: "wrapped-daily-quota",
-      hadPotentialSideEffects: false,
-      message: "Daily request limit exceeded. Please retry in 30s.",
-      errorCode: "rate_limit_exceeded",
-    },
-    { kind: "wrapped-plan-quota", hadPotentialSideEffects: false },
-    { kind: "code-quota", hadPotentialSideEffects: false },
-    { kind: "wrapped-code-quota", hadPotentialSideEffects: false },
-    ...perMinuteRefusals.map(({ kind, message }) => ({
-      kind,
-      message,
-      hadPotentialSideEffects: true,
-      wait: 118,
-    })),
-    {
-      kind: "reordered-tpm",
-      hadPotentialSideEffects: true,
-      attempts: [
-        {
-          provider: "openai",
-          model: "other",
-          reason: "rate_limit",
-          code: "MODEL_FALLBACK_SKIPPED",
-          error: "Trying fallback first",
-          orderingOnly: true,
-        },
-      ],
-      wait: 118,
-    },
-    {
-      kind: "billing-tpm",
-      hadPotentialSideEffects: true,
-      attempts: [billing],
-    },
-    {
-      kind: "longer-tpm",
-      hadPotentialSideEffects: true,
-      attempts: [longThrottle],
-    },
-    {
-      kind: "header-tpm",
-      hadPotentialSideEffects: false,
-      message: `${tpmMessage}; Retry-After: 5 seconds`,
-      wait: 5_000,
-    },
-    {
-      kind: "compound-tpm",
-      hadPotentialSideEffects: true,
-      message: tpmMessage.replace("118ms", "1 minute 30 seconds"),
-    },
-    {
-      kind: "wrapped-compound-tpm",
-      hadPotentialSideEffects: false,
-      message: `${JSON.stringify({ error: { message: tpmMessage.replace("118ms", "1m30s") } })}; Retry-After: 1 seconds`,
-    },
   ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
-    async ({ kind, hadPotentialSideEffects, attempts, message, errorCode, wait }) => {
-      const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
+    async ({ kind, hadPotentialSideEffects }) => {
       await useRealOutcome();
-      const quota = kind.endsWith("plan-quota");
-      const ctx = quota
-        ? { provider: "google", model: "gemini" }
-        : { provider: "openai", model: "gpt-5.4" };
+      const ctx = { provider: "openai", model: "gpt-5.4" };
       const codexErr =
         kind === "codex-prompt"
           ? Object.assign(new Error("You've hit your usage limit."), {
@@ -703,21 +524,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
-        ...(errorCode ? { errorCode } : {}),
-        errorMessage:
-          codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
-        ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
-        ...(kind.endsWith("code-quota") && {
-          errorMessage: "429 Resource exhausted.; Retry-After: 30 seconds",
-          errorCode: "usage_limit_reached",
-          retryAfterMs: 30_000,
-        }),
-        ...(quota && {
-          errorMessage: "HTTP 429: Resource exhausted. Retry-After: 30 seconds",
-          errorType: "usage_limit_reached",
-          errorCode: "google_plan_allowance_exhausted",
-          retryAfterMs: 30_000,
-        }),
+        errorMessage: codexErr ? codexErr.message : "429 Too Many Requests",
+        ...(!codexErr && { retryAfterMs: 300_000 }),
       });
       const payloads = codexErr
         ? undefined
@@ -740,49 +548,14 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         },
       });
       expectComplete(resolved);
-      expect(resolved.result.meta.error?.fallbackSafe).toBe(learning && !hadPotentialSideEffects);
-      if (kind.startsWith("wrapped-")) {
-        const failure = classifyEmbeddedRunnerResultForModelFallback({
-          ...ctx,
-          result: resolved.result,
-        });
-        if (!failure || "error" in failure || !failure.reason) {
-          throw new Error("Expected a classified fallback refusal");
-        }
-        harness.mockRunCronFallbackPassthrough();
-        harness.runEmbeddedAgentMock.mockImplementationOnce(
-          failAfterStart(
-            new FailoverError(failure.message, { ...failure, reason: failure.reason }),
-          ),
-        );
-      } else {
-        mockAgentRun(resolved.result, attempts);
-      }
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
+      mockAgentRun(resolved.result);
       const onPotentialSideEffects = vi.fn();
-      const before = Date.now();
-      const res = await runTurn({
-        onPotentialSideEffects,
-        job: kind === "assistant-payload" ? undefined : learningJob,
-      });
+      const res = await runTurn({ onPotentialSideEffects });
       expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
-      if (learning) {
-        const classification = res.errorClassification;
-        expect(classification).toMatchObject({
-          kind: "reason",
-          reason: "rate_limit",
-        });
-        const retry = classification?.kind === "reason" && classification.learningRetryAtMs;
-        if (wait) {
-          expect(retry).toBeGreaterThanOrEqual(before + wait);
-        } else {
-          expect(retry).toBeUndefined();
-        }
-        expect(res.status).toBe("error");
-      } else {
-        expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
-        expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
-      }
+      expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+      expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
         "rate_limit",
       );

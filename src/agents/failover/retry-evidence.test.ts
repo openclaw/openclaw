@@ -132,7 +132,7 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
-  it("lets scheduled recovery respect a daily quota without changing retry-hint callers", () => {
+  it("lets learning retries respect quotas and provider timing without changing other callers", () => {
     const message = "Daily request limit exceeded. Please retry in 30s.";
     expect(classifyRateLimitWindow(message, NOW_MS)).toEqual({
       kind: "short",
@@ -146,6 +146,12 @@ describe("classifyRateLimitWindow", () => {
         preferLongWindow: true,
       }),
     ).toEqual({ kind: "short", retryAfterSeconds: 30 });
+    expect(
+      classifyRateLimitWindow(`${tpm}. Please retry in 30s.`, NOW_MS, {
+        preferLongWindow: true,
+        retryAfterMs: 90_000,
+      }),
+    ).toEqual({ kind: "long" });
   });
 
   it("keeps a structured exhausted allowance long despite a short retry instruction", () => {

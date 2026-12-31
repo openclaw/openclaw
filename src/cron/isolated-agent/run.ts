@@ -72,7 +72,6 @@ import {
 } from "../service/execution-errors.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
 import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
-import { classifyLearningThroughput } from "./learning-throughput.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   finalizeCronRun,
@@ -570,14 +569,9 @@ async function runCronIsolatedAgentTurnInTrace(
                 outcomeError = finalized.error;
                 finalized.hadPotentialSideEffects = hadPotentialSideEffects;
                 const runError = execution.runResult.meta?.error;
-                finalized.errorClassification = classifyLearningThroughput(
-                  params.job,
-                  resolveCronAgentErrorClassification(terminalOutcome, runError?.reason),
-                  {
-                    payloads: execution.runResult.payloads,
-                    error: runError,
-                    attempts: execution.fallbackAttempts,
-                  },
+                finalized.errorClassification = resolveCronAgentErrorClassification(
+                  terminalOutcome,
+                  runError?.reason,
                 );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
@@ -739,9 +733,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                errorClassification: classifyLearningThroughput(params.job, errorClassification, {
-                  failover,
-                }),
+                errorClassification,
                 ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,
                 usage,

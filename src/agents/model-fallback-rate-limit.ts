@@ -66,7 +66,6 @@ function orderFallbackCandidatesByRateLimit(
       model,
       reason: "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
-      orderingOnly: true,
       error: `Shared model token rate limit; trying ${selected.provider}/${selected.model} first`,
     }));
   return {

@@ -718,56 +718,6 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
     }
   });
 
-  it("keeps an uncertain write distinct from a verified learning checkpoint", async () => {
-    const { learningProgress } = await import("./knowledge-scribe-scope.js");
-    const { ConversationScribeWork } = await import("./knowledge-conversation-scribe.js");
-    const { ctx } = createTestContext();
-    const sessionKey = "agent:main:source";
-    const work = ConversationScribeWork.fromPrompt(
-      "agent:main:scribe",
-      "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
-    )!;
-    work.observe(
-      "sessions_list",
-      { details: { sessions: [{ key: sessionKey, updatedAt: 20 }], hasMore: false } },
-      false,
-    );
-    work.inventory();
-    work.observe(
-      "knowledge_plan_conversations",
-      { details: { pending: [sessionKey], covered: [], remaining: 0, coveredCount: 0 } },
-      false,
-    );
-    const page = { sessionKey, offset: 0, messages: [{ timestamp: 10 }], hasMore: false };
-    work.historyAfter(sessionKey, page);
-    work.observe("sessions_history", { details: page }, false);
-    ctx.params.onAgentToolResult = ({ toolName, result, isError }) =>
-      work.observe(toolName, result, isError);
-    const complete = (toolName: string, details: Record<string, unknown>, isError = false) =>
-      executeTool(ctx, {
-        toolName,
-        toolCallId: toolName,
-        args: {},
-        result: resultWithDetails(details),
-        isError,
-      });
-    await learningProgress.run({}, async () => {
-      await complete("progress_card", { revision: 1, steps: null });
-      await complete("progress_card", { revision: null, steps: null });
-      await complete("knowledge_status", { scope: "private", writesEnabled: true });
-      await complete("knowledge_finish_conversation", {
-        sessionKey,
-        through: 10,
-        state: "published",
-        items: [{ key: "checkpoint" }],
-      });
-      await complete("knowledge_verify", { checked: 1, passed: 1, failed: 0 });
-      expect(learningProgress.getStore()).toEqual({ checkedEffect: true });
-      await complete("knowledge_save_page", { status: "error" }, true);
-      expect(learningProgress.getStore()?.unverifiedEffect).toBe(true);
-    });
-  });
-
   it("records instance-trusted search calls as replay-safe", async () => {
     const { ctx } = createTestContext();
     ctx.params.replaySafeToolNames = new Set(["search"]);

@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { cronSchedulingInputsEqual, sameLearningTarget } from "../schedule-identity.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
   parseCronStreamSandboxTarget,
@@ -167,16 +166,6 @@ export function finalizeUpdatedJob(params: {
   ) {
     nextJob.state.oneShotEnded = true;
   }
-  const retiredLearningTarget = keepsLearning(job) && !sameLearningTarget(job, nextJob);
-  if (retiredLearningTarget && !schedulingInputsChanged) {
-    if (job.state.consecutiveErrors || job.state.runningAtMs !== undefined) {
-      nextJob.state.pacedNextRunAtMs = undefined;
-      if (isJobEnabled(nextJob)) {
-        nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
-      }
-    }
-    nextJob.state.consecutiveErrors = 0;
-  }
   if (schedulingInputsChanged) {
     if (!enablementOnly || nextJob.schedule.kind !== "at") {
       delete nextJob.state.admissionDeferred;
@@ -184,15 +173,7 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
-    if (
-      job.state.pacedNextRunAtMs !== undefined &&
-      job.state.pacedNextRunAtMs > now &&
-      isJobEnabled(nextJob) &&
-      sameLearningTarget(job, nextJob)
-    ) {
-      nextJob.state.pacedNextRunAtMs = job.state.pacedNextRunAtMs;
-    }
-    if (movesOneShot(job, nextJob) || retiredLearningTarget) {
+    if (movesOneShot(job, nextJob)) {
       nextJob.state.consecutiveErrors = 0;
     }
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
@@ -204,9 +185,7 @@ export function finalizeUpdatedJob(params: {
         nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
       }
       nextJob.state.nextRunAtMs =
-        nextJob.state.pacedNextRunAtMs ??
-        nextJob.state.forcePreservedNextRunAtMs ??
-        computeJobNextRunAtMs(nextJob, now);
+        nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
       if (
         enablementOnly &&

@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
-import type { GatewayClient } from "../src/gateway/client.js";
+import { type GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
 import {
   findSubagentRecords,
   findSubagentSpawnReceipt,
@@ -33,10 +34,37 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
+const RESTART_NOTICE = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
   "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
+
+async function readCohortHistory(
+  client: Pick<GatewayClient, "request">,
+  sessionKey: string,
+  signal: AbortSignal,
+) {
+  const read = () =>
+    client.request<{ messages: unknown[] }>("chat.history", { sessionKey }, { signal });
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      !isGatewayProtocolResponseError(error) ||
+      error.code !== "UNAVAILABLE" ||
+      !error.retryable ||
+      error.retryAfterMs === undefined ||
+      asRecord(error.details).method !== "chat.history" ||
+      error.message !== "session run changed while reading history; reload the conversation" ||
+      error.responsePayload !== undefined
+    ) {
+      throw error;
+    }
+    await delay(error.retryAfterMs, undefined, { signal });
+    return read();
+  }
+}
 
 it
   .skipIf(process.platform === "win32")
@@ -164,9 +192,8 @@ it
                     item.type === "function_call_output"),
               );
               const currentInput = JSON.stringify(input.slice(lastResponse + 1));
-              const recovery = "A running child resumes on its own only after a graceful restart.";
-              rootReceivedRecovery ||= text.includes(recovery);
-              if (restarted && currentInput.includes(recovery)) {
+              rootReceivedRecovery ||= text.includes(RESTART_NOTICE);
+              if (restarted && currentInput.includes(RESTART_NOTICE)) {
                 rootRecoveryRequests++;
               }
               rootReceivedChildError ||= text.includes("Gateway stopped");
@@ -179,9 +206,7 @@ it
               if (
                 unconsumedAnnounce &&
                 capturedCompletionInputs.length === 0 &&
-                JSON.stringify(latestUserInput).includes(
-                  "The Gateway restarted while you were working.",
-                )
+                JSON.stringify(latestUserInput).includes(RESTART_NOTICE)
               ) {
                 reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
                 return;
@@ -232,7 +257,7 @@ it
                   text.includes("HUB_RECEIVED_RESTART_COMPLETION") &&
                   currentInput.includes("NESTED_CHILD_RECONCILED") &&
                   !currentInput.includes("CAPTURED_CUSTODY_RESULT") &&
-                  !currentInput.includes(recovery)
+                  !currentInput.includes(RESTART_NOTICE)
                 ) {
                   nestedReplies++;
                   reply("HUB_RECEIVED_NESTED_COMPLETION");
@@ -697,10 +722,7 @@ it
           { timeout: 15_000 },
         );
         if (!privateContinuation && !retryingRequester) {
-          const before = await vi.waitFor(
-            () => client!.request<{ messages: unknown[] }>("chat.history", { sessionKey: rootKey }),
-            { timeout: 15_000 },
-          );
+          const before = await readCohortHistory(client, rootKey, signal);
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {

@@ -15,12 +15,15 @@ import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
-import { CLI_LIVE_SESSION_REFUSAL_TEXT, isFailoverError } from "../../agents/failover/error.js";
+import {
+  isBillingErrorMessage,
+  isProviderRequestSizeCeilingError,
+} from "../../agents/failover/message-patterns.js";
+import { classifyRateLimitWindow } from "../../agents/failover/retry-evidence.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
   keepsLearning,
-  learningProgress,
   scheduledKnowledgeScribeBindings,
   scheduledScribe,
 } from "../../agents/knowledge-scribe-scope.js";
@@ -56,7 +59,6 @@ import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
-import { learningStepRetryLimit } from "./learning-throughput.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -85,6 +87,23 @@ type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
 const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
+
+const learningStepRetryLimit: NonNullable<
+  Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0]["rejectedStepRetryLimit"]
+> = ({ message, code, errorType, retryAfterMs }) =>
+  message &&
+  !isBillingErrorMessage(message) &&
+  !isProviderRequestSizeCeilingError(message) &&
+  classifyRateLimitWindow(
+    { message, errorType: code === "usage_limit_reached" ? code : errorType },
+    Date.now(),
+    {
+      preferLongWindow: true,
+      retryAfterMs,
+    },
+  ).kind === "short"
+    ? 2
+    : 0;
 
 export function createCronPromptExecutor(
   params: Omit<
@@ -488,7 +507,6 @@ export function createCronPromptExecutor(
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
         if (cliExecution) {
-          let cliStarted = false;
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
             config: params.cfgWithAgentDefaults,
@@ -554,13 +572,8 @@ export function createCronPromptExecutor(
                   cliSessionBinding && hasCliSessionReuseMetadata(cliSessionBinding)
                     ? cliSessionBinding
                     : undefined;
-                const common = buildCommonRunParams();
                 const candidateResult = await runCliAgent({
-                  ...common,
-                  onExecutionStarted: async () => {
-                    await common.onExecutionStarted();
-                    cliStarted = true;
-                  },
+                  ...buildCommonRunParams(),
                   diagnosticOwner,
                   sessionEntry: params.cronSession.sessionEntry,
                   contextWindow: params.cronSession.sessionEntry.contextWindow,
@@ -610,18 +623,6 @@ export function createCronPromptExecutor(
             );
             return result;
           } catch (error) {
-            const progress = learningProgress.getStore();
-            if (
-              progress &&
-              cliStarted &&
-              !(
-                isFailoverError(error) &&
-                error.reason === "overloaded" &&
-                CLI_LIVE_SESSION_REFUSAL_TEXT.has(error.code)
-              )
-            ) {
-              progress.unverifiedEffect = true;
-            }
             params.onFailedCandidateUsage?.(readCliExitUsage(error));
             deferredLifecycle.signal.throwIfAborted();
             throw error;
@@ -721,7 +722,7 @@ export function createCronPromptExecutor(
       : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
-      params.lifecycle.getDeferredError(),
+      params.lifecycle,
       selectedError,
     );
     const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);
@@ -740,7 +741,6 @@ export function createCronPromptExecutor(
     const completed = {
       runResult: fallbackResult.result,
       ...resolveScheduledRunOwner(scheduledExecution.result),
-      fallbackAttempts: fallbackResult.attempts,
       carriedExecDenial: resolveCarriedExecDenial(),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,

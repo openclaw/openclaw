@@ -236,24 +236,6 @@ export class ConversationScribeWork {
     if (!data) {
       return;
     }
-    if (
-      !error &&
-      ((name === "progress_card" &&
-        ((data.revision === null && data.steps === null) ||
-          (typeof data.revision === "number" && data.revision > 0))) ||
-        (name === "knowledge_status" && typeof data.writesEnabled === "boolean") ||
-        (name === "knowledge_verify" &&
-          typeof data.checked === "number" &&
-          data.checked > 0 &&
-          data.passed === data.checked &&
-          data.failed === 0))
-    ) {
-      const progress = learningProgress.getStore();
-      if (progress) {
-        progress.verifiedResult = data;
-      }
-      return;
-    }
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
       if (this.batch && data.batchInventory === true) {
         return;
@@ -355,10 +337,6 @@ export class ConversationScribeWork {
         }
         this.snapshot.offset += selected.length;
         this.remaining = data.remaining;
-      }
-      const progress = learningProgress.getStore();
-      if (progress) {
-        progress.verifiedResult = data;
       }
       this.planned = true;
       for (const key of selected) {
@@ -549,10 +527,6 @@ export class ConversationScribeWork {
         window.state = isPartial ? "partial" : "published";
         if (!isPartial && window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
-        }
-        const progress = learningProgress.getStore();
-        if (progress) {
-          progress.verifiedResult = data;
         }
         this.published++;
         if (!data.alreadyPublished) {

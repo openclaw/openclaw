@@ -375,7 +375,6 @@ function resolveResultClassificationError(
           ...context,
           status: classification.status,
           code: classification.code,
-          errorType: classification.errorType,
           rawError: classification.rawError,
           rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
           rateLimitResetAt: classification.rateLimitResetAt,
@@ -556,7 +555,6 @@ function buildFailedCandidateAttempt(
     authMode: described.authMode,
     status: described.status,
     code: described.code,
-    errorType: described.errorType,
   };
 }
 
@@ -723,7 +721,6 @@ export function throwFallbackFailureSummary(params: {
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
-      errorType: lastAttempt?.errorType,
       userMessage: lastPublicError?.userMessage ?? params.requestedModelMemoryNotice,
       providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,

@@ -299,7 +299,7 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests arguments joined with single spaces. Anchor exact JavaScript regex matches with `^` and `$`.
+`argPattern` matches space-joined arguments. Anchor exact JavaScript regexes with `^` and `$`.
 
 ```json
 {
@@ -312,7 +312,7 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 }
 ```
 
-Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
+Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
 Update Gateway, nodes and macOS companion together. On macOS/Linux, `openclaw approvals get`
 marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets). Pause jobs
@@ -341,46 +341,52 @@ After recovery, verify affected jobs before resuming.
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) require every part to match.
+- All chained commands (`&&`, `||`, `;`) must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Allowlisting alone cannot authorize `NAME=value cmd` or `NAME=value; cmd`, even with literal or single-quoted values.
-- Arithmetic loops (`for ((…))`) fail analysis. OpenClaw denies commands it cannot bind to approval before prompting.
-- The macOS app requires an allowlisted shell for shell syntax.
-- Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
-  `NO_COLOR`, and `FORCE_COLOR`.
+- Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
+- macOS shell syntax requires an allowlisted shell.
+- Shell wrappers like `bash -c` keep overrides only for `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+  `NO_COLOR` and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
 BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
-After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
-or those with blank arguments may offer only **Allow once** or **Deny**.
+After `-` or `--`, only the selected script counts. `sh - -x report` or blank arguments
+may permit only one-time approval.
 
-Upgrades can stop unattended jobs without deleting rules. For unverified interpreters
-like private Bash builds, approve the exact executable, arguments and working directory separately.
+Upgrades can pause jobs without deleting rules. For unverified interpreters,
+approve the executable, arguments, and directory separately.
 
-Linux node login startup can change directories, affecting relative launchers,
-`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
-preparation through `exec` with `host=node`, which sends shell text.
+PowerShell script rules require verified installations, `-NoProfile` and the approved
+directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
+Renew from job definitions, including no-argument jobs. Never test by dropping arguments.
 
-For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
-and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
-returned plan to `system.run`. Direct invocation skips login startup.
-Absolute script paths can change `$0`.
+Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory changes
+and `-PSConsoleFile` in full. Nodes recheck script and console files.
+Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Entries for `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx` cover the package manager.
-**Always allow here** saves all arguments. A path-only `npx` entry allows any package.
+Linux login shells can change directories, affecting relative launchers, `PATH`,
+scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
+Even absolute paths can fail preparation.
 
-If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.strictInlineEval=true`.
+To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
+to `system.run`. Absolute paths can change `$0`.
+
+`npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
+**Always allow here** saves all arguments. Path-only `npx` rules allow any package.
+
+For allowlisted interpreters like `python3` or `node`, set `tools.exec.strictInlineEval=true`.
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` lists small filter programs that may run in allowlist mode **without** an allowlist entry. They can
-only read from stdin: file arguments and path-like arguments are rejected.
+In allowlist mode, `tools.exec.safeBins` filters need **no allowlist entry**.
+They read only stdin and reject file arguments and path-like arguments.
 
 <Warning>
-Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,
-`sh`, `zsh`) to `safeBins`. Anything that can evaluate code, run subcommands,
-or read files belongs in the allowlist with prompts. Custom safe bins need an
-explicit profile in `tools.exec.safeBinProfiles.<bin>`.
+Keep interpreters and runtimes (`python3`, `node`, `ruby`, `bash`, `sh`, `zsh`)
+**out of** `safeBins`. Use allowlist prompts for tools that evaluate code, run
+subcommands or read files. Custom filters require profiles in `tools.exec.safeBinProfiles.<bin>`.
 </Warning>
 
 Default safe bins:

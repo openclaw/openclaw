@@ -46,7 +46,6 @@ export type ModelFallbackCandidate = ModelCandidate & {
 export type FallbackAttempt = ModelCandidate & {
   error: string;
   errorIsProviderDiagnostic?: true;
-  orderingOnly?: true;
   timeout?: FailoverError["timeout"];
   cliTimeout?: FailoverError["cliTimeout"];
   rateLimitProvider?: string;
@@ -58,7 +57,6 @@ export type FallbackAttempt = ModelCandidate & {
   authProfileReason?: "expired";
   status?: number;
   code?: string;
-  errorType?: string;
 };
 
 export type ModelFallbackAttemptProvenance = {
@@ -78,7 +76,6 @@ export type ModelFallbackResultClassification =
       reason?: FailoverReason;
       status?: number;
       code?: string;
-      errorType?: string;
       rawError?: string;
       rateLimitRetriesExhausted?: number;
       rateLimitResetAt?: number;
