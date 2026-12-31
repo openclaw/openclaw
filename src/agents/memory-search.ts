@@ -199,6 +199,18 @@ function resolveConfiguredProviderBaseUrl(
   return baseUrl || undefined;
 }
 
+function selectEmbeddingDestinationHeaders(
+  headers: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const entries = Object.entries(headers).filter(
+    ([name]) => name.trim().toLowerCase() === "api-version",
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function resolveEmbeddingRouteDestination(params: {
   cfg: OpenClawConfig;
   providerId: string;
@@ -218,15 +230,21 @@ function resolveEmbeddingRouteDestination(params: {
     return resolveOpenAICompatibleEmbeddingDestination({
       baseUrl: trimmed,
       providerBaseUrl: configured?.config.baseUrl,
-      providerHeaders: configured?.config.headers,
-      remoteHeaders: params.headers,
+      providerHeaders: selectEmbeddingDestinationHeaders(configured?.config.headers),
+      remoteHeaders: selectEmbeddingDestinationHeaders(params.headers),
     });
   }
   if (params.adapterId === DEFAULT_MEMORY_EMBEDDING_PROVIDER) {
+    const providerConfig = params.cfg.models?.providers?.[params.providerId];
     return resolveRemoteEmbeddingRequestDestination({
       provider: params.providerId,
-      providerConfig: params.cfg.models?.providers?.[params.providerId],
-      remote: { baseUrl: trimmed, headers: params.headers },
+      providerConfig: providerConfig
+        ? {
+            ...providerConfig,
+            headers: selectEmbeddingDestinationHeaders(providerConfig.headers),
+          }
+        : undefined,
+      remote: { baseUrl: trimmed, headers: selectEmbeddingDestinationHeaders(params.headers) },
       defaultBaseUrl: DEFAULT_OPENAI_EMBEDDING_BASE_URL,
     });
   }
@@ -350,13 +368,18 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   };
 }
 
-export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agentId: string) {
+function resolveMemorySearchEmbeddingSelectionWithRoute(
+  cfg: OpenClawConfig,
+  agentId: string,
+  useAdapterRoute: boolean,
+) {
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
-  const providerDefaults = isSameMemorySearchRoute(provider, defaults?.provider, cfg)
-    ? defaults
-    : undefined;
+  const sameProvider = useAdapterRoute
+    ? isSameMemorySearchRoute(provider, defaults?.provider, cfg)
+    : isSameMemorySearchProvider(provider, defaults?.provider);
+  const providerDefaults = sameProvider ? defaults : undefined;
   return {
     enabled: overrides?.enabled ?? defaults?.enabled ?? true,
     provider,
@@ -373,6 +396,10 @@ export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agent
       undefined,
     outputDimensionality: overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality,
   };
+}
+
+export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agentId: string) {
+  return resolveMemorySearchEmbeddingSelectionWithRoute(cfg, agentId, false);
 }
 
 function produceMemorySearchConfig(
@@ -394,7 +421,11 @@ function produceMemorySearchConfig(
   }
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const selection = resolveMemorySearchEmbeddingSelection(cfg, agentId);
+  const selection = resolveMemorySearchEmbeddingSelectionWithRoute(
+    cfg,
+    agentId,
+    options?.scopeInheritedCredentialsToDestination === true,
+  );
   const provider = selection.provider;
   const resolveConfiguredAdapter = (providerId: string) => {
     const trimmedProviderId = providerId.trim();
@@ -410,7 +441,9 @@ function produceMemorySearchConfig(
     return resolved ? resolved.adapter : getConfiguredMemoryEmbeddingProvider(providerId, cfg);
   };
   const primaryAdapter = resolveConfiguredAdapter(provider);
-  const sameProvider = isSameMemorySearchRoute(provider, defaults?.provider, cfg);
+  const sameProvider = options?.scopeInheritedCredentialsToDestination
+    ? isSameMemorySearchRoute(provider, defaults?.provider, cfg)
+    : isSameMemorySearchProvider(provider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
