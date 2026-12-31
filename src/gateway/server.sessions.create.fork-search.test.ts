@@ -244,15 +244,34 @@ test("a side chat whose parent starts rebuilding after the wait fails fast and c
   expect(retried.ok, JSON.stringify(retried.error)).toBe(true);
 });
 
-test("a side chat of a locked parent is refused without waiting for its rebuild", async () => {
-  const { parentSessionKey, ws } = await holdParentRebuild({ modelSelectionLocked: true });
+test.each([
+  { name: "a locked parent", parent: { modelSelectionLocked: true }, request: {} },
+  { name: "an incognito request from a durable parent", parent: {}, request: { incognito: true } },
+])("a side chat for $name is refused without waiting for the parent's rebuild", async (item) => {
+  const { parentSessionKey, ws } = await holdParentRebuild(item.parent);
   const refused = await rpcReq(
     ws,
     "sessions.create",
-    { agentId: "main", parentSessionKey, surface: "side-chat", fork: true },
+    { agentId: "main", parentSessionKey, surface: "side-chat", fork: true, ...item.request },
     10_000,
   );
   expect(refused).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+});
+
+test("a side chat whose parent is reset during the wait can retry", async () => {
+  const { parentSessionKey, ws, side, finishRebuild } = await openSideChatWhileParentRebuilds();
+  const reset = await rpcReq(
+    ws,
+    "sessions.reset",
+    { key: parentSessionKey, reason: "new" },
+    10_000,
+  );
+  expect(reset.ok, JSON.stringify(reset.error)).toBe(true);
+  finishRebuild();
+  expect(await side).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", message: expect.stringContaining("retry") },
+  });
 });
 
 test("interrupting the agent's work stops a side chat waiting for its parent's rebuild", async () => {

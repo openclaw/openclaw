@@ -27,6 +27,7 @@ import { projectPublicSessionEntry } from "../config/sessions/session-entry-proj
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import { SessionForkTooLargeError } from "../config/sessions/session-mutation-conflict-error.js";
+import { waitForSessionTranscriptRebuild } from "../config/sessions/session-transcript-projection-recovery.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -1181,6 +1182,24 @@ async function createGatewaySessionInScope(
     ...(requestedKey ? [requestedKey] : []),
     ...(initialTargetEntry?.sessionId ? [initialTargetEntry.sessionId] : []),
   ];
+  if (
+    params.fork === true &&
+    params.creation?.surface === "side-chat" &&
+    canonicalParentSessionKey &&
+    parentSessionTarget &&
+    parentSessionEntry?.sessionId
+  ) {
+    await waitForSessionTranscriptRebuild(
+      {
+        agentId: parentSessionTarget.agentId,
+        storePath: parentSessionTarget.storePath,
+        sessionKey: canonicalParentSessionKey,
+        sessionId: parentSessionEntry.sessionId,
+      },
+      () => commitGuard?.(),
+      params.interruptSignal,
+    );
+  }
   const lifecycle = buildSessionCreateLifecycleTargets({
     target,
     targetSessionId: initialTargetEntry?.sessionId,

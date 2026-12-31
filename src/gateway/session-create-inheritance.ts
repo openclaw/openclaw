@@ -15,7 +15,6 @@ import {
 } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
-import { waitForSessionTranscriptRebuild } from "../config/sessions/session-transcript-projection-recovery.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
@@ -98,10 +97,7 @@ export function inheritSessionCreateParentFields(params: {
 }
 
 export async function prepareSessionCreateParent(input: {
-  params: Pick<
-    CreateGatewaySessionParams,
-    "cfg" | "creation" | "fork" | "authorizedPluginId" | "interruptSignal"
-  >;
+  params: Pick<CreateGatewaySessionParams, "cfg" | "creation" | "fork" | "authorizedPluginId">;
   key: string;
   agentId?: string;
   assertCurrent?: () => void;
@@ -128,54 +124,22 @@ export async function prepareSessionCreateParent(input: {
     });
     input.assertCurrent?.();
   }
-  const admitParent = (candidate: typeof entry) => {
-    if (!candidate?.sessionId) {
-      return invalidSessionRequest(`unknown parent session: ${input.key}`);
-    }
-    const ownershipError = resolvePluginSessionOwnershipError({
-      action: input.params.fork === true ? "fork" : "link",
-      entry: candidate,
-      key: target.canonicalKey,
-      pluginOwnerId: input.params.authorizedPluginId,
-    });
-    if (ownershipError) {
-      return { ok: false as const, error: ownershipError };
-    }
-    if (isModelSelectionLocked(candidate)) {
-      return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-    }
-    return { ok: true as const, entry: candidate, sessionId: candidate.sessionId };
-  };
-  let parent = admitParent(entry);
-  if (!parent.ok) {
-    return parent;
+  if (!entry?.sessionId) {
+    return invalidSessionRequest(`unknown parent session: ${input.key}`);
   }
-  if (
-    input.params.fork === true &&
-    input.params.creation?.surface === "side-chat" &&
-    (await waitForSessionTranscriptRebuild(
-      {
-        agentId: target.agentId,
-        storePath: target.storePath,
-        sessionKey: target.canonicalKey,
-        sessionId: parent.sessionId,
-      },
-      () => input.assertCurrent?.(),
-      input.params.interruptSignal,
-    ))
-  ) {
-    const reread = await readSessionEntryReadOnlyInWorker({
-      agentId: target.agentId,
-      storePath: target.storePath,
-      sessionKey: target.canonicalKey,
-    });
-    input.assertCurrent?.();
-    parent = admitParent(reread);
-    if (!parent.ok) {
-      return parent;
-    }
+  const ownershipError = resolvePluginSessionOwnershipError({
+    action: input.params.fork === true ? "fork" : "link",
+    entry,
+    key: target.canonicalKey,
+    pluginOwnerId: input.params.authorizedPluginId,
+  });
+  if (ownershipError) {
+    return { ok: false as const, error: ownershipError };
   }
-  return { ok: true as const, entry: parent.entry, canonicalKey: target.canonicalKey, target };
+  if (isModelSelectionLocked(entry)) {
+    return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
+  }
+  return { ok: true as const, entry, canonicalKey: target.canonicalKey, target };
 }
 
 function resolveResidentProfileId(profileId: string): string | undefined {
