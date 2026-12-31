@@ -609,6 +609,42 @@ describe("agent group thread dispatch", () => {
     },
   );
 
+  it.each(["confirmed", "identityless", "other-payload"] as const)(
+    "uses only the failed payload's confirmed chunks: %s",
+    async (evidence) => {
+      const cause = new Error("second chunk failed");
+      const prefix = { channel: "telegram", messageId: "confirmed-prefix" };
+      const failure = new OutboundDeliveryError(cause.message, {
+        cause,
+        stage: "platform_send",
+        results: evidence === "identityless" ? [] : [prefix],
+        payloadOutcomes: [
+          {
+            index: 1,
+            status: "failed",
+            stage: "platform_send",
+            error: cause,
+            sentBeforeError: evidence !== "other-payload",
+            results: evidence === "confirmed" ? [prefix] : [],
+          },
+        ],
+      });
+      const { processedOutcome, result } = await withDispatchProcessedOutcomeSink(
+        () =>
+          dispatch({
+            cfg: config(["alice"]),
+            deliver: async () => {
+              throw failure;
+            },
+          }).done,
+      );
+      expect(result.settledReceipt?.counts.final.failedAfterSend).toBe(1);
+      expect(processedOutcome?.errorType).toBe(
+        evidence === "confirmed" ? "CHANNEL_PARTIAL_DELIVERY" : "CHANNEL_DELIVERY_FAILED",
+      );
+    },
+  );
+
   it("reports a group send held for recovery without retrying it", async () => {
     const error = new OutboundDeliveryError("queued for retry", {
       cause: new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),

@@ -77,6 +77,7 @@ export function deliveryFailurePriority(errorType: DispatchProcessedNote["errorT
 
 export function classifyReplySettlementError(
   error: unknown,
+  fallback: "CHANNEL_DELIVERY_FAILED" | "REPLY_SETTLEMENT_FAILED" = "REPLY_SETTLEMENT_FAILED",
 ): NonNullable<DispatchProcessedNote["errorType"]> {
   if (isRecord(error) && error.deliveredInFull === true) {
     return "REPLY_SETTLEMENT_FAILED";
@@ -84,10 +85,15 @@ export function classifyReplySettlementError(
   if (isChannelPartialDeliveryError(error)) {
     return error.code;
   }
-  return (isOutboundDeliveryError(error) && error.stage === "platform_send") ||
-    isPlatformMessageNotDispatchedError(error)
-    ? "CHANNEL_DELIVERY_FAILED"
-    : "REPLY_SETTLEMENT_FAILED";
+  if (isOutboundDeliveryError(error) && error.stage === "platform_send") {
+    return error.payloadOutcomes.some(
+      (payload) =>
+        payload.status === "failed" && payload.stage === "platform_send" && payload.results?.length,
+    )
+      ? "CHANNEL_PARTIAL_DELIVERY"
+      : "CHANNEL_DELIVERY_FAILED";
+  }
+  return isPlatformMessageNotDispatchedError(error) ? "CHANNEL_DELIVERY_FAILED" : fallback;
 }
 
 export function noteDispatchSettlementFailure(

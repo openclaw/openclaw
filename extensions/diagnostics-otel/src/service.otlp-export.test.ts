@@ -1140,10 +1140,14 @@ test.each([
   ["fresh-cleanup-after-error", "REPLY_SETTLEMENT_FAILED"],
   ["settled-send-after-error", "CHANNEL_DELIVERY_FAILED"],
   ["fresh-send-after-error", "CHANNEL_DELIVERY_FAILED"],
+  ["chunk-failure", "CHANNEL_PARTIAL_DELIVERY"],
 ] as const)("reports the terminal settlement failure for %s", async (phase, errorType) => {
   await startOtelService({ traces: true });
   await expect(sendOtelChannelReply("slack", phase)).rejects.toMatchObject({
     ...(phase === "partial-after-error" ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {}),
+    ...(phase === "chunk-failure"
+      ? { payloadOutcomes: [{ status: "failed", results: [{ messageId: "confirmed-prefix" }] }] }
+      : {}),
     message: "finalization failed",
   });
   await waitForDiagnosticEventsDrained();
@@ -1154,7 +1158,7 @@ test.each([
   const deliveries = sdk.exporter
     .getFinishedSpans()
     .filter((span) => span.name === "openclaw.message.delivery");
-  if (errorType === "CHANNEL_DELIVERY_FAILED") {
+  if (errorType === "CHANNEL_DELIVERY_FAILED" || phase === "chunk-failure") {
     expect(deliveries).toMatchObject([
       {
         status: { code: SpanStatusCode.ERROR },

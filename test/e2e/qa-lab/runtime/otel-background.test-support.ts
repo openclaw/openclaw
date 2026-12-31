@@ -642,6 +642,7 @@ export async function sendOtelChannelReply(
     | "deferred-after-error"
     | "fresh-send-after-error"
     | "settled-send-after-error"
+    | "chunk-failure"
     | "fresh-cleanup-after-error"
     | "reported-error"
     | "recovered"
@@ -744,6 +745,7 @@ export async function sendOtelChannelReply(
         phase === "partial-after-error" ||
         phase === "deferred-after-error" ||
         phase === "settled-send-after-error" ||
+        phase === "chunk-failure" ||
         phase === "fresh-cleanup-after-error" ||
         phase === "fresh-send-after-error"
       ) {
@@ -765,6 +767,9 @@ export async function sendOtelChannelReply(
                 ? "onSettled"
                 : "onFreshSettledDelivery"]: async () => {
                 const failure = new Error("finalization failed");
+                if (phase === "chunk-failure") {
+                  return await deliverTestPayload(channel, failure, true);
+                }
                 if (phase === "fresh-send-after-error" || phase === "settled-send-after-error") {
                   return await deliverTestPayload(channel, failure);
                 }
@@ -851,13 +856,18 @@ function deliverAnnouncement(trace: DiagnosticTraceContext) {
   return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
 }
 
-async function deliverTestPayload(id: string, failure?: Error) {
+async function deliverTestPayload(id: string, failure?: Error, split = false) {
   const prior = captureActivePluginRegistrySnapshot();
+  let sends = 0;
   const outbound = {
     ...createDirectOutboundTestAdapter({ channel: id }),
     ...(failure
       ? {
+          ...(split ? { chunker: () => ["Synthetic", "report"], textChunkLimit: 9 } : {}),
           sendText: async () => {
+            if (split && ++sends === 1) {
+              return { channel: id, messageId: "confirmed-prefix" };
+            }
             throw failure;
           },
         }

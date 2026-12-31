@@ -23,6 +23,7 @@ import {
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import {
+  classifyReplySettlementError,
   noteSettledReplyFailure,
   takeFailedReplySettlement,
   type DispatchProcessedNote,
@@ -380,9 +381,7 @@ export function createReplyDispatcher(
         errorType:
           fullyDelivered || settlementFailed || custodyWriteFailed
             ? "REPLY_SETTLEMENT_FAILED"
-            : partialDelivery
-              ? "CHANNEL_PARTIAL_DELIVERY"
-              : "CHANNEL_DELIVERY_FAILED",
+            : classifyReplySettlementError(error, "CHANNEL_DELIVERY_FAILED"),
         needsNotice:
           info.kind === "final" &&
           outcome === "failed-deliver" &&
