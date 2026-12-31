@@ -747,7 +747,9 @@ export async function resolveSystemRunFiles(params: {
         owner,
         Boolean(params.delegated),
       );
-      if (unbound || (owner.pinLookup && primary && !primary.resolvedPath)) {
+      const pinProgram =
+        owner.pinLookup && (params.delegated || index !== undefined || launchers.length > 0);
+      if (unbound || (pinProgram && primary && !primary.resolvedPath)) {
         return { ok: false, message: unbound ?? APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       delegatedBuiltin ||= Boolean(params.delegated && builtin);
@@ -827,7 +829,7 @@ export async function resolveSystemRunFiles(params: {
       }
       if (primary?.resolvedPath) {
         const { resolvedPath, rawExecutable, argv } = primary;
-        const pin = owner.pinLookup && !path.isAbsolute(rawExecutable);
+        const pin = pinProgram && !path.isAbsolute(rawExecutable);
         if (
           params.delegated &&
           pin &&

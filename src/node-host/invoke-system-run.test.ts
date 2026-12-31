@@ -3969,6 +3969,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["f() { local PATH=./bin; }; f; echo ok", "exact", "allow"],
     ["f() { export PATH=bin; report; }; f", "exact", "lookup"],
     ["f() { export PATH=bin; /bin/echo ok; }; f", "exact", "allow"],
+    ["id() { /bin/echo local; }; id", "exact", "local"],
     ["f() { export PATH=bin; report; }; /bin/echo ok", "exact", "allow"],
     ["PATH=bin; echo ok", "exact", "lookup"],
     ["PATH=bin; /bin/echo ok", "exact", "allow"],
@@ -4001,7 +4002,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ask: "on-miss",
       command: ["/bin/sh", "-c", "bash -c '" + payload + "'"],
       skillBinsCurrent: async () => [{ name: "bash", resolvedPath: bash }],
+      runCommand: expected === "local" ? runLocalProcess : undefined,
     });
+    if (expected === "local") {
+      expect(await invoke.runCommand.mock.results[0]?.value).toMatchObject({
+        success: true,
+        stdout: "local\n",
+      });
+      return;
+    }
     if (expected === "allow") {
       expect(invoke.runCommand).toHaveBeenCalledOnce();
       return;
