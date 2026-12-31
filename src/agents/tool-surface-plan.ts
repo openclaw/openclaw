@@ -176,7 +176,9 @@ export function applyAgentToolSurfaceCatalog({
   const keepLocalDefaults = toolSearchConfig.include
     ? !deferOptional
     : setting === undefined ||
-      (typeof setting === "object" && Object.keys(setting).every((key) => key === "exclude"));
+      (typeof setting === "object" &&
+        setting.exclude !== undefined &&
+        Object.keys(setting).every((key) => key === "exclude"));
   if (!codeModeControlsEnabled && keepLocalDefaults) {
     if (
       catalogParams.tools.some(
