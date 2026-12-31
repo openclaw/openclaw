@@ -435,7 +435,6 @@ it("uses current prices for a queued turn even when the agent leaves the backfil
       });
     const roster = await agentList.listGatewayAgentsBasic(config);
     expect(roster.agents.map((agent) => agent.id)).toContain(target.agentId);
-    // Skip only the initial scan so it cannot price the queued turn.
     vi.spyOn(agentList, "listGatewayAgentsBasic").mockResolvedValueOnce({ ...roster, agents: [] });
     const lifetime = startSessionCostUsageProjectionLifetime({
       getConfig: () => config,

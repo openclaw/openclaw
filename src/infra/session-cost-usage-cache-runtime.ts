@@ -155,7 +155,7 @@ type UsageCostRefreshState = {
   storePath: string;
   dirtySessionFiles: Set<string>;
   requestedSessionFiles: Set<string>;
-  staleDuringRefresh: Map<string, string[]>;
+  staleDuringRefresh: Map<string, { aliases: string[]; absent: boolean }>;
   readingSessionFiles: Map<string, UsageCostPublication>;
   readingAliases: Map<string, Set<UsageCostPublication>>;
   runningSessionFiles: UsageCostRefreshBatch | "all";
@@ -409,8 +409,6 @@ async function flushPendingUsageCostRefresh(
       const tracked = archiveCoverage.has(name);
       if (name !== file && (tracked || (publication === "published" && archives.has(file)))) {
         if (publication === "published") {
-          // A clean handoff follows the final inventory. Only a covered miss needs
-          // proof that the winner still exists after other publications finish.
           if (!requestedPaths && (lost.has(name) || (tracked && !archiveCoverage.get(name)))) {
             losses.recheckArchives.add(sessionId ?? file);
           }
@@ -432,8 +430,6 @@ async function flushPendingUsageCostRefresh(
     linkArchives,
     resolve(source, file, sessionId) {
       if (file !== undefined) {
-        // A later publisher can lose the selector alone. The exact reader can
-        // still refresh the archive that this publisher successfully read.
         if (lost.size || archiveCoverage.size || archives.has(file)) {
           clearLoss(file, "published", sessionId);
         }
@@ -500,8 +496,6 @@ async function flushPendingUsageCostRefresh(
       }
       for (const requested of requests?.keys() ?? state.dirtySessionFiles) {
         const equivalents = aliases(requested);
-        // Before the first cache read, only a dirty write can invalidate a
-        // fresh report. Repairs and replacement reads can join explicit work.
         if (
           dirtyOnly &&
           !source &&
@@ -736,14 +730,13 @@ function requestUsageReportRepair(
           state.dirtySessionFiles.has(candidate) && hasUsagePublication(state, candidate),
       );
       if (active !== undefined) {
-        // Only the Gateway lifetime coalesces dirty writes. It drains after
-        // connection work and backfills on restart, even if this reader exits.
         covered?.add(active);
         state.requestedSessionFiles.add(active);
-        // A confirmed miss already triggers discovery. Only a live stale
-        // source needs a second targeted scan after this batch settles.
-        if (!state.pendingSessionFiles.has(active) && !params.absent?.has(file)) {
-          state.staleDuringRefresh.set(active, candidates);
+        if (!state.pendingSessionFiles.has(active)) {
+          const absent = params.absent?.has(file) === true;
+          if (!absent || !state.staleDuringRefresh.has(active)) {
+            state.staleDuringRefresh.set(active, { aliases: candidates, absent });
+          }
         }
         publisher = state;
         return false;
@@ -1291,16 +1284,18 @@ function usageCostRetryWindow(
 function requeueUsageRepair(
   state: UsageCostRefreshState,
   file: string,
-  phase: "recovery" | "settlement",
+  phase: "recovery" | "settlement" | "missing",
 ): boolean {
+  const requested = state.staleDuringRefresh.get(file);
+  if (phase === "missing" && requested?.absent) {
+    return false;
+  }
   const aliases =
-    state.staleDuringRefresh.get(file) ??
+    requested?.aliases ??
     (phase === "recovery" && state.requestedSessionFiles.has(file) ? [file] : undefined);
   if (!aliases) {
     return false;
   }
-  // A queued SQLite alias owns the next publication. Keep its deadline
-  // and carry the report's request through a failed discovery scan.
   const queued = aliases.find((alias) => state.pendingSessionFiles.has(alias));
   if (queued !== undefined) {
     state.requestedSessionFiles.add(queued);
@@ -1433,8 +1428,6 @@ async function runQueuedUsageCostRefresh(
           const missing: string[] = [];
           const sources: UsageCostPublicationSources = {};
           const result = await refreshCostUsageCacheForAgent({
-            // The Gateway keeps the store that owns the queued write, but a
-            // pricing reload can change its estimate before the quiet window ends.
             config: typeof state.config === "function" ? state.config() : state.config,
             agentId: state.agentId,
             databasePath: state.databasePath,
@@ -1543,9 +1536,10 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
-              // A report can see a restored file after the batch selected it as
-              // missing. Preserve that newer request unless the worker couldn't read it.
-              if (!sources.unreadable?.has(file) && requeueUsageRepair(state, file, "settlement")) {
+              if (
+                !sources.unreadable?.has(file) &&
+                requeueUsageRepair(state, file, missing.includes(file) ? "missing" : "settlement")
+              ) {
                 continue;
               }
               state.requestedSessionFiles.delete(file);
@@ -1603,11 +1597,7 @@ async function runQueuedUsageCostRefresh(
           state.fullRefreshRequested ||= "recovery";
           continue;
         } else {
-          // A failed scan or retry settles only its batch. Other reports can
-          // have delegated files here that are still inside their quiet window.
           failure ??= { error };
-          // A live reader can retry before discovery. Retire only the recovery
-          // scan from that attempt, never a separately requested full refresh.
           if (state.fullRefreshRequested === "recovery") {
             state.fullRefreshRequested = false;
           }
@@ -1629,8 +1619,6 @@ async function runQueuedUsageCostRefresh(
             state.readingSessionFiles.get(file)?.reject(error);
           }
           state.readingSessionFiles.delete(file);
-          // A report can discover stale data while the last attempt runs.
-          // Settle its readers but keep that new request, without restarting discovery.
           if (!memoryFailure && requeueUsageRepair(state, file, "settlement")) {
             continue;
           }

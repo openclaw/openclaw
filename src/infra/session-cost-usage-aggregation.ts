@@ -112,8 +112,6 @@ export async function refreshCostUsageCacheForAgent(params: {
       }
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);
-        // Two selectors can lose the same winner. A sibling's successful
-        // retry cannot settle a selector lost during reselection.
         if (params.maxFiles === undefined) {
           for (const file of result.missingTranscripts) {
             const source = result.archiveSources?.get(file);
@@ -149,8 +147,6 @@ export async function refreshCostUsageCacheForAgent(params: {
           missing.add(file.sessionFile);
           return false;
         }
-        // The next scan may choose a different source. Keep the lost winner
-        // so a successful fallback can resolve the original selector.
         reselected.set(
           file.sessionFile,
           result.archiveSources?.get(file.sessionFile) ?? file.sessionFile,
@@ -166,8 +162,6 @@ export async function refreshCostUsageCacheForAgent(params: {
           }
           reselected.delete(file);
           const current = result.archiveSources?.get(file) ?? file;
-          // A surviving archive covers the selector. An explicit request
-          // for the lost file itself still needs that exact file.
           if (
             !result.missingTranscripts?.includes(file) &&
             !result.unreadableSelectors?.includes(file) &&

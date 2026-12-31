@@ -2721,8 +2721,8 @@ it.for([
   },
 );
 
-test.for(["restored", "absent"] as const)(
-  "honors a repair requested after selection missed a transcript (%s)",
+test.for(["restored", "absent", "replaced"] as const)(
+  "settles a repair requested during a dirty transcript scan (%s)",
   async (mode, { signal, usage }) => {
     const { agentId, storePath, dirty, event, newScope, read, refresh, scope } = usage;
     const file = path.resolve(storePath, "..", "..", "external.jsonl");
@@ -2735,20 +2735,27 @@ test.for(["restored", "absent"] as const)(
       await settle.promise;
       return result;
     });
+    if (mode === "replaced") {
+      await fs.writeFile(file, usageLine("original"));
+    }
     dirty(file);
     try {
       await tick(30_000, 1);
       await withinTest(selected.promise, signal);
       if (mode === "restored") {
         await fs.writeFile(file, usageLine("restored"));
+      } else if (mode === "replaced") {
+        await fs.unlink(file);
       }
       const report = await newScope().track(() =>
         readSession(agentId, file, { maxPublicationWaitMs: 0 }),
       );
       expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+      if (mode === "replaced") {
+        expect(report.summaries).toStrictEqual([null]);
+        await fs.writeFile(file, usageLine("first") + usageLine("second"));
+      }
     } finally {
-      // Only the initial quiet window uses fake time. Each subsequent scan
-      // schedules a new timer after its asynchronous file reads.
       vi.useRealTimers();
       settle.resolve();
     }
@@ -2756,17 +2763,19 @@ test.for(["restored", "absent"] as const)(
       scope.runWhenIdle(() => {}),
       signal,
     );
-    expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual(
-      mode === "restored" ? [[file], undefined, [file]] : [[file], undefined],
-    );
+    const scans = refresh.mock.calls.map(([p]) => p.sessionFiles);
     const result = await read(file, { maxPublicationWaitMs: 0 });
-    if (mode === "restored") {
+    if (mode === "absent") {
+      expect(scans).toStrictEqual([[file], undefined]);
+      expect(result.summaries).toStrictEqual([null]);
+    } else {
+      expect(scans).toStrictEqual(
+        mode === "restored" ? [[file], undefined, [file]] : [[file], [file]],
+      );
       expect(result).toMatchObject({
         cacheStatus: { status: "fresh" },
-        summaries: [{ totalTokens: 10 }],
+        summaries: [{ totalTokens: mode === "restored" ? 10 : 20 }],
       });
-    } else {
-      expect(result.summaries).toStrictEqual([null]);
     }
   },
 );
