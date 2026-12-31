@@ -358,7 +358,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       if (relativePathInsideSandboxRoot(options.containmentRoot, filePath) === null) {
         return undefined;
       }
-      // The viewer may use the workspace while read runs in a subdirectory.
       if (!checkImage?.cwd) {
         return undefined;
       }

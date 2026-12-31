@@ -4,9 +4,11 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { encodePngRgba } from "../media/png-encode.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import type { SandboxFsMount } from "./sandbox/fs-bridge.types.js";
 import { resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
@@ -132,36 +134,42 @@ it("normalizes configured image model IDs before using their byte limits", async
   expect(await notice("local.gif")).not.toContain("view_image");
 });
 
-it("does not load a cold subscription capability to suggest a viewer", async () => {
-  const root = tempDirs.make("read-cold-");
-  await fs.writeFile(path.join(root, "pixel.png"), png);
-  const { tools, notice } = imageTools(root);
-  const viewer = createImageTool({
-    agentDir: root,
-    workspaceDir: root,
-    modelHasVision: false,
-    config: { agents: { defaults: { model: { primary: "openai/gpt-5.4" } } } },
-    authProfileStore: {
-      version: 1,
-      profiles: {
-        "openai:default": {
-          type: "oauth",
-          provider: "openai",
-          access: "test-access",
-          refresh: "test-refresh",
-          expires: 4102444800000,
+it.each([true, false])(
+  "checks subscription availability without loading the capability (disabled=%s)",
+  async (disabled) => {
+    const root = tempDirs.make("read-cold-");
+    await fs.writeFile(path.join(root, "pixel.png"), png);
+    const { tools, notice } = imageTools(root);
+    const viewer = createImageTool({
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      config: {
+        agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
+        ...(disabled ? { plugins: { entries: { codex: { enabled: false } } } } : {}),
+      },
+      authProfileStore: {
+        version: 1,
+        profiles: {
+          "openai:default": {
+            type: "oauth",
+            provider: "openai",
+            access: "test-access",
+            refresh: "test-refresh",
+            expires: 4102444800000,
+          },
         },
       },
-    },
-    fsPolicy: { workspaceOnly: true },
-  });
-  assert.isNotNull(viewer);
-  finalizeAgentToolAvailability([...tools, viewer]);
-  const runtime = await import("../plugins/capability-provider-runtime.js");
-  using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
-  expect(await notice("pixel.png")).toContain("view_image");
-  expect(resolve).not.toHaveBeenCalled();
-});
+      fsPolicy: { workspaceOnly: true },
+    });
+    assert.isNotNull(viewer);
+    finalizeAgentToolAvailability([...tools, viewer]);
+    const runtime = await import("../plugins/capability-provider-runtime.js");
+    using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
+    expect((await notice("pixel.png")).includes("view_image")).toBe(!disabled);
+    expect(resolve).not.toHaveBeenCalled();
+  },
+);
 
 it("does not load provider setup for a configured automatic image candidate", async () => {
   const root = tempDirs.make("read-setup-");
@@ -261,32 +269,69 @@ it.each([false, true])(
   },
 );
 
-it("checks the bundled image model side limit without a prepared catalog", async () => {
-  const root = tempDirs.make("read-manifest-gif-");
-  const { withViewer, notice } = imageTools(
-    root,
-    undefined,
-    undefined,
-    undefined,
-    root,
-    "anthropic/claude-haiku-4-5",
-  );
+it("checks the model output budget for a PNG that needs encoding", async () => {
+  const root = tempDirs.make("read-model-png-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: 32 });
   finalizeAgentToolAvailability(withViewer);
-  const onePixelFrameOnLogicalScreen = Buffer.from(
-    "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
-    "base64",
-  );
-  onePixelFrameOnLogicalScreen.writeUInt16LE(1000, 8);
-  onePixelFrameOnLogicalScreen.writeUInt16LE(1568, 6);
-  await fs.writeFile(path.join(root, "fits.gif"), onePixelFrameOnLogicalScreen);
-  onePixelFrameOnLogicalScreen.writeUInt16LE(1600, 6);
-  await fs.writeFile(path.join(root, "wide.gif"), onePixelFrameOnLogicalScreen);
-  const runtime = await import("./embedded-agent-runner/model.js");
-  using resolve = vi.spyOn(runtime, "resolveModelAsync");
-  expect(await notice("fits.gif")).toContain('view_image with {"path":"./fits.gif"}');
-  expect(await notice("wide.gif")).not.toContain("view_image");
-  expect(resolve).not.toHaveBeenCalled();
+  expect(await notice("pixel.png")).not.toContain("view_image");
 });
+
+it.each([true, false])(
+  "retains bundled side limits with a partial or absent prepared catalog (prepared=%s)",
+  async (prepared) => {
+    const root = tempDirs.make("read-manifest-gif-");
+    const { tools, notice } = imageTools(root);
+    const config = {
+      agents: { defaults: { imageModel: { primary: "anthropic/claude-haiku-4-5" } } },
+    };
+    const viewer = createImageTool({
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      config,
+      fsPolicy: { workspaceOnly: true },
+      preparedModelRuntime: prepared
+        ? {
+            ...createEmptyPreparedModelRuntimeFixture({
+              agentDir: root,
+              config,
+              metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+              createStores: () => expect.fail("checking local limits must not open a model store"),
+            }),
+            modelCatalog: {
+              entries: [
+                {
+                  provider: "anthropic",
+                  id: "claude-haiku-4-5",
+                  name: "Haiku",
+                  input: ["text", "image"],
+                  mediaInput: { image: { preferredSidePx: 1024 } },
+                },
+              ],
+              routeVariants: [],
+            },
+          }
+        : undefined,
+    });
+    assert.isNotNull(viewer);
+    finalizeAgentToolAvailability([...tools, viewer]);
+    const onePixelFrameOnLogicalScreen = Buffer.from(
+      "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+      "base64",
+    );
+    onePixelFrameOnLogicalScreen.writeUInt16LE(1000, 8);
+    onePixelFrameOnLogicalScreen.writeUInt16LE(1568, 6);
+    await fs.writeFile(path.join(root, "fits.gif"), onePixelFrameOnLogicalScreen);
+    onePixelFrameOnLogicalScreen.writeUInt16LE(1600, 6);
+    await fs.writeFile(path.join(root, "wide.gif"), onePixelFrameOnLogicalScreen);
+    const runtime = await import("./embedded-agent-runner/model.js");
+    using resolve = vi.spyOn(runtime, "resolveModelAsync");
+    expect(await notice("fits.gif")).toContain('view_image with {"path":"./fits.gif"}');
+    expect(await notice("wide.gif")).not.toContain("view_image");
+    expect(resolve).not.toHaveBeenCalled();
+  },
+);
 
 it("uses local limits without starting provider resolution to suggest a GIF", async () => {
   const root = tempDirs.make("read-local-gif-");

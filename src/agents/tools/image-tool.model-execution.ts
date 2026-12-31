@@ -28,6 +28,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { mergeModelMediaInput } from "../embedded-agent-runner/model.compat.js";
 import { resolveBundledStaticCatalogModel } from "../embedded-agent-runner/model.static-catalog.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
@@ -90,17 +91,16 @@ export async function prepareImageCompressionPolicy(params: {
         model,
       );
       const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
-      const defaults =
-        prepared?.mediaInput?.image ??
-        resolveBundledStaticCatalogModel({
-          provider,
-          modelId: model,
-          cfg: params.cfg,
-          workspaceDir: params.workspaceDir,
-          includeRuntimeDiscovery: true,
-          ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
-        })?.mediaInput?.image;
-      return { ...defaults, ...configured?.mediaInput?.image };
+      const bundled = resolveBundledStaticCatalogModel({
+        provider,
+        modelId: model,
+        cfg: params.cfg,
+        workspaceDir: params.workspaceDir,
+        includeRuntimeDiscovery: true,
+        ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
+      });
+      const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
+      return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });
     return { imageCount: params.imageCount, models, ...(quality ? { quality } : {}) };
   }

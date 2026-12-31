@@ -25,6 +25,10 @@ import {
 } from "../../media/media-reference.js";
 import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
+import {
+  listAvailableManifestContractPlugins,
+  loadManifestContractSnapshot,
+} from "../../plugins/manifest-contract-eligibility.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { bindLocalImageCheck } from "../agent-tool-availability.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
@@ -132,7 +136,6 @@ function resolveImageModelConfigForTool(params: {
   }
 
   const primary = resolveDefaultModelRef(params.cfg);
-  // A hint may consult manifest and scoped profile facts, but never a setup module.
   const runtimeLookup = params.localOnly
     ? {
         envApiKey: createRuntimeProviderAuthLookup({
@@ -147,6 +150,18 @@ function resolveImageModelConfigForTool(params: {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
     if (params.localOnly && !preparedProviders) {
+      const snapshot =
+        params.preparedModelRuntime?.metadataSnapshot ??
+        loadManifestContractSnapshot({ config: params.cfg, workspaceDir: params.workspaceDir });
+      const eligible = listAvailableManifestContractPlugins({
+        snapshot,
+        config: params.cfg,
+        contract: "mediaUnderstandingProviders",
+        value: "codex",
+      });
+      if (!eligible.length) {
+        return undefined;
+      }
       const model = resolveDefaultMediaModel({
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
@@ -682,9 +697,6 @@ export function createImageTool(options?: {
       return runWithAsyncWorkResources(async (onAcquired) => {
         const context = await captureOperator(onAcquired);
         const route = await prepareRoute(context, 1, { localOnly: true });
-        if (!media.passthroughImageType(buffer, contentType)) {
-          return true;
-        }
         const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
         await media.optimizeImageBufferForWebMedia({
           buffer,
