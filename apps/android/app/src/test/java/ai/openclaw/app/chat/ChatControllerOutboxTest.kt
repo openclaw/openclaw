@@ -223,6 +223,7 @@ class ChatControllerOutboxTest {
    */
   private inner class FakeGateway {
     private var connection = 0
+    var inputCustody = false
     var online = false
       set(value) {
         if (value && !field) connection++
@@ -430,7 +431,7 @@ class ChatControllerOutboxTest {
         scope = scope,
         json = json,
         requestGateway = gateway::request,
-        gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
+        gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" || (it == "chat-input-custody-v1" && gateway.inputCustody) },
         captureRequestLease = gateway::captureRequestLease,
         cacheScope = cacheScope,
         currentDefaultAgentId = currentDefaultAgentId,
@@ -1549,12 +1550,20 @@ class ChatControllerOutboxTest {
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, recovered.lastError)
       assertEquals(1, recovered.retryCount)
 
-      gateway.historyMessagesJson = """[{"role":"user","content":"crashed mid-send","timestamp":1,"idempotencyKey":"interrupted:user"}]"""
+      seed(id = "next", sessionKey = "agent:main:other", text = "follow up", createdAtMs = recovered.createdAtMs + 1)
+      gateway.inputCustody = true
       gateway.online = true
+      gateway.offPageRunId = recovered.id
       chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertTrue(gateway.sentMessages.isEmpty())
+
+      gateway.offPageRunId = null
+      gateway.consumedRunId = recovered.id
+      gateway.sendResponse = { key -> """{"runId":"$key","status":"ok"}""" }
       advanceUntilIdle()
       assertTrue(chat.outboxItems.value.isEmpty())
-      assertTrue(gateway.sentMessages.isEmpty())
+      assertEquals(listOf("follow up"), gateway.sentMessages)
     }
 
   @Test
