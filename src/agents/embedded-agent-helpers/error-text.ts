@@ -358,10 +358,16 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+): { text: string; providerAuthored?: true; modelLoadFailure?: true; loopbackRefused?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     return { text: localFailure.error.message };
+  }
+  if (msg.diagnostics?.some((entry) => entry.type === "loopback_refused")) {
+    return {
+      text: "The local model service refused the connection. Check that it is running and listening on the configured port.",
+      loopbackRefused: true,
+    };
   }
   if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
     return { text: formatReasoningDisabledError(msg) };

@@ -5,11 +5,13 @@ import {
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import {
   asFiniteNumberInRange,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -297,6 +299,39 @@ export function resolveModelRequestTimeoutMs(
   );
 }
 
+function refusedLoopbackSocket(error: Error, baseUrl: string, origin: string): boolean {
+  const endpoint = URL.parse(baseUrl);
+  if (!endpoint || endpoint.origin !== origin) {
+    return false;
+  }
+  const host = endpoint.hostname.replace(/^\[|\]$/gu, "");
+  if (host !== "localhost" && !isLoopbackIpAddress(host)) {
+    return false;
+  }
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  if ("code" in error && error.code !== undefined && error.code !== "ECONNREFUSED") {
+    return false;
+  }
+  if (error.name === "AbortError" || error.name === "TimeoutError") {
+    return false;
+  }
+  const cause = error instanceof TypeError ? error.cause : error;
+  const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+  return (
+    sockets.length > 0 &&
+    sockets.every((value: unknown) => {
+      const socket = asOptionalRecord(value);
+      return (
+        socket?.code === "ECONNREFUSED" &&
+        socket.syscall === "connect" &&
+        socket.port === port &&
+        typeof socket.address === "string" &&
+        (host === "localhost" ? isLoopbackIpAddress(socket.address) : socket.address === host)
+      );
+    })
+  );
+}
+
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
@@ -357,6 +392,9 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    const onEndpoint = getModelTransportContext()?.onEndpoint;
+    let dispatches = 0;
+    let dispatchedOrigin = "";
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -375,7 +413,11 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: getModelTransportContext()?.onEndpoint,
+      onDispatch: (origin: string) => {
+        dispatches++;
+        dispatchedOrigin = origin;
+        return onEndpoint?.(origin);
+      },
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -441,6 +483,21 @@ export function buildGuardedModelFetch(
         baseSignal,
       );
       localServiceLease?.release();
+      if (
+        model.api === "openai-completions" &&
+        !dispatcherPolicy &&
+        !useEnvProxy &&
+        dispatches === 1 &&
+        !localServiceSignal?.aborted &&
+        !headersController.signal.aborted &&
+        remediatedError instanceof Error &&
+        refusedLoopbackSocket(remediatedError, model.baseUrl, dispatchedOrigin)
+      ) {
+        // Preserve the SDK's retry inputs. Only the terminal presentation consumes this fact.
+        Reflect.defineProperty(remediatedError, Symbol.for("openclaw.loopbackRefused"), {
+          value: true,
+        });
+      }
       throw remediatedError;
     } finally {
       clearTimeout(headersTimer);

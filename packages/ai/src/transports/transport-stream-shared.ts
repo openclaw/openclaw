@@ -653,6 +653,22 @@ export function assignTransportErrorDetails(
   } catch {}
   const projection = projectProviderError(error, signal, retryAfterMs);
   Object.assign(output, projection);
+  // The OpenAI SDK wraps the fetch error as the cause of an APIConnectionError.
+  if (
+    projection.stopReason === "error" &&
+    projection.errorCode === "ECONNREFUSED" &&
+    error instanceof Error &&
+    [error, error.cause].some(
+      (value) =>
+        value instanceof Error &&
+        Reflect.get(value, Symbol.for("openclaw.loopbackRefused")) === true,
+    )
+  ) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic("loopback_refused", "Local connection refused"),
+    );
+  }
   if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
     appendAssistantMessageDiagnostic(
       output,

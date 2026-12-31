@@ -109,13 +109,15 @@ it.each([
   }
 });
 
-it("keeps remote network and HTTP failures retryable without trusting upstream diagnostics", async () => {
+it("helps with a refused loopback socket without changing retries", async () => {
   const refused = await stream(model(`http://127.0.0.1:${await fixture.claimPort()}/v1`)).result();
-  expect(formatUserFacingAssistantErrorText(refused)).toContain(
-    "Couldn't connect to the AI service.",
+  expect(formatUserFacingAssistantErrorText(refused)).toBe(
+    "The local model service refused the connection. Check that it is running and listening on the configured port.",
   );
   expect(isRetryableAssistantError(refused)).toBe(true);
+});
 
+it("keeps HTTP failures retryable without trusting upstream diagnostics", async () => {
   const message = "The proofsrv server stopped (SIGKILL).\nServer output: opaque upstream text";
   await using upstream = await startCompletionServer((_req, res) =>
     respondJson(res, { error: { code: "local_service_failed", message } }, 503),
