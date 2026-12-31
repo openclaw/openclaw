@@ -51,6 +51,7 @@ async function configureChannels(cfg: OpenClawConfig) {
       plugin: {
         id: slackSetupPlugin.id,
         meta: slackSetupPlugin.meta,
+        capabilities: slackSetupPlugin.capabilities,
         config: {
           listAccountIds: slackSetupPlugin.config.listAccountIds,
           defaultAccountId: slackSetupPlugin.config.defaultAccountId,
