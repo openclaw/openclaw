@@ -947,7 +947,7 @@ describe("tui command handlers", () => {
   });
 
   it.each([true, false])(
-    "reports whether a timed-out setting was sent (%s)",
+    "identifies overlapping settings when their requests time out (sent: %s)",
     async (requestSent) => {
       const timeout = new GatewayClientRequestTimeoutError({
         method: "sessions.patch",
@@ -955,13 +955,15 @@ describe("tui command handlers", () => {
         requestSent,
       });
       const h = createHarness({ patchSession: vi.fn().mockRejectedValue(timeout) });
-      await h.handleCommand("/fast on");
-      expect(h.addSystem).toHaveBeenCalledExactlyOnceWith(
-        requestSent
-          ? "Timed out waiting for the Gateway. The change may still be saved."
-          : "fast failed: gateway request timeout for sessions.patch",
-      );
-      expect(h.patchSession).toHaveBeenCalledTimes(1);
+      await Promise.all([h.handleCommand("/fast on"), h.handleCommand("/usage tokens")]);
+      for (const name of ["fast", "usage"]) {
+        expect(h.addSystem).toHaveBeenCalledWith(
+          requestSent
+            ? `${name}: Timed out waiting for the Gateway. The change may still be saved.`
+            : `${name} failed: gateway request timeout for sessions.patch`,
+        );
+      }
+      expect(h.patchSession).toHaveBeenCalledTimes(2);
     },
   );
 
