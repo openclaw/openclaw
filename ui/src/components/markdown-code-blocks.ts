@@ -44,7 +44,7 @@ export function markdownHighlightingPending(): boolean {
   return highlighterLoad !== undefined && readHighlighter() === undefined;
 }
 
-export function encodeCodeBlockCopyPayload(value: string): string {
+function encodeCodeBlockCopyPayload(value: string): string {
   const payload = JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
   return `${blockArtCopyPayloadPrefix}${payload}`;
 }
@@ -274,7 +274,8 @@ export function renderMarkdownCodeBlock(
   return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
 }
 
-export function markdownCodeBlockLayoutFromLines(lineCount: number, lang: string) {
+export function markdownCodeBlockLayout(text: string, lang: string) {
+  const lineCount = countCodeBlockLines(text);
   return {
     long: lineCount > CODE_STICKY_ACTIONS_LINE_THRESHOLD,
     wrapperClass: `code-block-wrapper${lineCount > CODE_STICKY_ACTIONS_LINE_THRESHOLD ? " code-block-wrapper--long" : ""}`,
@@ -298,10 +299,6 @@ export function markdownCodeBlockExpandLabels(hiddenLineCount: number) {
   };
 }
 
-export function markdownCodeBlockLayout(text: string, lang: string) {
-  return markdownCodeBlockLayoutFromLines(countCodeBlockLines(text), lang);
-}
-
 export function markdownCodeBlockCopyAttributes(text: string) {
   return {
     "data-code": encodeCodeBlockCopyPayload(text),
@@ -309,7 +306,7 @@ export function markdownCodeBlockCopyAttributes(text: string) {
   };
 }
 
-export function countCodeBlockLines(text: string): number {
+function countCodeBlockLines(text: string): number {
   let lines = 1;
   let index = -1;
   while ((index = text.indexOf("\n", index + 1)) >= 0 && index < text.length - 1) {

@@ -1,11 +1,20 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 
-export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
+export type FenceMarker = {
+  length: number;
+  marker: "`" | "~";
+  container: boolean;
+  /** Only a fence that may sit inside a list can close at a tab; elsewhere a tab is literal code. */
+  tabCloses: boolean;
+  /** Offset of a column-zero opener, or null when the opener is indented, nested, or literal. */
+  start: number | null;
+};
 const STREAMING_CACHE_LIMIT = 8;
 
 export type StreamingMarkdownSplit = {
   boundary: number;
   tailRepairStart: number | null;
+  openFenceStart: number | null;
 };
 
 export type StreamingMarkdownCursor = {
@@ -33,13 +42,10 @@ export type StreamingMarkdownTable = {
   cells: number;
 };
 
-type StreamingMarkdownFence = {
+export type StreamingMarkdownFence = {
   options: string;
+  start: number;
   markdown: string;
-  bodyStart: number;
-  lang: string;
-  rawBody: string;
-  lineCount: number;
   version: symbol;
 };
 

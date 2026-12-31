@@ -4,9 +4,11 @@ import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
+import { readMarkdownCodeBlockCopyText } from "./markdown-code-blocks.ts";
 import { createMarkdownRef, type MarkdownContentValue } from "./markdown-dom-ref.ts";
 import { updateLinkReaderDisplay } from "./markdown-link-display.ts";
 import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
+import * as markdownTokens from "./markdown-tokens.ts";
 import {
   partitionMarkdownHtml,
   toSanitizedMarkdownContent,
@@ -244,6 +246,60 @@ it.each([
   expect(mutations.flatMap((mutation) => [...mutation.removedNodes])).toHaveLength(0);
   expect(retained?.textContent).toContain(" with more text".repeat(12));
   expect(mutations.some((mutation) => mutation.type === "characterData")).toBe(true);
+});
+
+it("previews plain text after a code delta and keeps later code deltas incremental", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const options = { codeBlockInteraction: "interactive" } as const;
+  const opener = "```ts\n";
+  const [source, setSource] = createSignal(`${opener}x`);
+  const prepare = vi.fn((value: string) =>
+    toStreamingMarkdownDomParts(value, options, "fence-preview"),
+  );
+  const view = renderSolidRef(
+    () =>
+      createMarkdownRef(() => {
+        const value = source();
+        return {
+          content: {
+            messageKey: "fence-preview",
+            source: value,
+            parts: () => prepare(value),
+            deferFormatting: true,
+          },
+        };
+      }),
+    { targetElement: document.createElement("div") },
+  );
+  onTestFinished(() => view.unmount());
+  const append = (delta: string) => {
+    setSource(source() + delta);
+    flush();
+    expect(view.container.querySelector("code")?.textContent).toBe(source().slice(opener.length));
+  };
+  const copied = () =>
+    readMarkdownCodeBlockCopyText(view.container.querySelector<HTMLElement>(".code-block-copy")!);
+
+  append("\ny");
+  expect(prepare).toHaveBeenCalledTimes(2);
+  append(" plain");
+  append(" text");
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(copied()).toBe("x\ny");
+
+  const renderTokens = vi.spyOn(markdownTokens, "renderMarkdownTokens");
+  onTestFinished(() => renderTokens.mockRestore());
+  vi.advanceTimersByTime(50);
+  flush();
+  expect(prepare).toHaveBeenCalledTimes(3);
+  expect(copied()).toBe("x\ny plain text");
+  append(" more");
+  append("\nz");
+  expect(copied()).toBe("x\ny plain text more\nz");
+  expect(renderTokens).not.toHaveBeenCalled();
 });
 
 it("retires retained media when the Solid owner unmounts", () => {

@@ -1,9 +1,5 @@
 import { SESSION_TITLE_TARGET_SELECTOR } from "../components/session-progress-hovercard-target.ts";
-import {
-  hasMarkdownContent,
-  markdownContentHtml,
-  type MarkdownContent,
-} from "./markdown-content.ts";
+import { markdownContentHtml, type MarkdownContent } from "./markdown-content.ts";
 
 export type MarkdownMediaRoot = {
   setConnected: (connected: boolean) => void;
@@ -113,6 +109,24 @@ function tableBody<T extends { tag?: string; children: T[] }>(
     }
   }
   return undefined;
+}
+
+function findKeyedNode(node: RenderedNode, key: string): RenderedNode | undefined {
+  if (node.key === key) {
+    return node;
+  }
+  for (const child of node.children) {
+    const found = findKeyedNode(child, key);
+    if (found) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+function forgetCanonical(node: RenderedNode): void {
+  node.canonical = undefined;
+  node.children.forEach(forgetCanonical);
 }
 
 function parseCanonical(
@@ -363,7 +377,8 @@ export class MarkdownDomReconciler {
         return [node, ...nested];
       }
       if (
-        node.canonical?.startsWith("3:") &&
+        !node.tag &&
+        node.start.nextSibling instanceof Text &&
         node.start.parentElement?.closest("p,li,code,td,th,h1,h2,h3,h4,h5,h6")
       ) {
         return [node];
@@ -394,12 +409,21 @@ export class MarkdownDomReconciler {
 
   #clearPreview(): void {
     if (this.#previewText) {
-      for (const node of this.#previewText.path) {
+      const { node: text, original, path } = this.#previewText;
+      for (const node of path) {
         node.canonical = undefined;
       }
       const tail = this.#tail!;
       const parsed = tail.parsedHtml;
-      if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
+      if (parsed && typeof parsed !== "string" && "fence" in parsed) {
+        // The next fence delta is relative to the formatted text, not to the preview.
+        text.deleteData(original.length, text.length);
+      } else if (
+        !parsed ||
+        typeof parsed === "string" ||
+        !("table" in parsed) ||
+        !parsed.table.active
+      ) {
         tail.parsedHtml = undefined;
       }
       this.#previewText = undefined;
@@ -414,7 +438,10 @@ export class MarkdownDomReconciler {
   ): void {
     this.#clearPreview();
     const stableHtml = markdownContentHtml(stableContent);
-    const hasTail = hasMarkdownContent(tailContent);
+    // An open fence always has content; reading its HTML would render the whole block.
+    const hasTail =
+      (typeof tailContent !== "string" && "fence" in tailContent) ||
+      markdownContentHtml(tailContent).length > 0;
     if (this.#messageKey !== messageKey) {
       this.#releaseMedia();
     }
@@ -580,108 +607,37 @@ export class MarkdownDomReconciler {
     ) {
       return false;
     }
-    const { fence } = after;
-    const prevFence = before.fence;
-    if (fence.interactive && (prevFence.hiddenLineCount === 0) !== (fence.hiddenLineCount === 0)) {
+    const { delta, attributes, expandText } = after.fence;
+    const code = this.#findPreviewText(fragment.children);
+    if (code?.path.at(-2)?.tag !== "code") {
       return false;
     }
-    if (fragment.children.length !== 1) {
-      return false;
-    }
-    const root = fragment.children[0]!;
-    let preNode: RenderedNode | undefined;
-    let viewportNode: RenderedNode | undefined;
-    let headerNode: RenderedNode | undefined;
-    let expandNode: RenderedNode | undefined;
-    if (root.tag === "pre") {
-      preNode = root;
-    } else if (root.tag === "div" && root.element) {
-      for (const child of root.children) {
-        if (child.key === "header") {
-          headerNode = child;
-        } else if (child.key === "viewport") {
-          viewportNode = child;
-          preNode = child.children.find((entry) => entry.tag === "pre");
-        } else if (child.tag === "pre") {
-          preNode = child;
-        } else if (child.key === "expand") {
-          expandNode = child;
-        }
-      }
-    } else {
-      return false;
-    }
-    const codeNode = preNode?.children.find((entry) => entry.tag === "code");
-    if (!codeNode || codeNode.children.length !== 1) {
-      return false;
-    }
-    const textRange = codeNode.children[0]!;
-    const textNode = textRange.start.nextSibling;
-    if (!(textNode instanceof Text) || textNode.nextSibling !== textRange.end) {
-      return false;
-    }
-    if (fence.delta.length > 0) {
-      textNode.appendData(fence.delta);
-      textRange.canonical = undefined;
-      codeNode.canonical = undefined;
-      preNode!.canonical = undefined;
-      if (viewportNode) {
-        viewportNode.canonical = undefined;
-      }
-      root.canonical = undefined;
-    }
-    const syncAttr = (node: RenderedNode, name: string, value: string) => {
-      const next: [string, string][] = node.attributes.map(([key, current]) =>
-        key === name ? [key, value] : [key, current],
-      );
-      if (!next.some(([key]) => key === name)) {
-        next.push([name, value]);
-      }
-      patchAttributes(node.element!, node.attributes, next);
-      node.attributes = next;
-      node.canonical = undefined;
-    };
-    if (root.tag === "div" && root.element && prevFence.wrapperClass !== fence.wrapperClass) {
-      syncAttr(root, "class", fence.wrapperClass);
-    }
-    if (fence.copyPayload !== undefined && fence.copyPayload !== prevFence.copyPayload) {
-      const actionsNode = headerNode?.children.find(
-        (entry) => entry.tag === "div" && entry.element?.classList.contains("code-block-actions"),
-      );
-      const copyNode = actionsNode?.children.find((entry) => entry.key === "copy");
-      if (!copyNode?.element) {
-        return false;
-      }
-      syncAttr(copyNode, "data-code", fence.copyPayload);
-      actionsNode!.canonical = undefined;
-      headerNode!.canonical = undefined;
-      root.canonical = undefined;
-    }
+    const root = code.path[0]!;
+    const changes = attributes.map(([key, name, value]) => ({
+      node: key ? findKeyedNode(root, key) : root,
+      name,
+      value,
+    }));
+    const label = findKeyedNode(root, "expand")?.children[1]?.children[0]?.start.nextSibling;
     if (
-      fence.interactive &&
-      fence.hiddenLineCount > 0 &&
-      fence.hiddenLineCount !== prevFence.hiddenLineCount
+      changes.some(({ node }) => !node?.element) ||
+      (expandText !== undefined && !(label instanceof Text))
     ) {
-      if (!expandNode?.element || !fence.expandAriaLabel || !fence.expandText) {
-        return false;
-      }
-      const labelSpan = expandNode.children[1];
-      const labelRange = labelSpan?.children[0];
-      const labelText = labelRange?.start.nextSibling;
-      if (
-        !labelSpan ||
-        !labelRange ||
-        !(labelText instanceof Text) ||
-        labelText.nextSibling !== labelRange.end
-      ) {
-        return false;
-      }
-      syncAttr(expandNode, "aria-label", fence.expandAriaLabel);
-      labelText.data = fence.expandText;
-      labelRange.canonical = undefined;
-      labelSpan.canonical = undefined;
-      root.canonical = undefined;
+      return false;
     }
+    code.node.appendData(delta);
+    for (const { node, name, value } of changes) {
+      const next = node!.attributes.map(([key, current]): [string, string] => [
+        key,
+        key === name ? value : current,
+      ]);
+      patchAttributes(node!.element!, node!.attributes, next);
+      node!.attributes = next;
+    }
+    if (expandText !== undefined && label instanceof Text && label.data !== expandText) {
+      label.data = expandText;
+    }
+    forgetCanonical(root);
     fragment.canonical = [];
     fragment.parsedHtml = after;
     return true;

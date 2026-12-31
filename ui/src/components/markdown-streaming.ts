@@ -48,14 +48,20 @@ function stripMarkdownContainerPrefixes(line: string): StrippedMarkdownLine {
   return { content: current, offset };
 }
 
-function getFenceMarker(line: string): FenceMarker | null {
+function getFenceMarker(line: string, index: number, inList: boolean): FenceMarker | null {
   const { content, offset } = stripMarkdownContainerPrefixes(line);
   const match = FENCE_OPEN_RE.exec(content);
   const fence = match?.[1];
   if (!match || !fence || (fence.startsWith("`") && content.slice(match[0].length).includes("`"))) {
     return null;
   }
-  return { length: fence.length, marker: fence.startsWith("`") ? "`" : "~", container: offset > 0 };
+  return {
+    length: fence.length,
+    marker: fence.startsWith("`") ? "`" : "~",
+    container: offset > 0,
+    tabCloses: !line.startsWith(fence) && (inList || offset > 0 || match[0].includes("\t")),
+    start: line.startsWith(fence) ? index : null,
+  };
 }
 
 function isFenceClose(line: string, fence: FenceMarker): boolean {
@@ -65,7 +71,7 @@ function isFenceClose(line: string, fence: FenceMarker): boolean {
   );
   const match = FENCE_OPEN_RE.exec(trimmed);
   const marker = match?.[1];
-  if (!match || !marker) {
+  if (!match || !marker || (!fence.tabCloses && match[0].includes("\t"))) {
     return false;
   }
   return (
@@ -192,12 +198,7 @@ function scanStableStreamingMarkdown(
     mathCloser: null,
     mathScanEnd: 0,
   },
-): {
-  cursor: StreamingMarkdownCursor;
-  rawTail: boolean;
-  continuedOpenFence: boolean;
-  result: StreamingMarkdownSplit;
-} {
+): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
   let openFence = cursor.openFence;
@@ -205,38 +206,34 @@ function scanStableStreamingMarkdown(
   let mathScanEnd = cursor.mathScanEnd;
   const detailsStack: MarkdownDetailsFrame[] = [];
   let codeRegions: { start: number; end: number; block: boolean }[] | undefined;
-  let codeSpans: ReturnType<typeof findMarkdownCodeSpans> | undefined;
-  const ensureCodeRegions = () => {
-    if (codeRegions !== undefined) {
-      return codeRegions;
-    }
-    const codeStart = cursor.openFence
-      ? 0
-      : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
-    const codeInput = markdownLocal.slice(codeStart);
-    codeRegions = / {4}|\t/u.test(codeInput)
-      ? findMarkdownCodeRegions(codeInput).map((region) => ({
-          start: region.start + codeStart,
-          end: region.end + codeStart,
-          block: region.block,
-        }))
-      : [];
-    if (codeRegions.length && !codeSpans) {
-      codeSpans = codeRegions.map(({ start, end }) => [start, end]);
+  const getCodeRegions = () => {
+    if (!codeRegions) {
+      const codeStart = cursor.openFence
+        ? 0
+        : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
+      const codeInput = markdownLocal.slice(codeStart);
+      codeRegions = / {4}|\t/u.test(codeInput)
+        ? findMarkdownCodeRegions(codeInput).map((region) => ({
+            start: region.start + codeStart,
+            end: region.end + codeStart,
+            block: region.block,
+          }))
+        : [];
     }
     return codeRegions;
   };
-  if (!cursor.openFence) {
-    ensureCodeRegions();
-  }
+  let codeSpans: ReturnType<typeof findMarkdownCodeSpans> | undefined;
+  const getCodeSpans = () =>
+    (codeSpans ??= getCodeRegions().length
+      ? getCodeRegions().map(({ start, end }) => [start, end])
+      : findStreamingCodeSpans(markdownLocal, containerOffset ?? boundary));
   const findRawHtmlRange = createStreamingRawHtmlScanner(
     markdownLocal,
     Math.min(cursor.boundary, cursor.containerOffset ?? cursor.boundary),
-    () => (codeSpans ??= findStreamingCodeSpans(markdownLocal, containerOffset ?? boundary)),
+    getCodeSpans,
   );
   let resumeCursor = cursor;
   let rawTail = false;
-  let fenceClosedDuringScan = false;
 
   while (index < markdownLocal.length) {
     const nextLineBreak = markdownLocal.indexOf("\n", index);
@@ -267,7 +264,6 @@ function scanStableStreamingMarkdown(
     if (openFence) {
       if (isFenceClose(line, openFence)) {
         openFence = null;
-        fenceClosedDuringScan = true;
         lastLiteralOffset = lineEnd;
         if (detailsStack.length === 0) {
           boundary = lineEnd;
@@ -302,7 +298,7 @@ function scanStableStreamingMarkdown(
         const content = strippedLine.content.trimStart();
         rawTail = nextLineBreak === -1 && content.length > 0 && !content.startsWith("<");
       } else {
-        const openingFence = getFenceMarker(line);
+        const openingFence = getFenceMarker(line, index, containerOffset !== null);
         if (openingFence) {
           openFence = openingFence;
           lastLiteralOffset = lineEnd;
@@ -314,13 +310,7 @@ function scanStableStreamingMarkdown(
             mathScanEnd = index + line.length - content.length + 2 + MAX_MATH_SCAN;
           }
           if (DISCLOSURE_LINE_CANDIDATE_RE.test(strippedLine.content)) {
-            updateDetailsStack(
-              line,
-              detailsStack,
-              false,
-              (codeSpans ??= findStreamingCodeSpans(markdownLocal, containerOffset ?? boundary)),
-              index,
-            );
+            updateDetailsStack(line, detailsStack, false, getCodeSpans(), index);
           }
           if (detailsStack.length === 0) {
             if (LINK_REFERENCE_CANDIDATE_RE.test(strippedLine.content)) {
@@ -373,64 +363,51 @@ function scanStableStreamingMarkdown(
     boundary = Math.min(boundary, containerOffset);
   }
 
-  const continuedOpenFence = Boolean(
-    cursor.openFence &&
-    !cursor.openFence.container &&
-    openFence === cursor.openFence &&
-    !fenceClosedDuringScan &&
-    containerOffset === null &&
-    !hasLinkReferenceDefinition &&
-    boundary === cursor.boundary,
-  );
   let lastLiteralEnd = lastLiteralOffset;
-  if (!continuedOpenFence) {
-    for (const region of ensureCodeRegions()) {
+  // The scan that completed this opener already checked it, and everything after it is its body.
+  if (!openFence || openFence !== cursor.openFence || openFence.start !== boundary) {
+    for (const region of getCodeRegions()) {
       if (!region.block) {
         continue;
       }
       if (region.start < boundary && boundary < region.end) {
         boundary = region.start;
+        if (openFence) {
+          openFence.start = null;
+        }
       }
       lastLiteralEnd = Math.max(lastLiteralEnd, region.end);
-    }
-    if (boundary < resumeCursor.boundary) {
-      resumeCursor = { ...resumeCursor, boundary };
     }
   }
 
   return {
     cursor: resumeCursor,
     rawTail,
-    continuedOpenFence,
     result: {
       boundary,
       tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
+      openFenceStart: openFence?.start ?? null,
     },
   };
 }
 
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
-  if (fence) {
-    const trimmed = content.replace(/^ {0,3}/u, "");
-    return trimmed.length > 0 && trimmed.charAt(0) !== fence.marker;
-  }
-  const first = content.charAt(0);
-  if (!first || content === "$" || content === "\\") {
+  const first = (fence ? content.trimStart() : content).charAt(0);
+  if (!first || (!fence && (content === "$" || content === "\\"))) {
     return false;
   }
-  return !/[\s`~<[\]*+\-\d>]/u.test(first);
+  return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
 }
 
-export function splitStreamingMarkdownWithState(
+export function splitStableStreamingMarkdown(
   markdownLocal: string,
   streamKey?: string,
   stablePrefixLength = markdownLocal.length,
-): StreamingMarkdownSplit & { continuedOpenFence: boolean } {
+): StreamingMarkdownSplit {
   const state = streamingMarkdownState(streamKey);
   if (!state) {
-    const scanned = scanStableStreamingMarkdown(markdownLocal);
-    return { ...scanned.result, continuedOpenFence: scanned.continuedOpenFence };
+    return scanStableStreamingMarkdown(markdownLocal).result;
   }
   const stableMarkdown = markdownLocal.slice(0, stablePrefixLength);
   const cached = state.split;
@@ -440,34 +417,17 @@ export function splitStreamingMarkdownWithState(
       ? {
           cursor: cached.cursor,
           rawTail: true,
-          continuedOpenFence: false,
-          result: { boundary: cached.result.boundary, tailRepairStart: stableMarkdown.length },
+          result: {
+            boundary: cached.result.boundary,
+            tailRepairStart: stableMarkdown.length,
+            openFenceStart: null,
+          },
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
-  state.split = {
-    cursor: scanned.cursor,
-    rawTail: scanned.rawTail,
-    result: scanned.result,
-    markdown: stableMarkdown,
-  };
-  const finalScan =
-    stablePrefixLength === markdownLocal.length
-      ? scanned
-      : scanStableStreamingMarkdown(markdownLocal, scanned.cursor);
-  return { ...finalScan.result, continuedOpenFence: finalScan.continuedOpenFence };
-}
-
-export function splitStableStreamingMarkdown(
-  markdownLocal: string,
-  streamKey?: string,
-  stablePrefixLength = markdownLocal.length,
-): StreamingMarkdownSplit {
-  const { boundary, tailRepairStart } = splitStreamingMarkdownWithState(
-    markdownLocal,
-    streamKey,
-    stablePrefixLength,
-  );
-  return { boundary, tailRepairStart };
+  state.split = { ...scanned, markdown: stableMarkdown };
+  return stablePrefixLength === markdownLocal.length
+    ? scanned.result
+    : scanStableStreamingMarkdown(markdownLocal, scanned.cursor).result;
 }
 
 const streamingRemendOptions = { katex: false, linkMode: "text-only" } satisfies RemendOptions;
@@ -500,7 +460,7 @@ export function repairStreamingMarkdownTail(tail: string, repairStart: number): 
         openFence = null;
       }
     } else if (!findRawHtmlRange(line, index)) {
-      openFence = getFenceMarker(line);
+      openFence = getFenceMarker(line, index, true);
       if (!openFence) {
         pendingSummary = updateDetailsStack(
           line,

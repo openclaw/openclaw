@@ -1,16 +1,3 @@
-type MarkdownContentFence = {
-  base?: symbol;
-  version: symbol;
-  delta: string;
-  wrapperClass: string;
-  hiddenLineCount: number;
-  expandAriaLabel?: string;
-  expandText?: string;
-  copyPayload?: string;
-  interactive: boolean;
-  full: () => MarkdownContent;
-};
-
 export type MarkdownContent =
   | string
   | { readonly html: string; readonly fragment: DocumentFragment }
@@ -28,31 +15,29 @@ export type MarkdownContent =
   | {
       readonly html: string;
       readonly fragment: undefined;
-      readonly fence: MarkdownContentFence;
+      readonly fence: {
+        base?: symbol;
+        version: symbol;
+        delta: string;
+        /** Changed chrome attributes by `data-markdown-key`; an undefined key is the block itself. */
+        attributes: [key: string | undefined, name: string, value: string][];
+        expandText?: string;
+        full: () => MarkdownContent;
+      };
     };
 
 export function markdownContentHtml(content: MarkdownContent): string {
   return typeof content === "string" ? content : content.html;
 }
 
-export function hasMarkdownContent(content: MarkdownContent): boolean {
-  if (typeof content === "string") {
-    return content.length > 0;
-  }
-  if ("fence" in content) {
-    return true;
-  }
-  return content.html.length > 0;
-}
-
 export function sameMarkdownContent(before: MarkdownContent, next: MarkdownContent): boolean {
-  if (before === next) {
-    return true;
-  }
-  if (typeof before !== "string" && typeof next !== "string") {
-    if ("fence" in before && "fence" in next) {
-      return before.fence.version === next.fence.version;
-    }
+  if (
+    typeof before !== "string" &&
+    typeof next !== "string" &&
+    "fence" in before &&
+    "fence" in next
+  ) {
+    return before.fence.version === next.fence.version;
   }
   return markdownContentHtml(before) === markdownContentHtml(next);
 }

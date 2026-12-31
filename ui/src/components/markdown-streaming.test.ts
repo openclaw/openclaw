@@ -3,8 +3,10 @@ import { i18n } from "../i18n/index.ts";
 import { markdownContentHtml } from "../lib/markdown-content.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { readMarkdownCodeBlockCopyText } from "./markdown-code-blocks.ts";
 import * as markdownDetails from "./markdown-details.ts";
 import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
+import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 import { splitStableStreamingMarkdown } from "./markdown-streaming.ts";
 import * as markdownText from "./markdown-text.ts";
 import * as markdownTokens from "./markdown-tokens.ts";
@@ -513,222 +515,111 @@ describe("community LaTeX streaming regressions", () => {
 });
 
 describe("streaming open fenced code blocks", () => {
-  it.each([
-    { name: "interactive", options: { codeBlockInteraction: "interactive" as const } },
-    { name: "wrap", options: { codeBlockInteraction: "wrap" as const } },
-    { name: "plain", options: { codeBlockChrome: "none" as const } },
-  ])(
-    "matches full-render DOM at every chunk and reuses the code text node ($name)",
-    ({ options }) => {
-      const chunks = [
-        "Intro paragraph.\n\n```ts\n",
-        "export function sum(a: number, b: number) {\n",
-        "  const total = a + b;\n",
-        "  if (total < 0) return 0;\n",
-        "  const doubled = total * 2;\n",
-        "  const label = `sum=${doubled}`;\n",
-        "  const items = [a, b, total];\n",
-        "  const prefix = items.join(",
-        ");\n",
-        "  const suffix = `<${prefix}>`;\n",
-        "  console.log(label, ",
-        "suffix);\n",
-        "  return doubled;\n",
-        "}\n",
-        "```\n\nDone.",
-      ];
-      const streamKey = `fence-parity-${options.codeBlockInteraction ?? options.codeBlockChrome}`;
-      const incHost = document.createElement("div");
-      const refHost = document.createElement("div");
-      const inc = new MarkdownDomReconciler(incHost);
-      const ref = new MarkdownDomReconciler(refHost);
-      let source = "";
-      let trackedCode: Element | null = null;
-      let trackedText: Text | null = null;
-      let preservedSteps = 0;
-      try {
-        for (let i = 0; i < chunks.length; i++) {
-          source += chunks[i]!;
-          const parts = toStreamingMarkdownDomParts(source, options, streamKey);
-          inc.update(streamKey, source, parts);
-          const unkeyed = toStreamingMarkdownDomParts(source, options);
-          ref.update(`ref-${i}`, source, unkeyed);
-          expect(incHost.innerHTML.replaceAll("<!---->", "")).toBe(
-            refHost.innerHTML.replaceAll("<!---->", ""),
-          );
-          const code = incHost.querySelector("code");
-          const text = Array.from(code?.childNodes ?? []).find(
-            (node): node is Text => node instanceof Text,
-          );
-          if (i >= 8 && i <= 11 && trackedCode && trackedText) {
-            expect(code).toBe(trackedCode);
-            expect(text).toBe(trackedText);
-            preservedSteps++;
-          }
-          if (i === 7 && code && text instanceof Text) {
-            trackedCode = code;
-            trackedText = text;
-          }
-        }
-        expect(preservedSteps).toBeGreaterThanOrEqual(3);
-      } finally {
-        inc.dispose();
-        ref.dispose();
-      }
-    },
-  );
-
-  it("isolates interleaved fenced streams and toggles long-block class past 300 lines", () => {
-    const options = { codeBlockInteraction: "interactive" as const };
-    const hostA = document.createElement("div");
-    const hostB = document.createElement("div");
-    const recA = new MarkdownDomReconciler(hostA);
-    const recB = new MarkdownDomReconciler(hostB);
-    try {
-      let srcA = "```ts\n";
-      let srcB = "```py\n";
-      for (let line = 1; line <= 305; line++) {
-        srcA += `const row${line} = ${line};\n`;
-        if (line % 50 === 0 || line === 301) {
-          srcB += `val_${line} = ${line}\n`;
-          recB.update("stream-b", srcB, toStreamingMarkdownDomParts(srcB, options, "stream-b"));
-        }
-        if (line === 1 || line === 10 || line === 299 || line === 301 || line === 305) {
-          recA.update("stream-a", srcA, toStreamingMarkdownDomParts(srcA, options, "stream-a"));
-        }
-      }
-      const refAHost = document.createElement("div");
-      const refBHost = document.createElement("div");
-      const refA = new MarkdownDomReconciler(refAHost);
-      const refB = new MarkdownDomReconciler(refBHost);
-      try {
-        refA.update("ref-a", srcA, toStreamingMarkdownDomParts(srcA, options));
-        refB.update("ref-b", srcB, toStreamingMarkdownDomParts(srcB, options));
-        expect(hostA.innerHTML).toBe(refAHost.innerHTML);
-        expect(hostB.innerHTML).toBe(refBHost.innerHTML);
-        expect(hostA.querySelector(".code-block-wrapper--long")).not.toBeNull();
-        expect(hostB.querySelector(".code-block-wrapper--long")).toBeNull();
-      } finally {
-        refA.dispose();
-        refB.dispose();
-      }
-    } finally {
-      recA.dispose();
-      recB.dispose();
-    }
+  const interactive = { codeBlockInteraction: "interactive" as const };
+  const visible = (host: Element) => host.innerHTML.replace(/<!--.*?-->/gu, "");
+  const blocks = (host: Element) => ({
+    code: Array.from(host.querySelectorAll("pre code"), (code) => code.textContent),
+    copy: Array.from(
+      host.querySelectorAll<HTMLElement>(".code-block-copy"),
+      readMarkdownCodeBlockCopyText,
+    ),
   });
+  let streams = 0;
 
-  it("falls back when a fence closes and opens another fence with a link reference definition", () => {
-    const options = { codeBlockInteraction: "interactive" as const };
+  function mountStream(options: MarkdownRenderOptions) {
+    const key = `open-fence-${streams++}`;
     const host = document.createElement("div");
-    const refHost = document.createElement("div");
-    const rec = new MarkdownDomReconciler(host);
-    const ref = new MarkdownDomReconciler(refHost);
-    try {
-      const first = "```ts\na\n";
-      const second = first + "```\n\n[x]: /url\n\n```py\nb";
-      rec.update(
-        "refdef-fence",
-        first,
-        toStreamingMarkdownDomParts(first, options, "refdef-fence"),
-      );
-      rec.update(
-        "refdef-fence",
-        second,
-        toStreamingMarkdownDomParts(second, options, "refdef-fence"),
-      );
-      ref.update("refdef-ref", second, toStreamingMarkdownDomParts(second, options));
-      expect(host.innerHTML.replaceAll("<!---->", "")).toBe(
-        refHost.innerHTML.replaceAll("<!---->", ""),
-      );
-      expect(host.querySelectorAll("pre code")).toHaveLength(2);
-    } finally {
-      rec.dispose();
-      ref.dispose();
-    }
-  });
+    const reconciler = new MarkdownDomReconciler(host);
+    onTestFinished(() => reconciler.dispose());
+    return {
+      host,
+      write: (source: string) =>
+        reconciler.update(key, source, toStreamingMarkdownDomParts(source, options, key)),
+    };
+  }
 
-  it("preserves interaction classes across the 300-line threshold and skips token rendering on steady appends", () => {
-    const options = { codeBlockInteraction: "interactive" as const };
-    const host = document.createElement("div");
-    const rec = new MarkdownDomReconciler(host);
-    try {
-      let source =
-        "```ts\n" + Array.from({ length: 299 }, (_, i) => `const v${i} = ${i};\n`).join("");
-      rec.update(
-        "long-preserve",
-        source,
-        toStreamingMarkdownDomParts(source, options, "long-preserve"),
-      );
-      const wrapper = host.querySelector(".code-block-wrapper")!;
-      wrapper.classList.add("is-expanded", "is-wrapped");
-      const tokenSpy = vi.spyOn(markdownTokens, "renderMarkdownTokens");
-      try {
-        for (let step = 0; step < 5; step++) {
-          source += `const extra${step} = ${step};\n`;
-          rec.update(
-            "long-preserve",
-            source,
-            toStreamingMarkdownDomParts(source, options, "long-preserve"),
-          );
-        }
-        expect(tokenSpy).not.toHaveBeenCalled();
-      } finally {
-        tokenSpy.mockRestore();
-      }
-      expect(wrapper.classList.contains("code-block-wrapper--long")).toBe(true);
-      expect(wrapper.classList.contains("is-expanded")).toBe(true);
-      expect(wrapper.classList.contains("is-wrapped")).toBe(true);
-    } finally {
-      rec.dispose();
-    }
-  });
+  function expectFreshRender(host: Element, source: string, options: MarkdownRenderOptions) {
+    const freshHost = document.createElement("div");
+    const fresh = new MarkdownDomReconciler(freshHost);
+    fresh.update("fresh", source, toStreamingMarkdownDomParts(source, options));
+    expect(visible(host), JSON.stringify(source)).toBe(visible(freshHost));
+    expect(blocks(host), JSON.stringify(source)).toEqual(blocks(freshHost));
+    fresh.dispose();
+  }
 
-  it("keeps tab-indented literal code blocks intact across resumed scans", () => {
-    const first = "\ta\n\n\t```ts\n\tb\n";
-    const second = first + "\tc\n";
-    const keyed1 = toStreamingMarkdownDomParts(first, {}, "tab-literal");
-    const keyed2 = toStreamingMarkdownDomParts(second, {}, "tab-literal");
-    const unkeyed2 = toStreamingMarkdownDomParts(second, {});
-    expect(keyed1.map(markdownContentHtml).join("")).toBe(
-      toStreamingMarkdownDomParts(first, {}).map(markdownContentHtml).join(""),
-    );
-    expect(keyed2.map(markdownContentHtml).join("")).toBe(
-      unkeyed2.map(markdownContentHtml).join(""),
-    );
+  it("keeps prose out of a fence that contains a tab-indented marker", () => {
+    const { host, write } = mountStream(interactive);
+    const source = "```ts\nx\n\t```\ny\n```\n";
+    write(source);
+    write(`${source}Done.`);
+    expect(blocks(host)).toEqual({ code: ["x\n\t```\ny\n"], copy: ["x\n\t```\ny"] });
+    expect(host.querySelector("p")?.textContent).toBe("Done.");
   });
 
   it.each([
-    ["backtick", "```ts\nconst x = 1;\n  ``", "`\n\nDone."],
-    ["tilde", "~~~ts\nconst x = 1;\n  ~~", "~\n\nDone."],
-  ] as const)(
-    "closes an indented partial %s fence split across chunks without leaking prose into code or Copy",
-    (label, firstChunk, secondChunk) => {
-      const key = `fence-indented-close-${label}`;
-      const options = { codeBlockInteraction: "interactive" as const };
-      const full = firstChunk + secondChunk;
-      const container = document.createElement("div");
-      const reconciler = new MarkdownDomReconciler(container);
-      const fresh = document.createElement("div");
-      const freshReconciler = new MarkdownDomReconciler(fresh);
-      try {
-        for (const chunk of [firstChunk, full]) {
-          reconciler.update(key, chunk, toStreamingMarkdownDomParts(chunk, options, key));
+    ["tab-indented marker", "```ts\nx\n\t```\ny\n```\nDone."],
+    ["space and tab-indented marker", "~~~ts\nx\n \t~~~\ny\n~~~\nDone."],
+    ["tab marker before a blank line", "```ts\nx\n\t```\n\n```\nDone."],
+    ["tab marker in an indented fence", "  ```ts\nx\n\t```\n\n```\nDone."],
+    ["indented closer", "```ts\nx = 1;\n  ```\n\nDone."],
+    ["over-indented marker", "```ts\nx\n    ```\ny\n```\nDone."],
+    ["tilde fence", "~~~ts\n```\nx\n   ~~~~ \nDone."],
+    ["fence in a list", "- a\n\n\t```ts\n\tx\n\t```\n\nDone."],
+    ["fence after a list", "- a\n\n```ts\n\tx\n```\nDone."],
+    ["literal indented block", "\ta\n\n\t```ts\n\tb\n\tc\n"],
+    ["no language", "Intro.\n\n```\na < b\n\n& c\n```\nDone."],
+    ["definition and second fence", "```ts\na\n```\n\n[x]: /url\n\n```py\nb\n```\n[x]"],
+    ["adjacent identical fences", "```ts\na\n```\n```ts\na\nb\n```\nDone."],
+    ["collapsing block", `\`\`\`ts\n${"  row();\n".repeat(10)}\`\`\`\nDone.`],
+  ])("matches a fresh render at every split: %s", (_name, source) => {
+    let seed = 7;
+    const random = (limit: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return 1 + (seed % limit);
+    };
+    for (const options of [
+      interactive,
+      { codeBlockInteraction: "wrap" as const },
+      { codeBlockChrome: "none" as const },
+      {},
+    ]) {
+      for (const limit of [1, 5, 5, 12, 12]) {
+        const { host, write } = mountStream(options);
+        for (let end = 0; end < source.length;) {
+          end = Math.min(source.length, end + random(limit));
+          write(source.slice(0, end));
+          expectFreshRender(host, source.slice(0, end), options);
         }
-        freshReconciler.update(`${key}-fresh`, full, toStreamingMarkdownDomParts(full, options));
-        expect(container.innerHTML.replace(/<!--.*?-->/g, "")).toBe(
-          fresh.innerHTML.replace(/<!--.*?-->/g, ""),
-        );
-        expect(container.querySelector("code")?.textContent).toBe("const x = 1;\n");
-        expect(container.querySelector("p")?.textContent).toBe("Done.");
-        const copyBtn = container.querySelector<HTMLButtonElement>(".code-block-copy");
-        expect(copyBtn?.dataset.code).toBe(
-          fresh.querySelector<HTMLButtonElement>(".code-block-copy")?.dataset.code,
-        );
-      } finally {
-        reconciler.dispose();
-        freshReconciler.dispose();
+        const settled = document.createElement("div");
+        settled.innerHTML = toSanitizedMarkdownHtml(source, options);
+        expect(blocks(host)).toEqual(blocks(settled));
       }
-    },
-  );
+    }
+  });
+
+  it("appends to the same text node without rendering tokens or dropping interaction state", () => {
+    const { host, write } = mountStream(interactive);
+    let source = `\`\`\`ts\n${"row();\n".repeat(299)}`;
+    write(source);
+    const wrapper = host.querySelector(".code-block-wrapper")!;
+    const code = host.querySelector("code")!;
+    const text = Array.from(code.childNodes).find((child) => child instanceof Text);
+    wrapper.classList.add("is-expanded", "is-wrapped");
+    const renderTokens = vi.spyOn(markdownTokens, "renderMarkdownTokens");
+    onTestFinished(() => renderTokens.mockRestore());
+    for (let step = 0; step < 5; step++) {
+      source += `extra${step}();\n`;
+      write(source);
+    }
+    expect(renderTokens).not.toHaveBeenCalled();
+    expect(host.querySelector(".code-block-wrapper")).toBe(wrapper);
+    expect(host.querySelector("code")).toBe(code);
+    expect(text?.data).toBe(source.slice("```ts\n".length));
+    expect(text?.parentNode).toBe(code);
+    expect([...wrapper.classList]).toEqual(
+      expect.arrayContaining(["code-block-wrapper--long", "is-expanded", "is-wrapped"]),
+    );
+    wrapper.classList.remove("is-expanded", "is-wrapped");
+    expectFreshRender(host, source, interactive);
+  });
 });
