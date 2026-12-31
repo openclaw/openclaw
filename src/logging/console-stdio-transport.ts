@@ -237,7 +237,10 @@ export function setAsyncRegularFileConsoleEnabled(enabled: boolean): void {
   state.exiting = false;
   if (!state.hooksInstalled) {
     state.hooksInstalled = true;
-    registerProcessExitCleanup(drainAsyncRegularFileConsoleSync);
+    registerProcessExitCleanup(() => {
+      state.exiting = true;
+      state.writers.forEach((writer) => writer.drainSync());
+    });
   }
   state.targets = {
     stdout: bindRegularFile(process.stdout),
@@ -255,11 +258,6 @@ export function tryWriteAsyncRegularFileConsoleLine(
   }
   bound.writer.enqueue(bound.fd, `${line}\n`);
   return true;
-}
-
-export function drainAsyncRegularFileConsoleSync(): void {
-  state.exiting = true;
-  state.writers.forEach((writer) => writer.drainSync());
 }
 
 export async function flushConsoleStdioTransport(): Promise<void> {
