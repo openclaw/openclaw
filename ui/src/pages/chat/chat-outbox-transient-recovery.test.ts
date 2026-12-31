@@ -19,7 +19,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
@@ -342,6 +342,106 @@ describe("transient outbox delivery recovery", () => {
         expect(history.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(listStoredChatOutboxes(host)).toStrictEqual([]);
       });
+    },
+  );
+
+  it.each(["idle", "busy", "error", "timeout", "second", "disconnect", "replacement"] as const)(
+    "keeps a pending idle check scoped to its queued message (%s)",
+    async (action) => {
+      let readingStarted = false;
+      const reading = Promise.withResolvers<RequestFrame>();
+      const pending = new GatewayPendingRequests({
+        createRequestId: () => "idle-check",
+        createRequestError: () => gatewayRequestError("INVALID_REQUEST", "Stale idle check"),
+        nowMs: Date.now,
+      });
+      const send = vi.fn(started);
+      const active = idleChatHistory();
+      active.sessionInfo.hasActiveRun = true;
+      active.sessionInfo.sessionId = "conversation";
+      const host = makeChatHost({
+        client: clientWithRequest((method, params, options) => {
+          if (method === "chat.send") {
+            return Promise.resolve(send(params));
+          }
+          if (method === "chat.history" && !readingStarted) {
+            readingStarted = true;
+            return pending.request(
+              { send: (raw) => reading.resolve(JSON.parse(raw) as RequestFrame) },
+              method,
+              params,
+              options,
+            );
+          }
+          return Promise.resolve(active);
+        }),
+        currentSessionId: "conversation",
+        chatQueue: (action === "second" ? ["first", "second"] : ["first"]).map((id) => ({
+          id,
+          text: id,
+          sendRunId: id + "-send",
+          createdAt: 1,
+          sessionKey: "agent:main",
+          sendState: "waiting-idle" as const,
+          sessionId: "conversation",
+          sendAttempts: 0,
+        })),
+      });
+      admitHostQueueItems(host);
+      const draining = resumeStoredChatOutboxes(host);
+      const frame = await reading.promise;
+      expect(send).not.toHaveBeenCalled();
+      host.chatRunId = "active";
+      if (action === "replacement") {
+        host.currentSessionId = "other";
+      }
+      if (action === "disconnect") {
+        host.connected = false;
+        host.connectionEpoch++;
+      }
+      const id = action === "second" ? "second" : "first";
+      const click = steerQueuedChatMessage(host, id);
+      const superseded = action !== "second" && action !== "replacement" && action !== "disconnect";
+      const repeat = action === "busy" ? steerQueuedChatMessage(host, id) : undefined;
+      try {
+        await vi.dynamicImportSettled();
+        if (superseded) {
+          await waitForFast(() => expect(send).toHaveBeenCalledTimes(1));
+        } else {
+          expect(send).not.toHaveBeenCalled();
+        }
+      } finally {
+        if (action === "timeout") {
+          pending.flush(requestTimeout("chat.history"));
+        } else {
+          pending.handleResponse({
+            type: "res",
+            id: frame.id,
+            ...(action === "error"
+              ? { ok: false, error: { code: "INVALID_REQUEST", message: "Stale idle check" } }
+              : {
+                  ok: true,
+                  payload:
+                    action === "idle"
+                      ? { ...active, sessionInfo: { ...active.sessionInfo, hasActiveRun: false } }
+                      : active,
+                }),
+          });
+        }
+        await Promise.all([draining, click, repeat]);
+      }
+      if (superseded || action === "second") {
+        expect(send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: id, queueMode: "steer", sessionId: "conversation" }),
+        );
+        expect(send.mock.calls[0]?.[0]).not.toHaveProperty("expectedLeafEntryId");
+        expect(host.lastError).toBeNull();
+        if (superseded) {
+          expectDrained(host);
+        }
+      } else {
+        expect(send).not.toHaveBeenCalled();
+      }
     },
   );
 
