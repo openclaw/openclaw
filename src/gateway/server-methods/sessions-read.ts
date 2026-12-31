@@ -1,5 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import {
   ErrorCodes,
   errorShape,
@@ -58,6 +59,8 @@ import { searchRecallSessionTranscripts } from "./sessions-search-recall.js";
 import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+const windowSearches = new Map<string, { query: string; controller: AbortController }>();
 
 function sessionSearchError(error: unknown) {
   if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -120,6 +123,13 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const windowKey = client?.connId && JSON.stringify([client.connId, params.scope]);
+      let search = windowKey ? windowSearches.get(windowKey) : undefined;
+      if (windowKey && search?.query !== query) {
+        search?.controller.abort(new WorkerTaskQueueAbortError("Replaced by a newer search"));
+        search = { query, controller: new AbortController() };
+        windowSearches.set(windowKey, search);
+      }
       try {
         const pins = prepareSessionPinRead(options);
         if (!pins.canFilter && params.scope.pinned !== undefined) {
@@ -138,6 +148,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           scope: params.scope,
           context,
           client: client ?? null,
+          superseded: search?.controller.signal,
           onPhase: timing?.mark,
           onResult: (result) => {
             timing?.mark("response");
@@ -148,6 +159,10 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         });
       } catch (error) {
         respond(false, undefined, sessionSearchError(error));
+      } finally {
+        if (windowKey && windowSearches.get(windowKey) === search) {
+          windowSearches.delete(windowKey);
+        }
       }
       return;
     }
