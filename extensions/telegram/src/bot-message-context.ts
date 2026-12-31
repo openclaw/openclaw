@@ -404,6 +404,7 @@ export const buildTelegramMessageContext = async ({
       bindingResolution: bindingMode.binding,
     });
     if (!ensured.ok) {
+      await bodyResult.sendDeferredTranscriptEcho?.(false);
       logVerbose(
         `telegram: configured ACP binding unavailable for ${bindingMode.binding.record.conversation.conversationId}: ${ensured.error}`,
       );
@@ -416,6 +417,7 @@ export const buildTelegramMessageContext = async ({
       return null;
     }
   }
+  await bodyResult.sendDeferredTranscriptEcho?.(true);
 
   const senderMedia =
     isGroup && requireMention && bodyResult.effectiveWasMentioned && !bodyResult.commandSource

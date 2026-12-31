@@ -279,9 +279,9 @@ export async function resolveTelegramInboundBody(params: {
       };
       preflightTranscript = await transcribeFirstAudio({
         ctx: tempCtx,
-        cfg: isGroup ? telegramPreflightAudio.suppress(cfg) : cfg,
+        cfg: isGroup || params.acpBinding ? telegramPreflightAudio.suppress(cfg) : cfg,
         agentDir: undefined,
-        preserveIdleDeadline: !isGroup,
+        preserveIdleDeadline: !isGroup && !params.acpBinding,
       });
     } catch (err) {
       logVerbose(`telegram: audio preflight transcription failed: ${String(err)}`);
@@ -290,7 +290,7 @@ export async function resolveTelegramInboundBody(params: {
   const audioTranscribedMediaIndex =
     preflightTranscript === undefined ? undefined : materializedAudioIndex;
   const sendDeferredGroupEcho = async (preserveIdleDeadline: boolean) => {
-    if (!isGroup || !preflightTranscript) {
+    if ((!isGroup && !params.acpBinding) || !preflightTranscript) {
       return;
     }
     await telegramPreflightAudio.send({
@@ -450,9 +450,12 @@ export async function resolveTelegramInboundBody(params: {
     return null;
   }
 
-  await sendDeferredGroupEcho(true);
+  if (!params.acpBinding) {
+    await sendDeferredGroupEcho(true);
+  }
 
   return {
+    ...(params.acpBinding ? { sendDeferredTranscriptEcho: sendDeferredGroupEcho } : {}),
     originatingTo,
     bodyText,
     rawBody,
