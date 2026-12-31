@@ -521,6 +521,16 @@ export async function prepareTtsProviderConfiguration(params: {
     return { configured, providerConfig: context.providerConfig };
   }
   const cfg = context.cfg;
+  let agentDir = context.agentDir?.trim();
+  if (!agentDir) {
+    const { resolveAgentDir, tryResolveAmbientOwnerAgentId } =
+      await import("../agents/agent-scope-config.js");
+    const agentId = tryResolveAmbientOwnerAgentId(cfg);
+    if (!agentId) {
+      return { configured: false, providerConfig: context.providerConfig };
+    }
+    agentDir = resolveAgentDir(cfg, agentId);
+  }
   const rawConfig = asNonArrayRecord(params.config.rawConfig);
   const normalize = (candidateConfig: SpeechProviderConfig) =>
     provider.resolveConfig?.({
@@ -561,7 +571,7 @@ export async function prepareTtsProviderConfiguration(params: {
         config: cfg,
         modelBaseUrl: providerConfig.baseUrl,
       }),
-      agentDir: context.agentDir,
+      agentDir,
       profileTypes: ["api_key"],
     }),
   );
