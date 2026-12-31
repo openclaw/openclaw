@@ -56,6 +56,7 @@ internal fun chatPluginResults(
   return messages
     .take(answerIndex)
     .takeLastWhile { it.role != "user" }
+    .filter { it.runId == null || answer.runId == null || it.runId == answer.runId }
     .flatMap { it.content }
     .mapNotNull { part -> part.toolActivity?.let { tool -> tool.pluginResult?.let { tool.toolCallId to it } } }
     .toMap()

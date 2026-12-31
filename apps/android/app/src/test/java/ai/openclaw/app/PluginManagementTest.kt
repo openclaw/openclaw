@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import kotlinx.coroutines.runBlocking
@@ -148,6 +149,29 @@ class PluginManagementTest {
       val requests = gateway.requests.filter { it.method == "plugins.install" }
       assertEquals(2, requests.size)
       assertEquals(json.parseToJsonElement("""{"source":"clawhub","packageName":"@openclaw/github","version":"1.3.0"}"""), requests.last().params)
+    }
+
+  @Test
+  fun savedInstallThatCannotStartIsNotOfferedAgain() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { request ->
+        when (request.method) {
+          "plugins.catalog.get" -> """{"plugin":{"id":"ch_github","catalog":{"official":true},"local":{"installed":false,"action":"install"}},"detail":{"packageName":"@openclaw/github"}}"""
+          "plugins.list" -> """{"mutationAllowed":true,"plugins":[]}"""
+          "plugins.install" -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "GitHub could not start.", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, savedPluginId = "github")))
+          else -> null
+        }
+      }
+      runtime.loadPluginListing("ch_github")
+      gateway.await { runtime.pluginsState.value.listings["ch_github"] is GatewayPluginListingState.Loaded }
+
+      runtime.installPlugin("ch_github")
+      val saved = GatewayPluginInstall.Stage.Installed(restartRequired = false, warnings = listOf("GitHub could not start."))
+      gateway.await { runtime.pluginsState.value.installs["ch_github"]?.stage == saved }
+      runtime.installPlugin("ch_github")
+      assertEquals(1, gateway.requests.count { it.method == "plugins.install" })
     }
 
   @Test

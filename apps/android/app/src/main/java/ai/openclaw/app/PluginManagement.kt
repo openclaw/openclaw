@@ -359,7 +359,13 @@ internal class GatewayPlugins(
         val proven = readInventory(connection)?.contains(install) == true
         install.copy(stage = if (proven) GatewayPluginInstall.Stage.Installed(restartRequired = false) else GatewayPluginInstall.Stage.Unknown)
       } catch (err: GatewayRequestRejected) {
-        install.copy(stage = pluginInstallRefusal(err.gatewayError))
+        val savedId = err.gatewayError.details?.savedPluginId
+        if (savedId == null) {
+          install.copy(stage = pluginInstallRefusal(err.gatewayError))
+        } else {
+          readInventory(connection)
+          install.copy(pluginId = savedId, stage = GatewayPluginInstall.Stage.Installed(restartRequired = false, warnings = listOf(err.gatewayError.message.trim())))
+        }
       } catch (_: Throwable) {
         install.copy(stage = GatewayPluginInstall.Stage.Failed(message = null))
       }

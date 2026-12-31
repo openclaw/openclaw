@@ -384,6 +384,7 @@ internal fun ChatPluginScreen(
           target = target,
           listingState = listingState,
           inventoryLoaded = state.inventory != null,
+          inventoryFailed = unread,
           connection = connection,
           unconfirmed = install != null,
           gatewayName = gatewayName,
@@ -404,6 +405,7 @@ private fun PluginListingPage(
   target: ChatPluginTarget,
   listingState: GatewayPluginListingState?,
   inventoryLoaded: Boolean,
+  inventoryFailed: Boolean,
   connection: GatewayConnectionDisplay,
   unconfirmed: Boolean,
   gatewayName: String,
@@ -456,6 +458,12 @@ private fun PluginListingPage(
 
       target.catalogId == null && inventoryLoaded -> {
         CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("Plugin unavailable"), nativeString("Back"), onAction = onBack)
+      }
+
+      target.catalogId == null && inventoryFailed -> {
+        CatalogFallback(ImageVector.vectorResource(R.drawable.ic_symbol_sync_problem), nativeString("Couldn’t load this plugin")) {
+          ClawSecondaryButton(nativeString("Refresh"), onRefresh)
+        }
       }
 
       else -> {
