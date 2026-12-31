@@ -4,6 +4,44 @@ import UIKit
 @testable import OpenClawWatchApp
 
 struct WatchTypographyTests {
+    @MainActor
+    @Test(arguments: [DynamicTypeSize.large, .xxLarge])
+    func `40 mm chat composer keeps the Write title visible beside the voice button`(_ size: DynamicTypeSize) throws {
+        var titleIsTruncated: Bool?
+        let composer = WatchChatComposer(
+            onComposeMessage: {},
+            onStartVoiceTurn: {},
+            isAwaitingVoiceReply: false,
+            onCancelVoiceTurn: {},
+            isSpeaking: false,
+            onStopSpeaking: {})
+            .overlayPreferenceValue(Text.LayoutKey.self) { labels in
+                titleIsTruncated = labels.first?.layout.isTruncated
+                return Color.clear
+            }
+            .environment(\.locale, Locale(identifier: "en"))
+            .dynamicTypeSize(size)
+            .frame(width: 136)
+
+        _ = try #require(ImageRenderer(content: composer).cgImage)
+        #expect(titleIsTruncated == false)
+    }
+
+    @Test func `chat headers identify new replies and keep system messages distinct`() {
+        let user = WatchChatItem(id: "1", role: "user", text: "Hello")
+        let reply = WatchChatItem(id: "2", role: "assistant", text: "Hello!")
+        let followUp = WatchChatItem(id: "3", role: "Assistant", text: "How can I help?")
+        let system = WatchChatItem(id: "4", role: "system", text: "Session started")
+
+        #expect(!user.showsSender(after: reply, compact: false))
+        #expect(reply.showsSender(after: nil, compact: false))
+        #expect(reply.showsSender(after: user, compact: false))
+        #expect(!followUp.showsSender(after: reply, compact: false))
+        #expect(followUp.showsSender(after: system, compact: false))
+        #expect(!reply.showsSender(after: user, compact: true))
+        #expect(system.showsSender(after: reply, compact: true))
+    }
+
     @Test func `bundled fonts load from watch app bundle`() {
         for name in [
             "RedHatDisplay-Regular",
