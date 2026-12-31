@@ -122,11 +122,11 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.chatMessage).toBe(chatMessage);
       expect(host.chatReplyTarget?.text).toBe(ambiguous);
       host.chatReplyTarget = reply;
-      await handleSendChat(host);
+      await expect(handleSendChat(host)).resolves.toBe(false);
       expect(host.chatMessage).toBe(chatMessage);
       expect(host.chatReplyTarget).toEqual(reply);
       expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
-      await handleSendChat(host);
+      await expect(handleSendChat(host)).resolves.toBeUndefined();
       const question = "> **Bot:** $10\n\nCompare these files with $vision";
       const turn = [question, dataUrls.map((dataUrl) => expect.objectContaining({ dataUrl }))];
       expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);

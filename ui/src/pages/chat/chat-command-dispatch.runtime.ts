@@ -17,6 +17,7 @@ import {
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -43,7 +44,7 @@ import type {
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { updateQueuedMessage } from "./chat-queue.ts";
+import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
   chatSendHoldReason,
@@ -52,6 +53,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -82,6 +84,27 @@ export async function dispatchCapturedChatSlashCommand(
   request: ChatCommandAdmission | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
+    case "btw": {
+      const input = foldPastedTextAttachments(args, attachments ?? []);
+      const files = input.attachments.filter(
+        (item) => !item.selectionAnnotation && !item.workContext && !item.browserAnnotation,
+      );
+      if (files.some((item) => item.recordedAudio)) {
+        setChatError(host, t("chat.composer.recordingMainChatOnly"));
+        return "failed";
+      }
+      if (
+        input.attachments.some((item) => !item.selectionAnnotation && !item.workContext) &&
+        !uploadsEnabled(host.uploadConfig)
+      ) {
+        setChatError(host, uploadsDisabledMessage());
+        return "failed";
+      }
+      const opened = files.length
+        ? await host.openSessionCompanion?.(input.text, files)
+        : await host.openSessionCompanion?.(input.text);
+      return opened === true ? "completed" : "failed";
+    }
     case "new":
       if (!host.createChatSession) {
         setChatError(host, t("chat.commandResults.newUnavailable"));
@@ -442,6 +465,7 @@ export async function executeQueuedChatCommand(
       host,
       claimed.localCommandName ?? commandName,
       claimed.localCommandArgs ?? "",
+      claimed.attachments,
     );
     if (!ownerIsCurrent()) {
       return "stop";
@@ -489,7 +513,7 @@ export async function executeQueuedChatCommand(
         return "stop";
       }
     }
-    if (!chatOutboxOwner(host).remove(host, item.id)) {
+    if (removeQueuedMessage(host, item.id) !== "removed") {
       surfaceChatDeliveryFailure(
         host,
         outbox.sessionKey,

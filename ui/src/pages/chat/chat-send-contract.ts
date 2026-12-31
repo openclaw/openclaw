@@ -48,9 +48,5 @@ export type ChatHost = ToolStreamHost &
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
     chatFollowUpMode?: ControlUiFollowUpMode;
-    openSessionCompanion?: (
-      question: string,
-      attachments?: ChatAttachment[],
-    ) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

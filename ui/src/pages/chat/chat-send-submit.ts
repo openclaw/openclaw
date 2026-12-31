@@ -270,7 +270,7 @@ async function submitChat(
     !uploadsEnabled(host.uploadConfig)
   ) {
     setChatError(host, uploadsDisabledMessage());
-    return undefined;
+    return false;
   }
   if (intent) {
     if (draftMentions?.length) {
@@ -400,7 +400,7 @@ async function submitChat(
       }
       const question = quote + text;
       const submitKey = chatSubmitKey(host, "local", message, deliveredAttachments);
-      await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
+      return await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
         const open = () =>
           attachments
@@ -408,7 +408,7 @@ async function submitChat(
             : host.openSessionCompanion?.(question);
         const waitForOpen = Boolean(attachments) || keepReply;
         if (waitForOpen && (!(await open()) || !submitGuardOptions.isCurrent())) {
-          return;
+          return false;
         }
         const composer = clearComposer("annotations", Boolean(reply && !keepReply));
         if (keepReply && composer.previousReplyTarget) {
@@ -427,8 +427,8 @@ async function submitChat(
           opened === true,
           recovery.composer?.previousAttachments,
         );
+        return opened === true ? undefined : false;
       });
-      return undefined;
     }
     const clientPresentation = parsed?.command.clientPresentation;
     const dispatchClientPresentation = host.dispatchClientPresentation;

@@ -1,17 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createApplicationConfigCapability } from "../../app/config.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 const clearChatHistory = vi.hoisted(() => vi.fn());
@@ -52,6 +56,9 @@ function startNewChat({
       composerDraftChanged: vi.fn(),
       handleSendChat: vi.fn<ChatPageHost["handleSendChat"]>(async () => true),
     },
+  );
+  state.handleChatDraftChange.mockImplementation((next, mentions) =>
+    handleChatDraftChange(state, next, mentions),
   );
   const request = {
     sessionKey: boardSessionKey,
@@ -142,74 +149,201 @@ describe("createCapturedChatSession on a chat with a board", () => {
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });
 
-  it.each(["uncertain", "rejected", "unavailable", "queued-failure"] as const)(
-    "recovers the unsent /new text and files without replacing newer input when %s",
-    async (outcome) => {
-      const attachment = createStagedAttachment("unsent-new-att");
-      for (const newerDraft of ["", "Keep this newer draft"]) {
-        clearChatHistory.mockResolvedValueOnce(outcome === "uncertain" ? "uncertain" : "completed");
-        const { state, run } = startNewChat({
-          newCommandText: "Write a checklist for moving house",
-          newCommandAttachments: [attachment],
-        });
-        state.chatMessage = newerDraft;
-        state.handleSendChat.mockImplementationOnce(async (_message, options) => {
-          if (outcome === "queued-failure") {
-            options?.onOutboxAdmitted?.({ sessionKey: boardSessionKey, runId: "first-turn" });
-          }
-          return outcome === "unavailable" ? undefined : false;
-        });
+  it.each([
+    { mode: "uncertain", newer: false, file: true },
+    { mode: "uncertain", newer: true, file: true },
+    { mode: "refusal", newer: false, file: true },
+    { mode: "refusal", newer: true, file: true },
+    { mode: "btw", newer: false, file: false },
+    { mode: "btw", newer: true, file: false },
+    { mode: "btw", newer: false, file: true },
+    { mode: "btw", newer: true, file: true },
+  ] as const)(
+    "retains the original after $mode (newer input: $newer, original file: $file)",
+    async ({ mode, newer, file }) => {
+      const suffix =
+        mode === "btw" ? "/btw Explain the original question" : "Keep the original checklist";
+      const newerDraft = "Keep this newer draft for a later message";
+      const newerPaste = "Later pasted notes must stay separate.\n".repeat(40);
+      const original = file ? createStagedAttachment("original-recovery-file") : undefined;
+      const originalDataUrl = original ? getChatAttachmentDataUrl(original) : undefined;
+      const paste: ChatAttachment = {
+        id: "newer-recovery-paste",
+        fileName: "pasted-text-later.txt",
+        mimeType: "text/plain",
+        origin: "paste",
+        dataUrl: `data:text/plain;base64,${Buffer.from(newerPaste).toString("base64")}`,
+      };
+      let disabledUploads: ReturnType<typeof createApplicationConfigCapability> | undefined;
+      if (mode === "refusal") {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json({ uploadsEnabled: false })),
+        );
+        disabledUploads = createApplicationConfigCapability({ resourceBasePath: "" });
+        await disabledUploads.refresh();
+      }
+      clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+        if (newer) {
+          host.handleChatDraftChange(newerDraft, []);
+          host.chatAttachments = [paste];
+        }
+        if (disabledUploads) {
+          host.uploadConfig = disabledUploads;
+        }
+        return mode === "uncertain" ? "uncertain" : "completed";
+      });
+      const { state, run } = startNewChat({
+        newCommandText: suffix,
+        newCommandAttachments: original ? [original] : [],
+      });
+      state.handleSendChat.mockImplementation((message, options) =>
+        handleSendChat(state, message, options),
+      );
+      const opening = vi.fn(async (_question: string, _attachments?: ChatAttachment[]) => false);
+      state.openSessionCompanion = opening;
 
-        await expect(run).resolves.toBe(true);
-        const restoresDraft = !newerDraft && outcome !== "queued-failure";
-        expect(state.chatMessage).toBe(
-          restoresDraft ? "Write a checklist for moving house" : newerDraft,
+      await expect(run).resolves.toBe(true);
+
+      expect(state.chatMessage).toBe(newer ? newerDraft : suffix);
+      if (newer) {
+        expect(state.chatAttachments).toEqual([paste]);
+      }
+      const recovered = newer
+        ? state.chatQueue[0]
+        : { text: state.chatMessage, attachments: state.chatAttachments };
+      expect(recovered?.text).toBe(suffix);
+      expect(recovered?.attachments?.map(getChatAttachmentDataUrl) ?? []).toEqual(
+        original ? [originalDataUrl] : [],
+      );
+      expect(state.chatQueue).toHaveLength(newer ? 1 : 0);
+      const saved = listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue);
+      expect(saved).toHaveLength(newer ? 1 : 0);
+      if (newer) {
+        expect(saved[0]).toMatchObject({ text: suffix, sendState: "failed" });
+        expect(saved[0]?.attachments?.map(getChatAttachmentDataUrl) ?? []).toEqual(
+          original ? [originalDataUrl] : [],
         );
-        expect(state.chatAttachments).toEqual(
-          restoresDraft ? [expect.objectContaining({ fileName: "brief.pdf" })] : [],
+      }
+      expect(state.chatComposerFallbackByScope).toEqual({});
+      expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
+      expect(opening).toHaveBeenCalledTimes(mode === "btw" ? 1 : 0);
+      expect(state.handleSendChat).toHaveBeenCalledTimes(mode === "uncertain" ? 0 : 1);
+
+      if (mode === "btw" && newer) {
+        const queued = state.chatQueue[0]!;
+        expect(queued).toMatchObject({
+          localCommandName: "btw",
+          localCommandArgs: "Explain the original question",
+        });
+        opening.mockResolvedValueOnce(true);
+
+        await retryQueuedChatMessage(state, queued.id, { source: "user" });
+
+        expect(opening).toHaveBeenCalledTimes(2);
+        expect(opening.mock.calls[1]?.[0]).toBe("Explain the original question");
+        expect(opening.mock.calls[1]?.[1]?.map(getChatAttachmentDataUrl) ?? []).toEqual(
+          original ? [originalDataUrl] : [],
         );
-        expect(state.handleSendChat).toHaveBeenCalledTimes(outcome === "uncertain" ? 0 : 1);
+        expect(state.chatQueue).toHaveLength(0);
+        expect(listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue)).toHaveLength(0);
+        expect(state.chatMessage).toBe(newerDraft);
+        expect(state.chatAttachments).toEqual([paste]);
+        expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
       }
     },
   );
 
-  it("keeps a committed but unverified first message out of the composer", async () => {
-    const suffix = "Keep the unverified first message";
-    const storage = createStorageMock();
-    vi.stubGlobal("sessionStorage", storage);
+  it.each(["session", "connection"] as const)(
+    "does not recover a failed captured message into a changed %s",
+    async (change) => {
+      clearChatHistory.mockResolvedValueOnce("completed");
+      const { state, run } = startNewChat({
+        newCommandText: "/btw Explain the original question",
+        newCommandAttachments: [createStagedAttachment("stale-original-file")],
+      });
+      const newer = createStagedAttachment("new-owner-file");
+      state.handleSendChat.mockImplementation((message, options) =>
+        handleSendChat(state, message, options),
+      );
+      state.openSessionCompanion = async () => {
+        if (change === "session") {
+          state.sessionKey = "agent:main:other-chat";
+        } else {
+          state.connectionEpoch += 1;
+        }
+        state.handleChatDraftChange("Keep this new owner draft", []);
+        state.chatAttachments = [newer];
+        return false;
+      };
+
+      await expect(run).resolves.toBe(false);
+
+      expect(state.chatMessage).toBe("Keep this new owner draft");
+      expect(state.chatAttachments).toEqual([newer]);
+      expect(state.chatQueue).toEqual([]);
+      expect(listStoredChatOutboxes(state)).toEqual([]);
+      expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
+    },
+  );
+
+  it("does not restore input already admitted to the outbox", async () => {
     clearChatHistory.mockResolvedValueOnce("completed");
-    const { state, run } = startNewChat({ newCommandText: suffix });
-    state.handleSendChat.mockImplementationOnce((message, options) =>
-      handleSendChat(state, message, options),
-    );
-    const key = storageTargetForComposer(state).key;
-    const originalGet = storage.getItem.bind(storage);
-    const originalSet = storage.setItem.bind(storage);
-    let committed = false;
-    const reader = vi.spyOn(storage, "getItem").mockImplementation((target) => {
-      if (target === key && committed) {
-        throw new Error("Storage readback unavailable");
-      }
-      return originalGet(target);
-    });
-    vi.spyOn(storage, "setItem").mockImplementation((target, value) => {
-      originalSet(target, value);
-      if (target === key && value.includes('"queue":') && value.includes(suffix)) {
-        committed = true;
-      }
+    const { state, run } = startNewChat({ newCommandText: "Keep this admitted input" });
+    state.handleSendChat.mockImplementationOnce(async (_message, options) => {
+      options?.onOutboxAdmitted?.({ sessionKey: boardSessionKey, runId: "first-turn" });
+      return false;
     });
 
     await expect(run).resolves.toBe(true);
-    expect(committed).toBe(true);
-    expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
     expect(state.chatMessage).toBe("");
-    expect(state.chatQueue).toHaveLength(1);
-    expect(state.chatQueue[0]?.text).toBe(suffix);
-    reader.mockRestore();
-    const saved = listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue);
-    expect(saved).toHaveLength(1);
-    expect(saved[0]?.text).toBe(suffix);
+    expect(state.chatAttachments).toEqual([]);
+    expect(state.chatQueue).toEqual([]);
   });
+
+  it.each(["send", "recovery"] as const)(
+    "keeps a committed but unverified %s out of the composer",
+    async (phase) => {
+      const suffix = "Keep the unverified first message";
+      const storage = createStorageMock();
+      vi.stubGlobal("sessionStorage", storage);
+      clearChatHistory.mockResolvedValueOnce(phase === "recovery" ? "uncertain" : "completed");
+      const { state, run } = startNewChat({ newCommandText: suffix });
+      if (phase === "recovery") {
+        state.handleChatDraftChange("Keep this newer draft", []);
+      }
+      state.handleSendChat.mockImplementationOnce((message, options) =>
+        handleSendChat(state, message, options),
+      );
+      const key = storageTargetForComposer(state).key;
+      const originalGet = storage.getItem.bind(storage);
+      const originalSet = storage.setItem.bind(storage);
+      let committed = false;
+      const reader = vi.spyOn(storage, "getItem").mockImplementation((target) => {
+        if (target === key && committed) {
+          throw new Error("Storage readback unavailable");
+        }
+        return originalGet(target);
+      });
+      vi.spyOn(storage, "setItem").mockImplementation((target, value) => {
+        originalSet(target, value);
+        if (target === key && value.includes('"queue":') && value.includes(suffix)) {
+          committed = true;
+        }
+      });
+
+      await expect(run).resolves.toBe(true);
+      expect(committed).toBe(true);
+      expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
+      expect(state.chatMessage).toBe(phase === "recovery" ? "Keep this newer draft" : "");
+      expect(state.chatQueue).toHaveLength(1);
+      expect(state.chatQueue[0]?.text).toBe(suffix);
+      reader.mockRestore();
+      const saved = listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue);
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.text).toBe(suffix);
+    },
+  );
 
   it("resets the chat for plain /new while history it already loaded refreshes after a reply", async () => {
     clearChatHistory.mockResolvedValueOnce("completed");

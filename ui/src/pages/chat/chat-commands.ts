@@ -43,6 +43,10 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
       newCommandAttachments?: readonly ChatAttachment[],
     ) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
+    openSessionCompanion?: (
+      question: string,
+      attachments?: ChatAttachment[],
+    ) => Promise<boolean> | boolean;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
   } & UiSessionDefaultsHost &
