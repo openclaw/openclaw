@@ -236,6 +236,8 @@ export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
     );
   }
 }
+export type ClaimedChatImage = { attachment: ChatAttachment; release: () => Promise<void> };
+
 export async function claimChatImage(
   client: GatewayClient | null | undefined,
   target: Pick<ImageManifest, "sessionKey" | "agentId" | "idempotencyKey">,
@@ -243,7 +245,7 @@ export async function claimChatImage(
   cfg: OpenClawConfig,
   assertCurrent: () => void,
   sessionId: string | undefined,
-): Promise<{ attachment: ChatAttachment; release: () => Promise<void> }> {
+): Promise<ClaimedChatImage> {
   const m = manifest.parse({
     ...target,
     mimeType: attachment.mimeType,

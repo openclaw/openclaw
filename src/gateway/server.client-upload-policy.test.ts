@@ -211,6 +211,18 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
     code: "INVALID_REQUEST",
     message: "Send a new chat's first photo inline.",
   });
+  const implicit = await invoke(
+    request(f, "sessions.send", {
+      key: "agent:main:main",
+      message: "New chat",
+      idempotencyKey: randomUUID(),
+      attachments: [{ type: "image", imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(implicit.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send a new chat's first photo inline.",
+  });
   await claim.release();
   expect(await fs.readdir(folder)).toEqual([]);
 });

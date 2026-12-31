@@ -9,6 +9,8 @@ import type { MediaFact } from "../../media/media-facts.js";
 
 export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
   origin?: MediaFact["origin"];
+  imageUploadId?: string;
+  sha256?: string;
 };
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
@@ -75,6 +77,16 @@ function normalizeAttachmentContent(content: unknown): string | undefined {
   return undefined;
 }
 
+export function isStagedChatPhoto(
+  item: RpcAttachmentInput | undefined,
+): item is RpcAttachmentInput & { imageUploadId: string } {
+  return (
+    typeof item?.imageUploadId === "string" &&
+    item.content === undefined &&
+    item.source === undefined
+  );
+}
+
 export function normalizeRpcAttachmentsToChatAttachments(
   attachments: RpcAttachmentInput[] | undefined,
 ): ChatAttachment[] {
@@ -97,7 +109,7 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
-          ...(typeof a?.imageUploadId === "string"
+          ...(isStagedChatPhoto(a)
             ? {
                 imageUploadId: a.imageUploadId,
                 sha256: typeof a.sha256 === "string" ? a.sha256 : undefined,

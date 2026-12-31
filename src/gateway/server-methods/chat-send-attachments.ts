@@ -55,7 +55,6 @@ export async function prepareChatSendAttachments(params: {
     admission.assertWorkAdmissionCurrent();
     admission.assertClientUploadAllowed?.();
   };
-  let releaseImageUpload: (() => Promise<void>) | undefined;
   let parsedMessage = inboundMessage;
   let parsedImages: Awaited<ReturnType<typeof parseMessageWithAttachments>>["images"] = [];
   let imageOrder: Awaited<ReturnType<typeof parseMessageWithAttachments>>["imageOrder"] = [];
@@ -185,21 +184,9 @@ export async function prepareChatSendAttachments(params: {
             });
             return imageSupport.value;
           };
-          const uploaded = normalizedAttachments[0];
-          let attachments = normalizedAttachments;
-          if (uploaded?.imageUploadId) {
-            const { claimChatImage } = await import("../chat-image-upload.js");
-            const claim = await claimChatImage(
-              params.client,
-              request.p,
-              uploaded,
-              cfg,
-              assertInputCurrent,
-              sessionEntry?.sessionId,
-            );
-            attachments = [claim.attachment];
-            releaseImageUpload = claim.release;
-          }
+          const attachments = admission.claimedImage
+            ? [admission.claimedImage.attachment]
+            : normalizedAttachments;
           const parsed = await parseMessageWithAttachments(inboundMessage, attachments, {
             claimVideo: async (id) =>
               (await import("../chat-video-upload.js")).claimChatVideo(
@@ -302,7 +289,6 @@ export async function prepareChatSendAttachments(params: {
       parsedImages,
       parsedMessage,
       prepareAttachmentsMs,
-      releaseImageUpload,
       ...(recordingRevision ? { recordingRevision } : {}),
     },
   };
