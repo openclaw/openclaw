@@ -128,12 +128,15 @@ async function resolveSlackGroupAllowlist(params: {
         buildWithoutToken: (input) => ({ input, resolved: false, id: undefined }),
         resolveEntries: resolveSlackChannelAllowlist,
       });
-      bindings = new Map(
+      const resolvedBindings = new Map(
         resolved.flatMap((entry): [string, string][] =>
           entry.resolved && entry.id ? [[entry.input, entry.id]] : [],
         ),
       );
-      const ids = entries.map((input) => bindings.get(input) ?? parseSlackChannelMention(input).id);
+      bindings = resolvedBindings;
+      const ids = entries.map(
+        (input) => resolvedBindings.get(input) ?? parseSlackChannelMention(input).id,
+      );
       preserveRules &&= ids.every(Boolean) && new Set(ids).size === ids.length;
       const requested = resolved.filter((entry) => selected.has(entry.input));
       const resolvedKeys = requested.flatMap((entry) =>
