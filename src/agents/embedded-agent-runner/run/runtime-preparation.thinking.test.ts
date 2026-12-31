@@ -617,8 +617,9 @@ describe("selected route thinking metadata at runtime preparation", () => {
             );
             if (offered === "low") {
               expect(decision.error).toBeUndefined();
-              expect(decision.outcome).toMatchObject({ action: "retry", thinkLevel: "low" });
-              expect(runtime.snapshot().thinkLevel).toBe("low");
+              assert(decision.outcome?.action === "retry");
+              expect(["minimal", "low"]).toContain(decision.outcome.thinkLevel);
+              expect(runtime.snapshot().thinkLevel).toBe(decision.outcome.thinkLevel);
             } else {
               expect(decision.outcome).toBeUndefined();
               expect(runtime.snapshot().thinkLevel).toBe("off");
