@@ -18,6 +18,7 @@ import {
 } from "./chat-flow.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installPaintedFrames } from "./painted-frames.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -45,6 +46,7 @@ type DisclosureFrame = {
   expanded: boolean;
   mountedBodies: number;
   rowHeight: number;
+  listHeight: number;
   rowTop: number;
   scrollHeight: number;
   scrollTop: number;
@@ -55,6 +57,7 @@ async function toggleDisclosureWithFrameTrace(
   summary: import("playwright").Locator,
   actionSelector?: string,
 ): Promise<DisclosureFrame[]> {
+  await installPaintedFrames(page);
   return await summary.evaluate((button, selector) => {
     const row = button.closest<HTMLElement>(".chat-virtual-row");
     const thread = button.closest<HTMLElement>(".chat-thread");
@@ -71,6 +74,7 @@ async function toggleDisclosureWithFrameTrace(
         mountedBodies: row.querySelectorAll(".chat-tool-msg-body, .chat-activity-group__body")
           .length,
         rowHeight: row.getBoundingClientRect().height,
+        listHeight: row.parentElement!.getBoundingClientRect().height,
         rowTop: row.getBoundingClientRect().top - thread.getBoundingClientRect().top,
         scrollHeight: thread.scrollHeight,
         scrollTop: thread.scrollTop,
@@ -90,10 +94,10 @@ async function toggleDisclosureWithFrameTrace(
         if (remaining === 0) {
           resolve(frames);
         } else {
-          requestAnimationFrame(next);
+          window.requestPaintedFrame(next);
         }
       };
-      requestAnimationFrame(next);
+      window.requestPaintedFrame(next);
     });
   }, actionSelector);
 }
@@ -106,7 +110,7 @@ function expectStableDisclosureFrames(frames: DisclosureFrame[], label = "disclo
     frames.some(
       (frame) =>
         Math.abs(frame.rowHeight - initial!.rowHeight) > 0.5 ||
-        frame.scrollHeight !== initial!.scrollHeight,
+        Math.abs(frame.listHeight - initial!.listHeight) > 0.5,
     ),
     `${label} resize`,
   ).toBe(true);
@@ -171,7 +175,7 @@ suite.define(() => {
           await page.clock.install();
           const gateway = await installMockGateway(page, {
             heldMethods: ["chat.message.get"],
-            historyMessages: Array.from({ length: 60 }, (_, index) => ({
+            historyMessages: Array.from({ length: 160 }, (_, index) => ({
               role: index % 2 === 0 ? "user" : "assistant",
               content:
                 index === 1
@@ -186,7 +190,7 @@ suite.define(() => {
             })),
           });
           await page.goto(`${suite.server.baseUrl}chat`);
-          await page.getByText("Transcript message 59.", { exact: false }).waitFor();
+          await page.getByText("Transcript message 159.", { exact: false }).waitFor();
           await waitForChatScrollIdle(page);
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
           await thread.hover();
@@ -350,6 +354,10 @@ suite.define(() => {
           }
           await page.locator(".chat-scroll-to-bottom").waitFor({ state: "visible" });
           await waitForChatScrollIdle(page);
+          const stoppedShort = await thread.evaluate(
+            (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+          );
+          expect(stoppedShort).toBeGreaterThan(0);
           if (interruption === "wheel" && reducedMotion === "reduce") {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
@@ -380,7 +388,6 @@ suite.define(() => {
             await waitForChatScrollIdle(page);
           }
           const interruptedOffset = await thread.evaluate((element) => element.scrollTop);
-          expect(interruptedOffset).toBeLessThan(during.max);
           if (interruption !== "wheel") {
             expect(interruptedOffset).toBeGreaterThan(0);
           }
@@ -525,14 +532,20 @@ suite.define(() => {
               )
               .toBeLessThanOrEqual(2);
             await page
-              .locator('.chat-bubble[data-entry-id="sizing-message-59"]')
+              .locator('.chat-bubble[data-entry-id="sizing-message-159"]')
               .waitFor({ state: "visible" });
           } else {
             await thread.hover();
             await page.mouse.wheel(0, -100_000);
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
-          await expect.poll(() => bubble.isVisible()).toBe(false);
+          await expect
+            .poll(async () => {
+              const box = (await bubble.count()) ? await bubble.boundingBox() : null;
+              const view = (await thread.boundingBox())!;
+              return box !== null && box.y < view.y + view.height && box.y + box.height > view.y;
+            })
+            .toBe(false);
           const returned = await showAdjacency();
           expect(returned.height).toBe(final.height);
           expect(Math.abs(returned.gap)).toBeLessThanOrEqual(1);

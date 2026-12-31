@@ -1748,7 +1748,7 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "ios-reactions-prompt-before")
         before.staticTexts[prompt].press(forDuration: 0.8)
         XCTAssertTrue(before.buttons["Copy Message"].waitForExistence(timeout: 3))
-        XCTAssertFalse(before.buttons["chat-add-reaction"].exists)
+        XCTAssertFalse(before.buttons["chat-reaction-choice-👍"].exists)
 
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat",
@@ -1779,11 +1779,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
 
         app.staticTexts[prompt].press(forDuration: 0.8)
-        let addReaction = app.buttons["chat-add-reaction"]
-        XCTAssertTrue(addReaction.waitForExistence(timeout: 3))
-        addReaction.tap()
-        XCTAssertTrue(picker.waitForExistence(timeout: 3))
-        XCTAssertTrue(thumbsUp.isSelected)
+        XCTAssertTrue(app.buttons["chat-reaction-choice-👍"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["chat-add-reaction"].exists)
+        XCTAssertFalse(picker.exists)
         let quickEmoji = ["👍", "❤️", "🎉", "👀", "🚀", "😂"]
         let choices = quickEmoji.map { app.buttons["chat-reaction-choice-\($0)"] }
         for choice in choices {
@@ -1796,8 +1794,12 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["chat-reaction-more"].exists)
         self.attachScreenshot(named: "ios-reactions-quick-palette")
 
-        app.buttons["chat-reaction-choice-😂"].tap()
-        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+        let preview = app.descendants(matching: .any)["chat-held-message"].firstMatch
+        XCTAssertTrue(preview.exists)
+        XCTAssertLessThan(choices[0].frame.maxY, preview.frame.minY)
+        XCTAssertLessThan(preview.frame.maxY, app.buttons["Copy Message"].frame.minY)
+        choices[5].tap()
+        XCTAssertTrue(choices[5].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat-message-reactions-", "😂"))
             .firstMatch.waitForExistence(timeout: 5))
@@ -1824,9 +1826,6 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "user-reaction-empty")
 
         message.press(forDuration: 0.8)
-        let add = app.buttons["chat-add-reaction"]
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
-        add.tap()
         let choice = app.buttons["chat-reaction-choice-😂"]
         XCTAssertTrue(choice.waitForExistence(timeout: 3))
         choice.tap()
@@ -1848,8 +1847,6 @@ extension OpenClawSnapshotUITests {
         assertUnchanged(neighbor.frame, neighborFrame)
 
         message.press(forDuration: 0.8)
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
-        add.tap()
         XCTAssertTrue(choice.waitForExistence(timeout: 3))
         choice.tap()
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
@@ -1873,9 +1870,6 @@ extension OpenClawSnapshotUITests {
         let reply = app.staticTexts["Hi! I’m here."]
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         reply.press(forDuration: 0.8)
-        let add = app.buttons["chat-add-reaction"]
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
-        add.tap()
         let choice = app.buttons["chat-reaction-choice-😂"]
         XCTAssertTrue(choice.waitForExistence(timeout: 3))
         choice.tap()
@@ -1883,11 +1877,10 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(replyPill.label.contains("😂"))
         XCTAssertEqual(promptPill.label, originalPromptLabel)
 
-        replyPill.tap()
-        let selected = app.buttons["chat-reaction-😂"]
-        XCTAssertTrue(selected.waitForExistence(timeout: 3))
-        XCTAssertTrue(selected.isSelected)
-        selected.tap()
+        reply.press(forDuration: 0.8)
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        XCTAssertTrue(choice.isSelected)
+        choice.tap()
         XCTAssertTrue(replyPill.waitForNonExistence(timeout: 5))
         XCTAssertEqual(promptPill.label, originalPromptLabel)
     }
@@ -1906,17 +1899,19 @@ extension OpenClawSnapshotUITests {
         ]
         XCTAssertTrue(assistant.waitForExistence(timeout: 8))
         // An unreacted reply has no footer or action bar at rest.
-        for action in ["Copy Message", "Reply", "Listen", "chat-add-reaction"] {
+        for action in ["Copy Message", "Reply", "Listen", "chat-reaction-choice-👍"] {
             XCTAssertFalse(app.buttons[action].exists, action)
         }
 
         // Holding the reply opens its menu instead of selecting a word.
         assistant.press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["Copy Message"].waitForExistence(timeout: 3))
-        for action in ["chat-add-reaction", "Select Text", "Reply", "Listen"] {
+        for action in ["chat-reaction-choice-👍", "Select Text", "Reply", "Listen"] {
             XCTAssertTrue(app.buttons[action].exists, action)
         }
         self.attachScreenshot(named: "assistant-message-menu")
+        app.buttons["chat-reaction-more"].tap()
+        XCTAssertTrue(app.textFields["chat-reaction-emoji-input"].waitForExistence(timeout: 3))
     }
 
     func testShortMessageTextSelectionStartsAtMediumAndExpands() throws {

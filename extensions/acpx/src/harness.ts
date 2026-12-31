@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   AgentHarnessCompactParams,
   AgentHarnessV2,
@@ -10,6 +11,7 @@ import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
+import { nativeBindingResource, type NativeSessionBindings } from "./native-session-binding.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 import { projectVibeMistralModels } from "./vibe-model.js";
 
@@ -182,6 +184,7 @@ export function createAcpNativeSessionControls(params: {
   label: string;
   api: OpenClawPluginApi;
   getRuntime: (context: OpenClawPluginServiceContext) => Promise<CompleteAcpRuntime>;
+  bindings?: NativeSessionBindings;
 }) {
   const inspect = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
   const launch = () => {
@@ -191,7 +194,16 @@ export function createAcpNativeSessionControls(params: {
     }
     return inspection.launch.argv;
   };
+  const resource = (chat: AcpNativeSessionChat) =>
+    harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId);
   return {
+    binding: (chat: AcpNativeSessionChat) => params.bindings?.read(resource(chat)),
+    refresh: (
+      chat: AcpNativeSessionChat,
+      expectedRevision: string,
+      operationId: string,
+      assertCurrent: () => void,
+    ) => params.bindings?.reserve(resource(chat), { expectedRevision, operationId }, assertCurrent),
     installed: () => inspect()?.launch.kind === "installed",
     async list(chat: AcpNativeSessionChat, signal: AbortSignal, cursor?: string) {
       const { listAgentSessions } = await import("acpx/runtime");
@@ -214,9 +226,14 @@ export function createAcpNativeSessionControls(params: {
         stateDir: params.api.runtime.state.resolveStateDir(),
         logger: params.api.logger,
       });
+      const key = resource(chat);
+      const binding = await params.bindings?.read(key);
+      if (binding?.pending) {
+        throw new Error("A native session refresh is pending.");
+      }
       const target = {
         agentId: chat.agentId,
-        sessionKey: harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId),
+        sessionKey: binding ? nativeBindingResource(key, binding.revision) : key,
         agent: params.agent,
         agentCommand: launch(),
         mode: "persistent" as const,
@@ -240,6 +257,7 @@ export function createAcpAgentHarness(params: {
   shutdown: () => Promise<void> | void;
   api: OpenClawPluginApi;
   getRuntime: (context: OpenClawPluginServiceContext) => Promise<CompleteAcpRuntime>;
+  bindings?: NativeSessionBindings;
 }): AgentHarnessV2 {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
@@ -293,9 +311,13 @@ export function createAcpAgentHarness(params: {
   ) => {
     const runtime = await runtimeFor(input.workspaceDir);
     assertCurrent();
+    const key = resource(input.agentId, input.sessionId);
+    const binding = await params.bindings?.read(key);
+    assertCurrent();
+    const activeResource = binding ? nativeBindingResource(key, binding.revision) : key;
     const handles = [];
     for (const variant of variants) {
-      const sessionKey = `${resource(input.agentId, input.sessionId)}${variant}`;
+      const sessionKey = `${activeResource}${variant}`;
       const handle = await runtime.findSession({
         sessionKey,
         agent: params.agent,
@@ -520,13 +542,28 @@ export function createAcpAgentHarness(params: {
             workspaceDir: input.workspaceDir,
           })
         : undefined;
+      const launchCommand = inspection.launch.argv;
       return await runAcpHarnessAttempt({
         input,
         runtime,
         agent: params.agent,
         harnessId: id,
+        bindings: params.bindings,
+        assertRefreshLaunchCurrent: () => {
+          generation.signal.throwIfAborted();
+          const current = createAcpxAgentRegistry(
+            params.api.runtime.config.current().plugins?.entries?.acpx?.config,
+          ).inspect(params.agent);
+          if (
+            !params.isEnabled() ||
+            current?.launch.kind !== "installed" ||
+            !isDeepStrictEqual(current.launch.argv, launchCommand)
+          ) {
+            throw new Error("ACP launch configuration changed during native session refresh.");
+          }
+        },
         label: params.label,
-        command: inspection.launch.argv,
+        command: launchCommand,
         generationSignal: generation.signal,
         ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
           ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }

@@ -30,6 +30,7 @@ import {
   createAgentEventDeliveryStartOrder,
   type AgentEventBridgeParams,
 } from "./agent-event-bridge.js";
+import { takeFastModeAutoOff, takeFastModeAutoReset } from "./fast-mode-auto-progress.js";
 
 type RunCliAgentInternalParams = RunCliAgentParams & {
   awaitSessionDiffBaseline?: () => Promise<void>;
@@ -269,20 +270,21 @@ async function runCliAgentWithLifecycleInternal(
       });
     } catch {}
   };
-  const maybeAnnounceFastModeAutoOff = async () => {
-    if (params.runParams.fastMode !== "auto" || fastModeAutoProgressState.offAnnounced) {
-      return;
-    }
-    const next = resolveFastModeForElapsed({
+  const resolveCurrentFastMode = () =>
+    resolveFastModeForElapsed({
       mode: "auto",
       startedAtMs: fastModeStartedAtMs,
       fastAutoOnSeconds: fastModeAutoOnSeconds,
     });
-    if (next.enabled) {
-      return;
+  const maybeAnnounceFastModeAutoOff = async () => {
+    const next = takeFastModeAutoOff(
+      params.runParams.fastMode,
+      fastModeAutoProgressState,
+      resolveCurrentFastMode,
+    );
+    if (next) {
+      await emitFastModeAutoProgress(next);
     }
-    fastModeAutoProgressState.offAnnounced = true;
-    await emitFastModeAutoProgress(next);
   };
   let lifecycleStarted = false;
   const startLifecycle = () => {
@@ -518,18 +520,15 @@ async function runCliAgentWithLifecycleInternal(
     await params.onErrorBeforeLifecycle?.(err);
     throw err;
   } finally {
-    if (
-      params.runParams.isFinalFallbackAttempt !== false &&
-      params.runParams.fastMode === "auto" &&
-      fastModeAutoProgressState.offAnnounced &&
-      !fastModeAutoProgressState.resetAnnounced
-    ) {
-      fastModeAutoProgressState.resetAnnounced = true;
-      await emitFastModeAutoProgress({
-        enabled: true,
-        elapsedSeconds: 0,
-        fastAutoOnSeconds: fastModeAutoOnSeconds,
-      });
+    if (params.runParams.isFinalFallbackAttempt !== false) {
+      const reset = takeFastModeAutoReset(
+        params.runParams.fastMode,
+        fastModeAutoProgressState,
+        fastModeAutoOnSeconds,
+      );
+      if (reset) {
+        await emitFastModeAutoProgress(reset);
+      }
     }
   }
 }

@@ -173,6 +173,7 @@ test("rebuilds resident thinking facts on config and catalog publication", () =>
     await projection.ensureMaterialized();
     expect(read()).toMatchObject({
       thinkingLevel: "medium",
+      effectiveThinkingLevel: "off",
       thinkingDefault: "off",
       thinkingOptions: ["off", "ultra"],
     });
