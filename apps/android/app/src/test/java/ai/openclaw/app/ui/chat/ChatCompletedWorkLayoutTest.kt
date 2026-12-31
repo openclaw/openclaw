@@ -24,7 +24,6 @@ import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -34,10 +33,8 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -97,7 +94,6 @@ class ChatCompletedWorkLayoutTest {
   private lateinit var controller: ChatController
   private var previousRuntime: NodeRuntime? = null
   private var restoreAnimatorScale: (() -> Unit)? = null
-  private val chatVisible = mutableStateOf(true)
 
   @Volatile private var historyResponse = HISTORY
 
@@ -179,18 +175,16 @@ class ChatCompletedWorkLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         Box(Modifier.size(width = 360.dp, height = 800.dp).background(ClawTheme.colors.canvas).clipToBounds()) {
-          if (chatVisible.value) {
-            ChatScreen(
-              viewModel = model,
-              offlineNotice = ChatOfflineNoticeKind.None,
-              talkActive = false,
-              showSidebarButton = true,
-              onOpenSidebar = {},
-              onToggleTalk = {},
-              onOpenDashboard = {},
-              onOpenGatewaySettings = {},
-            )
-          }
+          ChatScreen(
+            viewModel = model,
+            offlineNotice = ChatOfflineNoticeKind.None,
+            talkActive = false,
+            showSidebarButton = true,
+            onOpenSidebar = {},
+            onToggleTalk = {},
+            onOpenDashboard = {},
+            onOpenGatewaySettings = {},
+          )
         }
       }
     }
@@ -205,10 +199,10 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   @Config(sdk = [31])
-  fun browserDismissalSurvivesRefreshAndSessionSwitchUntilReopenedOrNewToolPresentation() {
-    fun browserResult(id: String) =
+  fun browserTabStaysUnderItsReplyAndReopensFromTheChatMenu() {
+    val tab =
       JsonObject(
-        toolResult(id, "browser", "Browser ready", false) +
+        toolResult("browser-first", "browser", "Browser ready", false) +
           (
             "details" to
               buildJsonObject {
@@ -224,35 +218,19 @@ class ChatCompletedWorkLayoutTest {
               }
           ),
       )
-
-    val original = browserResult("browser-first")
-    showToolResults(listOf(original))
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-    capture("browser-unavailable")
-    composeRule.onNodeWithText("Browser view unavailable. Update your Gateway and use its bundled web app.").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Control browser").assertIsNotEnabled()
-    val reader = composeRule.onNode(hasScrollToIndexAction())
-    val boundsWithBrowser = reader.getUnclippedBoundsInRoot()
-    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
-    val boundsWithoutBrowser = reader.getUnclippedBoundsInRoot()
-    assertTrue(boundsWithoutBrowser.bottom - boundsWithoutBrowser.top > boundsWithBrowser.bottom - boundsWithBrowser.top)
-    composeRule.runOnIdle { chatVisible.value = false }
-    composeRule.runOnIdle { chatVisible.value = true }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
-
-    showToolResults(listOf(JsonObject(original + ("content" to JsonPrimitive("Refreshed browser result")))))
-    composeRule.waitUntil {
-      composeRule.runOnIdle {
-        model.chatMessages.value
-          .singleOrNull()
-          ?.content
-          ?.singleOrNull()
-          ?.toolActivity
-          ?.result == "Refreshed browser result"
+    val reply =
+      buildJsonObject {
+        put("role", "assistant")
+        put("content", "The travel page is open.")
+        put("timestamp", 1783555003000L)
+        put("__openclaw", buildJsonObject { put("id", "browser-reply") })
       }
-    }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+    showToolResults(listOf(tab, reply))
+    composeRule.onNodeWithText("example.test").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").assertDoesNotExist()
+
     for (session in listOf(OTHER_SESSION, SESSION)) {
       composeRule.runOnIdle { model.switchChatSession(session, "main") }
       composeRule.waitUntil {
@@ -260,22 +238,15 @@ class ChatCompletedWorkLayoutTest {
           model.chatSessionKey.value == session && !model.chatHistoryLoading.value &&
             model.chatMessages.value
               .lastOrNull()
-              ?.entryId == if (session == SESSION) "browser-first" else "work-final"
+              ?.entryId == if (session == SESSION) "browser-reply" else "work-final"
         }
       }
-      composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+      if (session == OTHER_SESSION) composeRule.onNodeWithText("example.test").assertDoesNotExist()
     }
-
+    composeRule.onNodeWithText("example.test").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Chat actions").performTouchInput { click() }
     composeRule.onNodeWithText("Browser").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
-    showToolResults(listOf(browserResult("browser-next")))
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-
-    composeRule.runOnIdle { runtime.disconnect() }
-    composeRule.waitUntil { composeRule.runOnIdle { !model.gatewayConnectionDisplay.value.isConnected } }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Close").assertIsDisplayed()
   }
 
   @Test
