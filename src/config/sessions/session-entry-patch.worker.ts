@@ -2,7 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  withSqliteDatabaseWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
 import type {
   SqliteWorkerBackend,
@@ -42,15 +45,18 @@ import {
 import type {
   SessionEntryPatchCommit,
   SessionEntryPatchCommitted,
+  SessionEntryPatchGroupCommitted,
   SessionEntryPatchReceipt,
   SessionEntryPatchReduction,
   SessionEntryPatchSelection,
 } from "./session-entry-patch.types.js";
 import { sealSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionWorkerDatabaseBinding = {
@@ -332,6 +338,126 @@ export function commitSessionEntryPatch(
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
   });
+}
+
+export function commitSessionEntryPatchGroup(
+  { patches }: { patches: readonly SessionEntryPatchReduction[] },
+  { writeTransaction, admit }: AgentWorkerOperationContext,
+): SessionEntryPatchReceipt {
+  return writeTransaction(
+    "session-entry.patch.group",
+    "Session patch group",
+    (database) => {
+      admit("transaction", { kind: "session-entry-patch-group-validated" });
+      const previous = new Map<string, SessionEntry>();
+      const current = new Map<string, SessionEntry>();
+      const postimages: SessionEntryWritePostimages = new Map();
+      const actorPublications: Array<{
+        actorPatch: NonNullable<ReturnType<typeof prepareSessionActorEntryPatch>>;
+        postimages: SessionEntryWritePostimages;
+      }> = [];
+      let validatedCanonicalKeys = false;
+      const committedPatches = patches.map(
+        (input): SessionEntryPatchGroupCommitted["patches"][number] =>
+          withSqliteDatabaseWriteScope(
+            database.db,
+            collectSessionEntryLookupKeys(input.sessionKey),
+            () => {
+              const actorPatch = prepareSessionActorEntryPatch(database, input.sessionKey);
+              const predicate = actorPatch
+                ? actorPatch.readPredicate(input.shouldCommitIf)
+                : readSessionEntryPatchPredicate(database, input.sessionKey, input.shouldCommitIf);
+              if (!predicate.matches) {
+                return { kind: "session-entry-patch", entry: null, applied: false };
+              }
+              if (input.validateCanonicalKeys && !validatedCanonicalKeys) {
+                assertCanonicalSqliteSessionKeysCurrent(database);
+                validatedCanonicalKeys = true;
+              }
+              const fresh = readSessionEntryPatchSnapshot(database, input.selection, true);
+              const existing = fresh[0]?.entry;
+              const writeBase = existing ?? input.fallbackEntry;
+              if (!writeBase) {
+                return { kind: "session-entry-patch", entry: null, applied: false };
+              }
+              let lifecycleEffects: SessionEntryPatchCommitted["lifecycleEffects"];
+              const writeIntent: SessionEntryPatchWriteIntent = {};
+              const next = projectSessionEntryPatch({
+                ...input,
+                writeIntent,
+                existing,
+                writeBase,
+                operation: input.operation,
+                onLifecycleProjection: (effects) => {
+                  lifecycleEffects = effects;
+                },
+              });
+              const mutation = writeSessionEntryPatchInDatabase(database, {
+                ...writeIntent,
+                sessionKey: input.sessionKey,
+                fresh,
+                writeBase,
+                next,
+                options: {
+                  consumePendingReset: input.consumePendingReset,
+                  providerReviewMutation: input.providerReviewMutation,
+                  workerGuard: { conversation: input.conversation },
+                },
+              });
+              for (const [key, entry] of mutation.identity?.previous ?? []) {
+                if (!previous.has(key)) {
+                  previous.set(key, entry);
+                }
+              }
+              for (const [key, entry] of mutation.identity?.current ?? []) {
+                current.set(key, entry);
+              }
+              for (const [key, postimage] of mutation.postimages ?? []) {
+                postimages.set(key, postimage);
+              }
+              if (actorPatch && mutation.postimages) {
+                actorPublications.push({ actorPatch, postimages: mutation.postimages });
+              }
+              return {
+                kind: "session-entry-patch",
+                ...(input.returnEntry === false ? {} : { entry: mutation.entry }),
+                applied: mutation.applied,
+                lifecycleEffects,
+                transcriptPredicate:
+                  mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
+                    ? predicate.transcriptPredicate
+                    : undefined,
+              };
+            },
+          ),
+      );
+      const publication = current.size
+        ? prepareSessionEntryReplacementPublication(
+            {
+              previous,
+              current,
+              pendingArchiveRecovery: false,
+              membershipInvalidatedKeys: [],
+              maintenancePlans: [],
+            },
+            database,
+            { captureFullFacts: true, postimages },
+          )
+        : undefined;
+      if (publication) {
+        for (const { actorPatch, postimages: patchPostimages } of actorPublications) {
+          actorPatch.publish(patchPostimages, publication);
+        }
+      }
+      const candidate: SessionEntryPatchGroupCommitted = {
+        kind: "session-entry-patch-group",
+        patches: committedPatches,
+        publication,
+      };
+      return transferSessionEntryWorkerCandidate(database, admit, candidate);
+    },
+    { patches: patches.length },
+  );
 }
 
 export function transferSessionEntryWorkerCandidate(

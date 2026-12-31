@@ -18,6 +18,7 @@ import {
 import type { AgentDatabaseWriteTiming } from "../../state/openclaw-agent-write-admission-state.js";
 import {
   type AgentBackgroundWriteBudget,
+  runOpenClawAgentGroupedWrite,
   runOpenClawAgentPathWriteAdmission,
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
@@ -147,20 +148,17 @@ function artifactPreparationLogFields(diagnostics: SqliteSessionArtifactPreparat
   };
 }
 
-export async function runExclusiveSqliteSessionWrite<T>(
+async function observeSqliteSessionWrite<T>(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
-  fn: () => Promise<T>,
   operation: SqliteSessionWriteOperation,
-  diagnostics?: SqliteSessionWriteDiagnostics,
-  mode:
-    | "foreground"
-    | "foreground-reentrant"
-    | "worker"
-    | "background-worker"
-    | AgentBackgroundWriteBudget = "foreground",
-  signal?: AbortSignal,
+  writer: "foreground" | "foreground-reentrant" | "worker",
+  diagnostics: SqliteSessionWriteDiagnostics | undefined,
+  run: (
+    databaseOptions: OpenClawAgentDatabaseOptions,
+    timing: AgentDatabaseWriteTiming,
+    admitted: <Value>(fn: () => Promise<Value>) => Promise<Value>,
+  ) => Promise<T>,
 ): Promise<T> {
-  const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
   assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
   const timing: AgentDatabaseWriteTiming = { operationLabel: operation };
@@ -208,36 +206,15 @@ export async function runExclusiveSqliteSessionWrite<T>(
   });
   let completedAt = startedAt;
   let outcome: "ok" | "error" = "ok";
-  const admitted = () => {
+  const admitted = <Value>(fn: () => Promise<Value>) => {
     assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
     return fn();
   };
-  const owned = () =>
-    withSqliteReaderOwner(
-      { operation, ownerKind: isMainThread ? "main" : "worker", actorId: threadId },
-      () =>
-        writer === "worker"
-          ? runOpenClawAgentWorkerWrite(
-              databaseOptions,
-              admitted,
-              timing,
-              signal,
-              typeof mode === "object"
-                ? mode
-                : mode === "background-worker" || operation === "session.history.free-pages"
-                  ? "background"
-                  : undefined,
-            )
-          : runOpenClawAgentWriteAdmission(
-              databaseOptions,
-              admitted,
-              writer === "foreground-reentrant",
-              timing,
-              signal,
-            ),
-    );
   try {
-    const result = await owned();
+    const result = await withSqliteReaderOwner(
+      { operation, ownerKind: isMainThread ? "main" : "worker", actorId: threadId },
+      () => run(databaseOptions, timing, admitted),
+    );
     completedAt = performance.now();
     if (completedAt - startedAt >= SQLITE_SESSION_SLOW_WRITE_MS) {
       getChildLogger({ subsystem: "session-sqlite" }).warn(
@@ -265,6 +242,83 @@ export async function runExclusiveSqliteSessionWrite<T>(
       sessionWriteDiagnostics.publish({ ...timingFields(completedAt), writer, outcome });
     }
   }
+}
+
+export async function runExclusiveSqliteSessionWrite<T>(
+  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
+  fn: () => Promise<T>,
+  operation: SqliteSessionWriteOperation,
+  diagnostics?: SqliteSessionWriteDiagnostics,
+  mode:
+    | "foreground"
+    | "foreground-reentrant"
+    | "worker"
+    | "background-worker"
+    | AgentBackgroundWriteBudget = "foreground",
+  signal?: AbortSignal,
+): Promise<T> {
+  const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
+  return observeSqliteSessionWrite(
+    scope,
+    operation,
+    writer,
+    diagnostics,
+    (databaseOptions, timing, admitted) =>
+      writer === "worker"
+        ? runOpenClawAgentWorkerWrite(
+            databaseOptions,
+            () => admitted(fn),
+            timing,
+            signal,
+            typeof mode === "object"
+              ? mode
+              : mode === "background-worker" || operation === "session.history.free-pages"
+                ? "background"
+                : undefined,
+          )
+        : runOpenClawAgentWriteAdmission(
+            databaseOptions,
+            () => admitted(fn),
+            writer === "foreground-reentrant",
+            timing,
+            signal,
+          ),
+  );
+}
+
+export async function runGroupedSqliteSessionWrite<Member, T>(
+  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
+  member: Member,
+  fn: (following: Iterable<Member>) => Promise<T>,
+  operation: SqliteSessionWriteOperation,
+  options: {
+    groupKind: string;
+    caller: "session-entry.patch.group";
+    diagnostics?: SqliteSessionWriteDiagnostics;
+    reentrant?: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  const writer = options.reentrant ? "foreground-reentrant" : "foreground";
+  return observeSqliteSessionWrite(
+    scope,
+    operation,
+    writer,
+    options.diagnostics,
+    (databaseOptions, timing, admitted) =>
+      runOpenClawAgentGroupedWrite(
+        databaseOptions,
+        member,
+        (following) => admitted(() => fn(following)),
+        {
+          groupKind: options.groupKind,
+          caller: options.caller,
+          timing,
+          reentrant: options.reentrant,
+          signal: options.signal,
+        },
+      ),
+  );
 }
 
 export function resolveSqliteTranscriptArchiveDirectory(

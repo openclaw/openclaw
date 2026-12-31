@@ -42,6 +42,7 @@ import {
 } from "./openclaw-agent-write-admission-state.js";
 
 type ReservationTiming = AgentDatabaseWriteTiming & {
+  groupKind?: string;
   groupMember?: unknown;
   blockingOperation?: string;
   blockingCaller?: string;
@@ -137,6 +138,7 @@ type DirectReservationCaller =
   | "session-manager.note"
   | "session-actor.command"
   | "session-turn.group"
+  | "session-entry.patch.group"
   | "history.model-context"
   | "history.hydration";
 
@@ -240,13 +242,16 @@ export function runOpenClawAgentWriteAdmission<T>(
   );
 }
 
-function* readFollowingGroupMembers<Member>(canonicalPath: string): Generator<Member> {
+function* readFollowingGroupMembers<Member>(
+  canonicalPath: string,
+  groupKind: string,
+): Generator<Member> {
   for (const { timing } of admission.queues.get(canonicalPath)?.pending ?? []) {
     const queued: ReservationTiming | undefined = timing;
-    if (!queued?.groupMember) {
+    if (!queued?.groupMember || queued.groupKind !== groupKind) {
       return;
     }
-    // SAFETY: Only grouped writes set a member, and one database groups one member type.
+    // SAFETY: Each groupKind binds one consistent member type across callers.
     yield queued.groupMember as Member;
   }
 }
@@ -255,22 +260,32 @@ export function runOpenClawAgentGroupedWrite<Member, T>(
   options: OpenClawAgentDatabaseOptions,
   member: Member,
   run: (following: Iterable<Member>) => Promise<T>,
+  request?: {
+    groupKind?: string;
+    caller?: DirectReservationCaller;
+    timing?: AgentDatabaseWriteTiming;
+    reentrant?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
   const pathname = resolveOpenClawAgentSqlitePath(options);
+  const groupKind = request?.groupKind ?? "session-turn";
   return observeWriteAdmission(
     "direct",
     pathname,
-    undefined,
+    request?.timing,
     (observed) => {
+      observed.groupKind = groupKind;
       observed.groupMember = member;
       return runAgentDatabasePathWriteAdmission(
         pathname,
-        ({ canonicalPath }) => run(readFollowingGroupMembers<Member>(canonicalPath)),
-        false,
+        ({ canonicalPath }) => run(readFollowingGroupMembers<Member>(canonicalPath, groupKind)),
+        request?.reentrant ?? false,
         observed,
+        request?.signal,
       );
     },
-    "session-turn.group",
+    request?.caller ?? "session-turn.group",
   );
 }
 
