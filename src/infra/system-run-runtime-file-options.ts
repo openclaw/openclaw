@@ -16,52 +16,52 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
     );
 }
 
-function isPhpFileOption(token: string | undefined): boolean {
-  return token === "-f" || token === "--file";
-}
-
-export function phpScriptOperandIndex(argv: string[], literal: boolean): number | undefined {
-  let index = 1;
-  if (literal) {
-    while (argv[index] === "-n" || argv[index] === "--no-php-ini") {
-      index++;
+export function resolveRuntimeFile(
+  argv: string[],
+  executable: string,
+): { index: number; file: string } | "unsafe" | null {
+  if (executable === "bun") {
+    return hasListedOption(argv, BUN_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
+  }
+  if (executable === "deno") {
+    return hasListedOption(argv, DENO_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
+  }
+  if (executable !== "php") {
+    return null;
+  }
+  let entry: { index: number; file: string } | null = null;
+  let positional = true;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--" || token === "-") {
+      break;
     }
-    if (isPhpFileOption(argv[index])) {
-      return index + 1;
+    if (!token.startsWith("-")) {
+      return entry ?? (positional ? { index, file: token } : null);
+    }
+    const option = token.replace(/^-[CeHlnqsw]+/u, "-");
+    const long = option.startsWith("--");
+    const name = long ? parseInlineOptionToken(option).name : option.slice(0, 2);
+    if (["-c", "--php-ini", "-d", "--define", "-z", "--zend-extension"].includes(name)) {
+      return "unsafe";
+    }
+    const fileOption = ["-f", "--file", "-F", "--process-file"].includes(name);
+    if (!fileOption && name !== "-t" && name !== "--docroot") {
+      if (!/^(?:-[BrRES]|--(?:process-begin|run|process-code|process-end|server))$/u.test(name)) {
+        continue;
+      }
+      positional = false;
+    }
+    const attached = option.slice(name.length + (long ? 1 : 0));
+    const value = attached ? attached.replace(/^=/u, "") : argv[++index];
+    if (fileOption) {
+      if (!value || entry) {
+        return "unsafe";
+      }
+      entry = { index, file: value };
     }
   }
-  const token = argv[index];
-  return token && !token.startsWith("-") ? index : undefined;
-}
-
-function hasPhpUnbindableOption(argv: string[], scriptIndex?: number): boolean {
-  const separator = scriptIndex === undefined ? -1 : argv.indexOf("--", scriptIndex + 1);
-  const checkAttachedIni = scriptIndex === undefined || isPhpFileOption(argv[scriptIndex - 1]);
-  return argv.slice(1, separator === -1 ? undefined : separator).some((token) => {
-    const normalized = token.trim().toLowerCase();
-    return (
-      (checkAttachedIni && token.startsWith("-c")) ||
-      normalized === "-c" ||
-      normalized.startsWith("-c=") ||
-      normalized === "--php-ini" ||
-      normalized.startsWith("--php-ini=") ||
-      normalized.startsWith("-d")
-    );
-  });
-}
-
-export function hasUnbindableRuntimeApprovalOption(params: {
-  argv: string[];
-  executable: string;
-  phpScriptIndex?: number;
-}): boolean {
-  if (params.executable === "bun") {
-    return hasListedOption(params.argv, BUN_UNBINDABLE_APPROVAL_OPTIONS);
-  }
-  if (params.executable === "deno") {
-    return hasListedOption(params.argv, DENO_UNBINDABLE_APPROVAL_OPTIONS);
-  }
-  return params.executable === "php" && hasPhpUnbindableOption(params.argv, params.phpScriptIndex);
+  return entry;
 }
 
 export function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {

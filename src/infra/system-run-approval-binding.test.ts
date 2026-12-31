@@ -1212,12 +1212,6 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --node-memory-debug report.js input.txt >out'", "report.js"],
           ["bash -lc 'node --stack-trace-limit 20 ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node -C development ./report input.txt >out'", "report.js"],
-          ["bash -lc 'php ./report.php -compact ./input.txt >report.log'", "report.php"],
-          ["bash -lc 'php -n ./report.php -ccustom.ini >report.log'", "report.php"],
-          ["bash -lc 'php ./report.php -- -c ./input.txt >report.log'", "report.php"],
-          ["bash -lc 'php -f ./report.php -- -c ./input.txt >report.log'", "report.php"],
-          ["bash -lc 'php -f ./report.php -- -ccustom.ini >report.log'", "report.php"],
-          ["bash -lc 'php -n --file report.php -- -d input.txt >out'", "report.php"],
           [
             "bash -lc 'node --experimental-transform-types ./report.ts ./input.txt >report.log'",
             "report.ts",
@@ -1308,6 +1302,47 @@ describe("mutable file operand binding", () => {
           await expectRevalidation(binding, cwd);
           fs.writeFileSync(script, "false");
           await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "binds the PHP entry independently of script flags and data files",
+    async () => {
+      await withTempDir("exec-php-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "report.php");
+        const data = path.join(cwd, "input.txt");
+        for (const args of [
+          "./report.php -compact",
+          "-n ./report.php -ccustom.ini",
+          "./report.php -- -c",
+          "./report.php -c -d",
+          "-f ./report.php -- -compact",
+          "-f ./report.php -- -c",
+          "-f ./report.php -- -ccustom.ini",
+          "-n --file report.php -- -d",
+          "-f./report.php",
+          "-f=report.php",
+          "-nf=report.php -- -c",
+          "--file=./report.php",
+          "-f report.php label -c",
+        ]) {
+          const line = `php ${args} input.txt`;
+          for (const command of [
+            { kind: "argv", argv: line.split(" ") },
+            { kind: "shell", text: `bash -lc '${line} >out'` },
+          ] as const) {
+            fs.writeFileSync(script, "original");
+            fs.writeFileSync(data, "data");
+            const binding = await bind(command, cwd);
+            expect(scriptPaths(binding), line).toEqual([script]);
+            fs.writeFileSync(data, "revised");
+            await expectRevalidation(binding, cwd);
+            fs.writeFileSync(script, "updated");
+            await expectRevalidation(binding, cwd, false);
+          }
         }
       });
     },
@@ -1537,6 +1572,8 @@ describe("mutable file operand binding", () => {
         'python3 -B -c "print(1)"',
         'node -e "console.log(1)"',
         "node --no-warnings --version",
+        "node --v8-options",
+        "node --no-warnings --v8_options",
         "node --trace-warnings --no-deprecation -v",
       ]) {
         const text = `bash -lc '${command} >report.log'`;
@@ -2162,6 +2199,12 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php -ccustom.ini app.php >out'", runtime],
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
+          ["bash -lc 'php --file=app.php --define precision=10 >out'", runtime],
+          [["php", "-nfapp.php", "-c", "input.ini"], runtime],
+          [
+            ["php", "--file=missing.php", "job.sh"],
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
           [["env", "-C", "sub", "sh", "script.sh"], dispatch],

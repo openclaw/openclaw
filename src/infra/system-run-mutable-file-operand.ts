@@ -47,8 +47,7 @@ import {
 } from "./system-run-mutable-file-policy.js";
 import {
   hasPerlUnsafeApprovalFlag,
-  hasUnbindableRuntimeApprovalOption,
-  phpScriptOperandIndex,
+  resolveRuntimeFile,
 } from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
@@ -950,9 +949,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     };
   }
   const literal = Boolean(params.literalPath && !unwrapped.opaqueMultiplexerSeen);
-  const phpScriptIndex =
-    executable === "php" ? phpScriptOperandIndex(unwrapped.argv, literal) : undefined;
-  if (hasUnbindableRuntimeApprovalOption({ argv: unwrapped.argv, executable, phpScriptIndex })) {
+  const runtimeFile = resolveRuntimeFile(unwrapped.argv, executable);
+  if (runtimeFile === "unsafe") {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
@@ -1006,15 +1004,17 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.sourceArgv ?? params.argv,
-    env: params.env,
-  });
+  const program =
+    runtimeFile ??
+    resolveProgramFile(unwrapped.argv, executable, {
+      resolvedExecutable:
+        mawk && !mawk.policyBlocked
+          ? path.basename(mawk.execution.resolvedRealPath ?? "")
+          : undefined,
+      expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+      sourceArgv: params.sourceArgv ?? params.argv,
+      env: params.env,
+    });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
@@ -1028,9 +1028,6 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   if (literal) {
-    if (phpScriptIndex !== undefined) {
-      return { ok: true, argvIndex: unwrapped.baseIndex + phpScriptIndex };
-    }
     if (PYTHON_EXECUTABLE.test(executable)) {
       const script = pythonScriptOperand(unwrapped.argv);
       return {
@@ -1068,7 +1065,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         }
         next = argv[index] ?? "";
       }
-      if (index === argv.length - 1 && INTERPRETER_INFO_FLAGS.has(next)) {
+      if (
+        index === argv.length - 1 &&
+        (INTERPRETER_INFO_FLAGS.has(next) || next.replaceAll("_", "-") === "--v8-options")
+      ) {
         return { ok: true, argvIndex: null };
       }
       if (next === "--") {
