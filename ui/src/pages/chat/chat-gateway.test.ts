@@ -10,6 +10,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -18,6 +19,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   getChatSessionProjection,
   publishChatSessionProjection,
@@ -28,7 +30,13 @@ import {
   type ChatRunUiStatus,
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
+import {
+  applyChatCacheSnapshot,
+  cacheChatSessionSnapshot,
+  readChatMessagesFromCache,
+  readChatSessionSnapshot,
+} from "./session-message-cache.ts";
+import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
 import {
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,
@@ -140,6 +148,57 @@ it.each([true, false])(
     ]);
   },
 );
+
+it("replaces only the stopped reply when its saved row arrives after a browser reload", async () => {
+  const runId = "stopped";
+  const text = "The first section is ready.";
+  const earlier = replyText(text, { id: "earlier", seq: 1, runId: "other" });
+  const user = userText("Continue", { id: "prompt", seq: 2, runId });
+  const live = createState({ chatRunId: runId, chatMessages: [earlier, user] });
+  receive(live, "delta", { runId, seq: 1, message: replyText(text) });
+  receive(live, "aborted", {
+    runId,
+    seq: 2,
+    message: nativeMessage("assistant", [{ type: "text", text }], 123, {
+      runId,
+      idempotencyKey: "stopped:assistant",
+    }),
+  });
+  expect(live.chatMessages).toHaveLength(3);
+  const prepared = await createSnapshotRecord(live.sessionKey, {
+    savedAt: 1,
+    snapshot: {
+      messages: live.chatMessages,
+      sessionId: "s1",
+      pagination: { hasMore: false },
+      deltaCursor: "before-stop",
+    },
+  });
+  const record = await parseSnapshotRecord(prepared?.record, live.sessionKey);
+  if (!record) {
+    throw new Error("Expected a restorable interrupted transcript");
+  }
+  const restored = createState();
+  applyChatCacheSnapshot(restored, record.snapshot);
+  const saved = {
+    ...replyText(text, { id: "saved-partial", seq: 3, runId, idempotencyKey: "stopped:assistant" }),
+    idempotencyKey: "stopped:assistant",
+    openclawAbort: { aborted: true, origin: "rpc", runId },
+  };
+  expect(restored.chatMessages).toEqual(live.chatMessages);
+  const other = replyText(text, { id: "later", seq: 4, runId, idempotencyKey: "other-key" });
+  for (let replay = 0; replay < 2; replay++) {
+    for (const message of [saved, other]) {
+      applySessionMessagePayload(
+        restored,
+        { message, messageId: message["__openclaw"]?.id, messageSeq: message["__openclaw"]?.seq },
+        false,
+        { kind: "history-delta" },
+      );
+    }
+    expect(restored.chatMessages).toEqual([earlier, user, saved, other]);
+  }
+});
 
 it("settles a saved transformed interrupted partial once with both error emitters", () => {
   const runId = "interrupted-run";
@@ -574,8 +633,6 @@ function createActiveStreamingState() {
 
 describe("handleChatGatewayEvent", () => {
   it("drops sessionless run-idless terminal events instead of materializing them", () => {
-    // Companion/internal runs can surface unkeyed terminal events; with no
-    // active run, undefined === undefined must not pass the run-id fallback.
     const state = createState();
     const before = state.chatMessages.length;
     handleChatGatewayEvent(state, {
@@ -635,27 +692,59 @@ describe("handleChatGatewayEvent", () => {
     expect(state.chatRunId).toBe("run-1");
   });
 
-  it("appends one projected background final across three panes", () => {
-    const cache = new Map();
-    const states = ["one", "two", "three"].map((sessionKey) =>
-      createState({ chatMessagesBySession: cache, sessionKey }),
-    );
-    const payload: ChatEventPayload = chatEvent("final", {
-      sessionKey: "background",
-      message: {
-        ...replyText("complete delivery result"),
-        openclawDisplayContent: [{ type: "text", text: "background final" }],
-      },
-    });
-    seedChatSnapshot(states[0]!, { sessionKey: "background" });
+  it.each(["background", "agent:main:main:thread:$ab"])(
+    "appends one projected background final across three panes (%s)",
+    (sessionKey) => {
+      const cache = new Map();
+      const states = ["one", "two", "three"].map((selectedSessionKey) =>
+        createState({ chatMessagesBySession: cache, sessionKey: selectedSessionKey }),
+      );
+      const payload: ChatEventPayload = chatEvent("final", {
+        sessionKey,
+        message: {
+          ...replyText("complete delivery result"),
+          openclawDisplayContent: [{ type: "text", text: "background final" }],
+        },
+      });
+      seedChatSnapshot(states[0]!, { sessionKey });
 
-    for (const state of states) {
-      handleChatGatewayEvent(state, payload);
-    }
-    expect(readChatMessagesFromCache(cache, states[0]!, { sessionKey: "background" })).toEqual([
-      replyText("background final"),
-    ]);
-  });
+      for (const state of states) {
+        handleChatGatewayEvent(state, payload);
+      }
+      expect(readChatMessagesFromCache(cache, states[0]!, { sessionKey })).toEqual([
+        replyText("background final"),
+      ]);
+    },
+  );
+
+  it.each(["agent:main:main:thread:$Ab", "agent:main:unrelated"])(
+    "keeps a foreign opaque Matrix final out of a cached transcript (selected=%s)",
+    (sessionKey) => {
+      const target = { sessionKey: "agent:main:main:thread:$Ab" };
+      const original = replyText("Original thread reply", { id: "original", seq: 1 });
+      const state = createState({ sessionKey, chatMessagesBySession: new Map() });
+      const cache = state.chatMessagesBySession!;
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: [original],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "original-session",
+      });
+
+      receive(state, "final", {
+        sessionKey: "agent:main:main:thread:$ab",
+        runId: "foreign-run",
+        message: replyText("Foreign thread reply", { id: "foreign", seq: 2 }),
+      });
+
+      const cached = readChatSessionSnapshot(cache, state, target);
+      expect(cached?.messages).toEqual([original]);
+      expect(cached?.sessionId).toBe("original-session");
+      const restored = createState({ sessionKey: target.sessionKey });
+      applyChatCacheSnapshot(restored, cached!);
+      expect(restored.chatMessages).toEqual([original]);
+      expect(restored.currentSessionId).toBe("original-session");
+    },
+  );
 
   it("appends inactive global finals under the payload agent only", () => {
     const visibleMessage = replyText("work visible");
@@ -794,6 +883,28 @@ describe("handleChatGatewayEvent", () => {
       ["user", "Focus on deployment"],
       ["assistant", "Final answer."],
     );
+  });
+
+  it("keeps a finishing reply above a correction still awaiting delivery", () => {
+    const correction = steer("Change", "change", 3);
+    const state = createState({
+      chatRunId: "run-1",
+      chatStream: "Draft",
+      chatStreamStartedAt: 2,
+      chatMessages: [
+        userText("Ask", { idempotencyKey: "run-1:user" }, 1),
+        {
+          ...correction,
+          __openclaw: { ...correction["__openclaw"], kind: "pending-send", state: "sending" },
+        },
+      ],
+    });
+    receive(state, "final", { message: replyText("Draft complete", undefined, 4) });
+    expect(renderedMessageTexts(state, "terminal-before-steer")).toEqual([
+      "Ask",
+      "Draft complete",
+      "Change",
+    ]);
   });
 
   it("keeps the complete terminal reply after an accepted steer when no later delta arrived", () => {
@@ -1357,13 +1468,11 @@ describe("loadChatHistory filtering", () => {
 
 describe("loadChatHistory retry handling", () => {
   it("expires shared startup readers together and allows an explicit retry", async () => {
-    const unavailable = new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "chat.history unavailable during gateway startup",
-      details: { method: "chat.history" },
-      retryable: true,
-      retryAfterMs: 59_000,
-    });
+    const unavailable = gatewayRequestError(
+      "UNAVAILABLE",
+      "chat.history unavailable during gateway startup",
+      { details: { method: "chat.history" }, retryable: true, retryAfterMs: 59_000 },
+    );
     const secondAttempt = createDeferred<unknown>();
     const request = vi
       .fn()
@@ -1482,12 +1591,12 @@ describe("loadChatHistory retry handling", () => {
 
   it("clears live tool cards for recorded content-block results", async () => {
     const persistedUser = userText("latest ask", { seq: 1 });
-    const persistedToolResult = {
-      role: "assistant",
-      content: [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
-      timestamp: 2,
-      __openclaw: { seq: 2 },
-    };
+    const persistedToolResult = nativeMessage(
+      "assistant",
+      [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
+      2,
+      { seq: 2 },
+    );
     const state = createLiveToolHistoryState(
       [persistedUser, persistedToolResult],
       "Still answering.",
@@ -1512,8 +1621,6 @@ describe("loadChatHistory retry handling", () => {
   });
 
   it("places materialized streamed text after a persisted user prompt with a later clock", async () => {
-    // Prompt and stream timestamps come from different clocks, so the prompt can be the later one.
-    // The user turn owns placement; retiming the saved stream would reorder live tools.
     const userTimestamp = 200;
     const streamTimestamp = 100;
     const persistedUser = userText("first", { seq: 1 }, userTimestamp);

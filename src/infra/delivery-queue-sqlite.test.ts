@@ -1,4 +1,3 @@
-// Validates SQLite delivery queue inflate guards against corrupted entry_json.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -915,8 +914,6 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
           platformSendStartedAt: firstStartedAt,
         });
 
-        // A late proof for A must not reclaim live attempt B merely because
-        // both provider boundaries observed the same clock millisecond.
         expect(
           claimDeliveryQueueEntryForTest({
             queueName: QUEUE,

@@ -314,6 +314,9 @@ describe("createOllamaStreamFn thinking events", () => {
         toolContext("read"),
       );
       const done = doneEvent(events);
+      expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+        buffered: true,
+      });
       expect(
         events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : [])).join(""),
       ).toBe("Let me read README.md.");
@@ -352,6 +355,46 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
+  it.each([
+    { stream: true, terminalOnly: true, buffered: true },
+    { stream: false, terminalOnly: true, buffered: true },
+    { stream: false, terminalOnly: false, buffered: true },
+    { stream: true, terminalOnly: false, buffered: undefined },
+  ])(
+    "classifies Ollama output with stream=$stream and terminalOnly=$terminalOnly",
+    async ({ stream, terminalOnly, buffered }) => {
+      const output = { thinking: "plan", content: "answer" };
+      const events = await streamOllamaEvents(
+        terminalOnly
+          ? [makeOllamaResponse({ ...output, done_reason: "stop" })]
+          : [chunk(output), terminalChunk()],
+        { onPayload: (payload) => ({ ...(typeof payload === "object" && payload), stream }) },
+      );
+      expect(sentBody().stream).toBe(stream);
+      expect(
+        events
+          .filter((event) => event.type === "thinking_delta" || event.type === "text_delta")
+          .map((event) => [event.delta, event.buffered]),
+      ).toEqual([
+        ["plan", buffered],
+        ["answer", buffered],
+      ]);
+    },
+  );
+
+  it.each([
+    { thinking: "\n", buffered: true },
+    { thinking: "plan", buffered: false },
+  ])("classifies terminal text after thinking=$thinking", async ({ thinking, buffered }) => {
+    const events = await streamOllamaEvents([
+      chunk({ content: "", thinking }),
+      makeOllamaResponse({ content: "answer", done_reason: "stop" }),
+    ]);
+    const answer = events.find((event) => event.type === "text_delta");
+    expect(answer?.delta).toBe("answer");
+    expect(answer?.buffered === true).toBe(buffered);
+  });
+
   it("emits thinking_start, thinking_delta, and thinking_end events for thinking content", async () => {
     const thinkingChunks = [
       chunk({ content: "", thinking: "Step 1" }),
@@ -388,6 +431,9 @@ describe("createOllamaStreamFn thinking events", () => {
       toolContext(name, { type: "object", properties: {} }),
     );
     expectEventTypes(events, "start toolcall_start toolcall_delta toolcall_end done");
+    expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+      buffered: true,
+    });
     expect(doneEvent(events)).toMatchObject({
       reason: "toolUse",
       message: { stopReason: "toolUse", content: [{ type: "toolCall", name, arguments: args }] },
@@ -588,7 +634,6 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
-  // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
     async (progress) => {
@@ -840,6 +885,7 @@ async function sentThinking(
   overrides: Partial<ProviderRuntimeModel>,
   level?: ThinkLevel,
   providerBaseUrl?: string,
+  reasoning?: ThinkLevel,
 ) {
   const model: ProviderRuntimeModel = {
     ...STREAM_MODEL,
@@ -868,10 +914,27 @@ async function sentThinking(
           }),
           "wrapped stream",
         );
-  const body = await successfulRequest(model, {}, realContext, streamFn);
+  const body = await successfulRequest(model, { reasoning }, realContext, streamFn);
   expect(body.options).not.toHaveProperty("think");
   return { url: fetchWithSsrFGuardMock.mock.calls[0]?.[0].url, think: body.think };
 }
+
+it.each([
+  ["off", "high", true],
+  ["high", "off", false],
+  ["high", undefined, true],
+] as const)(
+  "uses native request reasoning over %s when the call specifies %s",
+  async (level, reasoning, expected) => {
+    const model = {
+      ...local,
+      id: "qwen3:4b",
+      thinkingLevelMap: { off: "false", high: "true" },
+    };
+    const result = await sentThinking(model, level, undefined, reasoning);
+    expect(result.think).toBe(expected);
+  },
+);
 
 describe.each(["runtime", "configured"] as const)("%s maximum thinking", (source) => {
   const cloud = "https://ollama.com";

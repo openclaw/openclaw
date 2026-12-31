@@ -1,5 +1,3 @@
-// Write tool tests cover session path resolution and post-write recovery when
-// remote or sandbox operations fail after persisting content.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +35,25 @@ describe("write tool", () => {
     return filePath;
   }
 
+  it.each([
+    ["chapter.md", "# Title\n\nOne  two\tthree\r\n四 五\n", 7],
+    ["notes.MARKDOWN", "  \n\t", 0],
+    ["story.txt", "hello\u00a0there 🦊\n".repeat(500), 1500],
+  ] as const)(
+    "reports whitespace-delimited words for %s on write and retry",
+    async (name, content, count) => {
+      const filePath = await createTempPath(name);
+      for (const changed of [true, false]) {
+        const result = await write(filePath, content);
+        expect(result.details).toMatchObject({ changed, whitespaceWordCount: count });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining(`${count} words`),
+        });
+        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+      }
+    },
+  );
+
   function createRecoverableOperations(writeFile: WriteOperations["writeFile"]): WriteOperations {
     return {
       mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => {}),
@@ -46,6 +63,67 @@ describe("write tool", () => {
         readPersistedFileStat(absolutePath, (error) => hasErrnoCode(error, "ENOENT")),
     };
   }
+
+  it.each([
+    {
+      name: "launch.cmd",
+      content: "@echo off\necho ready\n",
+      expected: "@echo off\r\necho ready\r\n",
+    },
+    {
+      name: "launch.BAT",
+      content: "@echo off\r\necho first\recho second\necho done",
+      expected: "@echo off\r\necho first\r\necho second\r\necho done",
+    },
+  ])(
+    "creates $name with CMD-compatible line endings and an accurate receipt",
+    async ({ name, content, expected }) => {
+      const filePath = await createTempPath(name);
+      const result = await createWriteTool(tmpDir).execute("create-batch", { path: name, content });
+
+      expect(await fs.readFile(filePath, "utf8")).toBe(expected);
+      expect(result.content[0]).toEqual({
+        type: "text",
+        text: `Successfully wrote ${Buffer.byteLength(expected, "utf8")} bytes to ${name}`,
+      });
+      expect(result.details).toEqual({ changed: true, created: true });
+    },
+  );
+
+  it.each(["@echo off\necho before\n", "@echo off\r\necho before\r\n"])(
+    "preserves existing batch bytes on exact writes and overwrites: %j",
+    async (content) => {
+      const filePath = await createTempPath("existing.cmd");
+      await fs.writeFile(filePath, content);
+
+      const noOp = await tool.execute("same-batch", { path: filePath, content });
+      expect(noOp.details).toEqual({ changed: false });
+      expect(await fs.readFile(filePath, "utf8")).toBe(content);
+
+      const replacement = "@echo off\necho after\n";
+      const result = await tool.execute("overwrite-batch", {
+        path: filePath,
+        content: replacement,
+      });
+      expect(await fs.readFile(filePath, "utf8")).toBe(replacement);
+      expect(result.details).toMatchObject({ changed: true, created: false });
+    },
+  );
+
+  it("verifies the normalized batch bytes after a post-write abort", async () => {
+    const filePath = await createTempPath("finished.cmd");
+    const controller = new AbortController();
+    tool = createWriteTool(tmpDir, {
+      operations: createRecoverableOperations(async (absolutePath, requested) => {
+        await fs.writeFile(absolutePath, requested, "utf8");
+        controller.abort();
+        throw new Error("Operation aborted");
+      }),
+    });
+    const result = await write(filePath, "echo finished\n", controller.signal);
+    expect(await fs.readFile(filePath, "utf8")).toBe("echo finished\r\n");
+    expect(result.details).toEqual({ changed: true, created: true });
+  });
 
   it.each(["abort", "timeout"])("recovers a persisted write after %s", async (failure) => {
     const filePath = await createTempPath();
@@ -68,7 +146,6 @@ describe("write tool", () => {
   });
 
   it("keeps the original abort when the file already matched before execution", async () => {
-    // Matching pre-existing content is not proof this call wrote successfully.
     const filePath = await createTempPath(undefined, "finished\n");
     const controller = new AbortController();
     controller.abort();
@@ -146,7 +223,12 @@ describe("write tool", () => {
   it("writes file URL paths through the shared session path resolver", async () => {
     const filePath = await createTempPath("notes.md");
 
-    await write(pathToFileURL(filePath).href, "finished\n");
+    const url = pathToFileURL(filePath).href.replace(".md", "%2Emd");
+    for (const changed of [true, false]) {
+      const result = await write(url, "finished\n");
+      expect(result.details).toMatchObject({ changed, whitespaceWordCount: 1 });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(`${url} (1 word)`) });
+    }
 
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("finished\n");
   });
@@ -259,9 +341,14 @@ describe("write tool", () => {
           created: false,
           diff: expect.stringContaining("    1 anchor\n+   2 added"),
           firstChangedLine: 2,
+          whitespaceWordCount: editDistance + 1,
         });
       } else {
-        expect(result.details).toEqual({ changed: true, created: false });
+        expect(result.details).toEqual({
+          changed: true,
+          created: false,
+          whitespaceWordCount: editDistance + 1,
+        });
       }
       await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
     },
@@ -282,7 +369,13 @@ describe("write tool", () => {
   ])("bounds receipts for %s", async (_name, original, content) => {
     const filePath = await createTempPath(undefined, original);
     const result = await write(filePath, content);
-    expect(result.details).toEqual({ changed: true, created: original === undefined });
+    expect(result.details).toEqual({
+      changed: true,
+      created: original === undefined,
+      ...(content.length >= 1024
+        ? { whitespaceWordCount: content.trim().split(/\s+/u).length }
+        : {}),
+    });
   });
 
   it("reports an overwrite without a fabricated diff when the old file is too large", async () => {

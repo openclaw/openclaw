@@ -30,7 +30,6 @@ export function setScopedCredentialValue(
   ensureRecord(searchConfigTarget, key).apiKey = value;
 }
 
-/** Projects plugin web-search config into the provider-scoped tool-local shape. */
 export function mergeScopedSearchConfig(
   searchConfig: Record<string, unknown> | undefined,
   key: string,
@@ -46,7 +45,6 @@ export function mergeScopedSearchConfig(
     return Object.keys(next).length > 0 ? next : undefined;
   }
 
-  // Provider-local projections are runtime-only and must never reserialize into tools.web.search.
   Object.defineProperty(next, key, {
     value: { ...pluginConfig },
     enumerable: false,
@@ -61,7 +59,6 @@ export function mergeScopedSearchConfig(
   return next;
 }
 
-/** Writes a single plugin-owned web-search config value and enables the plugin entry if needed. */
 export function setProviderWebSearchPluginConfigValue(
   configTarget: OpenClawConfig,
   pluginId: string,

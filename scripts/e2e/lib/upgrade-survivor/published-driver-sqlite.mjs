@@ -35,8 +35,6 @@ const historicalEvents = [
   }),
 ];
 
-// Gateway reconcile may reallocate derived FTS row IDs. Compare searchable
-// content across maintenance and verify FTS/row-map identity at each observation.
 function searchContent(matches) {
   return matches?.map(({ text, session_id, message_id }) => ({ text, session_id, message_id }));
 }
@@ -52,7 +50,6 @@ export function publishedDriverSqliteTargets(state) {
   ];
 }
 
-/** Let the published Doctor create its own schema by importing real legacy input. */
 export function seedPublishedDriverSessionSources(state) {
   assert.equal(state, "/home/appuser/.openclaw");
   for (const { agentId } of publishedDriverSqliteTargets(state)) {
@@ -118,7 +115,6 @@ function inspectImportedSession(database, agentId) {
   return { sessionId: entry.current_session_id, transcript };
 }
 
-/** The fixture calls this before installing or starting the baseline service. */
 export function seedPublishedDriverLegacySqlite(state) {
   assert.equal(state, "/home/appuser/.openclaw");
   const seededAt = Date.now();
@@ -136,7 +132,6 @@ export function seedPublishedDriverLegacySqlite(state) {
         DELETE FROM published_driver_discarded;`);
       database.prepare("INSERT INTO published_driver_retained VALUES(41,?)").run(retained);
       if (target.role === "global") {
-        // This launch schema is shared with 2026.10.1; its boot companion did not exist yet.
         const schema = fs.readFileSync(
           new URL("./fixtures/node-worker-launch-v2026.10.1.sql", import.meta.url),
           "utf8",
@@ -185,7 +180,6 @@ export function seedPublishedDriverLegacySqlite(state) {
   return inspectPublishedDriverSqlite(state, 0);
 }
 
-/** Independent SQLite reads preserve the baseline/candidate storage contract. */
 export function inspectPublishedDriverSqlite(state, expectedMode) {
   return publishedDriverSqliteTargets(state).map((target) =>
     readDatabase(target.path, (database) => {

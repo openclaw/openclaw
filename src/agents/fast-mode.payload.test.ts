@@ -153,7 +153,6 @@ describe("fast-mode request assembly", () => {
           timeoutMs: 60_000,
           blockReplyBreak: "text_end",
           skipProviderRuntimeHints: true,
-          // The primary's inherited Ultrafast must not become a candidate override.
           fastMode: explicit ? false : "ultrafast",
           fastModeOverride: explicit,
           thinkingCatalog: [],

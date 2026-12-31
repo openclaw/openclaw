@@ -38,7 +38,6 @@ export function collectMemoryStatusSnapshot(
     (db && query.cacheEnabled
       ? Number(db.prepare("SELECT COUNT(*) as c FROM memory_embedding_cache").get()?.c ?? 0)
       : 0);
-  // Status opens databases that never published an index; those have no refusal to report.
   const embeddingRefusal =
     db && tableExists(db, "memory_index_meta") ? readMemoryEmbeddingRefusal(db) : null;
   return { aggregate, storage, cacheEntries, embeddingRefusal };
@@ -56,7 +55,6 @@ type StatusAggregateRow = {
   bytes: number | null;
 };
 
-/** Read only for explicit diagnostics: retained cache payloads can be large even when disabled. */
 function collectMemoryStorageStatus(
   db: EngineConnection | undefined,
   databasePath: string,
@@ -73,7 +71,6 @@ function collectMemoryStorageStatus(
     : undefined;
   const cache = db && query ? executeSqliteQuerySync(db, query).rows[0]! : { bytes: 0, entries: 0 };
   if (db && isPostgresSqlConnection(db)) {
-    // Table presence comes from admission; relation sizes are explicit diagnostics, not schema probes.
     const tables = [
       "memory_index_sources",
       "memory_index_chunks",
@@ -153,7 +150,6 @@ function collectMemoryStatusAggregate(params: {
   const totals = { files: 0, chunks: 0 };
   const emptyCounts = { ...totals, ...(params.includeChunkBytes ? { chunkBytes: 0 } : {}) };
   const bySource = new Map<MemorySource, typeof emptyCounts>();
-  // Ordinary status uses covering indexes; payload-byte inspection is diagnostic.
   const chunkBytes = params.includeChunkBytes
     ? "COALESCE(SUM(octet_length(text) + octet_length(embedding)), 0)"
     : "NULL";

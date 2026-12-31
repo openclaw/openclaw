@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import {
   LEGACY_MISSING_TOOL_RESULT_TEXT,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
@@ -32,7 +33,6 @@ import {
 
 const registeredDeepProjectors = new WeakSet<DatabaseSync>();
 
-/** JavaScript owner for rows native JSON cannot project: SQLite deep JSON, PostgreSQL JSONB-invalid escapes. */
 export function projectModelContextJson(
   raw: string,
   navigation: boolean,
@@ -48,7 +48,6 @@ export function projectModelContextJson(
   );
 }
 
-/** SQLite rejects valid deep JSON; project those exceptional rows inside the reader worker. */
 function projectDeepModelContextSql(
   db: DatabaseSync,
   event: Expression<string | Uint8Array>,
@@ -79,7 +78,6 @@ function projectDeepModelContextSql(
   ]);
 }
 
-/** Exclude storage-only fields in SQLite, before a row's JSON crosses into JavaScript. */
 export function projectModelContextEventSql(
   db: EngineConnection,
   event: Expression<string | Uint8Array>,
@@ -118,8 +116,6 @@ export function projectModelContextEventSql(
         true,
       )} ELSE ${modelEvent} END`
     : modelEvent;
-  // The context owner classifies invalidated prefix checkpoints using the transport
-  // contract. Other replay state must survive, including checkpoints after the cut.
   return /* kysely-allow-raw: use owner-held validity without decoding compressed bodies to choose their projection. */ sql<string>`CASE WHEN NOT ${nativeJsonValid} THEN ${projectDeepModelContextSql(db, event, false, omitCheckpoint, toolResultOmission)}
     WHEN ${omitCheckpoint} = 1
     THEN ${jsonRemovePaths(db, boundedEvent, [sql.lit("$.message.providerReplay")])} ELSE ${boundedEvent} END`;
@@ -129,8 +125,6 @@ function contentPropertySql(
   event: Expression<string | Uint8Array>,
   property: "type" | "id" | "name" | "text",
 ): RawBuilder<unknown> {
-  // Root lookups rescan array prefixes, so keep them bounded. Later elements and
-  // potentially duplicated object keys retain their own json_each value.
   return /* kysely-allow-raw: bounded array paths avoid serializing and reparsing whole content objects. */ sql`CASE WHEN typeof(key) = 'integer' AND key < 8
     THEN json_extract(${event}, fullkey || ${`.${property}`})
     ELSE json_extract(value, ${`$.${property}`}) END`;
@@ -154,13 +148,11 @@ function jsonMemberValue(alias: JsonMemberAlias): RawBuilder<unknown> {
     ELSE ${value} END`;
 }
 
-/** Stored navigation serves SQL's first-key lookup and JavaScript's last-key parse. */
 export function projectTranscriptPayloadNavigationSql(
   db: EngineConnection,
   event: Expression<string | Uint8Array>,
 ): RawBuilder<string> {
   if (isPostgresSqlConnection(db)) {
-    // JSON (not JSONB) preserves duplicate members used by historical navigation.
     return /* kysely-allow-raw: bounded native member projection preserves duplicate keys and JSON types. */ sql<string>`(
       SELECT coalesce(json_object_agg(root_member.key, CASE
         WHEN root_member.key = 'message' AND json_typeof(root_member.value) = 'object' THEN (
@@ -197,7 +189,6 @@ export function projectTranscriptPayloadNavigationSql(
     WHERE root_member.key IN (${sql.join([...MODEL_CONTEXT_NAVIGATION_KEYS, "message"])}))`;
 }
 
-/** Deep identity rows stay readable when SQLite cannot project their tree facts. */
 export function projectTranscriptNavigationSql(
   db: EngineConnection,
   event: Expression<string>,
@@ -206,7 +197,6 @@ export function projectTranscriptNavigationSql(
     THEN ${jsonPickObject(db, event, TRANSCRIPT_NAVIGATION_KEYS)} ELSE ${event} END`;
 }
 
-/** Reset boundaries select ancestry and replay roles without loading message bodies. */
 export function projectResetBoundaryNavigationSql(
   db: EngineConnection,
   event: Expression<string>,
@@ -218,7 +208,6 @@ export function projectResetBoundaryNavigationSql(
     "customType",
     "display",
   ]);
-  // Malformed rows must reach JSON.parse unchanged; CASE guards the native projection.
   return /* kysely-allow-raw: reset planning uses navigation metadata, never durable transcript payloads. */ sql<string>`CASE WHEN ${jsonNativeFieldsValid(db, event)} THEN
     CASE WHEN ${jsonType(db, event)} = 'object' THEN
       ${jsonSetPath(
@@ -246,7 +235,6 @@ function systemUpdateKindSql(
     THEN ${jsonPathValue(db, event, sql.lit("$.details.kind"))} ELSE NULL END`;
 }
 
-/** Lightweight tree/state records; these never serve as persisted transcript evidence. */
 export function projectModelContextNavigationSql(
   db: EngineConnection,
   event: Expression<string | Uint8Array>,
@@ -269,8 +257,6 @@ export function projectModelContextNavigationSql(
     const type =
       entryType ??
       /* kysely-allow-raw: Discriminant lookup from the once-parsed event. */ sql`${source} ->> 'type'`;
-    // Rows JSONB cannot decode reach their JavaScript readers as the original entry. Bound
-    // writer inputs are plan-time constants, so the cast itself must stay behind the guard.
     const native = jsonNativeFieldsValid(db, event);
     return /* kysely-allow-raw: Parse the event once and keep navigation intermediates native. */ sql<string>`CASE WHEN ${native} THEN (
       WITH nav_input AS MATERIALIZED (SELECT (CASE WHEN ${native} THEN ${event} END)::jsonb AS event),
@@ -281,7 +267,6 @@ export function projectModelContextNavigationSql(
   }
   const sqliteEntryType = entryType ?? jsonPathValue(db, event, sql.lit("$.type"));
   const entry = jsonPickObject(db, event, MODEL_CONTEXT_NAVIGATION_KEYS);
-  // Binary intermediates avoid serializing and reparsing the entire message.
   const message = supportsNodeSqliteJsonb()
     ? /* kysely-allow-raw: JSONB remains inside SQLite; durable transcript bytes stay text. */ sql`jsonb_extract(${event}, '$.message')`
     : /* kysely-allow-raw: supported SQLite 3.44 libraries retain text JSON extraction. */ sql`json_extract(${event}, '$.message')`;
@@ -308,16 +293,16 @@ export function projectModelContextNavigationSql(
     WHEN 'custom' THEN CASE WHEN ${jsonPathValue(db, event, sql.lit("$.customType"))} = 'openclaw.system-prompt'
       THEN json_set(${entry}, '$.data', json_object('restart', json(CASE
         WHEN json_type(${event}, '$.data.restart') = 'true' THEN 'true' ELSE 'false' END)))
-      WHEN ${jsonPathValue(db, event, sql.lit("$.customType"))} = ${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}
+      WHEN ${jsonPathValue(db, event, sql.lit("$.customType"))} IN (${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}, ${IMAGE_OMISSION_CUSTOM_TYPE})
       THEN ${jsonSetPath(
         db,
         entry,
         sql.lit("$.data"),
-        // The scalar subquery loses SQLite's JSON subtype before embedding its object.
         getNodeSqliteKysely(db).fn<string>("json", [
           jsonPickObject(db, jsonPathValue(db, event, sql.lit("$.data")), [
             "afterEntryId",
             "resultEntryIds",
+            "omissions",
           ]),
         ]),
         true,
@@ -330,11 +315,6 @@ export function projectModelContextNavigationSql(
     ELSE ${projectDeepModelContextSql(db, event, true)} END`;
 }
 
-/**
- * Project only the caller's bounded page; no write path uses this relation.
- * JSONB rejects escaped NUL and unmatched surrogates that JSON text accepts; those
- * rows return exceptional_json for projectModelContextJson instead of native views.
- */
 export function projectPostgresModelContextRowsSql(
   rows: Expression<{ seq: number; event_json: string | null; navigation_json: string | null }>,
 ): RawBuilder<{
@@ -357,7 +337,6 @@ export function projectPostgresModelContextRowsSql(
       "context_projected.content",
     );
   const type = /* kysely-allow-raw: Native lookup of the parsed entry discriminant. */ sql`${event} ->> 'type'`;
-  // Undecodable escapes only arrive as \u text; skip the second parse for ordinary rows.
   const decodable = /* kysely-allow-raw: Fixed identity column of the caller's page rows. */ sql`(strpos(event_json, ${"\\u"}) = 0
     OR pg_input_is_valid(event_json, 'jsonb'))`;
   const model = postgresModelEventSql(
@@ -433,8 +412,8 @@ function postgresModelNavigationSql(
       CASE WHEN ${customKind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('details', jsonb_build_object('kind', ${customKind})) END
     WHEN 'custom' THEN CASE WHEN ${event} ->> 'customType' = 'openclaw.system-prompt'
       THEN ${entry} || jsonb_build_object('data', jsonb_build_object('restart', coalesce((${event} #> '{data,restart}')::text, 'false') = 'true'))
-      WHEN ${event} ->> 'customType' = ${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}
-      THEN ${entry} || jsonb_build_object('data', ${postgresNavigationObjectSql(sql`${event} -> 'data'`, ["afterEntryId", "resultEntryIds"])})
+      WHEN ${event} ->> 'customType' IN (${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}, ${IMAGE_OMISSION_CUSTOM_TYPE})
+      THEN ${entry} || jsonb_build_object('data', ${postgresNavigationObjectSql(sql`${event} -> 'data'`, ["afterEntryId", "resultEntryIds", "omissions"])})
       ELSE ${entry} END
     WHEN 'compaction' THEN ${entry} || jsonb_build_object('summary', '')
     WHEN 'branch_summary' THEN ${entry} || jsonb_build_object('summary', '')

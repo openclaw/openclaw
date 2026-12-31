@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
+import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
@@ -8,6 +9,7 @@ import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { bindModelLlmRuntime } from "./model-runtime-binding.js";
 import { withModelTransportContext } from "./model-transport-context.js";
 import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
@@ -22,6 +24,269 @@ import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
 afterEach(() => vi.useRealTimers());
 const emptyContext: Context = { messages: [] };
+
+const liveToken = { timeToFirstTokenMs: 60 };
+const generated = { ...liveToken, generationDurationMs: 40 };
+const bounded = (timeToFirstTokenUpperBoundMs: number) => ({ timeToFirstTokenUpperBoundMs });
+
+it.each([
+  ["off", {}],
+  ["metrics", {}],
+  ["traced", generated],
+  ["buffered", bounded(60)],
+  ["result only", bounded(750)],
+  ["result driven", generated],
+  ["opaque result", bounded(750)],
+  ["opaque ended", bounded(750)],
+  ["rejected", liveToken],
+  ["recovered", liveToken],
+  ["recovered end", liveToken],
+  ["recovered missing end", liveToken],
+  ["drained", generated],
+  ["terminal only", bounded(100)],
+  ["no terminal", liveToken],
+  ["late content", bounded(750)],
+  ["unstamped text", bounded(100)],
+  ["passive end", generated],
+  ["queued whitespace", generated],
+  ["unstamped recovery", bounded(750)],
+  ["end only", generated],
+  ["failed", liveToken],
+] as const)("isolated completion timing: %s", async (mode, timing) => {
+  const { model, message, providerStream } = createCompletionRuntime();
+  const { completeWithPreparedSimpleCompletionModel } =
+    await import("../agents/simple-completion-execution.js");
+  const {
+    onTrustedInternalDiagnosticEvent,
+    resetDiagnosticEventsForTest,
+    setDiagnosticsEnabledForProcess,
+    waitForDiagnosticEventsDrained,
+  } = await import("../infra/diagnostic-events.js");
+  const origin = 1_800_000_000_000;
+  const calls: unknown[] = [];
+  const rejected = mode === "rejected";
+  const opaque = mode === "opaque result" || mode === "opaque ended";
+  const failed = mode === "failed" || rejected;
+  const unstamped = mode === "unstamped recovery";
+  const prebuilt =
+    mode === "passive end" || mode === "unstamped text" || unstamped
+      ? createAssistantMessageEventStream()
+      : undefined;
+  if (prebuilt && (unstamped || mode === "unstamped text")) {
+    setStreamTimingInterest(prebuilt, false);
+  }
+  let providerFailure: unknown;
+  const final = failed
+    ? { ...message, stopReason: "error" as const, errorMessage: "provider failed" }
+    : message;
+  const enabled = mode !== "off";
+  resetDiagnosticEventsForTest();
+  setDiagnosticsEnabledForProcess(enabled);
+  const stop = enabled
+    ? onTrustedInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "model.call.completed" || event.type === "model.call.error") {
+            calls.push(event);
+          }
+        },
+        {
+          include: ["model.call.completed", "model.call.error"],
+          includeOutputTiming: mode !== "metrics",
+        },
+      )
+    : undefined;
+  using clock = vi.spyOn(Date, "now").mockReturnValue(origin);
+  const measureDeltaWork = !enabled || mode === "metrics";
+  let deltaWork: { clockReads: number; timingWrites: number } | undefined;
+  providerStream.mockImplementationOnce(() => {
+    const output = prebuilt ?? createAssistantMessageEventStream();
+    const produce = () => {
+      if (mode === "result only" || opaque) {
+        return;
+      }
+
+      clock.mockReturnValue(origin + 20);
+      output.push({ type: "start", partial: message });
+      if (mode === "late content") {
+        message.content = [];
+      }
+      if (mode === "terminal only" || mode === "late content" || unstamped) {
+        clock.mockReturnValue(origin + 100);
+        output.push(
+          unstamped
+            ? {
+                type: "error",
+                reason: "error",
+                error: { ...message, stopReason: "error", errorMessage: "discarded" },
+              }
+            : { type: "done", reason: "stop", message },
+        );
+        return;
+      }
+      if (mode === "queued whitespace") {
+        message.content = [{ type: "text", text: "  configured" }];
+        output.push({ type: "text_delta", contentIndex: 0, delta: "  ", buffered: true });
+      }
+      clock.mockReturnValue(origin + 60);
+      {
+        using writes = measureDeltaWork ? vi.spyOn(WeakMap.prototype, "set") : undefined;
+        const before = clock.mock.calls.length;
+        for (const delta of "configured") {
+          output.push({
+            type: "text_delta",
+            contentIndex: 0,
+            delta,
+            ...(mode === "buffered" ? { buffered: true as const } : {}),
+          });
+        }
+        if (writes) {
+          deltaWork = {
+            clockReads: clock.mock.calls.length - before,
+            timingWrites: writes.mock.calls.filter(
+              ([event]) =>
+                typeof event === "object" && "type" in event && event.type === "text_delta",
+            ).length,
+          };
+        }
+      }
+      clock.mockReturnValue(origin + 100);
+      if (mode === "recovered end" || mode === "recovered missing end") {
+        output.end(
+          mode === "recovered end"
+            ? { ...message, stopReason: "error", errorMessage: "failed end" }
+            : undefined,
+        );
+        return;
+      }
+      if (mode === "no terminal") {
+        return;
+      }
+      if (rejected) {
+        output.end();
+        return;
+      }
+      if (mode === "end only" || mode === "result driven" || mode === "passive end") {
+        output.end(final);
+        return;
+      }
+      output.push(
+        mode === "recovered"
+          ? {
+              type: "error",
+              reason: "error",
+              error: { ...message, stopReason: "error", errorMessage: "recovered" },
+            }
+          : failed
+            ? { type: "error", reason: "error", error: final }
+            : { type: "done", reason: "stop", message },
+      );
+    };
+    if (mode === "passive end") {
+      runInDetachedAsyncContext(produce);
+    } else if (mode !== "result driven") {
+      produce();
+    }
+    if (mode === "result only" || mode === "opaque ended") {
+      output.end(final);
+    }
+    const result = output.result.bind(output);
+    const iterate = output[Symbol.asyncIterator].bind(output);
+    let invoked = false;
+    output[Symbol.asyncIterator] = () => {
+      if (opaque || (mode === "result driven" && !invoked)) {
+        throw new Error("cannot iterate before producer completion");
+      }
+      return iterate();
+    };
+    output.result = async () => {
+      if (invoked) {
+        throw new Error("duplicate completion");
+      }
+      invoked = true;
+      if (mode === "result driven") {
+        produce();
+      }
+      clock.mockReturnValue(origin + 750);
+      if (mode === "drained") {
+        for await (const event of output) {
+          if (event.type === "done") {
+            expect(event.message).toBe(final);
+          }
+        }
+      }
+      if (mode === "late content") {
+        message.content = [{ type: "text", text: "configured" }];
+      }
+      if (
+        mode === "opaque result" ||
+        mode.startsWith("recovered") ||
+        mode === "no terminal" ||
+        unstamped
+      ) {
+        return final;
+      }
+      try {
+        return await result();
+      } catch (error) {
+        providerFailure = error;
+        throw error;
+      }
+    };
+    return output;
+  });
+  try {
+    const pending = completeWithPreparedSimpleCompletionModel({
+      model,
+      auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+      context: emptyContext,
+      purpose: "session-activity-summary",
+    });
+    if (rejected) {
+      const error = await pending.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toBe(providerFailure);
+    } else {
+      expect(await pending).toBe(final);
+    }
+    expect(providerStream).toHaveBeenCalledTimes(1);
+    await waitForDiagnosticEventsDrained();
+    if (measureDeltaWork) {
+      expect(deltaWork).toEqual({ clockReads: 0, timingWrites: 0 });
+    }
+    if (!enabled) {
+      return;
+    }
+    expect(calls).toHaveLength(1);
+    const [call] = calls;
+    if (rejected) {
+      expect.soft(call).not.toHaveProperty("timeToFirstByteMs");
+      expect.soft(call).not.toHaveProperty("responseStreamBytes");
+    } else {
+      expect.soft(call).toMatchObject({
+        timeToFirstByteMs: 750,
+        responseStreamBytes: Buffer.byteLength(JSON.stringify(final)),
+      });
+    }
+    expect(call).toMatchObject({ type: failed ? "model.call.error" : "model.call.completed" });
+    if (mode === "metrics") {
+      expect(call).not.toHaveProperty("timeToFirstTokenMs");
+      return;
+    }
+    expect(call).toMatchObject({ durationMs: 750, purpose: "session-activity-summary", ...timing });
+    for (const key of [
+      "timeToFirstTokenMs",
+      "timeToFirstTokenUpperBoundMs",
+      "generationDurationMs",
+    ]) {
+      if (!(key in timing)) {
+        expect(call).not.toHaveProperty(key);
+      }
+    }
+  } finally {
+    stop?.();
+    resetDiagnosticEventsForTest();
+  }
+});
 
 function responseStream(message: AssistantMessage, emit = true) {
   const output = createAssistantMessageEventStream();
@@ -89,7 +354,12 @@ function createCompletionRuntime(wrap = false) {
   });
   const limit = (organization: string, retryAfterMs: number) =>
     responseStream(rateLimit(organization, retryAfterMs), false);
-  const embedded = async (apiKey: string, transport = streamSimple, signal?: AbortSignal) => {
+  const embedded = async (
+    apiKey: string,
+    transport = streamSimple,
+    signal?: AbortSignal,
+    assertCurrent?: () => void,
+  ) => {
     const { resolveEmbeddedAgentStream } =
       await import("../agents/embedded-agent-runner/stream-resolution.js");
     return resolveEmbeddedAgentStream({
@@ -100,6 +370,7 @@ function createCompletionRuntime(wrap = false) {
       sessionId: "seed",
       resolvedApiKey: apiKey,
       signal,
+      assertCurrent,
     }).streamFn;
   };
   return { model: boundModel, runtime, message, providerStream, run, limit, rateLimit, embedded };
@@ -119,7 +390,6 @@ it.each([
   const { entry, floor, sendAt } = scenario;
   const enclosing = "enclosing" in scenario ? scenario.enclosing : undefined;
   const { model, message, run, providerStream, rateLimit } = createCompletionRuntime();
-  // Warm the runtime before controlling queue time. The fixture provider replays one rejected send.
   await run();
   vi.useFakeTimers();
   const key = ["fixture", entry, floor, sendAt, enclosing].join("-");
@@ -258,7 +528,6 @@ it.each(
             options,
             assertCurrent,
           });
-    // Even a warm transport host yields before it invokes the provider.
     current = authority !== "retired";
     if (authority === "aborted") {
       controller.abort(authorityError);
@@ -304,7 +573,6 @@ it("leaves unkeyed and inherited stream consumers intact while gating a changed 
       });
       expect(inherited[Symbol.asyncIterator]).toBe(sourceIterate);
       expect(inherited).toHaveProperty("result", sourceResult);
-      // A delegated request using a different account still owns its observation.
       const changedOptions = { ...admittedOptions, apiKey: "synthetic-changed-account" };
       return admitProviderRateLimitStream(model, changedOptions, (forwarded) => {
         expect(forwarded).not.toBe(changedOptions);
@@ -386,7 +654,6 @@ it("paces 30 shared-account sessions once per request and admits interactive wor
   ]);
   expect(stoppedWaiting).toHaveBeenCalledTimes(10);
 
-  // Ongoing successful traffic must not keep the recovery gate alive forever.
   await vi.advanceTimersByTimeAsync(60_000 - performance.now());
   const active = run({ apiKey: "synthetic-priority-key" });
   await vi.advanceTimersByTimeAsync(0);
@@ -462,7 +729,6 @@ it("spends a targeted admission once and retires only the verified floor", async
     errorMessage: "429 Too many requests",
     retryAfterMs: 3_600_000,
   };
-  // A request admitted before the check can observe a new 429 during it.
   const prior = request();
   prior.observe?.(limited);
   const verify = (after?: () => void | Promise<void>, bearer = options.apiKey) =>
@@ -595,17 +861,24 @@ it("cancels admission and rechecks authority without sending queued requests", a
     }
   });
   const retiredProof = expect(retired).rejects.toThrow("retired");
+  const retiredStream = await embedded(options.apiKey, providerStream, undefined, () => {
+    if (!current) {
+      throw new Error("retired stream");
+    }
+  });
+  const retiredStreamProof = expect(
+    Promise.resolve(retiredStream(model, emptyContext)),
+  ).rejects.toThrow("retired stream");
   await vi.advanceTimersByTimeAsync(1);
   controller.abort(new Error("stopped"));
   current = false;
   await vi.advanceTimersByTimeAsync(1250);
-  await Promise.all([abortProof, embeddedAbortProof, retiredProof]);
+  await Promise.all([abortProof, embeddedAbortProof, retiredProof, retiredStreamProof]);
   expect(providerStream).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(60_000);
 });
 
 it("releases callbacks across completion, retry, and abandoned consumption", async ({ signal }) => {
-  // V8 collection proof runs in Node even when the surrounding suite uses Bun.
   const result = await runNodeScript(
     [
       "--expose-gc",

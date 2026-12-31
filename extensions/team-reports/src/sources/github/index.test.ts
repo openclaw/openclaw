@@ -289,7 +289,6 @@ it.each(["pull-request", "issue"])(
       "/search/issues": (url) => {
         const query = url.searchParams.get("q") ?? "";
         const range = /updated:(\S+)\.\.(\S+)/.exec(query);
-        // A later edit must not hide historical comments; the issue row checks this range.
         const reachesLaterUpdate =
           type !== "issue" || (range !== null && Date.parse(range[2] ?? "") > untilMs);
         return searchResult(

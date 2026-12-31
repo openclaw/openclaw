@@ -12,7 +12,6 @@ import {
 } from "./people-page.test-support.tsx";
 import { PeoplePage } from "./people-page.tsx";
 
-// Signing needs this browser's owner key from IndexedDB; the tests stand in for it.
 // mock-isolation: the owner device key lives in IndexedDB, which these page tests replace with a fixed signer.
 vi.mock("./owner-signing.ts", () => ({
   thisOwnerDevice: vi.fn(async (link: { ownerDevices?: Array<{ devicePub: string }> }) =>
@@ -68,7 +67,7 @@ describe("Access page recovery history", () => {
     await vi.waitFor(() =>
       expect(history()?.textContent).toContain("Mira <Example> used a recovery kit"),
     );
-    expect(history()?.textContent).toContain("Browser added: Firefox <Linux>");
+    expect(history()?.textContent).toContain("Browser set up: Firefox <Linux>");
     expect(history()?.querySelector("time")?.getAttribute("datetime")).toBe(
       "2027-01-15T08:00:00.000Z",
     );
@@ -81,7 +80,7 @@ describe("Access page recovery history", () => {
       expect(harness.container.querySelectorAll(".ocid-access__row--member")).toHaveLength(0),
     );
     expect(history()?.textContent).toContain("Mira <Example> (removed) used a recovery kit");
-    expect(history()?.textContent).toContain("Browser added: Firefox <Linux>");
+    expect(history()?.textContent).toContain("Browser set up: Firefox <Linux>");
     expect(history()?.querySelector("a")).toBeNull();
   });
 

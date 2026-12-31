@@ -5,6 +5,7 @@ import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { EMPTY_LINK_READERS } from "../../components/link-reader-target.ts";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
+import { createTerminalOpeningInput } from "../../components/terminal/terminal-restore-input.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import { Browser } from "./chat-browser-panel-load.ts";
@@ -16,7 +17,6 @@ import { usePanePresentation } from "./chat-pane-presentation.ts";
 import { ChatBoardPanel } from "./chat-pane-surfaces.tsx";
 import { ChatDetailSlot } from "./components/chat-detail-slot-view.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
@@ -30,9 +30,6 @@ const Terminal = lazy(() => import("../../components/terminal/terminal-panel-reg
 });
 const Context = lazy(() => import("./components/chat-context-panel.tsx"), {
   export: "ChatContextPanel",
-});
-const Companion = lazy(() => import("./components/chat-session-rail.tsx"), {
-  export: "ChatSessionRailPanel",
 });
 const Desktop = lazy(() => import("../../components/desktop/desktop-panel-solid.tsx"), {
   export: "DesktopPanel",
@@ -56,8 +53,10 @@ const LinkReader = lazy(() => import("../../components/link-reader-panel.tsx"), 
 });
 
 function TerminalPanel(props: Props) {
+  const openingInput = createTerminalOpeningInput();
   return (
     <Terminal
+      openingInput={openingInput}
       mobile={props.presentation === "mobile"}
       data-sidebar-panel-host
       ref={[elementRef(props.registerPanelHost)]}
@@ -271,7 +270,6 @@ const embeddedPanels: Partial<
 > = {
   terminal: TerminalPanel,
   browser: BrowserPanel,
-  companion: Companion,
   desktop: DesktopPanel,
   discussion: DiscussionPanel,
   portal: PortalPanel,
@@ -288,14 +286,12 @@ export function SidebarPanel(
   props: { definition: SidebarPanelDefinition; visible?: boolean } & PanelHostProps,
 ) {
   const Panel = dynamic(() => embeddedPanels[props.definition.slot]);
-  // Heavy saved tabs stay cold until first shown, then retain their controls while hidden.
   const [activated] = createSignal(
     (previous = false) =>
       previous ||
       (props.definition.slot !== "dashboard" &&
         props.definition.slot !== "workspace" &&
-        props.definition.slot !== "context" &&
-        props.definition.slot !== "companion") ||
+        props.definition.slot !== "context") ||
       props.visible !== false,
   );
   return (
@@ -331,7 +327,6 @@ type EmbeddedAttributes<Element extends HTMLElement> = SolidJSX.HTMLAttributes<E
 declare module "@solidjs/web" {
   namespace JSX {
     interface IntrinsicElements {
-      "openclaw-chat-session-rail": EmbeddedAttributes<ChatSessionRailElement>;
       "openclaw-portals-page": EmbeddedAttributes<HTMLElementTagNameMap["openclaw-portals-page"]>;
       "openclaw-chat-files-panel": EmbeddedAttributes<
         HTMLElementTagNameMap["openclaw-chat-files-panel"]

@@ -38,7 +38,6 @@ export async function resolveAgentRuntimePrompt(params: {
   remoteWorkspace?: boolean;
   sandboxed?: boolean;
   execOverrides?: ExecPolicyOverrides;
-  /** Blind spawned child: the rendered prompt omits its model, identity and workspace path. */
   blind?: boolean;
 }) {
   const promptRoute = resolveSessionPromptRoute(

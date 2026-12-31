@@ -3,10 +3,8 @@ import * as fs from "node:fs";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
-import { boundedPassageDigest } from "./scan-primitives.js";
+import { boundedPassageDigest, fileStatStamp } from "./scan-primitives.js";
 
-/** Read originals with bounded memory, no UTF-8 or size assumption. Never follow
- * links or accept a file that changes while it is being read. */
 export function withEvidenceFile<T>(
   root: string,
   relative: string,
@@ -60,6 +58,14 @@ export function withEvidenceFile<T>(
 export type OriginalSink = { start(size: number): void; write(bytes: Uint8Array): void };
 
 export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sink?: OriginalSink) {
+  return withEvidenceFile(root, e.path, evidencePassageReader(e, previewChars, sink));
+}
+
+export function evidencePassageReader(
+  e: Omit<Evidence, "sha256"> & { sha256: string | null },
+  previewChars: number,
+  sink?: OriginalSink,
+) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
     ranged &&
@@ -72,7 +78,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
     (e.mediaType ?? "").startsWith("text/") ||
     /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
     /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
-  return withEvidenceFile(root, e.path, (fd, size) => {
+  return (fd: number, size: number) => {
     if (e.size !== undefined && e.size !== size) {
       throw new Error("Evidence hash or size does not match");
     }
@@ -148,7 +154,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
       }
     }
     const sha256 = hash.digest("hex");
-    if (sha256 !== e.sha256) {
+    if (e.sha256 !== null && sha256 !== e.sha256) {
       throw new Error("Evidence hash or size does not match");
     }
     if ((ranged && (!validText || e.end_line! > line)) || (e.quote && (!validText || !found))) {
@@ -160,11 +166,9 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
       excerpt: validText ? excerpt : "",
       excerptTruncated: validText && excerptChars > excerpt.length,
     };
-  });
+  };
 }
 
-// Share this buffer budget across one inspection. Further originals use the
-// streaming verifier regardless of their individual size.
 const BUFFERED_EVIDENCE_BYTES = 16 * 1024 * 1024;
 type LoadedEvidence = {
   size: number;
@@ -191,13 +195,9 @@ const isTextual = (e: Evidence) =>
   /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
   /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
 
-// Evidence verdicts that depend only on the file's bytes and the citation.
 const DETERMINISTIC =
   /does not match|Invalid evidence line range|must be within artifacts|Unsafe evidence file|Evidence truncated/;
 
-/** Verified citation outcomes that outlive one operation, each valid only
- * while its file keeps the stamp taken before it was read. Holds outcomes,
- * never file contents. */
 export type VerifiedEvidence = Map<
   string,
   {
@@ -207,18 +207,10 @@ export type VerifiedEvidence = Map<
   }
 >;
 
-/** Verifies many citations within one operation. Each retained file is read,
- * hashed and decoded at most once within the buffer budget. Other originals
- * stream through the same verifier. Buffered citations are checked against
- * that single read with the same rules and errors as `inspectEvidence`. An
- * inspector holds file contents, so it must not outlive its operation. With a
- * shared `verified` map, a citation whose file is unchanged is not re-read. */
 export class EvidenceInspector {
   private readonly files = new Map<string, LoadedEvidence | "stream" | Error>();
   private bufferedBytes = 0;
-  /** File stamps taken before each file was read, for callers that reuse results. */
   readonly stamps = new Map<string, string>();
-  /** Citation keys this inspector checked, so an owner can drop stale outcomes. */
   readonly used = new Set<string>();
   constructor(
     private readonly root: string,
@@ -246,7 +238,6 @@ export class EvidenceInspector {
     });
   }
   inspect(e: Evidence, previewChars = 0): ReturnType<typeof inspectEvidence> {
-    // Previews need file text, so only plain verification reuses outcomes.
     if (previewChars || !this.verified) {
       return this.check(e, previewChars);
     }
@@ -267,9 +258,7 @@ export class EvidenceInspector {
       return result;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
-      // Only verdicts about the bytes are reusable; I/O failures are retried.
       if (settled && DETERMINISTIC.test(failure.message)) {
-        // Lazy Error stacks retain this inspector and its request-scoped file contents.
         failure.stack = String(failure.stack);
         this.verified.set(key, { stamp, outcome: failure });
       } else {
@@ -278,7 +267,6 @@ export class EvidenceInspector {
       throw failure;
     }
   }
-  /** Verify a bounded passage once for this citation, file stamp and byte limit. */
   passageDigest(e: Evidence, maxBytes: number): string | undefined {
     const { key, stamp, settled, known } = this.verification(e);
     if (known?.outcome instanceof Error) {
@@ -339,7 +327,6 @@ export class EvidenceInspector {
       }
       return { size: file.size, sha256: file.sha256, excerpt: "", excerptTruncated: false };
     }
-    // Same normalization as the streaming check: fatal UTF-8, CRLF read as LF.
     if (file.text === undefined) {
       try {
         file.text = new TextDecoder("utf-8", { fatal: true })
@@ -374,7 +361,6 @@ export class EvidenceInspector {
       excerptTruncated: cited.length > excerpt.length,
     };
   }
-  // Read and hash one retained file through the same link/identity guards.
   private load(relative: string): LoadedEvidence | "stream" {
     const known = this.files.get(relative);
     if (known instanceof Error) {
@@ -409,11 +395,7 @@ export class EvidenceInspector {
   }
 }
 
-/** Git's "racy clean" rule: a stamp captured within this window of the file's
- * last change cannot prove later bytes are unchanged, because a same-size
- * rewrite in the same timestamp tick (coarse filesystems) keeps every field. */
 const RACY_MS = 2000;
-/** Whether a stamp is safe to trust for reuse: settled, and not an error. */
 export function settledStamp(stamp: string, now = Date.now()): boolean {
   if (!/^\d+(?::\d+){5}$/.test(stamp)) {
     return false;
@@ -426,12 +408,9 @@ export function settledStamp(stamp: string, now = Date.now()): boolean {
   return now - newest > RACY_MS;
 }
 
-/** Identity and change stamp of one path, without following links. Any rewrite
- * changes ctime, so equal stamps mean the bytes read earlier are still current. */
-export function fileStamp(root: string, relative: string, observed?: fs.BigIntStats): string {
+export function fileStamp(root: string, relative: string): string {
   try {
-    const s = observed ?? fs.lstatSync(`${root}/${relative}`, { bigint: true });
-    return `${s.mode}:${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+    return fileStatStamp(fs.lstatSync(`${root}/${relative}`, { bigint: true }));
   } catch (e) {
     // SAFETY: lstatSync throws Node Error objects; code is optional on ErrnoException.
     return `error:${(e as NodeJS.ErrnoException).code ?? "unknown"}`;

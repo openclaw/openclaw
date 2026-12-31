@@ -9,7 +9,6 @@ import {
   type SessionRuntimeScope,
 } from "./session-runtime-scope.js";
 
-/** Select the newest visible run in this chat's controller owner, within this Gateway. */
 export function selectInFlightRun(
   params: SessionRuntimeScope & {
     requestedSessionKey: string;
@@ -29,7 +28,6 @@ export function selectInFlightRun(
     if (
       !matchesGateway(entry.input) ||
       !resolveRpcSourceSessionProgressState(entry) ||
-      // A follow-up waiting behind another turn is not that session's in-flight run.
       entry.input.phase === "waiting" ||
       entry.adapter.controlUiVisible === false ||
       entry.input.abortSignal.aborted ||
@@ -38,7 +36,6 @@ export function selectInFlightRun(
       continue;
     }
     const startedAtMs = getRpcSourceStartedAt(entry);
-    // Timestamp wins over insertion order; runId breaks ties deterministically.
     if (
       best === undefined ||
       (startedAtMs ?? 0) > (best.startedAtMs ?? 0) ||
@@ -47,6 +44,5 @@ export function selectInFlightRun(
       best = { runId, startedAtMs };
     }
   }
-  // Accepted preparation must replay before execution starts or any text arrives.
   return best;
 }

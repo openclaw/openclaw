@@ -12,6 +12,7 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
@@ -222,6 +223,45 @@ describe("workspace catalog demand", () => {
     expect(getSessionWorkspace(state).artifacts?.loaded).toBe(true);
   });
 
+  it.each(["before", "after"] as const)(
+    "refreshes invalidated Outputs only when Details reopens %s the stale read settles",
+    async (reopen) => {
+      const { state, listFiles } = await fixture({ loadInitialListing: false });
+      const pending = createDeferred<ArtifactResult>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ artifacts: [artifact("fresh")] });
+      state.client = createGatewayBrowserClientFixture({ request });
+
+      const release = retainSessionWorkspaceArtifacts(state, "assistant");
+      const reading = loadSessionWorkspaceArtifacts(state, false, "assistant");
+      refreshSessionWorkspaceState(state, false);
+      release();
+      const workspace = getSessionWorkspace(state);
+      let close =
+        reopen === "before" ? retainSessionWorkspaceArtifacts(state, "assistant") : undefined;
+      expect(request).toHaveBeenCalledTimes(1);
+      pending.resolve({ artifacts: [artifact("stale")] });
+      await reading;
+
+      if (!close) {
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(workspace.assistantArtifacts).toMatchObject({
+          items: [],
+          loaded: false,
+          loading: false,
+        });
+        close = retainSessionWorkspaceArtifacts(state, "assistant");
+      }
+      await workspace.assistantArtifacts?.readResult;
+      close();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(workspace.assistantArtifacts?.items).toEqual([artifact("fresh")]);
+      expect(listFiles).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps assistant Outputs separate from Files and retains resolved data during refresh errors", async () => {
     const { state, listFiles } = await fixture({ loadInitialListing: false });
     const request = vi
@@ -400,6 +440,42 @@ it("keeps unresolved, project, external and artifact homonyms distinct", () => {
   expect(new Set(results.map((entry) => entry.key)).size).toBe(4);
   expect(workspaceCatalogSearch(listing, "opaque-id")).toEqual([]);
   expect(workspaceCatalogSearch(listing, "")).toEqual([]);
+});
+
+it("files literal ./ names under the root, not a separate dot folder", () => {
+  const catalog = projectWorkspaceCatalog(
+    catalogListing([workspaceFile("~/report.txt", "read", { workspacePath: "./~/report.txt" })], {
+      browser: {
+        path: "",
+        entries: [
+          { path: "./~", name: "~", kind: "directory" },
+          { path: "./@team", name: "@team", kind: "directory" },
+          { path: "report.txt", name: "report.txt", kind: "file" },
+        ],
+      },
+    }),
+  );
+  const children = workspaceCatalogChildren(catalog, "all");
+  expect(
+    children
+      .get("")
+      ?.map((entry) => entry.path)
+      .toSorted(),
+  ).toEqual(["./@team", "./~", "report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
+  expect(catalog.project.has(".")).toBe(false);
+});
+
+it("joins Files entries with the root's own separators", () => {
+  expect(workspaceBrowserFilePath("/work/", "docs\\archive/report.md")).toBe(
+    "/work/docs\\archive/report.md",
+  );
+  expect(workspaceBrowserFilePath("C:\\work", "docs/archive/report.md")).toBe(
+    "C:\\work\\docs\\archive\\report.md",
+  );
+  expect(workspaceBrowserFilePath("C:/work", "docs\\archive/report.md")).toBe(
+    "C:/work/docs/archive/report.md",
+  );
 });
 
 it("searches local Files candidates with sigma equivalence and literal separators", () => {

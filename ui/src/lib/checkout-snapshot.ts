@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { ApplicationGateway } from "../app/gateway.ts";
 
-/** Picker refreshes publish an invalidation to their requesting connection, never poll. */
 export async function requestCheckoutSnapshot<T extends { refreshing?: boolean }>(
   gateway: Pick<ApplicationGateway, "snapshot" | "subscribe" | "subscribeEvents">,
   method: "worktrees.branches" | "projects.checkoutOptions",

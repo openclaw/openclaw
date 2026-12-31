@@ -30,8 +30,6 @@ const COMPUTER_OBSERVATION_ACTIONS = new Set<string>([
   "get_recording_state",
 ] satisfies ComputerToolAction[]);
 
-// Observations may refresh frame/ref caches, but do not perform setup or input.
-// Keep result handling and replay classification on the same action contract.
 export function isComputerObservationAction(
   action: string | undefined,
   dialogAction?: unknown,
@@ -43,7 +41,6 @@ export function isComputerObservationAction(
   );
 }
 
-/** The owner binds the execution target and revalidates its authority before every dispatch. */
 export type ComputerToolTransport = {
   readonly computerUse?: ComputerUseCapabilityDescriptor;
   resolveNode: (
@@ -103,9 +100,7 @@ export type ComputerObservationState = {
 
 export type ComputerContextEpoch = {
   value: number;
-  /** Tool result whose screenshot currently authorizes coordinates. */
   frameToolCallId?: string;
-  /** Digest of the exact sanitized image the model received for that result. */
   frameImageIdentity?: string;
 };
 
@@ -116,7 +111,6 @@ export type ComputerFrameDelivery = (
 
 const computerFrameDeliveries = new WeakMap<AgentToolResult<unknown>, ComputerFrameDelivery>();
 
-/** Keep delivery bookkeeping out of tool results and persisted transcript rows. */
 export function trackComputerFrameDelivery(
   result: AgentToolResult<unknown>,
   contextEpoch: ComputerContextEpoch,
@@ -173,10 +167,6 @@ function invalidateComputerFrame(contextEpoch: ComputerContextEpoch): boolean {
   return true;
 }
 
-/**
- * Invalidate screenshot coordinates when the final model context no longer
- * contains the image produced by the tracked computer tool result.
- */
 export function invalidateComputerFrameIfMissing(params: {
   contextEpoch: ComputerContextEpoch;
   messages: AgentMessage[];

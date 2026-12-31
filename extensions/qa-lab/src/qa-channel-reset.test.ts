@@ -26,7 +26,6 @@ describe("QA channel reset processing boundary", () => {
       });
       const inboundCursor = state.getSnapshot().cursor;
       const preview = state.addOutboundMessage({ accountId, to: "dm:alice", text: "You" });
-      // Fetch progress and another account's completion cannot release this turn.
       state.poll({ accountId, cursor: state.getSnapshot().cursor });
       state.recordPollReceipts({ accountId, adoptedEventCursors: [inboundCursor] });
       state.recordPollReceipts({

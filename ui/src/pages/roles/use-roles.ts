@@ -24,7 +24,6 @@ import { RolesWriter } from "./roles-writer.ts";
 
 export type RoleProfile = UserProfile;
 
-/** Gateway-backed reads and writes for the Roles page; the runtime config owner stays authoritative. */
 export function useRoles() {
   const context = useApplication();
   const runtime = projectRuntimeConfig(context.runtimeConfig);
@@ -33,7 +32,6 @@ export function useRoles() {
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const writer = new RolesWriter(() => setRevision((value) => value + 1));
   let lifetime = Promise.withResolvers<void>();
-  // Assigning yourself closes your own connection; a step left to finish runs on the next one.
   let resume: { scope: ReturnType<GatewayPageBinding["capture"]>; task: () => void } | null = null;
   function retirePresentation() {
     lifetime.resolve();
@@ -96,7 +94,6 @@ export function useRoles() {
   );
   const catalog = createMemo(() => readRoleCatalog(config()));
   const profiles = createMemo<readonly RoleProfile[]>(
-    // Roles never apply to the gateway owner, so it is not someone to show or assign here.
     () =>
       directory
         .read()
@@ -140,27 +137,23 @@ export function useRoles() {
     profiles,
     people,
     peopleLoaded: () => Boolean(directory.read().result),
-    /** A failed people read; without it the page would show everyone as having no role. */
     peopleError: () => {
       const { result, error } = directory.read();
       return !result && error ? formatUiError(error) : null;
     },
     reloadPeople: () => directorySource.load(true),
-    /** The signed-in person's canonical profile; a session may be bound to a merged alias. */
     selfProfileId: () => {
       const id = gateway.snapshot?.selfUser?.id;
       const row = directory.read().result?.profiles.find((profile) => profile.id === id);
       return row?.mergedInto ?? id ?? null;
     },
     clearMessages: () => writer.update({ error: null, notice: null }),
-    /** Runs `task` once the connection is replaced, e.g. after assigning yourself a role. */
     resumeAfterReconnect: (task: () => void) => {
       resume = { scope: gateway.capture(), task };
     },
     cancelResume: () => {
       resume = null;
     },
-    /** Reads the current config again, e.g. after another administrator's change was refused. */
     reload: () => context.runtimeConfig.refresh(),
     patch(
       build: (base: Readonly<Record<string, unknown>>) => RolePatch | RolePatchError,
@@ -175,12 +168,9 @@ export function useRoles() {
           canDispatch: () =>
             isCurrent() && canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin"),
         });
-        // A default or definition change moves people between roles, so refresh who has each.
-        // Awaited: a refresh joins any read in flight, so the next write waits for a fresh one.
         if (ok) {
           await directorySource.load(true);
         } else if (isCurrent()) {
-          // A refused write usually means the config moved; read it so Reload shows the new version.
           await context.runtimeConfig.refresh({ background: true });
         }
         return ok;

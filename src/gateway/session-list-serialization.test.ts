@@ -20,6 +20,7 @@ import { recordSessionParticipant } from "../config/sessions/session-accessor.sq
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -36,8 +37,10 @@ import {
   listSessions,
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { getSessionListBaseMiss } from "./session-list-diagnostics.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
 import * as listFilters from "./session-list-filters.js";
+import * as listOrder from "./session-list-order.js";
 import { withCurrentSessionListRows } from "./session-list-read-result.js";
 import { beginSessionPermissionChange } from "./session-permission-change.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
@@ -123,7 +126,6 @@ it("packs equal fields by their recipient rows without changing the input or wir
   });
   expect(rows).toEqual(original);
   expect(expandSessionRowFacts(packed.sessions, packed.sharedFacts)).toEqual(original);
-  // A changed page must not reuse the previous page's recipient groups or fact indexes.
   const changed = { ...rows[1]!, pinned: true, label: "Changed" };
   for (const page of [
     [rows[0]!, changed, rows[2]!],
@@ -163,7 +165,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   expect(JSON.stringify(first.sessions)).toBe(
     '[{"key":"a","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"A","sharedFacts":[0]},{"key":"b","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"B🦞","sharedFacts":[0]},{"key":"c","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"C","sharedFacts":[0]}]',
   );
-  // Aliased source rows must not repack an earlier response through their new shared layout.
   const previousBytes = first.sessions.map(serializeSessionRow);
   const duplicates = shareSidebarSessionRows([ownerRows[0]!, ownerRows[0]!]);
   expect(duplicates.sessions.map(serializeSessionRow)).toEqual(
@@ -173,7 +174,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   expect(first.sharedFacts).toEqual([{ visibility: "shared", sharingRole: "owner" }]);
   expect(viewer.sharedFacts).toEqual([{ visibility: "shared", sharingRole: "viewer" }]);
   const changed = shareSidebarSessionRows([row("a", "Changed", "owner"), ...ownerRows.slice(1)]);
-  // A sibling joining a singleton fact changes the unchanged row's reference layout.
   const regrouped = shareSidebarSessionRows([row("a", "B🦞", "owner"), ...ownerRows.slice(1)]);
   expect(regrouped.sessions[1]).not.toBe(first.sessions[1]);
   expect(regrouped.sharedFacts).toEqual([
@@ -188,7 +188,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   ]);
   expect(moved.sessions[2]?.sharedFacts).toEqual([1]);
   expect(wire(moved)).toBe(JSON.stringify({ type: "res", id: "list", ok: true, payload: moved }));
-  // Page churn must preserve each viewer's UTF-8 row values and wire layout.
   const pages = [
     [row("d", "D🦞", "owner"), row("e", "D🦞", "owner"), ...ownerRows],
     [
@@ -439,6 +438,60 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
+it("excludes automation and subagent sessions before counting and paging Activity chats", () =>
+  withListReader("activity-origin", async ({ context, client }) => {
+    const id = client.authenticatedUserProfile!.profileId;
+    for (const [name, createdVia, updatedAt] of [
+      ["daily", "cron", 5],
+      ["cron:weekly", undefined, 4],
+      ["subagent:review", "spawn", 3],
+      ["discussion", "operator", 2],
+      ["dashboard:followup", "spawn", 1],
+    ] as const) {
+      writeListEntry(`agent:main:${name}`, {
+        sessionId: name,
+        updatedAt,
+        label: "Automation report",
+        createdActor: profileActor(id),
+        createdVia,
+        visibility: "shared",
+      });
+    }
+    using _ = retainList(context);
+    for (const involvingProfileId of [undefined, id]) {
+      const request = {
+        source: "activity",
+        sortBy: "activity",
+        involvingProfileId,
+        includePeople: true,
+        excludeSubagents: true,
+        excludeCron: true,
+        limit: 1,
+      } as const;
+      const first = await readList(context, client, request);
+      expect(first).toMatchObject({
+        totalCount: 2,
+        peopleSessionCount: 2,
+        people: [{ sessionCount: 2 }],
+        hasMore: true,
+        sessions: [{ sessionId: "discussion" }],
+      });
+      const next = await readList(context, client, { ...request, offset: 1, search: "report" });
+      expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
+    }
+    expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
+    const sidebar = await readList(context, client, {
+      source: "sidebar",
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    expect(sidebar.sessions.map((row) => row.sessionId)).toEqual([
+      "daily",
+      "discussion",
+      "dashboard:followup",
+    ]);
+  }));
+
 it("resolves archived-only profile references before filtering active sessions", () =>
   withListReader("archive-profile-reader", async ({ context, client }) => {
     const visible = ensureProfileForEmail("archive-profile-visible@example.test").id;
@@ -460,7 +513,6 @@ it("resolves archived-only profile references before filtering active sessions",
     expect((await readList(context, client, {})).sessions.map(({ key }) => key)).toEqual([
       "agent:main:active",
     ]);
-    // Omit includePeople: involvingProfileId alone must retain full-roster resolution.
     for (const archived of [false, true, "all"] as const) {
       for (const profileId of [visible, hidden]) {
         for (const involvingProfileId of [profileId, profileId.replaceAll("-", "").slice(0, 12)]) {
@@ -478,7 +530,6 @@ it("visits only the requested archive population and preserves viewer isolation 
   withListReader("archive-alice", async ({ context, client: alice }) => {
     const bob = roleClient("view", "archive-bob");
     prepareGatewayRecipientProfile(bob);
-    // These keys share a hash partition, so unrelated archive writes used to invalidate it.
     const keys = [0, 13, 35, 57].map((id) => `agent:main:archive-${id}`);
     const entries = keys.map((sessionId, index) => ({
       sessionId,
@@ -496,7 +547,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await projection.prepareSelection();
     const prepared = prepareSessionRowSelection(projection, {}, { ordered: true });
     let visited = 0;
-    for (const { entries: partitionEntries } of prepared.partitions!) {
+    for (const { entries: partitionEntries } of prepared.readPartitions!()!) {
       const each = partitionEntries.forEach.bind(partitionEntries);
       vi.spyOn(partitionEntries, "forEach").mockImplementation((callback, receiver) =>
         each((value, key, map) => {
@@ -545,6 +596,38 @@ it("visits only the requested archive population and preserves viewer isolation 
     await read(undefined, [2], 2, bob);
     await read(true, [0], 2, bob);
     await read("all", [2, 0], 4, bob);
+    const merge = vi.spyOn(listOrder, "mergeSessionEntryPages");
+    const scan = {};
+    const page = async (offset: number, accept = true) => {
+      const request = { offset, limit: 1, archived: false, agentId: "main" };
+      sessionToolInventoryPages.set(request, { scan, pending: [] });
+      const result = await readList(context, alice, request, false);
+      const staged = sessionToolInventoryPages.get(request)!;
+      if (accept && result.hasMore) {
+        staged.accept?.(offset + result.sessions.length);
+      }
+      return result.hasMore || staged.verify?.();
+    };
+    await page(0);
+    expect(merge.mock.results.reduce((sum, result) => sum + result.value.length, 0)).toBe(1);
+    entries[1]!.archivedAt = 1;
+    put(1);
+    expect(await page(1)).toBe(true);
+    expect(await page(1)).toBe(true);
+    entries[1]!.archivedAt = undefined;
+    put(1);
+    await page(0);
+    entries[2]!.archivedAt = 1;
+    put(2);
+    await page(0, false);
+    expect(await page(1)).toBe(false);
+    entries[0]!.archivedAt = undefined;
+    put(0);
+    expect(await page(1)).toBe(false);
+    await page(0);
+    entries[1]!.updatedAt++;
+    put(1);
+    expect(await page(1)).toBe(false);
   }));
 
 it("shares encoded socket lists by identity and refreshes compact, published, and clock facts", async () => {
@@ -574,7 +657,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         snapshotAt: start + elapsed,
       });
     };
-    // Admission work is not part of response encoding.
     await read(0, false);
     const stringify = vi.spyOn(JSON, "stringify");
     const first = await read(0, false);
@@ -586,7 +668,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
       if (value && typeof value === "object" && "key" in value && value.key === scope.sessionKey) {
         return count + 1;
       }
-      // A generic response stringify traverses every row again at the socket boundary.
       if (value && typeof value === "object" && "payload" in value) {
         const payload = value.payload as { sessions?: unknown[] };
         return count + (payload.sessions?.length ?? 0);
@@ -698,7 +779,7 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         createdAt: start,
         updatedAt: start,
         tokenStart: 0,
-        tokensUsed: 0,
+        tokensUsed: 20,
         tokenBudget: 10,
         continuationTurns: 0,
       },
@@ -732,7 +813,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
     );
     const releaseForeground = retainSessionListForegroundWork();
     try {
-      // Creation also dirties the parent; only the clock may change between measured reads.
       await projection.ensureMaterialized();
       const readChildren = () =>
         readList(context, clients[0]!, { rowMode: "compact", spawnedBy: scope.sessionKey });
@@ -760,6 +840,126 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
     }
   });
 });
+
+it("sends only changed children across delayed working pages, reconnect and settlement", () =>
+  withListReader("working-reader", async ({ context, client }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start + 1_000);
+    const parent = "agent:main:parent";
+    const query = { rowMode: "compact", spawnedBy: parent, limit: 100 } as const;
+    const read = (revision: string, working = true) =>
+      readList(context, client, {
+        ...query,
+        subagentView: working ? "working" : undefined,
+        ifRowsRevision: revision ? `delta:${revision}` : "",
+      });
+    for (let index = 0; index < 900; index++) {
+      writeListEntry(`agent:main:idle-${index}`, { sessionId: `idle-${index}`, updatedAt: start });
+    }
+    using _ = retainList(context);
+    const children = Array.from({ length: 100 }, (unused, index) => {
+      void unused;
+      const runId = `working-${index}`;
+      const childSessionKey = `agent:main:subagent:${runId}`;
+      const entry = { sessionId: runId, updatedAt: start - index, spawnedBy: parent };
+      writeListEntry(childSessionKey, entry);
+      const run = createSubagentRunRecord({
+        runId,
+        childSessionKey,
+        requesterSessionKey: parent,
+        requesterAgentId: "main",
+        createdAt: start,
+        sessionStartedAt: start - 30_000,
+        startedAt: start,
+        accumulatedRuntimeMs: 500,
+      });
+      subagentRuns.set(runId, run);
+      subagentRuns.commitOwnership(run);
+      const claim = claimAgentRunContext(
+        runId,
+        {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          sessionId: runId,
+          projectSessionActive: true,
+        },
+        { trackOwner: true, ownsContext: true },
+      );
+      return { entry, run, claim };
+    });
+    try {
+      const first = await read("");
+      const initial = expandSessionRowFacts(first.sessions, first.sharedFacts);
+      expect(initial).toHaveLength(100);
+      expect(initial[0]).toMatchObject({
+        status: "running",
+        startedAt: start - 30_000,
+        runtimeMs: 1_500,
+      });
+      let revision = first.rowsRevision!;
+      const changed = children[0]!;
+      for (let step = 1; step <= 20; step++) {
+        clock.mockReturnValue(start + 1_000 + step * 12_000);
+        if (step === 10) {
+          writeListEntry(changed.run.childSessionKey, { ...changed.entry, label: "Renamed" });
+        }
+        const page = await read(revision);
+        expect(getSessionListBaseMiss(page)).toBeUndefined();
+        if (step === 10) {
+          expect(page.rowsDelta?.baseRevision).toBe(revision);
+          expect(page.sessions).toMatchObject([{ label: "Renamed", runtimeMs: 121_500 }]);
+        } else {
+          expect(page).toMatchObject({ rowsUnchanged: true, sessions: [] });
+        }
+        revision = page.rowsRevision!;
+      }
+      const reset = await read("unknown");
+      expect(getSessionListBaseMiss(reset)).toBe("unknown-base");
+      expect(reset.sessions).toHaveLength(100);
+      const reconnected = expandSessionRowFacts(reset.sessions, reset.sharedFacts);
+      expect(
+        reconnected.every((row) => row.runtimeMs === 241_500 && row.snapshotAt === Date.now()),
+      ).toBe(true);
+      expect((await read(reset.rowsRevision!)).rowsUnchanged).toBe(true);
+      const all = await read("", false);
+      const pending = read(all.rowsRevision!, false);
+      const outcomes = ["done", "failed", "killed"] as const;
+      for (const [index, status] of outcomes.entries()) {
+        const { run, claim } = children[index]!;
+        releaseAgentRunContext(run.runId, claim);
+        const settled = createSubagentRunRecord({
+          ...run,
+          endedReason: status === "killed" ? "subagent-killed" : undefined,
+          execution: {
+            status: "terminal",
+            startedAt: start,
+            endedAt: start + 240_000 + index,
+            outcome: status === "failed" ? { status: "error", error: "Stopped" } : { status: "ok" },
+          },
+        });
+        subagentRuns.set(run.runId, settled);
+        publishSubagentRunChanges([run.childSessionKey], [run.runId]);
+      }
+      const final = await pending;
+      expect(final.rowsDelta?.baseRevision).toBe(all.rowsRevision);
+      const settled = expandSessionRowFacts(final.sessions, final.sharedFacts);
+      expect(settled).toHaveLength(3);
+      for (const [index, status] of outcomes.entries()) {
+        const key = children[index]!.run.childSessionKey;
+        expect(settled.find((row) => row.key === key)).toMatchObject({
+          status,
+          endedAt: start + 240_000 + index,
+          runtimeMs: 240_500 + index,
+        });
+      }
+      expect(await read(revision)).toMatchObject({ count: 97, sessions: [] });
+    } finally {
+      for (const { run, claim } of children) {
+        releaseAgentRunContext(run.runId, claim);
+        subagentRuns.delete(run.runId);
+      }
+    }
+  }));
 
 it("refreshes shared socket selection when the same viewer changes roles", () =>
   withListReader("selection-viewer", async ({ context, client }) => {

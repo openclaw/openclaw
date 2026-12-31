@@ -30,18 +30,12 @@ import { parseGitHubTarget, type GitHubTarget } from "./targets.js";
 const GITHUB_AVATAR_HOST = "avatars.githubusercontent.com";
 const GITHUB_AVATAR_MAX_BYTES = 256 * 1024;
 const GITHUB_PREVIEW_TIMEOUT_MS = 2_000;
-// One commits page bounds the extra request; the card only renders three faces,
-// so deeper paging would spend quota on people it can never show.
 const GITHUB_COMMITS_PAGE_SIZE = 100;
 const GITHUB_COMMITS_MAX_BYTES = 1024 * 1024;
 const CO_AUTHOR_FACE_LIMIT = 3;
-// GitHub's noreply form is the only trailer that yields a login and an avatar
-// without a lookup per person: `<accountId>+<login>@users.noreply.github.com`.
-// One line-bounded name scan avoids overlapping whitespace backtracking.
 const CO_AUTHOR_TRAILER =
   /^co-authored-by:[^<\r\n\u2028\u2029]*<(?<id>\d{1,12})\+(?<login>[a-z\d](?:[a-z\d-]{0,38}))@users\.noreply\.github\.com>[^\S\r\n\u2028\u2029]*$/gimu;
 const SUCCESS_CACHE_MS = 60_000;
-// Avatars can change without changing the item or commit ETag.
 const DECORATION_CACHE_MS = 5 * 60_000;
 const FAILURE_CACHE_MS = 30_000;
 const CACHE_LIMIT = 200;
@@ -54,8 +48,6 @@ const previewCaches = new WeakMap<
   ReturnType<typeof createStaleWhileRevalidateCache<ControlUiGitHubPreview>>
 >();
 
-// Public avatar bytes carry no repository or credential state. Share them across
-// items and identities, but keep injected transports in their own API environment.
 const avatarCaches = new WeakMap<
   typeof fetch,
   ReturnType<typeof createStaleWhileRevalidateCache<string | undefined>>
@@ -74,7 +66,6 @@ export async function assertPublicGitHubRepository(
   identity?: ControlUiGitHubPreviewIdentity,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  // Stop before item reads so shared credentials cannot probe private item numbers.
   const { value: repository } = await fetchGitHubJsonPage(repositoryUrl, fetchImpl, token, {
     identity,
     signal,
@@ -96,7 +87,6 @@ function redirectedRepositoryApiUrl(
     target.kind === "commit" ? "commits" : target.kind === "pull" ? "pulls" : "issues";
   const validId = (id: string) =>
     target.kind === "commit" ? /^[a-f\d]{7,40}$/iu.test(id) : /^\d+$/u.test(id);
-  // The commits request redirects to the same item path plus one known suffix.
   const itemSegments = segments.at(-1) === "commits" ? segments.slice(0, -1) : segments;
   if (
     itemSegments.length === 5 &&
@@ -222,7 +212,6 @@ function safeAvatarUrl(raw: string | undefined): URL | null {
   return url;
 }
 
-/** Shared by the preview and the reader header; each fetch is bounded on its own. */
 export async function fetchAvatarDataUrl(
   rawUrl: string | undefined,
   fetchImpl: typeof fetch,
@@ -290,14 +279,11 @@ async function fetchPreview(
   const collection =
     target.kind === "commit" ? "commits" : target.kind === "pull" ? "pulls" : "issues";
   const id = target.kind === "commit" ? target.sha : target.number;
-  // Commit metadata includes totals even when the unused file list is bounded to one.
   const itemUrl =
     repositoryUrl + "/" + collection + "/" + id + (target.kind === "commit" ? "?per_page=1" : "");
   if (token) {
     await assertRepository(repositoryUrl);
   }
-  // Every credentialed fetch below shares this guard: a rename or transfer can
-  // redirect into a repository the token can read but the viewer may not see.
   const beforeRedirect = session
     ? rejectSessionGitHubRedirect
     : token
@@ -319,8 +305,6 @@ async function fetchPreview(
     });
     return value;
   };
-  // Both item reads use the same public admission and redirect guard. Commits
-  // are optional decoration; their failure must not discard useful metadata.
   const item = readItem(itemUrl);
   const commits =
     target.kind === "pull"
@@ -336,7 +320,6 @@ async function fetchPreview(
   const metadataAt = performance.now();
   const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(target, parsed);
   const renderedAt = performance.now();
-  // Anonymous decoration can overlap visibility validation; delivery still awaits both.
   const [avatarDataUrl, coAuthorFacts] = await Promise.all([
     fetchAvatarDataUrl(avatarUrl, fetchImpl, signal),
     commits.then(async (entries) => {
@@ -412,7 +395,6 @@ export async function loadControlUiGitHubPreview(
   refresh = false,
 ): Promise<ControlUiGitHubPreview> {
   const startedAt = performance.now();
-  // Cache lookup has no external effect. Dispatch and delivery revalidate live credentials.
   identity?.assertSelected();
   const { token, cacheScope } = identity ?? { token: undefined, cacheScope: "anonymous" };
   const key = cacheKey(target, `${cacheScope}\0${githubApiCredentialCacheScope(token)}`);
@@ -427,7 +409,6 @@ export async function loadControlUiGitHubPreview(
   const result = await previewCache.read(
     key,
     () => {
-      // Refreshes retain credential checks before every dispatch, including redirects.
       const signal = AbortSignal.timeout(GITHUB_PREVIEW_TIMEOUT_MS);
       return identity && !identity.optionalAuth
         ? fetchPreview(target, fetchImpl, signal, token, identity)
@@ -438,8 +419,6 @@ export async function loadControlUiGitHubPreview(
     { refresh },
   );
   const loadedAt = performance.now();
-  // Transport is credential-scoped, but every reader must still hold its
-  // current identity before cached or newly fetched metadata is delivered.
   await identity?.revalidate();
   identity?.assertSelected();
   const deliveredAt = performance.now();
@@ -454,7 +433,6 @@ export async function loadControlUiGitHubPreview(
   return result.stale || identity?.stale ? { ...result.value, stale: true } : result.value;
 }
 
-/** Foreground session reads finish inline; no background refresh outlives caller authority. */
 export async function loadSessionGitHubPreview(
   target: ControlUiGitHubPreviewTarget,
   identity: SessionGitHubReadIdentity,

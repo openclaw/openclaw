@@ -1,10 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** How a started core agent run ended: `aborted` is a stop (`/stop`, native Stop), not a failure. */
 export type AgentRunTerminalOutcome = "completed" | "failed" | "aborted";
 
 const AGENT_RUN_TERMINAL_OUTCOME = Symbol.for("openclaw.agentRunTerminalOutcome");
-// Keep the existing SDK outcome carrier unchanged; diagnostics must stay out of JSON.
 const AGENT_RUN_TERMINAL_ERROR = Symbol.for("openclaw.agentRunTerminalError");
 
 export function recordAgentRunTerminalOutcome<T extends object>(
@@ -28,7 +26,6 @@ export function readAgentRunTerminalOutcome(result: unknown): AgentRunTerminalOu
     : undefined;
 }
 
-/** One turn may observe several outcomes: a failure outranks a stop, a stop outranks completion. */
 export function combineAgentRunTerminalOutcomes(
   current: AgentRunTerminalOutcome | undefined,
   incoming: AgentRunTerminalOutcome,
@@ -37,7 +34,6 @@ export function combineAgentRunTerminalOutcomes(
   return current !== undefined && rank[current] >= rank[incoming] ? current : incoming;
 }
 
-/** Carries the producer's final diagnostic without changing the JSON response. */
 export function readAgentRunTerminalError(result: unknown): string | undefined {
   if (
     !isRecord(result) ||

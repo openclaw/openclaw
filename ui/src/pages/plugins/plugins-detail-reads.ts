@@ -32,7 +32,6 @@ function createReadReceipt() {
     release: () => retire(),
     observe: (result: Promise<unknown>) => {
       reset();
-      // Selection and connection owners release the view before a retired transport settles.
       const lifetime = Promise.withResolvers<void>();
       retire = lifetime.resolve;
       const completion = Promise.race([result, lifetime.promise]);
@@ -63,7 +62,6 @@ export function createPluginDetailReads(options: {
   };
   const catalog = createReadReceipt();
   const { state, setState } = options;
-  /** Local inspection owns availability; optional metadata never delays the installed controls. */
   async function showDetails(pluginId: string | null, loadInspection = true): Promise<void> {
     inspection.reset();
     options.selectInstalled(pluginId);
@@ -91,7 +89,6 @@ export function createPluginDetailReads(options: {
       return;
     }
     const { client } = scope;
-    // A new detail snapshot retires this read, including when uninstall pauses inspection.
     let ownedDetail: PluginsPageDetail = initial;
     const isCurrent = () => gateway.isCurrent(scope) && state.detail === ownedDetail;
     const publish = (patch: Partial<PluginsPageDetail>) => {
@@ -151,14 +148,10 @@ export function createPluginDetailReads(options: {
         );
         publish({ catalog: catalogDetail, catalogLoading: false });
       } catch {
-        // Remote enrichment is optional; settle its placeholder without hiding local controls.
         publish({ catalogLoading: false });
       }
-    } catch {
-      // The admitted read receipt presents failures without discarding accepted inspection.
-    }
+    } catch {}
   }
-  /** Reconcile the selected catalog identity against authoritative local inventory. */
   async function showCatalogDetail(id: string | null): Promise<void> {
     catalog.reset();
     if (options.surface() !== "discovery") {
@@ -189,7 +182,6 @@ export function createPluginDetailReads(options: {
     }
     const scope = gateway.capture();
     const entry = id && scope && !previous?.preview ? options.findCatalogEntry(id) : undefined;
-    // Borrow only display facts from the same selection. Local state comes from inventory/detail.
     const preview = previous?.preview ?? (entry && { id: entry.id, catalog: entry.catalog });
     const detail: PluginsPageCatalogDetail | null = id
       ? { id, preview, result: previousResult ?? null }
@@ -206,13 +198,10 @@ export function createPluginDetailReads(options: {
     );
     const clearInstallLink = () => {
       if (new URLSearchParams(location?.search).get("action") === "install") {
-        // A link selects the plugin; installation still requires an explicit button click.
         context.replace("plugins", { pathname: location?.pathname, search: "" });
       }
     };
     if (installed) {
-      // Installed identity and availability belong to the local inventory. Its
-      // detail loader enriches the overview without waiting on ClawHub.
       clearInstallLink();
       await showDetails(installed.id);
       return;
@@ -229,7 +218,6 @@ export function createPluginDetailReads(options: {
           (plugin) => plugin.installed && plugin.catalogId === detail.id,
         );
         if (local.installed && state.result && !currentInstalled) {
-          // Inventory may remove an identity while its older catalog response is in flight.
           setState({ catalogDetail: null });
           void showDetails(null);
           context.replace("plugins", { pathname: pathForRoute("plugins", context.basePath) });

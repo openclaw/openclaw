@@ -9,7 +9,7 @@ title: "Feishu advanced configuration"
 sidebarTitle: "Advanced configuration"
 ---
 
-Everything under the original Advanced configuration heading: multiple accounts, delivery limits, streaming cards, quota flags, group session scope, workspace tools, ACP sessions, and multi-agent routing.
+Optional Feishu settings beyond the basic setup.
 
 ## Advanced configuration
 
@@ -44,7 +44,15 @@ Everything under the original Advanced configuration heading: multiple accounts,
 ```
 
 `defaultAccount` controls which account is used when outbound APIs do not specify an `accountId`. Account entries inherit top-level settings; most top-level keys can be overridden per account.
-`accounts.<id>.tts` uses the same shape as `tts` and deep-merges over global TTS config, so multi-bot Feishu setups can keep shared provider credentials globally while overriding only voice, model, persona, or auto mode per account.
+
+Group tool restrictions resolve in this order:
+
+1. `tools` on the matching `accounts.<id>.groups` topic or group entry, then on that account's `"*"` entry.
+2. `tools` on the matching top-level `groups` entry.
+
+An explicit empty policy (`tools: {}`) stops the account's `"*"` settings from applying and adds no restriction. Global and agent tool policies still apply.
+
+`accounts.<id>.tts` has the same shape as `tts` and merges over it, so each bot can override only its voice, model, persona, or auto mode.
 
 ### Message limits
 
@@ -52,16 +60,12 @@ Everything under the original Advanced configuration heading: multiple accounts,
 - `streaming.chunkMode` - `"length"` (default) splits at the limit; `"newline"` prefers newline boundaries
 - `mediaMaxMb` - media upload/download limit (default: `30` MB)
 
-Ordinary Markdown cards and rich-text posts are also split to fit Feishu's 30 KB
-serialized message limit. Headers, notes, mentions, JSON escaping, and UTF-8 text
-count toward that limit, so chunks may be shorter than `textChunkLimit`. Long
-media captions are sent as text/card chunks before the attachment.
+Messages are also split to fit Feishu's 30 KB limit, so chunks may be shorter than
+`textChunkLimit`. Long media captions are sent before the attachment.
 
 ### Streaming
 
-Feishu/Lark supports streaming replies via interactive cards (Card Kit streaming API). When enabled, the bot updates the card in real time as it generates text. Text written before a tool call remains in the same card when the assistant continues afterward.
-
-If Card Kit rejects the completed answer after accepting a streaming preview, OpenClaw sends the complete answer as a separate static reply instead of leaving only the preview.
+By default, the bot streams its reply into an interactive card and updates the card as it generates text. If Feishu rejects the finished card, OpenClaw sends the full answer as a separate message.
 
 ```json5
 {
@@ -76,9 +80,13 @@ If Card Kit rejects the completed answer after accepting a streaming preview, Op
 }
 ```
 
-Set `streaming.mode: "off"` to send the completed reply without streaming updates; long replies still split at the message limits above. `renderMode: "raw"` (plain text instead of cards) also disables streaming cards. `streaming.block.enabled` is off by default; enable it only when you want completed assistant blocks flushed before the final reply. Legacy boolean `streaming` and the flat `blockStreaming` / `blockStreamingCoalesce` / `chunkMode` keys migrate to this nested shape via `openclaw doctor --fix`.
+- `streaming.mode: "off"` sends only the completed reply.
+- `renderMode: "raw"` sends plain text instead of cards, which also disables streaming cards.
+- `streaming.block.enabled` (default `false`) sends completed blocks before the final reply.
 
-Replies with controls use native cards for command buttons and HTTP(S) links, including when streaming is off. The card carries the reply text; attachments remain separate messages. Unsupported controls and cards that exceed Feishu's size limits keep their full labels in a readable fallback. That fallback remains a separate message when a later reply streams. A final controls reply replaces an active streaming preview without sending the preview text again; error controls after a completed answer remain separate. If Feishu cannot delete or clear a replaced preview, delivery reports a failure and retains the original message receipt.
+If you still have a boolean `streaming` value or flat `blockStreaming`, `blockStreamingCoalesce`, or `chunkMode` keys, run `openclaw doctor --fix`.
+
+Command buttons and HTTP(S) links are sent as native cards, even with streaming off. Unsupported controls, and cards over Feishu's size limits, are sent as readable text.
 
 ### Quota optimization
 
@@ -109,9 +117,7 @@ Reduce the number of Feishu/Lark API calls with two optional flags:
 | `"group_topic"`        | One session per topic thread; falls back to the group session    |
 | `"group_topic_sender"` | One session per (topic + sender); falls back to (group + sender) |
 
-For the topic scopes, native Feishu/Lark topic groups use the event `thread_id` (`omt_*`) as the topic session key. If a native topic starter event omits `thread_id`, OpenClaw hydrates it from Feishu before routing the turn. Normal group replies that OpenClaw turns into threads keep using the reply root message ID (`om_*`) so the first turn and follow-up turns stay in the same session.
-
-Set `replyInThread: "enabled"` (top-level or per group) to make bot replies create or continue a Feishu topic thread instead of replying inline. `topicSessionMode` is the deprecated predecessor of `groupSessionScope`; prefer `groupSessionScope`.
+Set `replyInThread: "enabled"` (top-level or per group) to make bot replies create or continue a Feishu topic thread instead of replying inline. `topicSessionMode` is deprecated; use `groupSessionScope`.
 
 ### Feishu workspace tools
 
@@ -129,32 +135,15 @@ The plugin ships agent tools for Feishu documents, chats, knowledge base, cloud 
 
 Per-account gates live under `accounts.<id>.tools`.
 
-After a configuration update is applied, new agent turns use the updated tool
-gates and account selection without restarting the Gateway. Tools already created
-for an in-progress turn keep their original configuration.
+Changes to these gates apply to new agent turns without a Gateway restart.
 
-Bitable operations use the application token from a `/base/` URL or returned
-`app_token`, not the node token in a `/wiki/` URL. If application creation succeeds
-but table metadata is not retrieved, keep the returned `app_token` and URL. Inspect
-that existing application rather than creating another one; a missing `table_id`
-does not mean creation failed.
-
-Bitable metadata discovery reads every table and field page. If table discovery
-fails after the application lookup succeeds, the result keeps the validated
-application token and name and reports `tables_error`; retry discovery or use a
-known table ID. Record listing remains paginated by the caller.
-
-`feishu_doc` creates title-only documents. To add Markdown, pass the returned
-`document_id` as `doc_token` in a separate `write` action. A `create` request
-that includes `content` fails without creating an empty document.
-
-Grant `drive:drive.metadata:readonly` for direct `feishu_drive info` lookups outside the root
-directory, unless the app already has the full `drive:drive` scope. Without either scope, `info`
-keeps the legacy root-directory lookup available through `drive:drive:readonly`.
+- **Bitable:** use the application token from a `/base/` URL or a returned `app_token`, not the node token in a `/wiki/` URL. If creation returns an `app_token` without a `table_id`, the application exists; do not create another one. If a lookup reports `tables_error`, retry it or use a known table ID.
+- **Documents:** `feishu_doc` creates title-only documents, and a `create` request with `content` fails. To add Markdown, pass the returned `document_id` as `doc_token` in a separate `write` action.
+- **Drive:** `feishu_drive info` outside the root directory needs the `drive:drive.metadata:readonly` or `drive:drive` scope. With only `drive:drive:readonly`, it covers the root directory.
 
 ### ACP sessions
 
-Feishu/Lark supports ACP for DMs and group thread messages. Feishu/Lark ACP is text-command driven - there are no native slash-command menus, so use `/acp ...` messages directly in the conversation.
+Feishu/Lark supports ACP in DMs and group threads. Send `/acp ...` commands as plain text messages.
 
 #### Persistent ACP binding
 

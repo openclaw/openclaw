@@ -53,7 +53,6 @@ it.runIf(process.platform !== "win32")(
       stateDir,
       workspaceDir,
     });
-    // Captured from the separate source/target walkers before their consolidation.
     expect({ source, target }).toEqual({
       source: "e6266b4e63d5f3534aecd6bc54dc10e027a9d03ed117ad0378a3abe1752b67ee",
       target: "0aa972f6bef48d23586313cbb04b873d75e547ff8dab7768ce64312cae6728c6",

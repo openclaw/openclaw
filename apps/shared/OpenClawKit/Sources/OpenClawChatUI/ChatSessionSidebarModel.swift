@@ -157,33 +157,24 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    /// A depth-preserving projection for flat native row containers.
-    public struct Row: Identifiable, Equatable, Sendable {
-        public let node: Node
-        public let depth: Int
-        public var id: String {
-            self.node.id
-        }
+    private static func moreRecent(_ lhs: Node, _ rhs: Node) -> Bool {
+        let left = self.activityTimestamp(for: lhs.session) ?? 0
+        let right = self.activityTimestamp(for: rhs.session) ?? 0
+        return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
     }
 
-    /// Rows with a parent's sub-sessions left out unless `showsChildren` says they are open.
-    public static func rows(
-        _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
-    {
-        let siblings = byConversationActivity ? nodes.sorted { lhs, rhs in
-            let left = self.activityTimestamp(for: lhs.session) ?? 0
-            let right = self.activityTimestamp(for: rhs.session) ?? 0
-            return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
-        } : nodes
-        return siblings.flatMap { node in
-            [Row(node: node, depth: depth)] + (showsChildren(node)
-                ? self.rows(
-                    node.children,
-                    depth: depth + 1,
-                    byConversationActivity: byConversationActivity,
-                    showsChildren: showsChildren)
-                : [])
+    public static func recentRoots(in sections: [Section], limit: Int) -> [Node] {
+        guard limit > 0 else { return [] }
+        var positions: [(section: Int, node: Int)] = []
+        for section in sections.indices {
+            for node in sections[section].nodes.indices {
+                positions.append((section, node))
+            }
         }
+        positions.sort { lhs, rhs in
+            self.moreRecent(sections[lhs.section].nodes[lhs.node], sections[rhs.section].nodes[rhs.node])
+        }
+        return positions.prefix(limit).map { sections[$0.section].nodes[$0.node] }
     }
 
     public struct Section: Identifiable, Equatable, Sendable {
@@ -455,7 +446,8 @@ public enum ChatSessionSidebarModel {
         let declaredAttention = agentStatus?.attention == nil ? nil : agentStatus?.note
         let failedAttention = self.unreadFailureReason(for: session)
         let statusNote = agentStatus?.note
-        let queued = ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
+        let queued = !session.awaitsPromisedResult &&
+            ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
             ? String(localized: "Waiting for a concurrency slot")
             : nil
         let observer = self.visibleObserverDigest(for: session)?.headline
@@ -755,12 +747,17 @@ public enum ChatSessionSidebarModel {
         return normalized != "main" && normalized != "global" && normalized != normalizedMain
     }
 
+    /// Whether a chat's menus list Archive: every saved chat but the main one.
+    public static func offersArchive(_ session: OpenClawChatSessionEntry, mainSessionKey: String) -> Bool {
+        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
+            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey)
+    }
+
     public static func canArchiveSession(
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String) -> Bool
     {
-        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
-            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey) &&
+        self.offersArchive(session, mainSessionKey: mainSessionKey) &&
             !self.isRunning(session) && session.hasActiveSubagentRun != true
     }
 

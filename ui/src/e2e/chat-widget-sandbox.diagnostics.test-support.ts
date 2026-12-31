@@ -2,7 +2,6 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
 
-/** Synthetic documents and mocked Gateway only; never record content or URLs. */
 export async function installWidgetPromptDiagnostics(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const events: unknown[] = [];
@@ -49,7 +48,6 @@ export async function installWidgetPromptDiagnostics(context: BrowserContext): P
           : {}),
       });
       if (type === "openclaw:widget-prompt-offer") {
-        // Observe the transferred port without starting it or changing its owner.
         for (const port of event.ports) {
           port.addEventListener(
             "message",

@@ -1,4 +1,3 @@
-/** Owns one admitted worker-native app-server and its execution environment. */
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -82,7 +81,6 @@ export async function readWorkerCodexRuntime(
   ) {
     throw new Error("Worker Codex configuration version is invalid; reprovision the worker");
   }
-  // Only startup can narrow a remounted helper, on the same descriptor whose bytes matched enrollment.
   if (phase === "prepare" && uid !== undefined && (opened.stat.mode & 0o7070) !== 0) {
     await helper.chmod(opened.stat.mode & 0o700);
     if (((await helper.stat()).mode & 0o077) !== 0) {
@@ -170,11 +168,9 @@ export async function runCodexNodeAppServer(params: {
       throw new Error("Worker app-server requires duplex frames");
     }
     const runtime = await readWorkerCodexRuntime(params.command, "run");
-    // HOME belongs to the existing workspace retention owner; no separate retained-disk promise.
     if (!workspace.homeDir) {
       throw new Error("Worker app-server requires an owned workspace home");
     }
-    // Existing workspace retention collects runtime metadata after its last generation retires.
     const home = path.join(
       workspace.homeDir,
       ".openclaw-worker",
@@ -233,7 +229,6 @@ export async function runCodexNodeAppServer(params: {
           spawned.once("close", (code, exitSignal) => closed.resolve({ code, signal: exitSignal }));
           spawned.once("error", failed.reject);
           spawned.stdin.on("error", failed.reject);
-          // Native stderr may include prompts or credentials. Drain it, never export raw content.
           spawned.stderr.resume();
           outgoing = (async () => {
             const framer = createBoundedLineFramer(
@@ -335,11 +330,9 @@ export async function runCodexNodeAppServer(params: {
           })();
           effects.add(effect);
           void effect.finally(() => effects.delete(effect)).catch(failed.reject);
-          // Delivery controls must not queue behind the resource-dependent request.
           return undefined;
         }
         const operation = writes.then(async () => {
-          // Resume has no environment field in the pinned protocol; turn/start selects the fresh carrier.
           if (["thread/start", "turn/start"].includes(String(request.method))) {
             await ensureEnvironment();
             if (!environment || !isRecord(request.params)) {
@@ -360,7 +353,6 @@ export async function runCodexNodeAppServer(params: {
       });
       const outcome = await Promise.race([closed.promise, failed.promise]);
       await outgoing;
-      // A native exit is distinct from the transport owner's cancellation/close.
       await frames.send(
         Buffer.from(JSON.stringify({ method: "openclaw/process/exited", params: outcome })),
       );

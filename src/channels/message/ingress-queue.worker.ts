@@ -1,3 +1,4 @@
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   requestSqliteWorkerOperationAdmission,
@@ -10,7 +11,10 @@ import type {
   WorkerOperationContext,
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
-import { pruneChannelIngressInDatabase } from "./ingress-queue-prune.kernel.js";
+import {
+  hasChannelIngressPruneCandidates,
+  pruneChannelIngressInDatabase,
+} from "./ingress-queue-prune.kernel.js";
 import * as kernel from "./ingress-queue.kernel.js";
 import type { ChannelIngressListInput } from "./ingress-queue.types.js";
 
@@ -60,7 +64,6 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
           admitTransaction();
           return transitionClock?.[0] ?? Date.now();
         });
-        // A changed claim snapshot returns without entering its transition.
         if (!admitted) {
           admitTransaction();
         }
@@ -72,6 +75,8 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
   };
 }
 
+const prune = write(pruneChannelIngressInDatabase);
+
 export const channelIngressOperations = {
   "channelIngress.list": (
     input: ChannelIngressListInput & { readOnly: boolean },
@@ -79,7 +84,6 @@ export const channelIngressOperations = {
   ) => {
     const read = ({ db }: Pick<OpenClawStateDatabase, "db">) => {
       const select = () => kernel.listChannelIngressRowsInDatabase(db, input);
-      // Pending listings paginate past corrupt payloads; other statuses use one SELECT.
       return input.status === "pending" ? runSqliteReadSnapshotSync(db, select) : select();
     };
     return input.readOnly
@@ -109,6 +113,18 @@ export const channelIngressOperations = {
   "channelIngress.fail": write(kernel.failChannelIngressInDatabase),
   "channelIngress.delete": write(kernel.deleteChannelIngressInDatabase),
   "channelIngress.resubmit": write(kernel.resubmitChannelIngressInDatabase),
-  "channelIngress.prune": write(pruneChannelIngressInDatabase),
+  "channelIngress.prune": (input: Parameters<typeof prune>[0], context: WorkerOperationContext) => {
+    const { db } = context.open();
+    if (
+      !isPostgresSqlConnection(db) &&
+      !runSqliteReadSnapshotSync(db, () => hasChannelIngressPruneCandidates(db, input))
+    ) {
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+      return 0;
+    }
+    // The snapshot proves only a no-op. Re-evaluate every deletion under the write lock.
+    return prune(input, context);
+  },
   "channelIngress.purge": write(kernel.purgeChannelIngressInDatabase),
 } satisfies WorkerOperationHandlers;

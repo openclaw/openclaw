@@ -24,6 +24,7 @@ export const SessionsStorageStatusResultSchema = closedObject({
       ),
     }),
   ),
+  sessionMaintenanceWarnings: Type.Optional(Type.Array(NonEmptyString)),
   maintenance: closedObject({
     running: Type.Boolean(),
     lastStartedAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),

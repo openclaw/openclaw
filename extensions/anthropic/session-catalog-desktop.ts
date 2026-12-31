@@ -39,17 +39,11 @@ type LevelDbValue = {
   value: Uint8Array;
 };
 
-// Desktop spreads group state across more than one Local Storage key, and the key
-// names are private to it. Select by record shape instead of key name so a rename
-// degrades to "no groups" rather than silently wrong ones, and so only matching
-// values are retained in memory. Accepted tradeoff: a deletion tombstone carries no
-// records, so clearing Desktop's site data can leave stale labels until compaction.
 const GROUP_RECORD_MARKER = /"code:local_[a-f0-9-]+":"cg-|"id":"cg-[a-f0-9-]+","name":"/i;
 
 const LEVELDB_VALUE_KIND = 1;
 const EMPTY_VALUE = new Uint8Array();
 
-// Chromium's StorageFormat byte is 0 for UTF-16LE or 1 for Latin-1.
 function localStorageText(value: Uint8Array): string {
   const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   return bytes.toString(value[0] === 0 ? "utf16le" : "latin1", 1);
@@ -201,7 +195,6 @@ function levelDbDataBlocks(file: Uint8Array): Uint8Array[] {
   if (file.length < LEVELDB_FOOTER_BYTES) {
     return [];
   }
-  // Footer layout: metaindex handle (offset+size), then index handle (offset+size).
   const footer = file.subarray(file.length - LEVELDB_FOOTER_BYTES);
   const [, afterMetaindexOffset] = readVarint(footer, 0);
   const [, afterMetaindexHandle] = readVarint(footer, afterMetaindexOffset);
@@ -232,9 +225,6 @@ function collectLevelDbValues(block: Uint8Array, values: Map<string, LevelDbValu
     if (current && sequence <= current.sequence) {
       return;
     }
-    // Record the newest entry for every key even when it holds no group records, so a
-    // deletion or a store whose last group was removed cannot lose to an older value.
-    // Only marker-bearing payloads are retained, which keeps this bounded in memory.
     const live = kind === LEVELDB_VALUE_KIND && GROUP_RECORD_MARKER.test(localStorageText(value));
     values.set(userKey, { sequence, value: live ? value : EMPTY_VALUE });
   });
@@ -255,10 +245,6 @@ function scanGroupRecords(text: string, parsed: ParsedGroups): void {
   }
 }
 
-/**
- * Claude Desktop stores Code custom groups in Chromium Local Storage, not beside the session JSON.
- * This reads only labels and local-session assignments; it never mutates Desktop account state.
- */
 async function readClaudeDesktopCustomGroups(
   dataDir: string,
   forceRefresh = false,
@@ -303,7 +289,6 @@ async function readClaudeDesktopCustomGroups(
       continue;
     }
     if (!file.filePath.endsWith(".ldb")) {
-      // WAL values can begin at either byte alignment; its header is not a string prefix.
       scanGroupRecords(raw.toString("latin1"), parsed);
       scanGroupRecords(raw.toString("utf16le"), parsed);
       scanGroupRecords(raw.toString("utf16le", 1), parsed);
@@ -314,13 +299,9 @@ async function readClaudeDesktopCustomGroups(
         collectLevelDbValues(block, levelDbValues);
       }
     } catch {
-      // Chromium can compact while discovery is reading its local store.
       complete = false;
     }
   }
-  // The write-ahead log holds writes that have not been flushed into an SSTable yet, so
-  // it seeds the result first and wins on conflict. It is scanned raw rather than replayed,
-  // so its own internal ordering stays best-effort; SSTables then fill in the rest.
   for (const { value } of levelDbValues.values()) {
     scanGroupRecords(localStorageText(value), parsed);
   }
@@ -371,8 +352,6 @@ function pullRequestState(value: unknown): SessionCatalogPullRequestSummary["sta
     : undefined;
 }
 
-// Desktop retains historical PRs in order and marks hidden ones as dismissed;
-// the top-level pair identifies the current PR whose state labels the row.
 function desktopPullRequestSummary(
   metadata: Record<string, unknown>,
 ): SessionCatalogPullRequestSummary | undefined {
@@ -401,7 +380,6 @@ function desktopPullRequestSummary(
   let currentState = currentNumber ? visibleByNumber.get(currentNumber) : undefined;
   if (currentNumber && !dismissed.has(currentNumber)) {
     currentState = pullRequestState(metadata.prState) ?? currentState;
-    // Reinsert the current PR at the tail so truncation always retains it.
     visibleByNumber.delete(currentNumber);
     visibleByNumber.set(currentNumber, currentState);
   }
@@ -421,7 +399,6 @@ function desktopPullRequestSummary(
 
 function compactString(value: unknown, maxLength: number): string | undefined {
   const normalized = readBoundedString(value, maxLength);
-  // trim() can leave a short catalog value retaining a large whitespace-padded string.
   return normalized === undefined
     ? undefined
     : Buffer.from(normalized, "utf16le").toString("utf16le");
@@ -532,7 +509,6 @@ function desktopStorageRoot(homeDir: string): string {
   if (process.platform !== "win32") {
     return path.join(homeDir, "Library", "Application Support", "Claude");
   }
-  // LOCALAPPDATA may be redirected. It belongs to the current Windows profile only.
   const localAppData =
     path.relative(homeDir, os.homedir()) === "" ? process.env.LOCALAPPDATA?.trim() : undefined;
   return path.join(localAppData || path.join(homeDir, "AppData", "Local"), "Claude-Data");
@@ -558,8 +534,6 @@ export async function readDesktopOverlay(
       changed = true;
     }
   }
-  // Groups live in Local Storage outside the session watches. Keep the 60s Desktop refresh even
-  // with clean session metadata; it must not invalidate the independent CLI scan.
   if (
     !forceRefresh &&
     entry &&
@@ -569,7 +543,6 @@ export async function readDesktopOverlay(
     setBoundedCache(desktopOverlays, root, entry, 8);
     return entry.overlay;
   }
-  // Claude Desktop uses the lowercase MSIX package family for its migrated data directory.
   const dataDirs =
     process.platform === "win32"
       ? [

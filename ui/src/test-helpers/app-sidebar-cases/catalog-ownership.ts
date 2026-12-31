@@ -43,7 +43,6 @@ describe("AppSidebar session catalog ownership", () => {
     await settleRoster(sidebar);
     expect(sidebar.textContent).toContain("Own session");
     expect(sidebar.textContent).not.toContain("Excluded session");
-    // A relationship change remounts rows; admit that mounted-row snapshot first.
     await publish();
     const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
 
@@ -87,7 +86,6 @@ describe("AppSidebar session catalog ownership", () => {
     const dom = domProbe(sidebar);
     const row = { threadId: "other", name: "Other", sessionKey: adopted ? catalogKey : undefined };
     const page = catalogPage([row]);
-    // Adoption replaces creator provenance with the loaded session's owner.
     page.catalogs[0]!.hosts[0]!.sessions[0]!.createdActor = adopted ? ada : bob;
     page.catalogs[0]!.hosts[0]!.nextCursor = "more-owner-filtered-sessions";
     page.catalogs[0]!.error = { code: "UNAVAILABLE", message: "Another host is unavailable" };
@@ -114,7 +112,6 @@ describe("AppSidebar session catalog ownership", () => {
 
     sidebar.setSessionOwnerFilter(null);
     await sidebar.updateComplete;
-    // The previous scoped rows were retired; publish the new unfiltered response.
     sidebar.sessionData.sessionCatalogs = page.catalogs;
     sidebar.sessionData.requestSessionDataUpdate();
     await waitForFast(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));

@@ -123,8 +123,6 @@ it.each(["connected", "throw", "abort", "error", "message rejection"] as const)(
           }
           handle.stop();
         }
-        // Storage has its own idle actor timer; retire it before asserting
-        // that listener startup left no timeout or reconnect work behind.
         await closeOpenClawStateDatabaseAsync();
         expect(vi.getTimerCount()).toBe(0);
         expect(listener.eventNames()).toEqual([]);
@@ -145,8 +143,6 @@ it.each(["connected", "throw", "abort", "error", "message rejection"] as const)(
 it("settles a real zca-js handshake timeout and reconnects the same monitor profile", async () => {
   await withZalouserIngressTestQueue(async (ingressQueue) => {
     await seedSession();
-    // Only account restoration is stubbed. zca-js, ws, TCP, listener ownership,
-    // monitor settlement and durable ingress are real; only deadline time is controlled.
     const require = createRequire(import.meta.url);
     const { Listener } = require(
       path.resolve(path.dirname(require.resolve("zca-js")), "apis/listen.cjs"),
@@ -165,7 +161,6 @@ it("settles a real zca-js handshake timeout and reconnects the same monitor prof
       verifyClient: ({ req: { socket } }, accept) => {
         sockets.add(socket);
         socket.once("close", () => sockets.delete(socket));
-        // Leave the first handshake pending; accept the retry on the same server.
         if (++upgrades === 1) {
           firstUpgrade.resolve();
         } else {
@@ -186,7 +181,6 @@ it("settles a real zca-js handshake timeout and reconnects the same monitor prof
     let first: ReturnType<typeof monitorZalouserProvider> | undefined;
     let second: ReturnType<typeof monitorZalouserProvider> | undefined;
     try {
-      // Leave nextTick and I/O real: CONNECTING ws errors must reach the production handler.
       vi.useFakeTimers({
         toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
@@ -207,7 +201,6 @@ it("settles a real zca-js handshake timeout and reconnects the same monitor prof
             connected.resolve();
           });
           const terminal = createDeferred<void>();
-          // events.once would add an error listener and mask the unhandled-error regression.
           listener.once("closed", () => terminal.resolve());
           closed.push(terminal.promise);
           listeners.push(listener);
@@ -239,8 +232,6 @@ it("settles a real zca-js handshake timeout and reconnects the same monitor prof
       await vi.advanceTimersByTimeAsync(1);
       expect(errors).toHaveBeenCalledOnce();
       expect(await firstError).toEqual(new Error("Zalo listener websocket handshake timed out"));
-      // Stop during CONNECTING emits ws's error on nextTick before closed.
-      // There is deliberately no test error listener masking an unhandled error.
       await closed[0];
       expect(listeners[0]?.listenerCount("error")).toBe(0);
       expect(errors).toHaveBeenCalledOnce();

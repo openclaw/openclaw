@@ -1,29 +1,3 @@
-/**
- * Compare postings retention and ranking using bundled skill text plus 40 synthetic
- * eight-tool plugins. Save the baseline ranking module before editing, then run
- * each owner in a fresh process, counterbalancing order (at least five per side):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-search-lexical-measure.ts
- *   --owner .local/baseline-ranking.ts [--allocations]
- * Add --token-arrays when the saved owner predates frequency-map documents.
- * --lifecycle models 64 sessions searching each minute for an hour, with catalog
- * revisions at minutes 20 and 40. --index-owner selects the matching saved index
- * module (its imports must resolve to --owner). Each modeled minute scores real
- * queries and yields through a GC boundary; this is not a wall-clock soak.
- * Keep allocation sampling separate from untraced timing/GC runs. The score digest
- * must match exactly; report retained heap, build/search CPU, natural GC and tails.
- * --views measures 2,000 new views of a 40-plugin catalog (one changing document,
- * changing visibility), then warm requests. Save the index owner beside itself
- * as .tool-search-index-baseline.ts and pass --index-owner to compare revisions.
- * Run five serial AB/BA pairs, timing and --allocations separately. Digests must
- * match. This owner workload measures rebuild cost, not its production frequency.
- * --catalogs measures 2,000 fresh run catalogs (320 tools, 64 concurrent catalogs),
- * interleaving two metadata generations and two visibility sets. Published schemas
- * stay shared while descriptors and executor closures are run-owned. It reports
- * distinct shared indexes, live/settled heap and weak-reference survival after GC;
- * this isolates search ownership, not whole-Gateway settlement or throughput.
- * Add --catalog-churn to give the first tool fresh text every run while keeping
- * the other 319 stable. Only the last four catalog views stay pinned after settlement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -38,6 +12,8 @@ import { Type } from "typebox";
 import { publishRuntimeToolInputSchema } from "../../packages/ai/src/providers/tool-schema-json-projection.js";
 import type * as Ranking from "../../src/agents/tool-search-ranking.js";
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -142,7 +118,6 @@ if (values.catalogs) {
         tool,
       };
     });
-    // Both visibility sets retain the changing entry so each revision stays distinct.
     const visible = catalog.filter((_, position) => position % 8 !== (iteration % 2) + 1);
     const index = getToolSearchLexicalIndex(catalog, visible);
     const fields = "text" in index ? [index.text, index.names] : [index];
@@ -161,10 +136,7 @@ if (values.catalogs) {
     }
   };
   const collect = async () => {
-    for (let cycle = 0; cycle < 3; cycle++) {
-      await yieldTurn();
-      global.gc!();
-    }
+    await collectGarbage(3);
     await yieldTurn();
   };
   for (let iteration = 0; iteration < 64; iteration++) {
@@ -177,11 +149,7 @@ if (values.catalogs) {
   const profiler = values.allocations ? new inspector.Session() : undefined;
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   const gcEvents: Array<{ kind: number; duration: number }> = [];
   const observer = new PerformanceObserver((list) => {
@@ -208,9 +176,7 @@ if (values.catalogs) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   await collect();
@@ -267,7 +233,6 @@ if (values.views) {
       ...tools.filter((_, position) => position % 8 !== revision % 8),
       `Current catalog revision ${revision}`,
     ]);
-  // Warm compilation separately from the measured unique revisions.
   for (let iteration = 0; iteration < 50; iteration++) {
     prepare(-iteration - 1);
   }
@@ -278,11 +243,7 @@ if (values.views) {
   const hostLoad = loadavg();
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   observer.observe({ entryTypes: ["gc"] });
   const started = performance.now();
@@ -300,9 +261,7 @@ if (values.views) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   const warmCpuStart = process.threadCpuUsage();
@@ -310,7 +269,6 @@ if (values.views) {
     prepare(iterations - 1);
   }
   const warmCpu = process.threadCpuUsage(warmCpuStart);
-  // Let WeakRef keep-alives and finalizers retire before reporting retained heap.
   for (let cycle = 0; cycle < 2; cycle++) {
     await yieldTurn();
     global.gc();
@@ -334,7 +292,6 @@ if (values.views) {
   );
   process.exit(0);
 }
-// Saved owners keep their original input contract; select it explicitly for comparisons.
 type TokenArrayOwner = {
   buildLexicalIndex: (
     documents: Array<{ value: number; terms: string[] }>,
@@ -374,7 +331,6 @@ if (values.lifecycle) {
   let searches = 0;
   for (let minute = 0; minute < 60; minute++) {
     for (let session = 0; session < 64; session++) {
-      // Fresh arrays represent separate runs with the same admitted text.
       const revision = Math.floor(minute / 20);
       const index = getTextLexicalIndex([...skills, ...tools, `Catalog revision ${revision}`]);
       if (!observed.has(index)) {
@@ -444,11 +400,7 @@ const digest = createHash("sha256")
   .digest("hex");
 profiler?.connect();
 if (profiler) {
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(profiler, 16384);
 }
 observer.observe({ entryTypes: ["gc"] });
 const start = performance.now();
@@ -464,7 +416,6 @@ const buildMs = performance.now() - start;
 await yieldTurn();
 observer.disconnect();
 const buildGc = gcEvents.splice(0);
-// Discard build garbage before timing searches; collector carryover is not query work.
 global.gc();
 await yieldTurn();
 observer.observe({ entryTypes: ["gc"] });
@@ -485,9 +436,7 @@ observer.disconnect();
 let allocatedBytes: number | undefined;
 if (profiler) {
   const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   profiler.disconnect();
 }
 timings.sort((a, b) => a - b);

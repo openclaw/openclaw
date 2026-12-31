@@ -40,7 +40,6 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
   );
   const plugins = context.plugins && projectOwner(context.plugins, (source) => source).read;
   host.style.display = "contents";
-  // Gateway receipts retire bundled views and frame-auth work before a replacement connection uses them.
   const unsubscribeGateway = context.gateway.subscribe(lifecycle.update);
   createEffect(() => [props.pluginId, props.tabId], lifecycle.update);
   onCleanup(() => {
@@ -99,7 +98,6 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
         t("pluginTabs.unavailableSubtitle"));
 
   function BundledView() {
-    // Retire the import with its descriptor; Gateway epochs only remount the loaded view.
     const Logbook = lazy(() => import("./logbook-view.tsx"), { export: "Logbook" });
     return (
       <Errored
@@ -171,7 +169,7 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
       </Match>
       <Match when={view().mode === "insecure"}>
         <section class="card lazy-view-state" role="status">
-          <div class="card-title">{t("login.failure.insecure.title")}</div>
+          <div class="card-title">{t("login.failure.insecure.pluginTitle")}</div>
           <div class="card-sub">{t("login.failure.insecure.stepHttps")}</div>
         </section>
       </Match>

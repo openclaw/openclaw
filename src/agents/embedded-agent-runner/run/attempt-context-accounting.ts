@@ -6,7 +6,6 @@ import { SESSION_TOTAL_TOKENS_VERSION } from "../../../config/sessions/types.js"
 import { log } from "../logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
-/** Publish the request owner's prepared occupancy before another model call can wait for hours. */
 export async function publishEmbeddedRequestContext(
   attempt: Pick<
     EmbeddedRunAttemptInternalParams,
@@ -57,7 +56,6 @@ export async function publishSessionContext(
       },
       { ...sessionEntryCommitGuardOptions(assertCurrent), preserveActivity: true, result: "none" },
     );
-    // A replaced writer can settle as a no-op. A refresh reads the current row in either case.
     refreshSubscribers?.();
   } catch (error) {
     log.warn(`request context accounting failed: ${String(error)}`);

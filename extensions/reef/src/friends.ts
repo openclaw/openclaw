@@ -21,6 +21,7 @@ type ReefPairingApprovals = {
 
 type ListedReefFriend = RelayFriend & {
   fingerprint: string;
+  canChat: boolean;
   autonomy?: ReefAutonomy;
 };
 
@@ -56,7 +57,7 @@ export class ReefFriendManager {
 
   request(
     peer: string,
-    code?: string,
+    code?: string | { invite: string },
     assertOwnerCurrent?: () => void,
   ): Promise<{ status: string }> {
     return this.#serialize(async (signal) => {
@@ -64,8 +65,6 @@ export class ReefFriendManager {
       if (!normalized) {
         throw new Error(`Invalid Reef peer handle: ${peer}`);
       }
-      // Persist owner intent before the relay side effect. Once the peer
-      // accepts, this marker authorizes pinning without a second approval.
       assertOwnerCurrent?.();
       const settlement = await this.trust.beginRequest(normalized, Date.now(), assertOwnerCurrent);
       try {
@@ -108,13 +107,43 @@ export class ReefFriendManager {
     });
   }
 
+  decline(approval: string, assertOwnerCurrent: () => void): Promise<boolean> {
+    return this.#serialize(async (signal) => {
+      const request = this.trust.parsePairingApproval(approval);
+      if (!request) {
+        return false;
+      }
+      const { friendships } = await this.transport.listFriends(signal);
+      const friend = friendships.find((item) => item.peer === request.peer);
+      if (!friend || friend.status === "blocked") {
+        return true;
+      }
+      if (
+        !(await this.trust.matchesPairingApproval(approval, friend)) ||
+        (await this.pairing.list()).includes(approval)
+      ) {
+        return false;
+      }
+      assertOwnerCurrent();
+      if (friend.status === "pending") {
+        if (friend.initiated_by !== request.peer) {
+          return false;
+        }
+        await this.transport.respondFriend(friend, false, signal);
+      } else {
+        await this.transport.removeFriend(request.peer, signal);
+        await this.trust.remove(request.peer);
+      }
+      return true;
+    });
+  }
+
   remove(peer: string, assertOwnerCurrent?: () => void): Promise<void> {
     return this.#serialize(async () => {
       const normalized = normalizeReefTarget(peer);
       if (!normalized) {
         throw new Error(`Invalid Reef peer handle: ${peer}`);
       }
-      // Once trust is revoked, finish cleanup even if the account closes.
       assertOwnerCurrent?.();
       const refence = await this.trust.beginRemoval(normalized, assertOwnerCurrent);
       const results = await Promise.allSettled([
@@ -158,11 +187,17 @@ export class ReefFriendManager {
     signal?.throwIfAborted();
     const listed: ListedReefFriend[] = [];
     for (const friend of friendships) {
-      const autonomy = local.get(friend.peer)?.autonomy;
+      const trust = local.get(friend.peer);
       listed.push({
         ...friend,
         fingerprint: fingerprint(friend.ed25519_pub, friend.x25519_pub),
-        ...(autonomy ? { autonomy } : {}),
+        canChat: Boolean(
+          friend.status === "active" &&
+          trust &&
+          !trust.safetyNumberChanged &&
+          !keysChanged(trust, friend),
+        ),
+        ...(trust ? { autonomy: trust.autonomy } : {}),
       });
     }
     return listed;
@@ -172,7 +207,6 @@ export class ReefFriendManager {
     return this.#serialize(async (signal) => {
       const { friendships } = await this.transport.listFriends(signal);
       signal?.throwIfAborted();
-      // Approvals added after this inventory wait for the next reconciliation.
       const entries = new Set(await this.pairing.list());
       const remove = async (entry: string) => {
         const removed = await this.pairing.remove(entry);
@@ -257,9 +291,6 @@ export class ReefFriendManager {
           continue;
         }
 
-        // Consume the one-shot approval before any relay or trust mutation.
-        // A later failure safely requires fresh owner approval instead of
-        // leaving a handoff that could authorize different relay keys.
         if (approvalEntry && !(await remove(approvalEntry))) {
           continue;
         }
@@ -287,8 +318,6 @@ export class ReefFriendManager {
           !current.trust &&
           Object.keys(current.outboundRequests ?? {}).length === 0
         ) {
-          // A concurrent local removal won after relay acceptance. Delete the
-          // stale edge again so the older accept cannot restore reachability.
           await this.transport.removeFriend(friend.peer);
         }
       }
@@ -350,8 +379,6 @@ export class ReefFriendManager {
 
   async #removeRelayAndRefence(peer: string, refence: () => Promise<void>): Promise<void> {
     await this.transport.removeFriend(peer);
-    // The relay delete linearizes removal. Reapply the tombstone afterwards so
-    // a request or pin committed while DELETE was in flight cannot outlive it.
     await refence();
   }
 

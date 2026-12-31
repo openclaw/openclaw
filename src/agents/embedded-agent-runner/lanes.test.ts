@@ -1,5 +1,3 @@
-// Coverage for global command lane normalization.
-
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getCommandLaneDiagnostics } from "../../process/command-lane-diagnostics.js";
@@ -39,6 +37,8 @@ it("normalizes global lanes and isolates nested cron admission (#44805)", () => 
     ["  ", CommandLane.Main],
     ["  cron  ", CommandLane.CronNested],
     ["cron-nested", CommandLane.CronNested],
+    ["talk", CommandLane.Talk],
+    ["voice", CommandLane.Talk],
     ["background:core:review", "background:core:review"],
     [" custom ", "custom"],
     [" subagent ", "subagent:agent:main:parent", sessionContext("child", " agent:main:parent ")],

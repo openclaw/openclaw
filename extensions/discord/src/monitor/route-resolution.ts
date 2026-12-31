@@ -57,7 +57,6 @@ export function resolveDiscordConversationRoute(params: {
     ) {
       throw error;
     }
-    // Preserve ordinary routes for stale-binding comparison when selection succeeds.
     return resolveAgentRoute({ ...input, defaultAgentId: params.defaultAgentId });
   }
 }

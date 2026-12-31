@@ -15,7 +15,6 @@ import {
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 
 beforeAll(async () => {
-  // Admission, not cold Vite transformation of the lazy excerpt parser, is under test.
   await import("../../../lib/chat/pasted-text-excerpt.ts");
 });
 

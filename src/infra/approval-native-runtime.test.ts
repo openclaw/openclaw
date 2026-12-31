@@ -6,7 +6,6 @@ import type { ChannelApprovalNativeAdapter } from "../channels/plugins/types.ada
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelApprovalHandlerFromCapability } from "./approval-handler-runtime.js";
-// Covers native approval runtime delivery and resolution.
 import {
   createExecRequest,
   createSystemAgentChangeRequest,

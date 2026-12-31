@@ -99,7 +99,6 @@ it("keeps focus and consumes ArrowDown while moving a row to the final position"
   );
   await userEvent.keyboard("{ArrowDown}");
   expect(onQueueMove).toHaveBeenCalledWith("c", "d");
-  // Arrow keys belong to the handle, so the transcript must not also scroll.
   expect(prevented).toBe(true);
   await waitForSolid(() =>
     expect(all("[data-chat-queue-item]").map((row) => row.dataset.chatQueueItem)).toEqual(ids),
@@ -183,6 +182,7 @@ it("uses retained payloads, ignores non-images, and preserves image-only copy", 
     ["mixed", "Compare", [file, payloadOnly, attachments[0]!]],
     ["image-only", "", [attachments[1]!]],
     ["missing", "Unavailable payload", [{ id: "missing-image", mimeType: "image/png" }]],
+    ["file-only", "", [file]],
   ];
   draw(
     examples.map(([id, text, images], index) => ({
@@ -201,4 +201,5 @@ it("uses retained payloads, ignores non-images, and preserves image-only copy", 
     t("chat.queue.imageCount", { count: "1" }),
   );
   expect(rows[3]!.querySelector(".chat-queue__images")).toBeNull();
+  expect(rows[4]!.querySelector(".chat-queue__text")!.textContent).toBe("notes.pdf");
 });

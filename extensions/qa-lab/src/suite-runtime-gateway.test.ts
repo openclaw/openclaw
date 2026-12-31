@@ -64,7 +64,6 @@ function mockHealthyResponse() {
 
 function useFakePromiseTimers() {
   vi.useFakeTimers();
-  // Keep the named promise-timer binding on the same fake clock.
   vi.spyOn(timersPromises, "setTimeout").mockImplementation(promisify(globalThis.setTimeout));
   syncBuiltinESMExports();
 }

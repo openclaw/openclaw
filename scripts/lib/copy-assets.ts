@@ -1,4 +1,3 @@
-// Copy Assets script supports OpenClaw repository automation.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 

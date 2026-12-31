@@ -176,7 +176,6 @@ describe("Nextcloud Talk webhooks", () => {
   });
 
   it("answers an over-limit webhook with 413 and then closes the connection", async () => {
-    // A raw socket proves the rejection arrives before the incomplete upload closes.
     const body = JSON.stringify({ type: "Create", padding: "x".repeat(70 * 1024) });
     const onMessage = vi.fn();
     const harness = await startWebhookServer({ onMessage });

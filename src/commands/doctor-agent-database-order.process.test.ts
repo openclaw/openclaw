@@ -46,7 +46,6 @@ const CHILD_TIMEOUT_MS = 60_000;
 function seedHistoricalDatabase(pathname: string, agentId?: string): void {
   fs.mkdirSync(path.dirname(pathname), { recursive: true });
   using database = new DatabaseSync(pathname);
-  // Exact schema bytes from v2026.7.35, before deletion history existed.
   const fixture = `../../test/fixtures/sqlite/openclaw-${agentId ? "agent" : "state"}-schema-v1.sql`;
   const schema = fs.readFileSync(new URL(fixture, import.meta.url), "utf8");
   database.exec(`BEGIN;\n${schema}\nPRAGMA user_version = 1;`);
@@ -70,7 +69,6 @@ function readJsonColumn(pathname: string, sql: string, column: string) {
   );
 }
 
-// Let the file worker limit bound these full Doctor process runs.
 it.for(["current", "historical-v1", "lost-journal"] as const)(
   "settles historical agent migration before auth and session repair with %s shared state",
   { timeout: getCliProcessTestTimeout(CHILD_TIMEOUT_MS, CHILD_TIMEOUT_MS) },
@@ -116,7 +114,6 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
     let doctorResultPath: string | undefined;
     if (sharedState === "lost-journal") {
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      // These helpers are unchanged from v2026.9.8's candidate Doctor driver.
       Object.assign(
         env,
         buildUpdateRehearsalPathEnv(stateDir),
@@ -167,7 +164,6 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
     agentIds.forEach((agentId, index) =>
       seedHistoricalDatabase(agentDatabasePaths[index]!, agentId),
     );
-    // Custom session stores are inspected before repair without being registered by runtime opens.
     seedHistoricalDatabase(customDatabasePath, "main");
     for (const [index, agentId] of agentIds.entries()) {
       writeJson(

@@ -50,7 +50,6 @@ function createConfiguredDiscordRoute() {
     metadata: { source: "config", mode: "persistent", agentId: "codex" },
   } as const;
   return {
-    // Preflight consumes the record and route; binding compilation/readiness is mocked.
     bindingResolution: { record },
     route: {
       agentId: "codex",

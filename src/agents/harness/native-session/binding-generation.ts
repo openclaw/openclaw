@@ -21,7 +21,6 @@ export async function resolveNativeSessionBinding<TBinding>(
   });
   let assertCurrent = params.assertCurrent ?? (() => {});
   const assertAdmissionCurrent = () => {
-    // Cancellation errors and cleanup behavior remain with each backend caller.
     assertCurrent();
     params.signal?.throwIfAborted();
   };
@@ -48,7 +47,6 @@ export async function resolveNativeSessionBinding<TBinding>(
   }
   assertAdmissionCurrent();
   params.assertBinding?.(binding);
-  // A committed binding is not host authority. Carry its exact lineage proof through waits.
   return { binding, assertCurrent };
 }
 
@@ -87,7 +85,6 @@ export function captureNativeSessionGenerationAuthority(params: NativeSessionGen
     try {
       return readBindingSessionEntry(params);
     } catch {
-      // Failed host reads cannot authorize a durable native binding.
       return null;
     }
   };

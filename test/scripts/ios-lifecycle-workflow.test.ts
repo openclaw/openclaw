@@ -16,8 +16,15 @@ import {
 } from "../../scripts/lib/ci-ios-smoke-plan.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { evaluateWorkflowExpression } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
-type Command = { tool: string; args: string[]; destination?: string; settings?: string };
+type Command = {
+  tool: string;
+  args: string[];
+  destination?: string;
+  settings?: string;
+  inputMtimeNs?: string;
+};
 
 function isTestCommand(command: Command) {
   return (
@@ -25,6 +32,8 @@ function isTestCommand(command: Command) {
     command.args.some((arg) => arg === "test" || arg === "test-without-building")
   );
 }
+const startsSimulator = ({ tool, args }: Command) =>
+  tool === "simslim" || (tool === "xcrun" && args.includes("bootstatus"));
 const argsFor = (commands: Command[], tool: string) =>
   commands.filter((command) => command.tool === tool).map((command) => command.args);
 const selectedTests = (args: string[]) => args.filter((arg) => arg.startsWith("-only-testing:"));
@@ -52,7 +61,8 @@ const iosStep = findStep("Run focused iOS lifecycle simulator tests");
 const prepareStep = findStep("Prepare iOS simulator");
 const buildStep = findStep("Build iOS app");
 const configureStep = findStep("Configure iOS build and report simulator selection");
-const configuredSteps = [configureStep, prepareStep, buildStep];
+const bootStep = findStep("Boot iOS simulator");
+const configuredSteps = [configureStep, prepareStep, buildStep, bootStep];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let pythonExecutable: string | undefined;
 
@@ -69,8 +79,9 @@ function runSimulatorStep(
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
-    "swift-build-cache-metadata.py",
+    "ci-xcodebuild.mjs",
+    "swift-build-cache-metadata.mjs",
+    "lib/swift-build-cache-posix.c",
     "ci-collect-checks.sh",
   ]) {
     copyFileSync(path.join("scripts", file), path.join(harnessLib, "..", file));
@@ -79,13 +90,16 @@ function runSimulatorStep(
   writeFileSync(
     runner,
     String.raw`
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 const [tool, ...args] = process.argv.slice(2);
 const root = process.env.WATCH_FIXTURE_ROOT;
 const mode = process.env.WATCH_FIXTURE_MODE;
+const cacheInput = process.env.WATCH_FIXTURE_CACHE_INPUT;
 appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({
   tool, args, destination: process.env.IOS_DEST,
+  inputMtimeNs: cacheInput && tool === "xcodebuild" && args.includes("build-for-testing")
+    ? statSync(path.join(root, cacheInput), { bigint: true }).mtimeNs.toString() : undefined,
   settings: process.env.XCODE_XCCONFIG_FILE ? readFileSync(process.env.XCODE_XCCONFIG_FILE, "utf8") : undefined,
 }) + "\n");
 if (tool === "installer") {
@@ -108,15 +122,11 @@ if (tool === "installer") {
 }
 `,
   );
-  // Exercise the restart helper itself below; this fixture checks workflow ordering.
   for (const tool of ["xcrun", "xcodebuild", "pnpm", "uname", "sysctl", "installer", "simslim"]) {
     const executable = path.join(bin, tool);
     writeFileSync(executable, `#!/bin/sh\nexec '${process.execPath}' '${runner}' '${tool}' "$@"\n`);
     chmodSync(executable, 0o755);
   }
-  // The build runner also uses Python to execute its logged shell command. Only
-  // intercept the restart helper; the inline build wrapper must still execute.
-  // Interpreter identity is stable across cases; wrappers and executions stay fixture-local.
   if (pythonExecutable === undefined) {
     const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
       encoding: "utf8",
@@ -195,6 +205,37 @@ exec '${pythonExecutable}' "$@"
 }
 
 describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
+  it("restores a verified iOS input from the staged workflow helpers before the main-tier build", (context) => {
+    requireSwiftCacheToolchain(context);
+    const source = "apps/ios/Sources/CacheFixture.swift";
+    const { result, commands } = runSimulatorStep(
+      "cached",
+      [
+        {
+          run: `mkdir -p apps/ios/build apps/ios/Sources
+echo 'struct CacheFixture {}' > "${source}"
+touch -t 200001010000.00 "${source}"`,
+        },
+        findStep("Record iOS build-cache input metadata"),
+        { run: `touch -t 200101010000.00 "${source}"` },
+        buildStep,
+      ],
+      {
+        IOS_CI_PHASE: "tests",
+        IOS_MAIN_TIER: "true",
+        TZ: "UTC",
+        WATCH_FIXTURE_CACHE_INPUT: source,
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("record: 1 verified input timestamps");
+    expect(result.stdout).toContain("restore: 1 verified input timestamps");
+    const build = commands.find(
+      ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
+    );
+    expect(build?.inputMtimeNs).toBe("946684800000000000");
+  });
+
   it.each([
     ["smoke", "voice"],
     ["tests", "voice"],
@@ -311,12 +352,14 @@ it.skipIf(process.platform === "win32")(
     ).toEqual(["OpenClaw"]);
     expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
     expect(commands.filter(isTestCommand)).toHaveLength(0);
+    expect(commands.filter(startsSimulator)).toHaveLength(0);
   },
 );
 
 describe("iOS simulator owner selection", () => {
   it.each([
     "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/ci-xcodebuild.mjs",
     "scripts/lib/swift-toolchain.sh",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",
@@ -406,6 +449,7 @@ it.skipIf(process.platform === "win32").each([
   const steps = admittedSimulatorSteps(selection);
   expect(steps).toContain(buildStep);
   expect(steps.includes(prepareStep)).toBe(groups.length > 0);
+  expect(steps.includes(bootStep)).toBe(groups.length > 0);
   const { result, commands, summary } = runSimulatorStep("voice-slim", steps, {
     IOS_SIMULATOR_SELECTION: JSON.stringify(selection),
   });
@@ -414,6 +458,7 @@ it.skipIf(process.platform === "win32").each([
     ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
   );
   expect(builds).toHaveLength(1);
+  expect(commands.slice(0, commands.indexOf(builds[0]!)).some(startsSimulator)).toBe(false);
   expect(builds[0]?.settings).toBe(buildSettings);
   expect(builds[0]?.args).toContain(
     groups.length

@@ -19,6 +19,42 @@ const runPowerShell = (command: string, env: NodeJS.ProcessEnv) =>
     encoding: "utf8",
     timeout: 30_000,
   });
+
+it.skipIf(process.platform !== "win32")(
+  "previews the captured USERPROFILE without changing the process profile",
+  async () => {
+    const home = tempDirs.make("openclaw-completion-context-");
+    const ambient = path.join(home, "ambient");
+    const selected = path.join(home, "selected");
+    await withEnvAsync(
+      { HOME: ambient, USERPROFILE: ambient, SHELL: "powershell.exe" },
+      async () => {
+        const env = { ...process.env, USERPROFILE: selected };
+        const stateDir = path.join(selected, "state");
+        const cache = resolveCompletionCachePath("powershell", "openclaw", stateDir);
+        const selectedProfile = resolveCompletionProfilePath("powershell", env);
+        const ambientProfile = resolveCompletionProfilePath("powershell");
+        const content = `. '${cache.replaceAll("'", "''")}'\r\n# keep user profile\r\n`;
+        for (const profile of [selectedProfile, ambientProfile]) {
+          await fs.mkdir(path.dirname(profile), { recursive: true });
+          await fs.writeFile(profile, content);
+        }
+
+        const affected = await removeCompletionRegistrations({
+          stateDirs: [stateDir],
+          preservePaths: [],
+          dryRun: true,
+          env,
+        });
+
+        expect(affected).toEqual([selectedProfile]);
+        expect(process.env.USERPROFILE).toBe(ambient);
+        expect(await fs.readFile(selectedProfile, "utf8")).toBe(content);
+        expect(await fs.readFile(ambientProfile, "utf8")).toBe(content);
+      },
+    );
+  },
+);
 it.skipIf(process.platform !== "win32").each([
   ["Unicode", "utf-16le", "fffe", "state"],
   ["BigEndianUnicode", "utf-16be", "feff", "state"],

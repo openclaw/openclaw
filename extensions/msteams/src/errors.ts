@@ -67,7 +67,6 @@ function extractRetryAfterMs(err: Record<string, unknown>): number | null {
 
   if (
     typeof headers === "object" &&
-    headers !== null &&
     "get" in headers &&
     typeof (headers as { get?: unknown }).get === "function"
   ) {
@@ -102,10 +101,6 @@ type MSTeamsSendErrorClassification =
   | (MSTeamsSendErrorMetadata & { kind: "permanent" })
   | (MSTeamsSendErrorMetadata & { kind: "unknown" });
 
-/**
- * Owns retry safety and delivery ambiguity for Teams send failures.
- * Only Teams rate-limit rejection proves this unkeyed POST safe to replay.
- */
 export function classifyMSTeamsSendError(err: unknown): MSTeamsSendErrorClassification {
   const error = isRecord(err) ? err : {};
   const statusCode = extractStatusCode(error);
@@ -145,8 +140,6 @@ export function classifyMSTeamsSendError(err: unknown): MSTeamsSendErrorClassifi
     return { kind: "permanent", statusCode, errorCode };
   }
 
-  // A transport failure can happen after the Connector accepted the POST.
-  // Preserve its code for diagnostics without implying replay is safe.
   if (statusCode == null && isTransientNetworkError(err)) {
     return { kind: "ambiguous", source: "transport", errorCode };
   }

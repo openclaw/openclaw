@@ -13,7 +13,6 @@ type SetupIconEntry = {
 };
 
 function resolveSetupBrandIcon(entry: SetupIconEntry): string | null {
-  // Brand identity comes from the Gateway; never infer it from a display label.
   return entry.brandId && hasProviderBrandIcon(entry.brandId) ? entry.brandId : null;
 }
 
@@ -66,7 +65,6 @@ export function createModelSetupIconLoader(
   }
   const loader = new PluginIconOwner({
     getFetchContext: () => pluginIconFetchContext(getContext()),
-    // Eligibility can change before the next reconciliation callback.
     isConnected: (iconUrl) =>
       getContext().gateway.snapshot.phase === "connected" && currentIconUrls().has(iconUrl),
     fetchIcon: (iconUrl, context, signal) =>

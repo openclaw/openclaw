@@ -46,7 +46,6 @@ describe("stripBootEchoFromOutboundText", () => {
   });
 
   it("keeps memory bounded for a boot prompt with more windows than a Set can hold", () => {
-    // Random ASCII units exceed 2^24 candidate windows of 80 and 81 UTF-16 units.
     const bytes = new Uint8Array(8_388_700);
     let state = 1;
     for (let index = 0; index < bytes.length; index++) {

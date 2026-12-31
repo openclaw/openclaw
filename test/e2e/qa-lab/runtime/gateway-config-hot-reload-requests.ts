@@ -37,7 +37,6 @@ export async function proveHotReloadRequests({
   const terminalIds: string[] = [];
   const terminalMarker = async (terminal: Terminal, marker: string) => {
     const cursor = primary.events.length;
-    // Split the marker in shell input so an echoed command cannot satisfy the output proof.
     await rpc("terminal.input", {
       sessionId: terminal.sessionId,
       data: `printf '%s%s=%s\\n' '${marker.slice(0, 4)}' '${marker.slice(4)}' "$0"\n`,
@@ -55,7 +54,6 @@ export async function proveHotReloadRequests({
       return output.includes(`${marker}=${terminal.shell}`) ? true : undefined;
     });
   };
-  // Exercise expiry before the shared writer reaches its per-minute config budget.
   await proveGroup("gateway.terminal.detachedSessionTimeoutSeconds", async () => {
     const sessions = async () =>
       (await rpc<{ sessions: Array<{ sessionId: string; attached: boolean }> }>("terminal.list"))

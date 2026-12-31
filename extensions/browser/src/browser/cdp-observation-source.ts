@@ -5,8 +5,8 @@ import { MAX_NETWORK_REQUESTS, type BrowserObservationSource } from "./pw-sessio
 type ObservationKind = "console" | "error" | "dialog" | "request" | "response";
 type ObservationContext = {
   kind: ObservationKind;
+  targetId?: string;
   source?: BrowserObservationSource;
-  /** A redirect reports the previous response while dispatching the next request. */
   responseSource?: BrowserObservationSource;
 };
 const observationContext = new AsyncLocalStorage<ObservationContext | undefined>();
@@ -16,6 +16,10 @@ export function runWithBrowserObservationSource<T>(
   run: () => T,
 ): T {
   return observationContext.run(context, run);
+}
+
+export function currentBrowserObservationTargetId() {
+  return observationContext.getStore()?.targetId;
 }
 
 export function currentBrowserObservationSource(kind: ObservationKind) {
@@ -71,7 +75,6 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   }
 }
 
-/** Source facts from the same ordered CDP stream that produces Playwright events. */
 export function createCdpObservationSources() {
   const pages = new Map<string, PageSources>();
   const sessions = new Map<string, SessionSources>();
@@ -109,9 +112,6 @@ export function createCdpObservationSources() {
       : loaderId && previous.loaderId === loaderId
         ? previous.source
         : undefined;
-    // A committed document keeps the complete network redirect chain when observed.
-    // Only the initial blank document has verified creator provenance from attach.
-    // A later opaque commit may have a different initiator than the previous document.
     const source =
       loaderId && page.loaders.has(loaderId)
         ? withOrigin(page.loaders.get(loaderId), origin)
@@ -213,7 +213,6 @@ export function createCdpObservationSources() {
         return undefined;
       }
       const page = session.page;
-      // Page.getFrameTree seeds documents already present when this transport attaches.
       const frameTree = asOptionalRecord(asOptionalRecord(message.result)?.frameTree);
       if (frameTree) {
         recordFrameTree(session, frameTree);
@@ -269,6 +268,7 @@ export function createCdpObservationSources() {
       } else if (method === "Runtime.consoleAPICalled") {
         return {
           kind: "console",
+          targetId: page.targetId,
           source:
             typeof params.executionContextId === "number"
               ? session.contexts.get(params.executionContextId)
@@ -278,6 +278,7 @@ export function createCdpObservationSources() {
         const id = asOptionalRecord(params.exceptionDetails)?.executionContextId;
         return {
           kind: "error",
+          targetId: page.targetId,
           source: typeof id === "number" ? session.contexts.get(id) : undefined,
         };
       } else if (method === "Page.javascriptDialogOpening") {
@@ -285,6 +286,7 @@ export function createCdpObservationSources() {
         const source = frameId ? page.frames.get(frameId)?.source : undefined;
         return {
           kind: "dialog",
+          targetId: page.targetId,
           source: withOrigin(source, networkOrigin(readStringField(params, "url"))),
         };
       } else if (method === "Network.requestWillBeSent") {
@@ -314,7 +316,6 @@ export function createCdpObservationSources() {
           source = page.loaders.get(loaderId);
         }
         if (requestKey) {
-          // Browser diagnostics identify the request, not a particular redirect hop.
           const previous = page.requests.get(requestKey);
           const logSource = page.requests.has(requestKey)
             ? previous && source

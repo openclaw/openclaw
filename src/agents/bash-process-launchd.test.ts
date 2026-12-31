@@ -4,7 +4,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import * as processIdentity from "@openclaw/proc-safe/identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as processGroups from "../process/supervisor/service-child-group-ownership.js";
 import type { ManagedRun, SpawnInput } from "../process/supervisor/types.js";
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
 import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.js";
@@ -12,6 +14,14 @@ import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.j
 const { spawn } = vi.hoisted(() => ({
   spawn: vi.fn<(input: SpawnInput) => Promise<ManagedRun>>(),
 }));
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/proc-safe/identity")>();
+  return {
+    ...actual,
+    isSupported: () => actual.isSupported(),
+    readProcessIdentity: (pid: number) => actual.readProcessIdentity(pid),
+  };
+});
 // mock-isolation: launchctl would load real jobs into the test host's launchd.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => ({ spawn }) }));
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
@@ -43,7 +53,9 @@ beforeEach(async () => {
   spawn.mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -74,6 +86,23 @@ it("refuses non-Aqua hosts and bootstraps a private job without command env in t
   expect((await fs.stat(file(".spec.json"))).mode & 0o777).toBe(0o600);
 });
 
+it("limits standalone script mode to the launchd wrapper", async () => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  respond();
+  await supervisor.launch({
+    id: "quiet-raven:0123456789ab",
+    argv: ["true"],
+    env: { HOME: dir, BUN_BE_BUN: "1" },
+    cwd: dir,
+    logPath: file(".log"),
+    assertCurrent: vi.fn(),
+  });
+  expect(await fs.readFile(file(".plist"), "utf8")).toContain(
+    "<key>EnvironmentVariables</key><dict><key>BUN_BE_BUN</key><string>1</string></dict>",
+  );
+  expect(JSON.parse(await fs.readFile(file(".spec.json"), "utf8")).env).toEqual({ HOME: dir });
+});
+
 it("maps launchctl list and wrapper facts; failures stay unknown", async () => {
   respond("", 1);
   await expect(supervisor.read(label)).rejects.toThrow("not confirmed");
@@ -81,11 +110,10 @@ it("maps launchctl list and wrapper facts; failures stay unknown", async () => {
   await expect(supervisor.read(label)).rejects.toThrow("not confirmed");
   list(`4242\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running", pid: 4242 });
-  list(`-\t0\t${label}`); // loaded, no PID, no status file: still starting
+  list(`-\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   list();
   await expect(supervisor.read(label)).resolves.toEqual({ state: "missing" });
-  // A wrapper first seen running in this read may just have finished; never call it lost.
   list(`-\t0\t${label}`, () => status({ phase: "running", pgid: 999_999, startedAt: Date.now() }));
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   await status({
@@ -109,7 +137,6 @@ it("checks the recorded process group after the wrapper is killed", async () => 
     return supervisor.read(label);
   };
   expect(await read(Date.now())).toEqual({ state: "running" });
-  // A group id recorded before the last boot belongs to some other program now.
   expect(await read(Date.now() - os.uptime() * 1000 - 60_000)).toMatchObject({
     result: "supervisor-lost",
   });
@@ -117,6 +144,51 @@ it("checks the recorded process group after the wrapper is killed", async () => 
   await once(group, "exit");
   expect(await read(Date.now())).toMatchObject({ state: "exited", result: "supervisor-lost" });
 });
+
+it.each([
+  { resolution: 1, offset: 999, included: true },
+  { resolution: 1, offset: 1002, included: false },
+  { resolution: 10_000, offset: 19_999, included: true },
+  { resolution: 10_000, offset: 20_999, included: true },
+  { resolution: 10_000, offset: 21_000, included: false },
+])(
+  "accounts for birth resolution $resolution at exit offset $offset",
+  async ({ resolution, offset, included }) => {
+    const endedAt = Date.now() - 100;
+    const pgid = 42;
+    const pid = 43;
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    vi.spyOn(processIdentity, "isSupported").mockReturnValue(true);
+    vi.spyOn(processIdentity, "readProcessIdentity").mockReturnValue({
+      pid,
+      parentPid: pgid,
+      startTimeMicros: endedAt * 1000 + offset,
+      startTimeResolutionMicros: resolution,
+      exited: false,
+    });
+    vi.spyOn(processGroups, "describeLiveProcesses").mockImplementation((include) =>
+      [
+        { pid, pgid },
+        { pid: 44, pgid: 45 },
+      ]
+        .filter(include)
+        .map((row) => ({ pid: row.pid })),
+    );
+    await status({
+      phase: "exited",
+      pgid,
+      startedAt: endedAt - 10,
+      durationMs: 10,
+      exitCode: 0,
+      exitSignal: null,
+      reason: "exit",
+    });
+    await expect(supervisor.read(label)).resolves.toMatchObject({
+      state: "exited",
+      survivors: included ? [{ pid }] : [],
+    });
+  },
+);
 
 async function runWrapper(command: string, signal: AbortSignal, timeoutMs = 0) {
   const statusPath = path.join(dir, "status.json");

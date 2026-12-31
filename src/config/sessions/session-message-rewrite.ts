@@ -28,9 +28,13 @@ import type {
   SessionMessageRewriteCommitted,
   SessionMessageRewriteSelection,
 } from "./session-transcript-mutation.types.js";
+import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import {
+  sameExactTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "./transcript-entry-anchor.js";
 import {
   assertOwnedTranscriptWriteCommit,
   captureOwnedTranscriptWriteAssertion,
@@ -44,7 +48,6 @@ type MessageRewriteResult<T> = {
   unchanged?: true;
 };
 
-/** Closed projections run in the worker; arbitrary callbacks prepare on the host. */
 async function rewritePreparedTranscriptMessage<T>(
   params: {
     scope: SessionTranscriptWriteScope;
@@ -172,7 +175,10 @@ async function rewritePreparedTranscriptMessage<T>(
         }),
       );
     },
-    onCommitted: ({ result }) => {
+    onCommitted: ({ result, projectionNeedsReconcile }) => {
+      if (projectionNeedsReconcile) {
+        startSessionTranscriptIndexReconcile({ ...database, preferredSessionId: scope.sessionId });
+      }
       // SAFETY: The typed preparer or closed projection owns the replacement message.
       return result as MessageRewriteResult<T> | null;
     },
@@ -208,7 +214,7 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
         const active = readActiveTranscriptEntryAnchor(anchor);
         if (
           options.active === "exact"
-            ? !isDeepStrictEqual(active, anchor)
+            ? !sameExactTranscriptEntryAnchor(active, anchor)
             : active?.rawSeq !== anchor.rawSeq
         ) {
           throw new SessionTranscriptWriterClaimReboundError();
@@ -225,7 +231,6 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
   });
 }
 
-/** Bind the receipt only to the active delivery that owns this key and run. */
 export async function bindCliDeliveryMirrorCheckpoint(
   scope: SessionTranscriptWriteScope & { sessionId: string; sessionKey: string },
   key: string,

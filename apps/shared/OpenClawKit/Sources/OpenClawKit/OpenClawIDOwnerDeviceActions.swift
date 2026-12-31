@@ -1,7 +1,5 @@
 import Foundation
 
-/// An owner device's own membership writes, signed with D and sent directly to the Gateway's
-/// tunnel API (`/_openclaw-id/v1/`) over the device's admitted connection, never through Discovery.
 public struct OpenClawIDOwnerDeviceActions: Sendable {
     private let tunnel: OpenClawIDNodeTunnel
     private let hostname: String
@@ -20,7 +18,6 @@ public struct OpenClawIDOwnerDeviceActions: Sendable {
         self.now = now
     }
 
-    /// "Stop using this Mac for tools": `remove_node` for this device's node only; the device stays.
     public func removeNode(peerKey: String) async throws {
         let view = try await self.membership()
         try await self.submit(OpenClawIDStatement.sign(
@@ -34,8 +31,6 @@ public struct OpenClawIDOwnerDeviceActions: Sendable {
             signer: self.device))
     }
 
-    /// "Use this Mac for tools": re-adds this device with its own caps and a new node key. The
-    /// Gateway allows a device to re-add itself without raising its capabilities.
     public func addNode(
         peer: String,
         node: OpenClawIDNodeIdentity,
@@ -70,7 +65,6 @@ public struct OpenClawIDOwnerDeviceActions: Sendable {
             signer: self.device))
     }
 
-    /// "Remove this Mac": revokes this owner device, which also removes its node.
     public func removeDevice() async throws {
         let view = try await self.membership()
         try await self.submit(Self.revocation(
@@ -148,7 +142,6 @@ public struct OpenClawIDOwnerDeviceActions: Sendable {
     }
 }
 
-/// A refused tunnel API write: HTTP status and the authority's refusal code, never remote text.
 public struct OpenClawIDOwnerDeviceActionError: Error, Sendable, Equatable {
     public let status: Int
     public let code: String?

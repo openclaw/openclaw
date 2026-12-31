@@ -146,17 +146,10 @@ export async function discoverHermesSource(input?: string): Promise<HermesSource
 async function resolveImplicitHermesRoot(): Promise<string> {
   const env = process.env;
   const platform = process.platform;
-  // Hermes pins the reserved supervised default slot to the root profile and
-  // never follows active_profile there (hermes_cli/main.py:487). Mirror that so
-  // a migration launched from that process keeps the default profile.
   const supervisedChild = Boolean(env.HERMES_S6_SUPERVISED_CHILD?.trim());
   const configuredHome = env.HERMES_HOME?.trim();
   if (configuredHome) {
     const configuredRoot = resolveHomePath(configuredHome);
-    // Mirror Hermes itself (hermes-agent hermes_cli/main.py:461-473):
-    // trust HERMES_HOME verbatim only when it already names a profile dir
-    // (parent basename `profiles`); when it names the root (e.g. a hardcoded
-    // HERMES_HOME=~/.hermes) still honor active_profile.
     if (supervisedChild || path.basename(path.dirname(configuredRoot)) === "profiles") {
       return configuredRoot;
     }
@@ -166,7 +159,6 @@ async function resolveImplicitHermesRoot(): Promise<string> {
     (platform === "win32" ? env.USERPROFILE?.trim() : env.HOME?.trim()) || resolveHomePath("~");
   let root: string;
   if (platform === "win32") {
-    // Hermes stores both active_profile and profiles below LOCALAPPDATA on Windows.
     const localAppData = env.LOCALAPPDATA?.trim() || path.join(userHome, "AppData", "Local");
     const platformRoot = path.resolve(localAppData, "hermes");
     const legacyRoot = path.resolve(userHome, ".hermes");

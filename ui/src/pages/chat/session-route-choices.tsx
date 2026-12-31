@@ -13,7 +13,6 @@ export function SessionRouteChoices(props: {
 }) {
   const app = useApplication();
   const agents = projectAgents(app.agents);
-  // A focus document has no shell roster lifecycle. Never start one just for attribution.
   const roster = () =>
     props.focusDocument && !app.agents.state.agentsList
       ? undefined

@@ -154,7 +154,6 @@ suite.define(() => {
           await retained!.focus();
         }
         await gateway.deferNext("tools.effective");
-        // A matching generic patch may change effective policy; it is not a cosmetic certificate.
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: "agent:main:main",
           agentId: "main",
@@ -181,7 +180,6 @@ suite.define(() => {
           path.join(suite.artifactDir, "tools-" + populated + "-pending-panel.png"),
           frame.elements[0]!.png,
         );
-        // The accepted replacement, not the retained informational layout, owns final availability.
         await gateway.resolveDeferred("tools.effective", { ...effective, notices: [], groups: [] });
         await empty.waitFor();
         await preview

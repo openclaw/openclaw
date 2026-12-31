@@ -38,8 +38,6 @@ export async function inspectFaceTimeDriver(
 async function runDriverSetup(params: DriverSetupParams, action: "ensure" | "uninstall") {
   const script = resolve(params.pluginRoot, "scripts", "install-driver.sh");
   const result = await params.runCommandWithTimeout(["/bin/sh", script, `--${action}`], {
-    // The macOS administrator sheet can legitimately remain open while the
-    // operator is away. Runtime shutdown aborts the whole process tree instead.
     killProcessTree: true,
     ...(params.signal ? { signal: params.signal } : {}),
   });

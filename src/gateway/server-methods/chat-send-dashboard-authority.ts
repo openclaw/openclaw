@@ -14,7 +14,6 @@ import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-au
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Dashboard reads during the run follow the registration's current session identity. */
 export function createChatSendDashboardReadAdmission(params: {
   admission: Pick<AdmittedChatSend, "sourceRef">;
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
@@ -28,7 +27,6 @@ export function createChatSendDashboardReadAdmission(params: {
     agentId: session.agentId,
     runId: session.clientRunId,
     sessionKey: session.sessionKey,
-    // Fresh-session initialization updates this original registration's SID.
     get sessionId() {
       return getRpcSourceIdentity(admission.sourceRef).sessionId;
     },
@@ -36,7 +34,6 @@ export function createChatSendDashboardReadAdmission(params: {
   };
 }
 
-/** One source authorization survives queue adoption; read grants retain the original work lease. */
 export async function createChatSendDashboardAuthority(params: {
   admission: Pick<
     AdmittedChatSend,

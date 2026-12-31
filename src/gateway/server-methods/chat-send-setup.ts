@@ -1,6 +1,7 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
+import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import { admitChatSend } from "./chat-send-admission.js";
@@ -19,20 +20,72 @@ import {
 } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Normalize, prepare, and exclusively admit one new chat.send request. */
+type ChatSendSetupOptions = {
+  sessionCreate?: boolean;
+  trustedSystemInput?: boolean;
+  activeSteer?: { runId: string; profileId: string };
+  isDirectExternalUser?: boolean;
+  goalContinuation?: true;
+  providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
+};
+
+type ConcurrentSessionAdoption = {
+  target?: { sessionKey: string; agentId: string };
+  adopt: (error: unknown) => Promise<boolean>;
+};
+
 export async function prepareAndAdmitChatSend(
   handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
-  options?: {
-    sessionCreate?: boolean;
-    trustedSystemInput?: boolean;
-    activeSteer?: { runId: string; profileId: string };
-    isDirectExternalUser?: boolean;
-    goalResume?: SessionGoalOperation & { action: "resume" };
-    providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  },
+  options?: ChatSendSetupOptions,
   diagnostics?: ChatSendDiagnostics,
   releaseSessionStorage?: () => void,
+) {
+  const adoptSession = readChatSendSessionAdoption(handler.sessionMutationAuthorization);
+  let adopted: Promise<boolean> | undefined;
+  const adoption: ConcurrentSessionAdoption = {
+    adopt: async (error) => {
+      const { target } = adoption;
+      if (
+        !adoptSession ||
+        !target ||
+        !(error instanceof SessionMutationAuthorizationChangedError)
+      ) {
+        return false;
+      }
+      adopted ??= adoptSession({ ...target, assertAdoptedEntry: () => {} }).then(
+        () => true,
+        () => false,
+      );
+      return adopted;
+    },
+  };
+  const attempt = (concurrent?: ConcurrentSessionAdoption) =>
+    attemptChatSendAdmission(
+      handler,
+      onAdmissionOwned,
+      options,
+      diagnostics,
+      releaseSessionStorage,
+      concurrent,
+    );
+  try {
+    return await attempt(adoption);
+  } catch (error) {
+    if (!(await adoption.adopt(error))) {
+      throw error;
+    }
+  }
+  return attempt();
+}
+
+async function attemptChatSendAdmission(
+  handler: GatewayRequestHandlerOptions,
+  onAdmissionOwned: (() => Promise<boolean>) | undefined,
+  options: ChatSendSetupOptions | undefined,
+  diagnostics: ChatSendDiagnostics | undefined,
+  releaseSessionStorage: (() => void) | undefined,
+  adoption: ConcurrentSessionAdoption | undefined,
 ) {
   const {
     params,
@@ -53,7 +106,7 @@ export async function prepareAndAdmitChatSend(
     ...(params.useTalkSettings === true ? { talkSettings: context.getRuntimeConfig().talk } : {}),
     ...(options?.activeSteer ? { activeSteer: options.activeSteer } : {}),
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
-    ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
+    ...(options?.goalContinuation ? { goalContinuation: true } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }
       : {}),
@@ -71,7 +124,7 @@ export async function prepareAndAdmitChatSend(
     );
     return undefined;
   }
-  if (normalization instanceof Promise || normalizedRequest.value.goalOperation) {
+  if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
       assertCurrent?.();
     } catch (error) {
@@ -91,6 +144,7 @@ export async function prepareAndAdmitChatSend(
     context,
     client,
     assertCurrent,
+    diagnostics,
   });
   if (!loadedSession.ok) {
     respond(
@@ -101,6 +155,10 @@ export async function prepareAndAdmitChatSend(
         : loadedSession.error,
     );
     return undefined;
+  }
+  if (adoption) {
+    const { sessionKey, agentId } = loadedSession.value;
+    adoption.target = { sessionKey, agentId };
   }
   let request: NormalizedChatSendRequest = normalizedRequest.value;
   if (request.mentions) {
@@ -176,6 +234,7 @@ export async function prepareAndAdmitChatSend(
       sessionMutationAuthorization,
       withPreparedCurrent: sessionMutationAuthorization?.withPreparedCurrent,
       followRegistration: sessionMutationAuthorization?.followRegistration,
+      adoptConcurrentSession: adoption?.adopt,
       diagnostics,
     },
     handler,

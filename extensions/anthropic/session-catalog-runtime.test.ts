@@ -162,7 +162,6 @@ it("keeps an adopted session on a source key a sibling agent's CLI binding share
   const bound = listBoundClaudeSessions(
     apiFor([
       session(sessionKey, { pluginOwnerId: "anthropic", modelSelectionLocked: true }),
-      // A later sibling binding must not displace the adopted owner of this source key.
       session("agent:other:routed"),
     ]),
   );

@@ -6,7 +6,6 @@ import { projectSource } from "./projection.ts";
 const englishListeners = createChangeListeners({ snapshot: true });
 const registeredEnglish = new WeakSet<() => unknown>();
 
-/** Each lazy catalog installs once, before its consumers read its keys. */
 export function registerEnglishCatalog(register: () => void): void {
   if (registeredEnglish.has(register)) {
     return;
@@ -16,7 +15,6 @@ export function registerEnglishCatalog(register: () => void): void {
   englishListeners.publish();
 }
 
-/** A revision also invalidates when a catalog changes without a locale change. */
 export function projectI18n(source: {
   getLocale(): Locale;
   t(key: string, params?: Record<string, string>): string;
@@ -41,10 +39,8 @@ export function projectI18n(source: {
   };
 }
 
-/** Solid consumers retain t("key") without loading signals in the existing Lit entry. */
 const translation = projectI18n(i18n);
 export const t = translation.t;
 export const getLocale = translation.locale;
 export const i18nRevision = translation.revision;
-/** Plain owners observe both locale changes and newly registered lazy English catalogs. */
 export const subscribeI18n = translation.subscribe;

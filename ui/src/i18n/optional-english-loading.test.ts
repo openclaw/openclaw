@@ -86,8 +86,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
 });
 let restoreElementRegistration: (() => void) | undefined;
 beforeEach(() => {
-  // Cold imports rerun module registrars; jsdom keeps its element registry.
-  // These catalog tests import consumers without mounting their elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")
@@ -140,9 +138,18 @@ it("loads dictation and Talk relay errors only with their owners", async () => {
   await import("../pages/chat/talk/gateway-relay.ts");
   registerChatComposerEnglish();
   expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
-  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t(relayKey)).toBe(
+    "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+  );
   expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
   expect(en.chat.composer).toBe(composer);
+});
+
+it("loads search and decision labels when the decision picker opens first", async () => {
+  const { manager } = await loadI18n();
+  await import("../components/solid/decision-model-picker.tsx");
+  expect(manager.t("chat.modelControls.decisionLabel")).toBe("Decision model");
+  expect(manager.t("chat.modelControls.searchModels")).toBe("Search models");
 });
 
 it("loads picker auth copy without loading Settings and preserves later Settings copy", async () => {
@@ -150,9 +157,18 @@ it("loads picker auth copy without loading Settings and preserves later Settings
     channels: { hub: { setUp: "Einrichten" } },
     modelProviders: { status: { apiKey: "API-Schlüssel" } },
   });
+  await import("../pages/chat/components/chat-model-picker.tsx");
+  const emptySearch = "chat.modelControls.noMatchingModels";
+  expect(manager.t("chat.modelControls.searchModels")).toBe("Search models");
+  expect(manager.t(emptySearch)).toBe(emptySearch);
+  const decision = "chat.modelControls.decisionLabel";
+  expect(manager.t(decision)).toBe(decision);
   await manager.setLocale("de");
   await import("../pages/chat/components/chat-model-picker-panel.tsx");
 
+  expect(manager.t(emptySearch)).toBe("No models match your search");
+  expect(manager.t("chat.modelControls.audioInput")).toBe("Audio input");
+  expect(manager.t(decision)).toBe(decision);
   expect(manager.t("modelProviders.status.apiKey")).toBe("API-Schlüssel");
   expect(manager.t("channels.hub.setUp")).toBe("Einrichten");
   expect(manager.t("modelProviders.noMatches")).toBe("modelProviders.noMatches");
@@ -166,6 +182,8 @@ it("loads picker auth copy without loading Settings and preserves later Settings
   registerModelProviderAuthEnglish();
   expect(manager.t("modelProviders.noMatches")).toBe("No providers match your search.");
   expect(manager.t("modelProviders.status.ok")).toBe("Signed in");
+  expect(manager.t(decision)).toBe("Decision model");
+  expect(manager.t(emptySearch)).toBe("No models match your search");
 });
 
 it.each([false, true])(
@@ -325,7 +343,6 @@ it.each([
 
   expect(manager.t(key)).toBe(copy);
   if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
-    // The header menu also owns its sharing submenu.
     expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
   } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(

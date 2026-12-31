@@ -6,9 +6,7 @@ import { vi } from "vitest";
 import type { MockBaileysSocket } from "../../../test/mocks/baileys.js";
 import { createMockBaileys } from "../../../test/mocks/baileys.js";
 
-// Use globalThis to store the mock config so it survives vi.mock hoisting
 const CONFIG_KEY = Symbol.for("openclaw:testConfigMock");
-// Default open access; individual fixtures override it.
 const DEFAULT_CONFIG = {
   channels: { whatsapp: { allowFrom: ["*"] } },
   messages: { messagePrefix: undefined, responsePrefix: undefined },
@@ -92,7 +90,6 @@ function resolveChannelContextVisibilityModeMock(params: {
   return accountMode ?? channelConfig?.contextVisibility ?? "all";
 }
 
-// Match the current facade: session/group policy and dispatch moved to their SDK owners.
 vi.mock("./auto-reply/config.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auto-reply/config.runtime.js")>()),
   getRuntimeConfig: loadConfigMock,

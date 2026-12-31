@@ -59,7 +59,6 @@ export async function resolveAgentDeliveryPhase(params: {
     params.sessionEntry?.incognito === true || isIncognitoSessionKey(params.resolvedSessionKey);
   const respond: typeof params.respond = (ok, payload, error) => {
     if (isIncognito && error) {
-      // The caller retains the failure; response diagnostics must not retain its content.
       params.respond(ok, payload, error, { errorMessage: "Incognito agent error." });
       return;
     }
@@ -104,7 +103,6 @@ export async function resolveAgentDeliveryPhase(params: {
   const requestedChannel = normalizeMessageChannel(
     params.request.replyChannel ?? turnSourceChannel,
   );
-  // WebChat owns its reply; saved external routes are only a fallback for unbound callers.
   const sessionOnly =
     requestedChannel === INTERNAL_MESSAGE_CHANNEL ||
     (webchatClient &&

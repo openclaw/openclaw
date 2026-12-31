@@ -23,7 +23,6 @@ const MentionSessionKeySchema = Type.String({ minLength: 1, maxLength: 512 });
 const MentionAvatarUrlSchema = Type.String({ minLength: 1, maxLength: 2048 });
 const MentionTimestampSchema = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 
-/** Explicit selections bound to UTF-16 offsets in the submitted message text. */
 export const HumanMentionSchema = closedObject({
   profileId: MentionReferenceSchema,
   access: Type.Optional(SessionMemberPermissionLevelSchema),
@@ -38,11 +37,13 @@ export const UsersMentionableParamsSchema = Type.Union([
   closedObject({
     sessionKey: MentionSessionKeySchema,
     agentId: Type.Optional(MentionReferenceSchema),
+    profileId: Type.Optional(MentionReferenceSchema),
     query: Type.Optional(Type.String({ maxLength: 128 })),
   }),
   closedObject({
     agentId: MentionReferenceSchema,
     visibility: Type.Optional(SessionVisibilitySchema),
+    profileId: Type.Optional(MentionReferenceSchema),
     query: Type.Optional(Type.String({ maxLength: 128 })),
   }),
 ]);
@@ -52,9 +53,7 @@ export const MentionableUserSchema = closedObject({
   displayName: MentionLabelSchema,
   avatarUrl: Type.Optional(MentionAvatarUrlSchema),
   online: Type.Boolean(),
-  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
   invitePending: Type.Optional(Type.Literal(true)),
-  /** Present only when mentioning this person will invite a ceiling-role member. */
   inviteAccessOptions: Type.Optional(
     Type.Array(SessionMemberPermissionLevelSchema, {
       minItems: 1,
@@ -68,6 +67,19 @@ export const UsersMentionableResultSchema = closedObject({
   truncated: Type.Boolean(),
 });
 
+export const MentionPluginPageSchema = closedObject({
+  pluginId: MentionReferenceSchema,
+  id: MentionReferenceSchema,
+  params: Type.Optional(
+    Type.Record(
+      Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      Type.String({ maxLength: 256 }),
+      { maxProperties: 8, additionalProperties: false },
+    ),
+  ),
+});
+export type MentionPluginPage = Static<typeof MentionPluginPageSchema>;
+
 export const MentionInboxItemSchema = closedObject({
   id: MentionReferenceSchema,
   senderProfileId: MentionReferenceSchema,
@@ -80,6 +92,7 @@ export const MentionInboxItemSchema = closedObject({
   createdAt: MentionTimestampSchema,
   expiresAt: MentionTimestampSchema,
   excerpt: Type.Optional(Type.String({ maxLength: 280 })),
+  pluginPage: Type.Optional(MentionPluginPageSchema),
 });
 
 export const MentionsListParamsSchema = closedObject({});
@@ -90,7 +103,6 @@ export const MentionsDismissParamsSchema = closedObject({
   }),
 });
 
-// Revisions describe only this recipient's authorized view, never Gateway-wide activity.
 const MentionInboxVersionProperties = {
   gatewayInstanceId: MentionReferenceSchema,
   revision: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

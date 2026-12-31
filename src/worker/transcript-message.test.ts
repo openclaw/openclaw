@@ -1,11 +1,15 @@
+import assert from "node:assert/strict";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../packages/agent-core/src/operator-messages.js";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import {
   validateWorkerTranscriptCommitParams,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
+  WorkerInferenceContextSchema,
   WorkerTranscriptMessageSchema,
 } from "../../packages/gateway-protocol/src/index.js";
+import { WORKER_INFERENCE_MAX_CONTEXT_MESSAGES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -38,6 +42,31 @@ const providerReplay = {
   authProfileHash: "oe8bkr3r8947",
 };
 
+it("projects shipped runtime context into the worker without overriding current retention", () => {
+  const message = { role: "user", content: "runtime facts", timestamp: 1 } as const;
+  const legacy = { ...message, runtimeContextCarrier: true, runtimeContextCarrierRetained: true };
+  const messages = [
+    { ...message, runtimeContextCarrier: true },
+    legacy,
+    { ...legacy, runtimeContext: { retained: false } },
+    { ...legacy, runtimeContext: {} },
+    { ...message, runtimeContextCarrierRetained: true },
+  ];
+
+  expect(toWorkerInferenceContext({ messages })).toEqual({
+    kind: "complete",
+    context: {
+      messages: [
+        { ...message, runtimeContext: {} },
+        { ...message, runtimeContext: { retained: true } },
+        { ...message, runtimeContext: { retained: false } },
+        { ...message, runtimeContext: {} },
+        message,
+      ],
+    },
+  });
+});
+
 it.each([
   { name: "canonical", marker: { runtimeContext: {} } },
   { name: "shipped", marker: { runtimeContextCarrier: true } },
@@ -64,6 +93,44 @@ it.each([
   },
 );
 
+it("keeps prompt updates that an inference window would drop", () => {
+  const update = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n## Rules\nBRAVO`;
+  const turn = (index: number): Context["messages"] => [
+    { role: "user", content: `question ${index}`, timestamp: index },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: `answer ${index}` }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-5.6-luna",
+      usage: createUsageFixture(1, 1, 2),
+      stopReason: "stop",
+      timestamp: index,
+    },
+  ];
+  const carrier: Context["messages"][number] = {
+    role: "user",
+    content: update,
+    timestamp: 1,
+    runtimeContext: {},
+  };
+  const messages = [
+    ...turn(0),
+    carrier,
+    ...Array.from({ length: WORKER_INFERENCE_MAX_CONTEXT_MESSAGES / 2 }, (_, index) =>
+      turn(index + 1),
+    ).flat(),
+  ];
+  const projected = toWorkerInferenceContext({ messages });
+  assert(projected.kind === "complete");
+  const kept = projected.context.messages;
+  expect(kept.length).toBeLessThanOrEqual(WORKER_INFERENCE_MAX_CONTEXT_MESSAGES);
+  expect(kept[0]).toMatchObject({ role: "user", content: update, runtimeContext: {} });
+  expect(kept.filter((message) => message.content === "question 0")).toHaveLength(0);
+  expect(kept.at(-1)).toMatchObject({ role: "assistant" });
+  expect(kept[1]).toMatchObject({ role: "user" });
+});
+
 function assistantWithReplay(
   replay: AssistantMessage["providerReplay"] = structuredClone(providerReplay),
 ): AssistantMessage {
@@ -81,6 +148,24 @@ function assistantWithReplay(
 }
 
 describe("worker transcript provider replay", () => {
+  it("keeps the signature format on tool calls sent back to the worker", () => {
+    const { providerReplay: _, ...message } = assistantWithReplay();
+    const call = {
+      type: "toolCall" as const,
+      id: "call_1",
+      name: "lookup",
+      arguments: {},
+      thoughtSignature: "opaque-signature",
+      thoughtSignatureFormat: "google" as const,
+    };
+    const projected = toWorkerInferenceContext({
+      messages: [{ ...message, api: "openai-completions", stopReason: "toolUse", content: [call] }],
+    });
+    assert(projected.kind === "complete");
+    expect(projected.context.messages[0]?.content).toEqual([call]);
+    expect(Value.Check(WorkerInferenceContextSchema, projected.context)).toBe(true);
+  });
+
   it("holds completed model output until pipelined input is acknowledged", async () => {
     const acknowledged = createDeferredCore();
     const started = createDeferredCore();

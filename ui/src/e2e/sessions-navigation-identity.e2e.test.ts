@@ -71,7 +71,6 @@ suite.define(() => {
         const searched = otherAgent === "main" ? [main, target, other] : [main, target];
         const gateway = await installMockGateway(page, {
           featureMethods: ["chat.metadata", "chat.startup", "sessions.search"],
-          // Stored rows own resolution independently of the bounded sidebar and table responses.
           sessions: [main, target, other],
           sessionKey: main.key,
           sessionTranscripts: {

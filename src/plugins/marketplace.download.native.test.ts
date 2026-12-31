@@ -39,7 +39,6 @@ it.for([
     vi.spyOn(tmpRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(downloadDir);
     const realGuard = guardedFetch.fetchWithSsrFGuard;
     vi.spyOn(guardedFetch, "fetchWithSsrFGuard").mockImplementation((params) =>
-      // Only fixture admission differs: DNS, native HTTP, abort and release remain real.
       realGuard({ ...params, policy: { ...params.policy, allowPrivateNetwork: true } }),
     );
 
@@ -55,7 +54,6 @@ it.for([
             chunksSent += 1;
           };
           sendChunk();
-          // Sub-budget progress must not restart the overall network deadline.
           const drip = startDrip(sendChunk);
           response.once("close", () => {
             clearInterval(drip);

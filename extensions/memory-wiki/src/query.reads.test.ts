@@ -23,7 +23,6 @@ function sortedPaths(results: Array<{ path?: string }>): string[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Page opens on this thread; the reader pool's workers open pages without this hook. */
 function recordPageOpens() {
   const opened: string[] = [];
   __setFsSafeTestHooksForTest({
@@ -59,6 +58,29 @@ async function createReadVault() {
 }
 
 describe("wiki query page reads", () => {
+  it.each(["\n", "\r\n", "\r"])(
+    "paginates wiki pages across Markdown line endings (%j)",
+    async (eol) => {
+      const { get, rootDir } = await createReadVault();
+      const relativePath = "reports/lines.md";
+      await fs.writeFile(
+        path.join(rootDir, relativePath),
+        ["First", "Second", "", "Fourth", ""].join(eol),
+      );
+
+      await expect(get(relativePath, 2, 2)).resolves.toMatchObject({
+        content: "Second\n",
+        totalLines: 4,
+        truncated: true,
+      });
+      await expect(get(relativePath, 4, 1)).resolves.toMatchObject({
+        content: "Fourth",
+        totalLines: 4,
+        truncated: false,
+      });
+    },
+  );
+
   it.each(["NFC", "NFD"] as const)(
     "matches canonically equivalent %s text in live pages and compiled metadata",
     async (form) => {
@@ -127,6 +149,30 @@ describe("wiki query page reads", () => {
     },
   );
 
+  it("reads IDs and claims after a dash-prefixed key with body-only snippets", async () => {
+    const { config, get, search, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      [
+        "---",
+        "tags: [example]",
+        "---draft: true",
+        "id: source.release",
+        "title: Release checklist",
+        "claims:",
+        "  - id: claim.release",
+        "    text: Ready to ship.",
+        "---",
+        "# Release",
+      ].join("\r\n"),
+    );
+    const page = { id: "source.release", title: "Release checklist", path: relativePath };
+    await expect(get(page.id)).resolves.toMatchObject({ ...page, content: "# Release" });
+    await expect(search("example")).resolves.toMatchObject([{ ...page, snippet: "# Release" }]);
+    await compileMemoryWikiVault(config);
+    await expect(get("claim:claim.release")).resolves.toMatchObject(page);
+  });
+
   it("preserves compiled claim precedence over a matching canonical page path", async () => {
     const { page, config, get, relativePath } = await createReadVault();
     await page(
@@ -180,9 +226,6 @@ describe("wiki query page reads", () => {
     });
   });
 
-  // Exact reads open the lookup path directly and compiled candidates are read by
-  // path, so a page replaced by a symlink is reached and must be refused. Directory
-  // walks skip symlinks, which is why the whole-vault routes cannot reach one here.
   it.each(["exact", "search"] as const)(
     "rejects a compiled or exact page swapped outside the vault during %s reads",
     async (route) => {
@@ -212,8 +255,6 @@ describe("wiki query page reads", () => {
     );
     const opened = recordPageOpens();
 
-    // Without a compiled digest the search reads every page, and an id lookup or a miss
-    // resolves against every page; only the lookup's matched page is read here again.
     const results = await search("readable line");
     expect(opened).toEqual([]);
     await expect(get("source.alpha")).resolves.toMatchObject({
@@ -246,8 +287,6 @@ describe("wiki query page reads", () => {
       const liveResults = await search(query, 1);
       expect(liveResults[0]?.path).toBe(relativePath);
       await compileMemoryWikiVault(config);
-      // A whole-vault read would fail on this page, so the search must stay on the
-      // candidates the digest admits for the distributed tokens.
       await fs.chmod(unrelatedPath, 0o000);
 
       try {
@@ -272,7 +311,6 @@ describe("wiki query page reads", () => {
     );
     await compileMemoryWikiVault(config);
 
-    // Only the alias is in the digest; the keeper matches in its body alone.
     const results = await search("keeps", 10);
 
     expect(sortedPaths(results)).toEqual(["entities/keeper.md", "sources/watch.md"]);

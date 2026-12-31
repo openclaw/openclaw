@@ -126,8 +126,6 @@ function expectBackgroundRetired(
   connection: BackgroundConnection,
   ...owners: NodeWorkerProcessIdentity[]
 ) {
-  // A freed listening port may belong to a replacement. This connection remains
-  // bound to the original server, and unknown process identity is not death.
   expect(connection.didClose).toBe(true);
   if (connection.error && connection.error.code !== "ECONNRESET") {
     throw connection.error;
@@ -157,7 +155,6 @@ describe("node worker environment lifetime", () => {
 
         process.kill(application.pid, "SIGKILL");
 
-        // Do not drive status recovery: the physical owner must close its own slot.
         await vi.waitFor(
           () => expect(capacitySnapshots.at(-1)).toEqual({ total: 2, available: 1 }),
           { timeout: 10_000 },

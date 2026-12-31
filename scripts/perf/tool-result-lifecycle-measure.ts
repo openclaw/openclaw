@@ -1,11 +1,3 @@
-/**
- * Synthetic native results through Code Mode, embedded tool lifecycle, and SQLite.
- * OPENCLAW_STATE_DIR=/absolute/new/state node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/tool-result-lifecycle-measure.ts all 12
- * Run from the pinned parent and candidate with different empty state paths.
- * Only the catalog result and the model-facing Code Mode script are synthetic.
- * “all” runs unprofiled CPU and separate collected-allocation sampling at both sizes.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";

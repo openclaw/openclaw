@@ -11,7 +11,6 @@ export function isAgentRunWaitingForCapacity(runId: string): boolean {
   );
 }
 
-/** Records a scheduler-owned wait and releases only the exact captured run instance. */
 export function registerAgentRunCapacityWait(
   runId: string,
   lifecycleGeneration: string,
@@ -46,8 +45,6 @@ export function registerAgentRunCapacityWait(
     publish();
   }
   return () => {
-    // Queue cancellation and lifecycle rotation can outlive a recycled run id.
-    // A stale callback must never publish or clear a replacement's wait state.
     if (
       getAgentRunContext(runId) !== context ||
       context.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||

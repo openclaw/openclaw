@@ -1,4 +1,3 @@
-// Signal tests cover doctor contract api plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { moveSingleAccountChannelSectionToDefaultAccount } from "openclaw/plugin-sdk/setup";
@@ -172,9 +171,6 @@ describe("signal normalizeCompatibilityConfig streaming aliases", () => {
       (signal.accounts as Record<string, Record<string, unknown>>).personal,
       "personal signal account",
     );
-    // Signal's account merge replaces the root streaming object wholesale, so
-    // the account object migration materializes must carry the inherited root
-    // settings or `doctor --fix` would silently drop them for this account.
     expect(personal.streaming).toEqual({
       chunkMode: "newline",
       block: { enabled: true, coalesce: { idleMs: 250 } },
@@ -201,33 +197,44 @@ describe("signal normalizeCompatibilityConfig streaming aliases", () => {
 });
 
 describe("signal transport compatibility", () => {
-  it("migrates an explicit container mode and materializes named account ownership", () => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        apiMode: "container",
-        httpUrl: "http://signal:8080",
-        accounts: { work: { account: "+15555550123" } },
-      }),
-    });
-    const signal = result.config.channels?.signal;
+  const account = "+15555550123";
+  const url = "http://signal:8080";
+  const container = { kind: "container", url };
+  const legacyContainer = { apiMode: "container", httpUrl: url };
+  const canonical = { kind: "external-native", url: "http://canonical-native:8181" };
+  const activeUrl = "http://active-default:8181";
+  const shadowed = { account, httpUrl: "http://shadowed-root:8080" };
+  const legacyNative = { apiMode: "native", ...shadowed, autoStart: false };
+  const bind = { httpHost: "127.0.0.1", httpPort: 8181 };
+  const connection = "http://127.0.0.1:8181";
+  const wildcard = { httpHost: "0.0.0.0", httpPort: 8181 };
+  const managed = { kind: "managed-native", ...wildcard, url: connection };
 
+  function normalize(entry: Record<string, unknown>) {
+    return normalizeCompatibilityConfig({ cfg: signalConfig(entry) });
+  }
+
+  async function migrate(entry: Record<string, unknown>) {
+    const result = await migrateLegacySignalTransportConfig({ cfg: signalConfig(entry) });
+    expect(result.warnings).toBeUndefined();
+    return result.config.channels?.signal;
+  }
+
+  it("migrates an explicit container mode and materializes named account ownership", () => {
+    const signal = normalize({ ...legacyContainer, accounts: { work: { account } } }).config
+      .channels?.signal;
     expect(signal?.transport).toBeUndefined();
-    expect(signal?.accounts?.work?.transport).toEqual({
-      kind: "container",
-      url: "http://signal:8080",
-    });
+    expect(signal?.accounts?.work?.transport).toEqual(container);
     expect(signal).not.toHaveProperty("apiMode");
     expect(signal).not.toHaveProperty("httpUrl");
   });
 
   it("migrates managed native process fields into transport", () => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        cliPath: "/opt/signal-cli",
-        configPath: "/var/lib/signal",
-        httpPort: 8181,
-        ignoreAttachments: true,
-      }),
+    const result = normalize({
+      cliPath: "/opt/signal-cli",
+      configPath: "/var/lib/signal",
+      httpPort: 8181,
+      ignoreAttachments: true,
     });
 
     expect(result.config.channels?.signal?.transport).toEqual({
@@ -240,110 +247,71 @@ describe("signal transport compatibility", () => {
     expect(result.config.channels?.signal).not.toHaveProperty("cliPath");
   });
 
+  const active = { kind: "external-native", url: activeUrl };
   it.each([
     {
       name: "async nested default transport",
       mode: "async",
-      entry: {
-        apiMode: "native",
-        accounts: { default: { account: "+15555550123", httpPort: 8282 } },
-      },
+      entry: { apiMode: "native", accounts: { default: { account, httpPort: 8282 } } },
       transport: { kind: "managed-native", httpPort: 8282 },
-      accountId: "default",
     },
     {
       name: "shipped default endpoint override",
       mode: "sync",
-      entry: {
-        apiMode: "native",
-        account: "+15555550123",
-        httpUrl: "http://shadowed-root:8080",
-        autoStart: false,
-        accounts: { default: { httpUrl: "http://active-default:8181" } },
-      },
-      transport: { kind: "external-native", url: "http://active-default:8181" },
-      accountId: "default",
+      entry: { ...legacyNative, accounts: { default: { httpUrl: activeUrl } } },
+      transport: active,
     },
     {
       name: "case-preserving Default endpoint override",
       mode: "sync",
       entry: {
-        apiMode: "native",
-        account: "+15555550123",
-        httpUrl: "http://shadowed-root:8080",
-        autoStart: false,
-        accounts: {
-          Default: {
-            account: "+15555550124",
-            httpUrl: "http://active-default:8181",
-            autoStart: false,
-          },
-        },
+        ...legacyNative,
+        accounts: { Default: { account: "+15555550124", httpUrl: activeUrl, autoStart: false } },
       },
-      transport: { kind: "external-native", url: "http://active-default:8181" },
+      transport: active,
       accountId: "Default",
     },
     {
       name: "inherited root managed port",
       mode: "sync",
-      entry: {
-        apiMode: "native",
-        account: "+15555550123",
-        httpPort: 8181,
-        accounts: { default: {} },
-      },
+      entry: { apiMode: "native", account, httpPort: 8181, accounts: { default: {} } },
       transport: { kind: "managed-native", httpPort: 8181 },
-      accountId: "default",
     },
     {
       name: "canonical root transport",
       mode: "async",
-      entry: {
-        apiMode: "native",
-        transport: { kind: "external-native", url: "http://canonical-native:8181" },
-        accounts: { default: { account: "+15555550123" } },
-      },
-      transport: { kind: "external-native", url: "http://canonical-native:8181" },
-      accountId: "default",
+      entry: { apiMode: "native", transport: { ...canonical }, accounts: { default: { account } } },
+      transport: canonical,
     },
-  ])("keeps $name at the canonical root", async ({ mode, entry, transport, accountId }) => {
-    const cfg = signalConfig(entry);
-    const result =
-      mode === "sync"
-        ? normalizeCompatibilityConfig({ cfg })
-        : await migrateLegacySignalTransportConfig({ cfg });
-    expect(result.config.channels?.signal?.transport).toEqual(transport);
-    expect(result.config.channels?.signal?.accounts?.[accountId]).not.toHaveProperty("transport");
-  });
+  ])(
+    "keeps $name at the canonical root",
+    async ({ mode, entry, transport, accountId = "default" }) => {
+      const cfg = signalConfig(entry);
+      const result =
+        mode === "sync"
+          ? normalizeCompatibilityConfig({ cfg })
+          : await migrateLegacySignalTransportConfig({ cfg });
+      expect(result.config.channels?.signal?.transport).toEqual(transport);
+      expect(result.config.channels?.signal?.accounts?.[accountId]).not.toHaveProperty("transport");
+    },
+  );
 
   it("does not probe a shadowed root endpoint during async migration", async () => {
-    const detect = vi.fn(async ({ url }: { url: string }) => ({
+    const detect = vi.fn(async ({ url: endpoint }: { url: string }) => ({
       kind: "external-native" as const,
-      url,
+      url: endpoint,
     }));
     const result = await migrateLegacySignalTransportConfig({
       cfg: signalConfig({
         apiMode: "auto",
-        account: "+15555550123",
-        httpUrl: "http://shadowed-root:8080",
-        accounts: {
-          default: {
-            httpUrl: "http://active-default:8181",
-          },
-        },
+        ...shadowed,
+        accounts: { default: { httpUrl: activeUrl } },
       }),
       detect,
     });
 
-    expect(detect).toHaveBeenCalledTimes(1);
-    expect(detect).toHaveBeenCalledWith({
-      url: "http://active-default:8181",
-      account: "+15555550123",
-    });
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "external-native",
-      url: "http://active-default:8181",
-    });
+    expect(detect).toHaveBeenCalledExactlyOnceWith({ url: activeUrl, account });
+    expect(result.config.channels?.signal?.transport).toEqual(active);
   });
 
   it.each(["sync", "async"] as const)(
@@ -351,10 +319,10 @@ describe("signal transport compatibility", () => {
     async (mode) => {
       const transport = { kind: "managed-native", httpPort: 8080 };
       const cfg = signalConfig({
-        account: "+15555550123",
+        account,
         transport,
         accounts: {
-          default: { account: "+15555550123", httpPort: 8181 },
+          default: { account, httpPort: 8181 },
           work: { account: "+15555550124", autoStart: true },
         },
       });
@@ -377,10 +345,7 @@ describe("signal transport compatibility", () => {
   );
 
   it("defers an explicit account-less container migration", () => {
-    const cfg = signalConfig({
-      apiMode: "container",
-      httpUrl: "http://signal:8080",
-    });
+    const cfg = signalConfig({ ...legacyContainer });
     const result = normalizeCompatibilityConfig({ cfg });
 
     expect(result.config).toBe(cfg);
@@ -391,32 +356,21 @@ describe("signal transport compatibility", () => {
   });
 
   it("migrates a disabled account-less container without blocking upgrade", () => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        enabled: false,
-        apiMode: "container",
-        httpUrl: "http://signal:8080",
-      }),
-    });
-
+    const result = normalize({ ...legacyContainer, enabled: false });
     expect(result.warnings).toBeUndefined();
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "container",
-      url: "http://signal:8080",
-    });
-    expect(result.config.channels?.signal).not.toHaveProperty("apiMode");
-    expect(result.config.channels?.signal).not.toHaveProperty("httpUrl");
+    const signal = result.config.channels?.signal;
+    expect(signal?.transport).toEqual(container);
+    expect(signal).not.toHaveProperty("apiMode");
+    expect(signal).not.toHaveProperty("httpUrl");
   });
 
   it("preserves an inherited custom port for the first named managed account", () => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        httpPort: 8181,
-        accounts: {
-          work: { account: "+15555550123" },
-          alerts: { account: "+15555550124" },
-        },
-      }),
+    const result = normalize({
+      httpPort: 8181,
+      accounts: {
+        work: { account },
+        alerts: { account: "+15555550124" },
+      },
     });
 
     expect(result.config.channels?.signal?.transport).toBeUndefined();
@@ -444,16 +398,14 @@ describe("signal transport compatibility", () => {
       "http://localhost:8080",
     ],
   ] as const)("%s during migration", (_, httpPort, httpUrl, workUrl) => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        apiMode: "native",
-        autoStart: true,
-        account: "+15555550123",
-        httpHost: "0.0.0.0",
-        httpPort,
-        httpUrl,
-        accounts: { work: { account: "+15555550124" } },
-      }),
+    const result = normalize({
+      apiMode: "native",
+      autoStart: true,
+      account,
+      httpHost: "0.0.0.0",
+      httpPort,
+      httpUrl,
+      accounts: { work: { account: "+15555550124" } },
     });
     expect(result.config.channels?.signal?.transport).toMatchObject({
       kind: "managed-native",
@@ -468,7 +420,7 @@ describe("signal transport compatibility", () => {
   });
 
   it("defers auto endpoint migration until doctor can detect it", () => {
-    const cfg = signalConfig({ apiMode: "auto", httpUrl: "http://signal:8080" });
+    const cfg = signalConfig({ apiMode: "auto", httpUrl: url });
     const result = normalizeCompatibilityConfig({ cfg });
 
     expect(result.config).toBe(cfg);
@@ -476,13 +428,11 @@ describe("signal transport compatibility", () => {
   });
 
   it("does not configure an account from non-configuring legacy options", () => {
-    const result = normalizeCompatibilityConfig({
-      cfg: signalConfig({
-        apiMode: "native",
-        startupTimeoutMs: 60_000,
-        receiveMode: "manual",
-        ignoreStories: true,
-      }),
+    const result = normalize({
+      apiMode: "native",
+      startupTimeoutMs: 60_000,
+      receiveMode: "manual",
+      ignoreStories: true,
     });
 
     expect(result.config.channels?.signal).not.toHaveProperty("transport");
@@ -493,28 +443,13 @@ describe("signal transport compatibility", () => {
   });
 
   it("detects an auto endpoint once and persists the concrete result", async () => {
-    const detect = vi.fn().mockResolvedValue({
-      kind: "external-native",
-      url: "http://signal:8080",
-    });
+    const detect = vi.fn().mockResolvedValue({ kind: "external-native", url });
     const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "auto",
-        httpUrl: "http://signal:8080/",
-        account: "+15555550123",
-      }),
+      cfg: signalConfig({ apiMode: "auto", httpUrl: `${url}/`, account }),
       detect,
     });
-
-    expect(detect).toHaveBeenCalledWith({
-      url: "http://signal:8080",
-      account: "+15555550123",
-    });
-    expect(detect).toHaveBeenCalledTimes(1);
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "external-native",
-      url: "http://signal:8080",
-    });
+    expect(detect).toHaveBeenCalledExactlyOnceWith({ url, account });
+    expect(result.config.channels?.signal?.transport).toEqual({ kind: "external-native", url });
     expect(result.config.channels?.signal).not.toHaveProperty("apiMode");
 
     const second = await migrateLegacySignalTransportConfig({ cfg: result.config, detect });
@@ -523,51 +458,27 @@ describe("signal transport compatibility", () => {
     expect(detect).toHaveBeenCalledTimes(1);
   });
 
-  it("detects explicit auto endpoints even when legacy autoStart is true", async () => {
-    const detect = vi.fn().mockResolvedValue({
-      kind: "container",
-      url: "http://signal:8080",
-    });
+  it.each([
+    {
+      name: "detects explicit auto endpoints even when legacy autoStart is true",
+      endpoint: { httpUrl: url, account },
+      detected: { ...container },
+      expected: container,
+    },
+    {
+      name: "keeps an auto-detected native endpoint managed when autoStart is true",
+      endpoint: { httpUrl: connection, ...wildcard },
+      detected: { kind: "external-native", url: connection },
+      expected: managed,
+    },
+  ])("$name", async ({ endpoint, detected, expected }) => {
+    const detect = vi.fn().mockResolvedValue(detected);
     const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "auto",
-        autoStart: true,
-        httpUrl: "http://signal:8080",
-        account: "+15555550123",
-      }),
+      cfg: signalConfig({ apiMode: "auto", autoStart: true, ...endpoint }),
       detect,
     });
-
     expect(detect).toHaveBeenCalledTimes(1);
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "container",
-      url: "http://signal:8080",
-    });
-  });
-
-  it("keeps an auto-detected native endpoint managed when autoStart is true", async () => {
-    const detect = vi.fn().mockResolvedValue({
-      kind: "external-native",
-      url: "http://127.0.0.1:8181",
-    });
-    const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "auto",
-        autoStart: true,
-        httpUrl: "http://127.0.0.1:8181",
-        httpHost: "0.0.0.0",
-        httpPort: 8181,
-      }),
-      detect,
-    });
-
-    expect(detect).toHaveBeenCalledTimes(1);
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "managed-native",
-      url: "http://127.0.0.1:8181",
-      httpHost: "0.0.0.0",
-      httpPort: 8181,
-    });
+    expect(result.config.channels?.signal?.transport).toEqual(expected);
   });
 
   it("detects auto host and port endpoints before choosing a concrete transport", async () => {
@@ -581,7 +492,7 @@ describe("signal transport compatibility", () => {
         autoStart: false,
         httpHost: "signal",
         httpPort: 8181,
-        account: "+15555550123",
+        account,
         ignoreAttachments: true,
       }),
       detect,
@@ -589,7 +500,7 @@ describe("signal transport compatibility", () => {
 
     expect(detect).toHaveBeenCalledWith({
       url: "http://signal:8181",
-      account: "+15555550123",
+      account,
     });
     expect(result.config.channels?.signal?.transport).toEqual({
       kind: "container",
@@ -606,7 +517,7 @@ describe("signal transport compatibility", () => {
         autoStart: true,
         httpPort: 8181,
         accounts: {
-          work: { account: "+15555550123" },
+          work: { account },
         },
       }),
     });
@@ -625,7 +536,7 @@ describe("signal transport compatibility", () => {
     const transport = { kind: "managed-native", socketPath: "/tmp/signal-private/daemon.sock" };
     const result = await migrateLegacySignalTransportConfig({
       cfg: signalConfig({
-        account: "+15555550123",
+        account,
         transport,
         accounts: { http: { account: "+15555550124", autoStart: true, cliPath: "signal-cli" } },
       }),
@@ -642,98 +553,56 @@ describe("signal transport compatibility", () => {
       cfg: signalConfig({
         apiMode: "native",
         autoStart: true,
-        httpHost: "127.0.0.1",
-        httpPort: 8181,
-        httpUrl: "http://127.0.0.1:8181/proxy",
+        ...bind,
+        httpUrl: `${connection}/proxy`,
       }),
     });
-
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "managed-native",
-      httpHost: "127.0.0.1",
-      httpPort: 8181,
-    });
+    expect(result.config.channels?.signal?.transport).toEqual({ kind: "managed-native", ...bind });
   });
 
   it("preserves an independent managed connection URL", async () => {
-    const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "native",
-        autoStart: true,
-        httpHost: "0.0.0.0",
-        httpPort: 8181,
-        httpUrl: "http://127.0.0.1:8181",
-      }),
+    const signal = await migrate({
+      apiMode: "native",
+      autoStart: true,
+      ...wildcard,
+      httpUrl: connection,
     });
-
-    expect(result.warnings).toBeUndefined();
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "managed-native",
-      url: "http://127.0.0.1:8181",
-      httpHost: "0.0.0.0",
-      httpPort: 8181,
-    });
+    expect(signal?.transport).toEqual(managed);
   });
 
   it("ignores a retired bind port when an explicit container URL owns the endpoint", async () => {
-    const result = await migrateLegacySignalTransportConfig({
-      cfg: {
-        channels: {
-          signal: {
-            account: "+15555550123",
-            apiMode: "container",
-            httpUrl: "http://signal-container:8080",
-            httpPort: 70_000,
-          },
-        },
-      } as never,
-    });
-
-    expect(result.warnings).toBeUndefined();
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "container",
-      url: "http://signal-container:8080",
-    });
-    expect(result.config.channels?.signal).not.toHaveProperty("httpPort");
+    const httpUrl = "http://signal-container:8080";
+    const signal = await migrate({ account, apiMode: "container", httpUrl, httpPort: 70_000 });
+    expect(signal?.transport).toEqual({ kind: "container", url: httpUrl });
+    expect(signal).not.toHaveProperty("httpPort");
   });
 
   it("keeps canonical transport authoritative over retired malformed URLs", async () => {
-    const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        transport: { kind: "external-native", url: "http://canonical-native:8181" },
-        apiMode: "native",
-        httpUrl: "http://[bad",
-      }),
+    const signal = await migrate({
+      transport: { ...canonical },
+      apiMode: "native",
+      httpUrl: "http://[bad",
     });
-
-    expect(result.warnings).toBeUndefined();
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "external-native",
-      url: "http://canonical-native:8181",
-    });
-    expect(result.config.channels?.signal).not.toHaveProperty("apiMode");
-    expect(result.config.channels?.signal).not.toHaveProperty("httpUrl");
+    expect(signal?.transport).toEqual(canonical);
+    expect(signal).not.toHaveProperty("apiMode");
+    expect(signal).not.toHaveProperty("httpUrl");
   });
 
   it("ignores discarded root transport state for named-account migration", async () => {
-    const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "container",
-        httpUrl: "http://[bad",
-        accounts: {
-          work: { account: "+15555550123", httpUrl: "http://signal-work:8080" },
-          alerts: { account: "+15555550124", httpUrl: "http://signal-alerts:8080" },
-        },
-      }),
+    const signal = await migrate({
+      apiMode: "container",
+      httpUrl: "http://[bad",
+      accounts: {
+        work: { account, httpUrl: "http://signal-work:8080" },
+        alerts: { account: "+15555550124", httpUrl: "http://signal-alerts:8080" },
+      },
     });
-
-    expect(result.warnings).toBeUndefined();
-    expect(result.config.channels?.signal?.transport).toBeUndefined();
-    expect(result.config.channels?.signal?.accounts?.work?.transport).toEqual({
+    expect(signal?.transport).toBeUndefined();
+    expect(signal?.accounts?.work?.transport).toEqual({
       kind: "container",
       url: "http://signal-work:8080",
     });
-    expect(result.config.channels?.signal?.accounts?.alerts?.transport).toEqual({
+    expect(signal?.accounts?.alerts?.transport).toEqual({
       kind: "container",
       url: "http://signal-alerts:8080",
     });
@@ -742,22 +611,11 @@ describe("signal transport compatibility", () => {
   it("preserves managed ownership when an explicit auto-start endpoint is offline", async () => {
     const detect = vi.fn().mockRejectedValue(new Error("offline"));
     const result = await migrateLegacySignalTransportConfig({
-      cfg: signalConfig({
-        apiMode: "auto",
-        autoStart: true,
-        httpUrl: "http://127.0.0.1:8181",
-        httpHost: "127.0.0.1",
-        httpPort: 8181,
-      }),
+      cfg: signalConfig({ apiMode: "auto", autoStart: true, httpUrl: connection, ...bind }),
       detect,
     });
-
     expect(detect).toHaveBeenCalledTimes(1);
-    expect(result.config.channels?.signal?.transport).toEqual({
-      kind: "managed-native",
-      httpHost: "127.0.0.1",
-      httpPort: 8181,
-    });
+    expect(result.config.channels?.signal?.transport).toEqual({ kind: "managed-native", ...bind });
     expect(result.warnings).toBeUndefined();
   });
 });

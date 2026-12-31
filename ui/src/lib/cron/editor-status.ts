@@ -72,10 +72,36 @@ export async function loadCronStatus(
   const selectedJobRead = selectedJob
     ? client.request<CronJob>("cron.get", { id: selectedJob.id }).then(
         (fresh) => {
-          if (ownsSelectedJob() && fresh.id === selectedJob.id) {
+          if (ownsSelectedJob()) {
+            if (fresh?.id !== selectedJob.id) {
+              return;
+            }
             selectedJob.state = fresh.state;
-            if (fresh.configRevision !== selectedJob.configRevision) {
+            const changed =
+              fresh.configRevision !== selectedJob.configRevision ||
+              fresh.ownerProfileId !== selectedJob.ownerProfileId;
+            if (changed) {
               opts?.onDefinitionChanged?.(fresh);
+              return;
+            }
+            if (!fresh.configRevision) {
+              return;
+            }
+            if (
+              fresh.canManage !== selectedJob.canManage ||
+              fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+              fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
+              fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
+              fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId
+            ) {
+              state.cronEditingJob = {
+                ...selectedJob,
+                canManage: fresh.canManage,
+                canAcceptTransfer: fresh.canAcceptTransfer,
+                reauthorizationRequired: fresh.reauthorizationRequired,
+                transferBlockedBySuspension: fresh.transferBlockedBySuspension,
+                pendingOwnerProfileId: fresh.pendingOwnerProfileId,
+              };
             }
           }
         },
@@ -118,7 +144,6 @@ export async function loadCronStatus(
     }
     if (request.queued) {
       const trailing = reload ? loadCronStatus(state, { ...opts, coalesce: true }) : undefined;
-      // Queued events keep their data freshness without reclaiming retired feedback.
       if (reload && !request.reportErrors) {
         retireCronStatusFeedback(state);
       }
