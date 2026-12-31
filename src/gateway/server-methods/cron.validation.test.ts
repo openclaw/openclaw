@@ -2167,6 +2167,12 @@ describe("cron method validation", () => {
     },
   );
 
+  failureAlertAddRejected(
+    "still validates an unconfigured inherited report channel",
+    agentTurnCronParams(),
+    { ...telegramSlackConfig(), cron: { delivery: { channel: "discord", to: "user:123" } } },
+  );
+
   it("allows a mode-only failure destination through the creating agent's saved owner conversation", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const sessionKey = "agent:main:conversation";

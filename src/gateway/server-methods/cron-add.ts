@@ -212,7 +212,11 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     await assertValidCronSessionTarget(jobCreate, cfg);
     await assertValidCronCreateDelivery(
       cfg,
-      { ...jobCreate, createdActor: creatorOptions.createdActor },
+      {
+        ...jobCreate,
+        createdActor: creatorOptions.createdActor,
+        sourceConversation: creatorOptions.sourceConversation,
+      },
       context.cron.getDefaultAgentId(),
     );
   } catch (err) {

@@ -194,7 +194,10 @@ export async function assertValidCronAnnounceDelivery(
       (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
     ) {
       const inherited = resolveCronFailureValidationRoute(params);
-      if (inherited && (inherited.mode === "webhook" || !inherited.alternateRoute)) {
+      if (
+        inherited &&
+        (inherited.mode === "webhook" || (!inherited.alternateRoute && !inherited.channel))
+      ) {
         return;
       }
       channel = inherited?.channel;
@@ -216,7 +219,7 @@ export async function assertValidCronFailureAlert(
     return;
   }
   const failureAlert = resolveCronFailureValidationRoute(params);
-  if (!failureAlert || !failureAlert.alternateRoute) {
+  if (!failureAlert || (!failureAlert.alternateRoute && !failureAlert.channel)) {
     return;
   }
   if (failureAlert.mode === "webhook") {
@@ -240,7 +243,7 @@ export async function assertValidCronFailureAlert(
 
 export async function assertValidCronCreateDelivery(
   cfg: OpenClawConfig,
-  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor">>,
+  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
 ) {
   const validation = {

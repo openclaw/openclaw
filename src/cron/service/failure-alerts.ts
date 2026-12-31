@@ -527,18 +527,30 @@ export function retargetFailureDelivery(
     ((alert && ("mode" in alert || "channel" in alert)) ||
       "agentId" in requested ||
       "sessionKey" in requested) &&
-    (!alert || !("to" in alert)) &&
     previous.failureAlert &&
-    next.failureAlert &&
-    next.failureAlert.to
+    next.failureAlert
   ) {
     const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
     const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
-    if (
-      before !== after &&
-      (after !== "webhook" || !normalizeHttpWebhookUrl(next.failureAlert.to))
-    ) {
-      const failureAlert = { ...alert, to: null };
+    if (before !== after) {
+      const failureAlert: CronJobPatch["failureAlert"] = { ...alert };
+      if (
+        (!alert || !("to" in alert)) &&
+        next.failureAlert.to !== undefined &&
+        (after !== "webhook" || !normalizeHttpWebhookUrl(next.failureAlert.to))
+      ) {
+        failureAlert.to = null;
+      }
+      if ((!alert || !("threadId" in alert)) && next.failureAlert.threadId !== undefined) {
+        failureAlert.threadId = null;
+      }
+      if (before === "webhook") {
+        for (const field of ["channel", "accountId"] as const) {
+          if ((!alert || !(field in alert)) && next.failureAlert[field] !== undefined) {
+            failureAlert[field] = null;
+          }
+        }
+      }
       next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
       patch = { ...patch, failureAlert };
     }
@@ -559,19 +571,19 @@ export function retargetFailureDelivery(
     if (before !== after) {
       if (
         (!nested || !("to" in nested)) &&
+        destination.to !== undefined &&
         (after !== "webhook" || !normalizeHttpWebhookUrl(destination.to))
       ) {
         delete destination.to;
       }
-      if (!nested || !("threadId" in nested)) {
+      if ((!nested || !("threadId" in nested)) && destination.threadId !== undefined) {
         delete destination.threadId;
       }
       if (before === "webhook") {
-        if (!nested || !("channel" in nested)) {
-          delete destination.channel;
-        }
-        if (!nested || !("accountId" in nested)) {
-          delete destination.accountId;
+        for (const field of ["channel", "accountId"] as const) {
+          if ((!nested || !(field in nested)) && destination[field] !== undefined) {
+            delete destination[field];
+          }
         }
       }
     }

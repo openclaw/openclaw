@@ -186,12 +186,20 @@ export function mergeCronDelivery(
         if ("mode" in patchFd) {
           const mode = normalizeOptionalString(patchFd.mode);
           nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
-          if (existingFd?.mode && nextFd.mode && existingFd.mode !== nextFd.mode) {
+          if (
+            existingFd?.mode &&
+            nextFd.mode &&
+            existingFd.mode !== nextFd.mode &&
+            nextFd.to !== undefined
+          ) {
             delete nextFd.to;
           }
           if (existingFd?.mode === "webhook" && nextFd.mode !== "webhook") {
-            delete nextFd.channel;
-            delete nextFd.accountId;
+            for (const field of ["channel", "accountId"] as const) {
+              if (nextFd[field] !== undefined) {
+                delete nextFd[field];
+              }
+            }
           }
         }
         for (const field of ["channel", "to", "accountId"] as const) {

@@ -337,6 +337,71 @@ const cases: TopicCase[] = [
     destination: {},
   },
   {
+    name: "preserve a saved nested account clear across an inherited transport change",
+    initial: {
+      agentId: "old",
+      delivery: { ...primary, failureDestination: { to: notify, accountId: undefined } },
+    },
+    config: {
+      agents: {
+        old: failureRoutes.agents.old,
+        next: {
+          failureAlert: { ...failureRoutes.agents.next.failureAlert, accountId: "chat-default" },
+        },
+      },
+    },
+    patch: { agentId: "next" },
+    expected: { to: b, threadId: 55 },
+    destination: { accountId: undefined },
+  },
+  {
+    name: "preserve a saved nested account clear when explicitly leaving webhook mode",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { ...nestedWebhook.failureDestination, accountId: undefined },
+      },
+    },
+    config: { failureAlert: { channel: "telegram", to: b, accountId: "chat-default" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: b },
+    destination: { mode: "announce", accountId: undefined },
+  },
+  {
+    name: "clear the job webhook account when its agent switches to chat",
+    initial: {
+      agentId: "old",
+      delivery: primary,
+      failureAlert: { to: notify, accountId: "webhook-account" },
+    },
+    config: failureRoutes,
+    patch: { agentId: "next" },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "clear a job webhook account even when its URL was inherited",
+    initial: { agentId: "old", delivery: primary, failureAlert: { accountId: "webhook-account" } },
+    config: {
+      agents: {
+        old: { failureAlert: { mode: "webhook", to: notify } },
+        next: failureRoutes.agents.next,
+      },
+    },
+    patch: { agentId: "next" },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "keep an explicit replacement job account on an agent transport change",
+    initial: {
+      agentId: "old",
+      delivery: primary,
+      failureAlert: { to: notify, accountId: "webhook-account" },
+    },
+    config: failureRoutes,
+    patch: { agentId: "next", failureAlert: { accountId: "chat-account" } },
+    expected: { to: b, threadId: 55, accountId: "chat-account" },
+  },
+  {
     name: "inherit the failure chat when an agent move changes the job alert transport",
     initial: { agentId: "old", delivery: primary, failureAlert: { to: notify, threadId: 41 } },
     config: failureRoutes,
