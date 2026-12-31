@@ -274,5 +274,17 @@ export function isUnsequencedLiveTerminal(
     return false;
   }
   const terminalContent = readFinalContentIdentity(current.message);
-  return terminalContent !== null && readFinalContentIdentity(run.message) === terminalContent;
+  if (terminalContent === null) {
+    const content = readRecord(current.message)?.content;
+    if (
+      !Array.isArray(content) ||
+      !content.some((block) => {
+        const type = readRecord(block)?.type;
+        return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
+      })
+    ) {
+      return false;
+    }
+  }
+  return readFinalContentIdentity(run.message) === terminalContent;
 }

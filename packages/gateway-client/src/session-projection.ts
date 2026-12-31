@@ -193,32 +193,10 @@ function readEventScope(event: ScopedSessionProjectionEvent): SessionProjectionS
   return scope;
 }
 
-function readSnapshotThinking(message: unknown): string | undefined {
-  const content = readRecord(message)?.content;
-  if (!Array.isArray(content)) {
-    return undefined;
-  }
-  const parts: string[] = [];
-  for (const block of content) {
-    const item = readRecord(block);
-    if (
-      item?.type === "thinking" ||
-      item?.type === "reasoning" ||
-      item?.type === "redacted_thinking"
-    ) {
-      const text = item.thinking ?? item.text ?? item.data;
-      if (typeof text === "string" && text) {
-        parts.push(text);
-      }
-    }
-  }
-  return parts.length ? JSON.stringify(parts) : undefined;
-}
-
 function entryMatches(
   left: SessionProjectionEntry,
   right: SessionProjectionEntry,
-  snapshot?: { run: SessionProjectionRun | undefined },
+  allowSnapshotPromotion = false,
 ): boolean {
   const leftSegment = readAssistantStreamSegmentIdentity(left.message);
   const rightSegment = readAssistantStreamSegmentIdentity(right.message);
@@ -288,17 +266,7 @@ function entryMatches(
         durableMetadata?.runTerminal === true)
     ) {
       if (!isToolUsePersistedFinalRow(durableEntry.message)) {
-        const thinking =
-          snapshot?.run &&
-          snapshot.run.status !== "streaming" &&
-          !hasDisplayableSessionMessage(provisionalEntry.message)
-            ? readSnapshotThinking(provisionalEntry.message)
-            : undefined;
-        return (
-          thinking === undefined ||
-          (!hasDisplayableSessionMessage(durableEntry.message) &&
-            thinking === readSnapshotThinking(durableEntry.message))
-        );
+        return true;
       }
       const durableContent = readFinalContentIdentity(durableEntry.message);
       if (
@@ -312,7 +280,7 @@ function entryMatches(
   const persisted = left.identity;
   const observed = right.identity;
   if (
-    snapshot &&
+    allowSnapshotPromotion &&
     right.live &&
     persisted &&
     observed &&
@@ -456,9 +424,9 @@ export function reconcileSessionProjectionSnapshot(
     ) {
       continue;
     }
-    const run = current.identity?.runId ? runs[current.identity.runId] : undefined;
-    const matches = entries.filter((entry) => entryMatches(entry, current, { run }));
+    const matches = entries.filter((entry) => entryMatches(entry, current, true));
     const uniqueMatch = matches.length === 1 ? matches[0] : undefined;
+    const run = current.identity?.runId ? runs[current.identity.runId] : undefined;
     const terminalMatch = findUniqueSnapshotTerminalMatch(current, matches, run, entries);
     if (
       (uniqueMatch &&
@@ -493,7 +461,7 @@ export function reconcileSessionProjectionSnapshot(
       sameTranscriptIdentity(entry.identity, inferred.matchedIdentity),
     );
     const visible = options.shouldIncludeMessage?.(inferred.entry.message) !== false;
-    const matches = entries.filter((entry) => entryMatches(entry, inferred.entry, { run }));
+    const matches = entries.filter((entry) => entryMatches(entry, inferred.entry, true));
     const terminalMatch = findUniqueSnapshotTerminalMatch(inferred.entry, matches, run, entries);
     if (candidateRemains && visible && terminalMatch?.inferred) {
       continue;
