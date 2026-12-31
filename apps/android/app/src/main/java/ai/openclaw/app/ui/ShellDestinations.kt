@@ -49,6 +49,8 @@ internal fun ShellDestination(
         onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
         chatUnobscured = chatUnobscured(),
         onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
+        sessionActions = sessionActions,
+        onOpenAgents = { nav.openSettingsRoute(SettingsRoute.Agents) },
       )
     }
 
