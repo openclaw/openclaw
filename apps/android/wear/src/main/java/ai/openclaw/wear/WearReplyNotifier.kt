@@ -124,6 +124,36 @@ internal class WearReplyNotifier(
     }
   }
 
+  fun refreshReplyAction(
+    sessionKey: String,
+    notificationTag: String,
+    phoneNodeId: String,
+    gatewayRoute: String?,
+  ) {
+    synchronized(store) {
+      val manager = context.getSystemService(NotificationManager::class.java)
+      val previous = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID && it.tag == notificationTag }?.notification ?: return
+      notify(notificationTag) {
+        NotificationCompat
+          .Builder(context, previous)
+          .clearActions()
+          .apply {
+            for (index in 0 until NotificationCompat.getActionCount(previous)) {
+              val action = NotificationCompat.getAction(previous, index) ?: continue
+              addAction(
+                if (action.remoteInputs.isNullOrEmpty()) {
+                  action
+                } else {
+                  createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, inputId = "wear-notification-${UUID.randomUUID()}")
+                },
+              )
+            }
+          }.setOnlyAlertOnce(true)
+          .build()
+      }
+    }
+  }
+
   fun dismissDraft(
     inputId: String,
     target: WearDraftTarget,
@@ -305,7 +335,7 @@ class WearReplyReceiver : BroadcastReceiver() {
       val savedId = intent.getStringExtra(EXTRA_INPUT_ID)
       val inputId = savedId ?: notificationReplyIdempotencyKey(sessionKey, notificationTag, reply)
       val replyTag = if (typedReply != null && savedId != null) "pending-$savedId" else notificationTag
-      if (replyTag != notificationTag) NotificationManagerCompat.from(context).cancel(notificationTag, NOTIFICATION_ID)
+      if (replyTag != notificationTag) WearReplyNotifier(context).refreshReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute)
       var attempt = WearSendAttempt(sessionKey, reply, inputId, phoneNodeId, gatewayRoute)
       val store = app.notificationReplies
       // The terminal event can precede the send acknowledgment or arrive in a fresh watch process.

@@ -172,6 +172,7 @@ class WearReplyNotifierTest {
         assertEquals(fresh, lastId())
         tap(unconfirmed, typedReply = text, terminalBeforeAck = "error")
         tap(lastId())
+        tap(unconfirmed)
         for (request in requests) {
           assertEquals(JsonPrimitive(route), request.params["gatewayRoute"])
           assertEquals(JsonPrimitive(text), request.params["message"])
