@@ -509,25 +509,67 @@ function creatorModelUsage(
   return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
 }
 
+export type UsageSearchCheck = Omit<ReturnType<typeof usageSearchChecks>[number], "names">;
+
 export function usageSearchCandidates(
   rows: SessionUsageEntry[],
   options: UsageOverviewOptions,
   dayBucket: UsageDailyBucket,
 ) {
+  if (!options.query || options.verifiedNames) {
+    return [];
+  }
+  const terms = extractQueryTerms(options.query);
+  const axes = new Set(terms.map(usageSearchAxis).filter((axis) => axis !== undefined));
+  if (!axes.size) {
+    return [];
+  }
+  const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
+  const checks: UsageSearchCheck[] = [];
+  const candidates: SessionUsageEntry[] = [];
+  const filters = new Map(
+    [...axes].map((axis) => [
+      axis,
+      terms
+        .filter((term) => normalizeLowercaseStringOrEmpty(term.key) === axis && term.value)
+        .map((term) => normalizeLowercaseStringOrEmpty(term.value)),
+    ]),
+  );
+  for (const row of rows) {
+    const start = checks.length;
+    for (const { names, ...check } of usageSearchChecks(row)) {
+      const values = filters.get(check.axis);
+      if (
+        !values ||
+        (values.length && !values.some((value) => "unknown".includes(value))) ||
+        names.some((name) => !values.length || values.some((value) => name.includes(value)))
+      ) {
+        continue;
+      }
+      (possible[check.axis] ??= new Set()).add(check.key);
+      checks.push(check);
+    }
+    if (checks.length !== start) {
+      candidates.push(row);
+    }
+  }
+  if (!checks.length) {
+    return checks;
+  }
   const { queried, matched, days, selected } = selectUsageOverviewSessions(
-    rows,
-    options,
+    candidates,
+    { ...options, verifiedNames: possible },
     createUsageCalendar(dayBucket),
   );
-  const candidates = new Map(matched.map((row) => [usageOverviewRowKey(row), row]));
+  const visible = new Set(matched.map(usageOverviewRowKey));
   if (days.size) {
     for (const row of queried.sessions) {
       if (!selected.size || selected.has(row.key)) {
-        candidates.set(usageOverviewRowKey(row), row);
+        visible.add(usageOverviewRowKey(row));
       }
     }
   }
-  return candidates;
+  return checks.filter((check) => visible.has(check.key));
 }
 
 export function selectUsageOverviewPage(params: {

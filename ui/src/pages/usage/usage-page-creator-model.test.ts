@@ -248,6 +248,30 @@ it.each([false, true])(
   },
 );
 
+it("settles a newer model comparison with its matching overview without publishing a mixed revision", async () => {
+  const before = [session("Avery", [["cloud", 100, "Atlas"]])];
+  const after = [session("Avery", [["cloud", 120, "Atlas"]])];
+  let changed = false;
+  const request = vi.fn(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    return changed ? report(params, after, "second") : report(params, before, "first");
+  });
+  const { page } = await loadUsagePage(request);
+  expect(page.read().data.totals?.totalTokens).toBe(100);
+  changed = true;
+  await pick(page.element, "Atlas, cloud");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["120"]));
+  expect(page.read().data.totals?.totalTokens).toBe(120);
+  expect(page.read().data.sessions[0]?.usage?.totalTokens).toBe(120);
+  expect(page.read().data.overview).not.toHaveProperty("creatorModelUsage");
+  const settled = usageCalls(request).length;
+  await pick(page.element, "All models and providers");
+  expect(page.read().data.totals?.totalTokens).toBe(120);
+  expect(usageCalls(request)).toHaveLength(settled);
+});
+
 it("uses the report revision when creators swap equally priced models without changing totals", async () => {
   const original = [
     session("Avery", [["cloud", 100, "Atlas"]]),

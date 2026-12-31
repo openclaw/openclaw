@@ -15,6 +15,8 @@ export function createCreatorModelScope(
   currentQuery: () => SessionUsageQuery,
   matchesFilters: (query: SessionUsageQuery) => boolean,
   overviewLoading: () => boolean,
+  overviewRevision: () => string | undefined,
+  publishOverview: (query: SessionUsageQuery, result: SessionsUsageResult) => boolean,
 ) {
   let model: CreatorModel | undefined;
   let requested: SessionUsageQuery | undefined;
@@ -28,34 +30,54 @@ export function createCreatorModelScope(
       }
     | undefined;
 
-  function accept(query: SessionUsageQuery, result: SessionsUsageResult) {
+  function accept(query: SessionUsageQuery, result: SessionsUsageResult, page?: SessionUsageQuery) {
     const usage = result.overview?.creatorModelUsage;
-    report =
-      !usage || sameCreatorModel(usage, model)
-        ? {
-            query,
-            usage,
-            groups: result.aggregates.byCreator,
-            partialMessage: result.partial?.message ?? result.cacheStatus?.partial?.message,
-            partial: Boolean(
-              result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"),
-            ),
-          }
-        : undefined;
+    const partial = Boolean(
+      result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"),
+    );
+    if (
+      usage &&
+      (!sameCreatorModel(usage, model) ||
+        (result.comparisonRevision !== overviewRevision() &&
+          (!page || !result.comparisonRevision || partial || !publishOverview(page, result))))
+    ) {
+      report = undefined;
+      if (overviewLoading()) {
+        requested = undefined;
+      }
+      return;
+    }
+    report = {
+      query,
+      usage,
+      groups: result.aggregates.byCreator,
+      partialMessage: result.partial?.message ?? result.cacheStatus?.partial?.message,
+      partial,
+    };
   }
   const request = createPageRequest(notify, {
     task: async (
       args: { client: GatewayBrowserClient; query: SessionUsageQuery; model: CreatorModel },
       { signal },
-    ) => ({
-      query: args.query,
-      result: await requestSessionUsage(args.client, args.query, {
-        projection: "overview",
-        creatorModel: args.model,
-        signal,
-      }),
-    }),
-    onComplete: ({ query, result }) => accept(query, result),
+    ) => {
+      const options = { projection: "overview" as const, creatorModel: args.model, signal };
+      const result = await requestSessionUsage(args.client, args.query, options);
+      if (
+        signal.aborted ||
+        !result.overview?.creatorModelUsage ||
+        !result.comparisonRevision ||
+        result.comparisonRevision === overviewRevision()
+      ) {
+        return { query: args.query, result };
+      }
+      const page = currentQuery();
+      return {
+        query: args.query,
+        page,
+        result: await requestSessionUsage(args.client, page, options),
+      };
+    },
+    onComplete: ({ query, result, page }) => accept(query, result, page),
     onError: () => {
       report = undefined;
     },

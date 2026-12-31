@@ -26,13 +26,7 @@ import {
   countCreatorModelTokens,
   type UsageCreatorModelVerification,
 } from "../../shared/usage-creator-model.js";
-import {
-  usageOverviewRowKey,
-  usageSearchAxis,
-  usageSearchCandidates,
-  usageSearchChecks,
-} from "../../shared/usage-overview.js";
-import { extractQueryTerms } from "../../shared/usage-query.js";
+import { usageOverviewRowKey, type UsageSearchCheck } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   SessionsUsageOverview,
@@ -42,7 +36,7 @@ import type {
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
-import { readUsageSearchRows, type UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewUsage } from "./usage-overview-report.js";
 
 type DiscoveredSessionWithAgent = DiscoveredSession & { agentId: string };
 
@@ -262,53 +256,15 @@ export async function verifyUsageSearch(
   params: VerificationParams & {
     options: UsageOverviewOptions;
     rows: SessionUsageEntry[];
-    usage?: UsageOverviewUsage;
-    dayBucket: UsageDailyBucket;
+    checks: UsageSearchCheck[];
     source: (row: SessionUsageEntry) => UsageSessionSummaryTarget | undefined;
   },
 ): Promise<UsageCacheStatus["partial"]> {
-  const terms = extractQueryTerms(params.options.query ?? "");
-  const axes = new Set(terms.map(usageSearchAxis).filter((axis) => axis !== undefined));
-  if (!axes.size) {
-    return undefined;
-  }
-  const { usage, options, dayBucket } = params;
-  const prepared = usage?.prepared?.cohorts;
-  const expand = (rows: SessionUsageEntry[]) =>
-    usage?.packed.length ? readUsageSearchRows({ rows, usage, options, dayBucket }) : rows;
-  const rows = prepared ? params.rows : expand(params.rows);
-  const checks = prepared ? prepared.searchChecks : rows.flatMap(usageSearchChecks);
-  if (!checks?.length) {
-    return undefined;
-  }
-  const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
-  for (const check of checks) {
-    if (axes.has(check.axis)) {
-      (possible[check.axis] ??= new Set()).add(check.key);
-    }
-  }
-  const candidates = rows.filter((row) => {
-    const key = usageOverviewRowKey(row);
-    return possible.model?.has(key) || possible.provider?.has(key);
-  });
-  const visible = usageSearchCandidates(
-    prepared ? expand(candidates) : candidates,
-    { ...options, verifiedNames: possible },
-    dayBucket,
-  );
+  const visible = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
   let partial: UsageCacheStatus["partial"];
-  for (const axis of axes) {
-    const values = terms
-      .filter((term) => term.key?.toLowerCase() === axis && term.value)
-      .map((term) => term.value.trim().toLowerCase());
-    if (values.length && !values.some((value) => "unknown".includes(value))) {
-      continue;
-    }
-    const targets = checks.flatMap((check) => {
-      if (
-        check.axis !== axis ||
-        check.names.some((name) => !values.length || values.some((value) => name.includes(value)))
-      ) {
+  for (const axis of ["provider", "model"] as const) {
+    const targets = params.checks.flatMap((check) => {
+      if (check.axis !== axis) {
         return [];
       }
       const row = visible.get(check.key);

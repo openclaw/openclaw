@@ -4,7 +4,6 @@ import { readUsageOverviewSortValue } from "../../infra/session-cost-usage-overv
 import {
   buildUsageOverviewReport,
   readUsageOverviewPage,
-  readUsageOverviewRows,
   type UsageOverviewPackedUsage,
   type UsageOverviewReportInput,
   type UsageOverviewTask,
@@ -17,7 +16,7 @@ import {
   selectUsageModelCohorts,
   type UsageModelCohorts,
 } from "../../shared/usage-model-cohorts.js";
-import { usageOverviewRowKey } from "../../shared/usage-overview.js";
+import { usageOverviewRowKey, type UsageSearchCheck } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import { usageOverviewPage } from "../../shared/usage-table-page.js";
 import type {
@@ -75,12 +74,6 @@ function usageOverviewReportInput(
   };
 }
 
-export function readUsageSearchRows(
-  params: UsageOverviewReportParams & { rows: SessionUsageEntry[] },
-) {
-  return readUsageOverviewRows(usageOverviewReportInput(params));
-}
-
 const usageOverviewMembers = (rows: readonly SessionUsageEntry[], contextAffectsQuery = false) =>
   rows
     .map((row) =>
@@ -128,6 +121,7 @@ export function createUsageOverviewReporter(params: {
   usage: UsageOverviewUsage | undefined;
   options: UsageOverviewOptions | undefined;
   dayBucket: UsageDailyBucket;
+  verifySearch: (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => Promise<void>;
 }): UsageOverviewReporter | undefined {
   const { usage, options, dayBucket } = params;
   if (!usage || !options) {
@@ -180,19 +174,25 @@ export function createUsageOverviewReporter(params: {
             input: usageOverviewReportInput({ rows, usage, options, dayBucket }),
           };
         }
+        const run = (work: UsageOverviewTask) =>
+          pool.run(work, {
+            signal: getAsyncWorkSignal(),
+            inputBytes: usageOverviewInputBytes(usage, rows.length),
+          });
         report = {
           members,
-          slice: pool
-            .run(task, {
-              signal: getAsyncWorkSignal(),
-              inputBytes: usageOverviewInputBytes(usage, rows.length),
-            })
-            .then((result) => {
-              if (result.kind !== "report") {
-                throw new Error("Expected Usage report");
-              }
-              return result.value;
-            }),
+          slice: run(task).then(async (initial) => {
+            let result = initial;
+            if (result.kind === "verify" && task.kind === "report") {
+              await params.verifySearch(rows, result.checks);
+              options.verifiedNames ??= {};
+              result = await run(task);
+            }
+            if (result.kind !== "report") {
+              throw new Error("Expected Usage report");
+            }
+            return result.value;
+          }),
         };
       }
       return report.slice;

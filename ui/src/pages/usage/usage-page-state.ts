@@ -145,7 +145,31 @@ export function createUsagePage(context: ApplicationContext) {
     currentQuery,
     (query) => isCurrentQuery(query, "filterOptions"),
     usageLoading,
+    () => usageSnapshot?.result?.comparisonRevision,
+    (query, result) => {
+      if (usageLoading() || !isCurrentQuery(query) || !result.overview) {
+        return false;
+      }
+      const { creatorModelUsage: _comparison, ...overview } = result.overview;
+      publishUsage(query, { ...result, overview });
+      return true;
+    },
   );
+
+  function publishUsage(
+    query: SessionUsageQuery,
+    result: SessionsUsageResult,
+    refreshSessionKey?: string,
+  ) {
+    const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
+    usageSnapshot = { query, result };
+    usageError = null;
+    const sessionKey = usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
+    if (sessionKey) {
+      selectedSession = result.overview?.selectedRows[0] ?? selectedSession;
+      details.load(sessionKey, refreshSessionKey === sessionKey, refreshSummary);
+    }
+  }
 
   const usageRequest = createPageRequest(notify, {
     task: async (
@@ -173,19 +197,8 @@ export function createUsagePage(context: ApplicationContext) {
       if (current && snapshot.ok) {
         const result = snapshot.value;
         const previous = usageSnapshot;
-        const refreshSummary = previous?.result?.updatedAt !== result.updatedAt;
-        usageSnapshot = {
-          query: value.query,
-          result,
-        };
-        usageError = null;
+        publishUsage(value.query, result, value.refreshSessionKey);
         creatorModels.resume(previous?.result, result);
-        const sessionKey =
-          usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
-        if (sessionKey) {
-          selectedSession = result.overview?.selectedRows[0] ?? selectedSession;
-          details.load(sessionKey, value.refreshSessionKey === sessionKey, refreshSummary);
-        }
       } else if (current && !snapshot.ok) {
         applyUsageError(snapshot.error.cause);
       }

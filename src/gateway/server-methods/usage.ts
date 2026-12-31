@@ -28,6 +28,8 @@ import {
   buildUsageOverview,
   selectUsageOverviewPage,
   usageOverviewRowKey,
+  usageSearchCandidates,
+  type UsageSearchCheck,
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
@@ -703,21 +705,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       const selectRows = (rows: SessionUsageEntry[]) =>
         rows.filter((row) => !creatorKey || row.creatorKey === creatorKey);
       const reportDayBucket = resolveUsageCostWorkerDayBucket(dayBucket);
-      const reportFor = createUsageOverviewReporter({
-        usage: overviewOptions && result.overviewUsage,
-        options: overviewOptions,
-        dayBucket: reportDayBucket,
-      });
-      let visible: SessionUsageEntry[];
       let searchPartial: UsageCacheStatus["partial"];
-      let settledReport: UsageOverviewSlice | undefined;
-      if (result.summed) {
-        visible = result.sessions;
-      } else {
-        await budget.read(prepareUnavailableSources, () => undefined);
-        visible = readVisibleRows();
-        const selected = selectRows(visible);
-        if (overviewOptions?.query) {
+      const verifySearch = async (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => {
+        if (overviewOptions && checks.length) {
           searchPartial = await verifyUsageSearch({
             config,
             startMs,
@@ -726,10 +716,31 @@ export const usageHandlers: GatewayRequestHandlers = {
             includeUntimestamped,
             read: budget.read,
             options: overviewOptions,
-            rows: selected,
+            rows,
             source: sourceFor,
-            usage: result.overviewUsage,
+            checks,
           });
+        }
+      };
+      const reportFor = createUsageOverviewReporter({
+        verifySearch,
+        usage: overviewOptions && result.overviewUsage,
+        options: overviewOptions,
+        dayBucket: reportDayBucket,
+      });
+      let visible: SessionUsageEntry[];
+      let settledReport: UsageOverviewSlice | undefined;
+      if (result.summed) {
+        visible = result.sessions;
+      } else {
+        await budget.read(prepareUnavailableSources, () => undefined);
+        visible = readVisibleRows();
+        const selected = selectRows(visible);
+        if (!reportFor && overviewOptions?.query) {
+          await verifySearch(
+            selected,
+            usageSearchCandidates(selected, overviewOptions, reportDayBucket),
+          );
         }
         settledReport = reportFor ? await reportFor.run(selected) : undefined;
         const page = settledReport

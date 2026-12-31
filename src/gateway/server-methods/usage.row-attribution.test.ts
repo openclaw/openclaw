@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as overviewBatch from "../../infra/session-cost-usage-overview-batch.js";
 import {
   createUsageOverviewBatchBuilder,
   ROW,
@@ -57,6 +58,101 @@ async function readSessionsUsage(params: Record<string, unknown>) {
   expect(ok).toBe(true);
   return result as SessionsUsageResult;
 }
+
+function mockPackedOverview(
+  usageFor: (id?: string) => SessionCostSummary | null | undefined,
+  summarizing = 0,
+) {
+  vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async ({ families }) => {
+    const batch = createUsageOverviewBatchBuilder();
+    const computing = families.map(([session]) => {
+      const usage = usageFor(session?.sessionId);
+      if (!usage) {
+        batch.addEmpty();
+        return true;
+      }
+      const models = usage.modelUsage ?? [];
+      const { values, base } = batch.reserveRow({
+        days: 0,
+        models: models.length,
+        tools: 0,
+        dayModels: 0,
+        hours: false,
+      });
+      values.set(
+        TOTAL_FIELDS.map((field) => usage[field]),
+        base + ROW.TOTALS,
+      );
+      values[base + ROW.FIRST] = usage.firstActivity ?? Number.NaN;
+      models.forEach((entry, index) => {
+        const offset = base + ROW.HEADER + index * ROW.MODEL_WIDTH;
+        values.set(
+          [
+            batch.intern(entry.provider),
+            batch.intern(entry.model),
+            entry.count,
+            ...TOTAL_FIELDS.map((field) => entry.totals[field]),
+          ],
+          offset,
+        );
+      });
+      return false;
+    });
+    return {
+      kind: "overview",
+      usage: { kind: "packed", batch: batch.finish(), refreshing: false },
+      computing,
+      summarizing,
+      staleSessionFiles: [],
+      invalidRows: [],
+      cacheStatus: {
+        status: summarizing ? "partial" : "fresh",
+        cachedFiles: families.length - summarizing,
+        pendingFiles: summarizing,
+        staleFiles: 0,
+      },
+    };
+  });
+}
+
+it("searches partial packed usage in the report worker without decoding it on the Gateway", async () => {
+  const store = Object.fromEntries(
+    ["counted", "pending"].map((id) => [`agent:main:${id}`, { sessionId: id, updatedAt: 100 }]),
+  );
+  projectionFixture = createUsageSessionStoreFixture(
+    store,
+    Object.keys(store).map((key) => [key, "main"]),
+  );
+  discovery.mockResolvedValueOnce(
+    Object.values(store).map(({ sessionId, updatedAt }) => ({
+      sessionId,
+      sessionFile: `/fixture/${sessionId}.jsonl`,
+      mtime: updatedAt,
+    })),
+  );
+  const totals = usageTotals(37);
+  mockPackedOverview(
+    (id) =>
+      id === "pending"
+        ? null
+        : {
+            ...totals,
+            modelUsage: [{ provider: "cloud", model: "Atlas", count: 1, totals }],
+          },
+    1,
+  );
+  using decode = vi.spyOn(overviewBatch, "readUsageOverviewBatch");
+  const result = await readSessionsUsage({
+    agentId: "main",
+    projection: "overview",
+    query: "has:model",
+  });
+  expect(result.sessions.map((row) => row.sessionId)).toEqual(["counted"]);
+  expect(result.totals.totalTokens).toBe(37);
+  expect(result.partial?.reason).toBe("summarizing");
+  expect(decode).not.toHaveBeenCalled();
+  expect(summaryLoader).not.toHaveBeenCalled();
+});
 
 it.each(["detail", "overview"] as const)(
   "fills final %s row attribution from dominant measured usage without changing accounting",
@@ -176,56 +272,7 @@ it.each(["detail", "overview"] as const)(
       );
     }
     if (projection === "overview") {
-      vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async ({ families }) => {
-        const batch = createUsageOverviewBatchBuilder();
-        const computing = families.map(([session]) => {
-          const usage = cases.find(({ id }) => id === session?.sessionId)!.usage;
-          if (!usage) {
-            batch.addEmpty();
-            return true;
-          }
-          const models = usage.modelUsage ?? [];
-          const { values, base } = batch.reserveRow({
-            days: 0,
-            models: models.length,
-            tools: 0,
-            dayModels: 0,
-            hours: false,
-          });
-          values.set(
-            TOTAL_FIELDS.map((field) => usage[field]),
-            base + ROW.TOTALS,
-          );
-          values[base + ROW.FIRST] = usage.firstActivity ?? Number.NaN;
-          models.forEach((entry, index) => {
-            const offset = base + ROW.HEADER + index * ROW.MODEL_WIDTH;
-            values.set(
-              [
-                batch.intern(entry.provider),
-                batch.intern(entry.model),
-                entry.count,
-                ...TOTAL_FIELDS.map((field) => entry.totals[field]),
-              ],
-              offset,
-            );
-          });
-          return false;
-        });
-        return {
-          kind: "overview",
-          usage: { kind: "packed", batch: batch.finish(), refreshing: false },
-          computing,
-          summarizing: 0,
-          staleSessionFiles: [],
-          invalidRows: [],
-          cacheStatus: {
-            status: "fresh",
-            cachedFiles: families.length,
-            pendingFiles: 0,
-            staleFiles: 0,
-          },
-        };
-      });
+      mockPackedOverview((sessionId) => cases.find(({ id }) => id === sessionId)!.usage);
     }
     const result = await readSessionsUsage({
       agentScope: "all",

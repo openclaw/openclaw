@@ -4,7 +4,12 @@ import {
   type UsageModelCohortQuery,
   type UsageModelCohorts,
 } from "../shared/usage-model-cohorts.js";
-import { buildUsageOverview, compactUsageOverviewSession } from "../shared/usage-overview.js";
+import {
+  buildUsageOverview,
+  compactUsageOverviewSession,
+  usageSearchCandidates,
+  type UsageSearchCheck,
+} from "../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   UsageOverviewOptions,
@@ -37,7 +42,8 @@ export type UsageOverviewTask =
 
 export type UsageOverviewTaskResult =
   | { kind: "report"; value: UsageOverviewSlice }
-  | { kind: "prepared"; value: UsageModelCohorts };
+  | { kind: "prepared"; value: UsageModelCohorts }
+  | { kind: "verify"; checks: UsageSearchCheck[] };
 
 function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const expanded = input.packed.map(({ batch, refreshing }) =>
@@ -55,7 +61,7 @@ function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageE
   });
 }
 
-export function readUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
+export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const rows = input.rows.map(({ usageRef: _usageRef, ...row }) => row);
   input.packed.forEach(({ batch, refreshing }, batchIndex) => {
     const positions: number[] = [];
@@ -76,17 +82,16 @@ export function readUsageOverviewRows(input: UsageOverviewReportInput): SessionU
       row.usage = usage;
     });
   });
-  return rows;
-}
-
-export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const days = new Set<string>();
-  return readUsageOverviewRows(input).map((row) => compactUsageOverviewSession(row, days));
+  return rows.map((row) => compactUsageOverviewSession(row, days));
 }
 
-export function buildUsageOverviewReport(input: UsageOverviewReportInput): UsageOverviewSlice {
+export function buildUsageOverviewReport(
+  input: UsageOverviewReportInput,
+  rows = expandUsageOverviewRows(input),
+): UsageOverviewSlice {
   return buildUsageOverview({
-    rows: expandUsageOverviewRows(input),
+    rows,
     modelRows: "recorded",
     options: input.options,
     dayBucket: input.dayBucket,
@@ -101,11 +106,15 @@ export function runUsageOverviewTask(task: UsageOverviewTask): UsageOverviewTask
       value: prepareUsageModelCohorts(expandUsageOverviewRows(task.input), task.input.dayBucket),
     };
   }
-  return {
-    kind: "report",
-    value:
-      task.kind === "cohorts"
-        ? buildUsageModelCohortReport(task.input, task.options, task.dayBucket, task.input.rows)
-        : buildUsageOverviewReport(task.input),
-  };
+  if (task.kind === "cohorts") {
+    return {
+      kind: "report",
+      value: buildUsageModelCohortReport(task.input, task.options, task.dayBucket, task.input.rows),
+    };
+  }
+  const rows = expandUsageOverviewRows(task.input);
+  const checks = usageSearchCandidates(rows, task.input.options, task.input.dayBucket);
+  return checks.length
+    ? { kind: "verify", checks }
+    : { kind: "report", value: buildUsageOverviewReport(task.input, rows) };
 }
