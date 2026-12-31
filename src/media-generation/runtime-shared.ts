@@ -203,7 +203,12 @@ export async function runMediaGenerationCandidates<
   const resolved = new Map<string, TProvider>();
   const getProvider = (id: string) => {
     const provider = resolved.get(id) ?? params.getProvider(id);
-    if (provider && resolveAlias) {
+    if (
+      provider &&
+      resolveAlias &&
+      "resolveModelAlias" in provider &&
+      typeof provider.resolveModelAlias === "function"
+    ) {
       resolved.set(provider.id, provider);
     }
     return provider;
@@ -223,7 +228,9 @@ export async function runMediaGenerationCandidates<
         return ref;
       }
       const provider = getProvider(ref.provider);
-      return provider ? { provider: provider.id, model: ref.model } : ref;
+      return provider && resolved.has(provider.id)
+        ? { provider: provider.id, model: ref.model }
+        : ref;
     },
     capability: params.capability,
     listProviders: params.listProviders,
