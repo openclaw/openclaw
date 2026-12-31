@@ -59,9 +59,9 @@ also apply to the built-in system agent, even when every listed agent overrides 
 sandboxed reply can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
 the Gateway. The Gateway waits for active work in previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
-For Podman, select the original connection first. If you enabled automatic restart, Podman 5.1
-or later is required to stop and retain the sandbox. On older versions, stop the Gateway,
-save any needed files, and run `openclaw sandbox recreate --runtime <name>`.
+For Podman, select the original connection first. For a sandbox with automatic restart,
+use Podman 5.1 or later to let the Gateway stop and retain it. To recover that sandbox on an older version,
+stop the Gateway, save any needed files, and run `openclaw sandbox recreate --runtime <name>`.
 Subsequent turns use a new sandbox for tools. A text-only reply can finish
 before the new sandbox starts. The stopped containers remain available through their original
 engine until ordinary sandbox pruning removes them. Save any files

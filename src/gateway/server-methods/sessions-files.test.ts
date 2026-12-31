@@ -842,8 +842,9 @@ describe("sessions.files RPC handlers", () => {
     ["request", false],
     ["session", true],
     ["workspace", true],
+    ["effect", true],
   ] as const)(
-    "reports the opener outcome without the path after %s access changes (success=%s)",
+    "reports the opener outcome after %s authority changes (success=%s)",
     async (change, success) => {
       let active = true;
       hoisted.execOpenPath.mockImplementationOnce(async () => {
@@ -862,11 +863,26 @@ describe("sessions.files RPC handlers", () => {
       };
       const payload = await files.ok("reveal", {}, undefined, {
         ...(change === "request" ? { sessionMutationCommitGuard: assertCurrent } : {}),
-        ...(change === "session"
-          ? { sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent } }
+        ...(change === "session" || change === "effect"
+          ? {
+              sessionMutationAuthorization: {
+                assertCurrent,
+                assertTargetCurrent: assertCurrent,
+                ...(change === "session"
+                  ? {
+                      readTargetSharing: () => {
+                        throw sessionMutationForbiddenError("Session lost access");
+                      },
+                    }
+                  : {}),
+              },
+            }
           : {}),
       });
-      expect(payload).toEqual({ ok: success });
+      expect(payload).toEqual({
+        ok: success,
+        ...(change === "effect" ? { path: workspaceRoot } : {}),
+      });
       expect(hoisted.execOpenPath).toHaveBeenCalledOnce();
     },
   );

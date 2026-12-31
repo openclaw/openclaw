@@ -710,7 +710,10 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           try {
             assertSourceCurrent();
             authority.assertLifetimeCurrent();
-            options.sessionMutationAuthorization?.assertCurrent();
+            options.sessionMutationAuthorization?.readTargetSharing?.({
+              sessionKey: loaded.canonicalKey,
+              agentId,
+            });
           } catch {
             respond(true, { ok: !failure });
             reportedOutcome = true;
