@@ -636,7 +636,13 @@ async function drainQueuedEntry(
       opts.log.warn(`Delivery entry ${entry.id} ${error}`);
       opts.onFailed?.(entry, error);
       return decision.status === "defer"
-        ? recordRecoveryFailure(owner, error, deferDeliveryReconciliation)
+        ? recordRecoveryFailure(
+            owner,
+            error,
+            entry.ambiguousTransportError && entry.retryAmbiguousFinalText
+              ? deferDeliveryReconciliation
+              : failDelivery,
+          )
         : settleQueuedFailure({ ...opts, error }, stateContext);
     }
     replay = decision.mode;
