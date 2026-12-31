@@ -122,7 +122,9 @@ Fast mode for isolated runs resolves from stored session `fastMode`, then `agent
 
 #### Local endpoint preflight
 
-Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+Before an isolated run, OpenClaw checks TCP reachability to local providers' configured host and port. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+
+The check sends no HTTP requests or provider credentials. A listening port passes even if TLS, HTTP, authentication, or model errors later fail inference.
 
 - The run is marked `skipped` only when every candidate in the fallback chain is unreachable.
 - Results are reused for 5 minutes across scheduled runs; **Run Now** checks again immediately.
