@@ -600,3 +600,36 @@ it.each([true, false])(
     expect(saved).toEqual([success ? "Batch?" : "Realtime?", "Answer."]);
   },
 );
+it.each([true, false])("first input across reset (batch success: %s)", async (success) => {
+  const { session, capture, stop, saved } = meeting();
+  const r = session();
+
+  const input = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+  input.noteReceipt(receipt);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit(receipt);
+  r.transcript("Realtime?");
+  r.reply("Answer.");
+  input.seal("audio");
+  const batch = Promise.withResolvers<void>();
+  input.observeBatch(
+    batch.promise.then(() => {
+      if (!success) {
+        return { status: "unavailable" as const };
+      }
+      saved.push("Batch?");
+      return {
+        status: "transcribed" as const,
+        text: "Batch?",
+        conversationAuthorized: Promise.resolve(true),
+      };
+    }),
+  );
+  input.seal("batch");
+  r.resetContinuity();
+  batch.resolve();
+  await input.settled.promise;
+  await stop();
+  expect(saved).toEqual([success ? "Batch?" : "Realtime?", "Answer."]);
+});

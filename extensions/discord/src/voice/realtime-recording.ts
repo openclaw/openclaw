@@ -121,7 +121,7 @@ type QueuedRow = {
   speaker: { id: string; label: string };
   reply: boolean;
   ready: boolean;
-  fallbackAfterReset?: boolean;
+  fallbackAfterReset?: "pending" | "known";
   waitThrough?: number;
   saved: ReturnType<typeof createDeferred<boolean>>;
   replayOf?: Promise<boolean>;
@@ -369,7 +369,9 @@ export class DiscordRealtimeRecording {
         row.ready =
           (input.complete && input.unavailable) ||
           (boundary === "stop" &&
-            (this.unavailable || input.batchDisabled || row.fallbackAfterReset === true) &&
+            (row.fallbackAfterReset
+              ? row.fallbackAfterReset === "known"
+              : this.unavailable || input.batchDisabled) &&
             (input.receiving || input.audioClosed));
       } else if (!input && !this.inputs.size) {
         row.ready = this.unavailable;
@@ -415,8 +417,9 @@ export class DiscordRealtimeRecording {
   resetContinuity(): void {
     // Publication waits for ordering, but reset only invalidates unfinished source speech.
     for (const row of this.rows) {
-      if (!row.reply && row.input?.audioClosed && (this.unavailable || row.input.batchDisabled)) {
-        row.fallbackAfterReset = true;
+      if (!row.reply && row.input?.audioClosed && row.input.eligible && !row.input.complete) {
+        row.fallbackAfterReset ??=
+          this.unavailable || row.input.batchDisabled ? "known" : "pending";
       }
     }
     this.keep((row) => !row.reply || (row.input?.audioClosed ?? true));
@@ -438,7 +441,7 @@ export class DiscordRealtimeRecording {
     }
     this.inputs.clear();
     this.keep(
-      (row) => row.reply || row.ready || (!this.draining && row.fallbackAfterReset === true),
+      (row) => row.reply || row.ready || (!this.draining && row.fallbackAfterReset !== undefined),
     );
     void this.publish();
   }
