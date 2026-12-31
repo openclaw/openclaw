@@ -256,7 +256,7 @@ private fun rememberGatewayConnect(
     FoldAwarePrompt(
       onDismissRequest = { replacement = null },
       title = nativeString("Replace gateway setup?"),
-      text = { Text(gatewaySettingsSetupResetConfirmationText(), style = ClawTheme.type.body, color = ClawTheme.colors.text) },
+      text = { Text(gatewaySettingsSetupResetConfirmationText()) },
       actions = {
         ClawTextButton(text = nativeString("Cancel"), onClick = { replacement = null })
         ClawTextButton(
@@ -267,7 +267,6 @@ private fun rememberGatewayConnect(
           },
         )
       },
-      containerColor = ClawTheme.colors.surface,
     )
   }
   return { plan -> if (plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_SETUP) replacement = plan else review = plan }
