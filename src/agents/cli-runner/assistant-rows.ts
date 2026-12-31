@@ -97,23 +97,23 @@ export function resolveCliRestartRows(
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
-  const deliveredHeld = new Set<number>();
-  for (const { heldIndex, text } of output.restartSegments) {
-    if (!receipts.size) {
-      break;
-    }
-    if (
-      heldIndex !== undefined &&
-      !deliveredHeld.has(heldIndex) &&
-      consume(applyPluginTextReplacements(text, replacements))
-    ) {
-      deliveredHeld.add(heldIndex);
+  const heldAnswers = new Map<number, string>();
+  if (receipts.size) {
+    for (const { heldIndex, text } of output.restartSegments) {
+      if (heldIndex !== undefined) {
+        heldAnswers.set(heldIndex, text);
+      }
     }
   }
+  let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
+    const answer = heldAnswers.get(index);
+    if (answer !== undefined && consume(applyPluginTextReplacements(answer, replacements))) {
+      deliveredHeld = index;
+    }
     if (
       segment.heldIndex !== undefined
-        ? deliveredHeld.has(segment.heldIndex)
+        ? segment.heldIndex === deliveredHeld
         : receipts.size && consume(applyPluginTextReplacements(segment.text, replacements))
     ) {
       continue;

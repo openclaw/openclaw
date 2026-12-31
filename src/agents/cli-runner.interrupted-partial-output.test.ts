@@ -151,6 +151,20 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expected: [repeated, repeatedAnswer],
     },
     {
+      name: "an earlier delivered range before a later identical held answer",
+      frames: [
+        ...done,
+        record("Done.", "done"),
+        held("Done.\n\nJob 1 complete."),
+        claudeMessageStart("next"),
+        claudeTextDelta("Done."),
+        record("Done.", "next"),
+        held("Done."),
+      ],
+      receipt: "Done.",
+      expected: ["Job 1 complete.", "Done."],
+    },
+    {
       name: "a live note identical to a delivered held answer",
       frames: [...repeatedNote, held(repeated)],
       live: repeated,
