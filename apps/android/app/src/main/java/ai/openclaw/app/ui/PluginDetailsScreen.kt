@@ -302,7 +302,7 @@ private fun pluginDisableImpact(
   gatewayName: String,
 ): String {
   if (features.isEmpty()) return nativeString("Agents on \$gateway won’t be able to use \$plugin.", gatewayName, plugin.name)
-  val names = features.map { it.title.resolveNativeText().asSentenceNoun() }
+  val names = features.flatMap { feature -> feature.names.ifEmpty { listOf(feature.title.resolveNativeText().asSentenceNoun()) } }.distinct()
   return nativeString("Agents on \$gateway will lose access to \$features.", gatewayName, ListFormatter.getInstance().format(names))
 }
 
