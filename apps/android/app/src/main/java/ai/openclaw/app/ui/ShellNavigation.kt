@@ -72,6 +72,12 @@ internal class ShellNavigation(
     activeTab = tab
   }
 
+  fun openSessions(filter: SessionFilter) {
+    sessionFilter = filter
+    sessionBoard = false
+    openDetailTab(Tab.Sessions)
+  }
+
   fun openSession(
     session: ChatSessionEntry,
     sessions: List<ChatSessionEntry>,

@@ -211,7 +211,7 @@ fun ShellScreen(
               },
               onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->
-                viewModel.selectChatAgent(agentId)
+                viewModel.openAgentHome(agentId)
                 openChat()
               },
               onSelectSession = { session ->

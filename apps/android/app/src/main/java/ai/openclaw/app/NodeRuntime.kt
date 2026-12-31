@@ -6050,7 +6050,10 @@ class NodeRuntime internal constructor(
     chat.switchSession(sessionKey, ownerAgentId)
   }
 
-  fun selectChatAgent(agentId: String) {
+  fun selectChatAgent(
+    agentId: String,
+    openMain: Boolean = false,
+  ) {
     val normalizedAgentId = agentId.trim()
     if (normalizedAgentId.isEmpty()) return
     val selectionSequence: Long
@@ -6064,6 +6067,10 @@ class NodeRuntime internal constructor(
       selectedChatAgentId = normalizedAgentId
       prepareMainSessionKey(normalizedAgentId, MainSessionUpdate.Select)
       selectedMainSessionKey = mainSessionKey.value
+      if (openMain) {
+        chat.switchSession(chat.homeSessionKey(normalizedAgentId) ?: "agent:$normalizedAgentId:main", normalizedAgentId)
+        return
+      }
     }
     scope.launch {
       val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launch

@@ -12,6 +12,7 @@ import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.badgeInitials
 import androidx.compose.foundation.BorderStroke
@@ -116,7 +117,7 @@ internal fun ProvidersModelsScreen(
       }
 
       item {
-        UppercaseSectionLabel(title = nativeString("Providers and configured models"))
+        ClawSectionLabel(title = nativeString("Providers and configured models"))
       }
 
       if (!isConnected && providerRows.isEmpty()) {
