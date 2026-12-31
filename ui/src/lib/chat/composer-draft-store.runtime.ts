@@ -10,6 +10,7 @@ import type {
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import {
   DRAFT_EXPIRY_MS,
+  hasDraftInput,
   isActiveDraft,
   parseStoredDraft,
   storedDraftResult,
@@ -206,7 +207,7 @@ export async function listDurableChatDraftPresence(
           presence.set(
             record.scopeKey.slice(CHAT_SCOPE_PREFIX.length),
             record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
-              ? { revision: record.revision, active: isActiveDraft(record) }
+              ? { revision: record.revision, active: hasDraftInput(record) }
               : { revision: Number.MAX_SAFE_INTEGER, active: false },
           );
         },

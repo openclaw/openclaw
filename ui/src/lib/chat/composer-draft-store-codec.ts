@@ -153,17 +153,19 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   return record as StoredDurableComposerDraft;
 }
 
-export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
+export function hasDraftInput(record: StoredDurableComposerDraft): boolean {
   return Boolean(
     record.text ||
     record.goalMode ||
     record.replyTarget ||
-    record.modelSelection ||
-    record.permissionMode ||
     record.attachments.length > 0 ||
     record.questionDrafts?.length ||
     record.selectionAnnotations?.length,
   );
+}
+
+export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
+  return hasDraftInput(record) || Boolean(record.modelSelection || record.permissionMode);
 }
 
 function restoreStoredDraft(
