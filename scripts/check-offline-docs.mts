@@ -1,17 +1,32 @@
 import fs from "node:fs";
 import { SANDBOX_DOC_PAGES } from "../src/agents/sandbox-docs.ts";
+import { parseDocsDocument } from "./lib/docs-markdown.mjs";
 
+const referenceFile = "docs/gateway/configuration-reference.md";
+const docsUrl = "https://docs.openclaw.ai";
 const listed = new Set(SANDBOX_DOC_PAGES.map(({ file }) => file));
-const reference = fs.readFileSync("docs/gateway/configuration-reference.md", "utf8");
+const reference = fs.readFileSync(referenceFile, "utf8");
 const table = /^\| Keys .*(?:\r?\n\|.*)+/m.exec(reference)?.[0] ?? "";
-const pages = [...table.matchAll(/\]\(\/([^)#]+)/g)].map(([, page]) => `docs/${page}.md`);
-if (pages.length === 0) {
-  throw new Error("No linked pages found in the docs/gateway/configuration-reference.md table.");
+const rows = table.split(/\r?\n/).slice(2);
+if (rows.length === 0) {
+  throw new Error(`No page table found in ${referenceFile}.`);
 }
-const subpages = fs.globSync("docs/gateway/config*/*.md").map((file) => file.replaceAll("\\", "/"));
+const pages = rows.flatMap((row) => {
+  const links: string[] = parseDocsDocument(row).links;
+  if (links.length === 0) {
+    throw new Error(`No link found in this row of ${referenceFile}: ${row}`);
+  }
+  return links
+    .map((link) => new URL(link, `${docsUrl}/gateway/configuration-reference`))
+    .filter(({ origin }) => origin === docsUrl)
+    .map(({ pathname }) => `docs${pathname.replace(/(?:\/|\.mdx?)$/, "")}`);
+});
+const subpages = fs
+  .globSync([...pages, "docs/gateway/configuration"].map((page) => `${page}/**/*.md`))
+  .map((file) => file.replaceAll("\\", "/"));
 const problems = [
   ...[...listed].filter((file) => !fs.existsSync(file)).map((file) => `${file} does not exist`),
-  ...[...pages, ...subpages]
+  ...[...pages.map((page) => `${page}.md`), ...subpages]
     .filter((file) => !listed.has(file))
     .map((file) => `${file} is not listed`),
 ];

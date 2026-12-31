@@ -6,18 +6,38 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("reports an unlisted reference page that is linked through a heading", () => {
+function checkRows(...rows: string[]) {
   const cwd = tempDirs.make("openclaw-offline-docs-check-");
-  fs.mkdirSync(path.join(cwd, "docs/gateway"), { recursive: true });
+  fs.mkdirSync(path.join(cwd, "docs/gateway/postgresql"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, "docs/gateway/postgresql/connection-budget.md"), "# Budget\n");
   fs.writeFileSync(
     path.join(cwd, "docs/gateway/configuration-reference.md"),
-    "| Keys | Page |\n| `a` | [A](#a) |\n| `b` | [B](/gateway/doctor#doctor-pages) |\n",
+    ["| Keys | Page |", "| --- | --- |", ...rows, ""].join("\n"),
   );
-  const result = spawnSync(
+  return spawnSync(
     process.execPath,
     ["--import", path.resolve("scripts/tsx.mjs"), path.resolve("scripts/check-offline-docs.mts")],
     { cwd, encoding: "utf8" },
   );
-  expect(result.stderr).toContain("docs/gateway/doctor.md is not listed");
+}
+
+it("reports unlisted reference pages in every link form, and their subpages", () => {
+  const result = checkRows(
+    "| `a` | [A](#a) |",
+    "| `b` | [B](/gateway/doctor#doctor-pages) |",
+    "| `c` | [C](</gateway/health#checks>) |",
+    '| `d` | <a href="/gateway/logging">D</a> |',
+    "| `e` | [E](/gateway/postgresql) |",
+  );
+  for (const page of ["doctor", "health", "logging", "postgresql/connection-budget"]) {
+    expect(result.stderr).toContain(`docs/gateway/${page}.md is not listed`);
+  }
+  expect(result.stderr).not.toContain("docs/gateway/configuration-reference.md is not listed");
+  expect(result.status).toBe(1);
+});
+
+it("fails on a reference row without a link it can read", () => {
+  const result = checkRows("| `a` | [A][missing] |");
+  expect(result.stderr).toContain("No link found in this row");
   expect(result.status).toBe(1);
 });
