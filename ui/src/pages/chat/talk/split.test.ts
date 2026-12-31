@@ -405,6 +405,30 @@ it.each(["Checking.", "Checking.\n\nReading the notes."])(
   },
 );
 
+it("keeps the playing step when the final drops two cleared updates", async () => {
+  const h = harness();
+  await startStream(h, "Checking.");
+  streamDelta(h, "");
+  streamDelta(h, "Reading the notes.");
+  streamDelta(h, "");
+  const answer = "Step one. Step two. Step three.";
+  streamDelta(h, answer);
+  await speechStarted.promise;
+  const audio = await finishPlayback(2);
+  expect(audio.play).toHaveBeenCalledTimes(4);
+  h.answer(answer);
+  await finishPlayback();
+  expect(h.spoken()).toEqual([
+    { text: "Checking." },
+    { text: "Reading the notes." },
+    { text: "Step one." },
+    { text: "Step two." },
+    { text: "Step three." },
+  ]);
+  expect(audio.play).toHaveBeenCalledTimes(6);
+  await h.nextCapture.promise;
+});
+
 it("keeps the opening clip already playing when a duplicate paragraph disappears", async () => {
   const h = harness();
   await startStream(h, "Try again.\n\nTry again. Keep going.");
