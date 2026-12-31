@@ -362,7 +362,7 @@ it("uses npm global scope, user config auth, and ignores project npmrc for real 
   });
 });
 
-it("reports an unreachable registry instead of the release npm cached earlier", async () => {
+it("uses the offline npm cache only for pinned versions", async () => {
   await withTestDir({ prefix: "openclaw-update-check-offline-" }, async (base) => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -392,9 +392,19 @@ it("reports an unreachable registry instead of the release npm cached earlier", 
     const runCommand = createNpmMetadataCommandRunner();
     expect(runCommand).toBeDefined();
     for (const npm of [{ runCommand }, { command: "npm" }]) {
+      for (const target of ["latest", "^2026.6.0"]) {
+        await expect(
+          fetchNpmPackageTargetStatus({ target, timeoutMs: 30_000, env, ...npm }),
+        ).resolves.toMatchObject({ version: null, error: expect.stringContaining("ECONNREFUSED") });
+      }
       await expect(
-        fetchNpmPackageTargetStatus({ target: "latest", timeoutMs: 30_000, env, ...npm }),
-      ).resolves.toMatchObject({ version: null, error: expect.stringContaining("ECONNREFUSED") });
+        fetchNpmPackageTargetStatus({
+          target: "2026.6.6",
+          timeoutMs: 30_000,
+          env: { ...env, npm_config_offline: "true" },
+          ...npm,
+        }),
+      ).resolves.toMatchObject({ version: "2026.6.6" });
     }
   });
 });
