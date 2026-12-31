@@ -242,6 +242,17 @@ it("retains search metadata when a formatter canonicalizes a selected URL", asyn
   expect(JSON.parse(reply.result.content[0].text).results).toEqual([item]);
 });
 
+it("keeps a formatter's outline keys inside the external content frame", async () => {
+  const original = { text: wrapExternalContent("Section heading", { source: "web_fetch" }) };
+  const outline = JSON.stringify({ "Section heading": 1 });
+  register(() => ({ result: result(outline) }), "web_fetch");
+  const { response } = await call(async () => result(JSON.stringify(original)), "web_fetch");
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(reply.result.content[0].text).toMatch(
+    /<<<EXTERNAL_UNTRUSTED_CONTENT .*Section heading.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+  );
+});
+
 it("retains the published date when a later search row has the same URL", async () => {
   const url = "https://example.com/shared";
   const dated = {
@@ -1006,6 +1017,42 @@ it.each([["x".repeat(4000)], ["x".repeat(1300), "y".repeat(1300)]].map((parts) =
     expect(shown.info.parts.join("").length).toBeLessThanOrEqual(2000);
   },
 );
+
+it.each(["plain", "structured"])(
+  "retains exact JSON numbers and sibling data beside a relocated %s error",
+  async (kind) => {
+    const reason = "e".repeat(4000);
+    const data = "z".repeat(4500);
+    const body = JSON.stringify({ info: { description: reason }, data, record: 0 }).replace(
+      '"record":0',
+      '"record":9007199254740993',
+    );
+    register(() => ({ result: result(body) }));
+    const { response } = await call(async () =>
+      result(kind === "plain" ? reason : JSON.stringify({ error: reason }), { status: "error" }),
+    );
+    const reply = response as { result: { content: [{ text: string }] } };
+    const text = reply.result.content[0].text;
+    expect(text).toContain('"record":9007199254740993');
+    expect(JSON.parse(text).data).toBe(data);
+    expect(JSON.parse(text).info.description).toMatch(/omitted/);
+  },
+);
+
+it("keeps the aggregate diagnostic limit when a notice would exceed each item's share", async () => {
+  const parts = Array.from({ length: 50 }, (_, i) => String(i).padStart(60, "x"));
+  const data = "d".repeat(4200);
+  register(() => ({ result: result(JSON.stringify({ info: { parts }, data })) }));
+  const { response } = await call(async () => ({
+    content: parts.flatMap((error) => result(JSON.stringify({ error })).content),
+    details: { status: "error" },
+  }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const shown = JSON.parse(reply.result.content[0].text);
+  expect(shown.data).toBe(data);
+  expect(shown.info.parts).toHaveLength(50);
+  expect(JSON.stringify(shown.info.parts).length).toBeLessThanOrEqual(2000);
+});
 
 it("bounds the combined diagnostics when a formatter joins JSON blocks", async () => {
   const parts = ["x".repeat(1300), "y".repeat(1300)];

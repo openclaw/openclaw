@@ -201,6 +201,39 @@ function mapJsonStrings(text: string, map: (value: string) => string): string {
   });
 }
 
+// The input is validated by parseErrorJson. Splice just the selected values
+// so large numbers and escapes elsewhere retain their original spelling.
+function mapRootFields(body: string, map: (key: string, raw: string) => string): string {
+  if (body.trimStart().startsWith("[")) {
+    return map("", body);
+  }
+  let depth = 0;
+  let key = "";
+  let start = -1;
+  let previous = 0;
+  let result = "";
+  for (const m of body.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]/gsu)) {
+    const token = m[0];
+    if (depth === 1 && (token === "," || token === "}") && start >= 0) {
+      result += body.slice(previous, start) + map(key, body.slice(start, m.index));
+      previous = m.index;
+      start = -1;
+    }
+    if (token === "{" || token === "[") {
+      depth++;
+    } else if (token === "}" || token === "]") {
+      depth--;
+    } else if (depth === 1 && start === -1) {
+      if (token.startsWith('"')) {
+        key = JSON.parse(token);
+      } else if (token === ":") {
+        start = m.index + 1;
+      }
+    }
+  }
+  return result + body.slice(previous);
+}
+
 function shortenJsonText(text: string, note: string, maxChars: number): string {
   for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
     const shown = mapJsonStrings(text, (item) =>
@@ -261,46 +294,55 @@ function shortenErrorJson(
         : shown,
     );
   }
-  // A formatter can relocate a diagnostic alongside a top-level message.
-  // Budget every occurrence together, excluding the unrelated data.
-  const data = Array.isArray(value)
-    ? value
-    : Object.fromEntries(Object.entries(value).filter(([key]) => !Object.hasOwn(fields, key)));
-  const other = JSON.stringify(data);
-  let moved = 0;
+  const encoded = JSON.stringify(fields);
+  const moved: string[] = [];
   if (options.originalErrors.size) {
-    mapJsonStrings(other, (item) => {
-      if (options.originalErrors.has(item)) {
-        fields[moved++] = item;
+    mapRootFields(body, (key, raw) => {
+      if (!Object.hasOwn(fields, key)) {
+        mapJsonStrings(raw, (item) => {
+          if (options.originalErrors.has(item)) {
+            moved.push(item);
+          }
+          return item;
+        });
       }
-      return item;
+      return raw;
     });
   }
-  const encoded = JSON.stringify(fields);
-  if (!isOversizedToolErrorText(encoded, maxChars)) {
+  const movedSize = encodedLength(JSON.stringify(moved));
+  const fieldSize = encodedLength(encoded);
+  if (fieldSize + movedSize <= maxChars) {
     return text;
   }
-  let shown = shortenJsonText(encoded, note, maxChars);
-  if (isOversizedToolErrorText(shown, maxChars)) {
-    shown = collapseErrorFields(fields, note, maxChars);
+  const fieldLimit = moved.length
+    ? Math.max(Math.floor(maxChars / 2), maxChars - movedSize)
+    : maxChars;
+  let shown = shortenJsonText(encoded, note, fieldLimit);
+  if (isOversizedToolErrorText(shown, fieldLimit)) {
+    shown = collapseErrorFields(fields, note, fieldLimit);
   }
   const shortened: Record<string, unknown> = JSON.parse(shown);
-  let index = 0;
-  const restored = moved
-    ? JSON.parse(
-        mapJsonStrings(other, (item) => {
-          if (!options.originalErrors.has(item)) {
-            return item;
-          }
-          const replacement = shortened[index++];
-          return typeof replacement === "string" ? replacement : item;
-        }),
-      )
-    : data;
-  if (Array.isArray(value)) {
-    return rebuild(JSON.stringify(restored));
-  }
-  return rebuild(JSON.stringify({ ...restored, ...readErrorFields(shortened) }));
+  const share = Math.floor((maxChars - encodedLength(shown) - 2) / Math.max(1, moved.length)) - 5;
+  const restore = mapRootFields(body, (key, raw) => {
+    if (Object.hasOwn(fields, key)) {
+      return shown === encoded ? raw : JSON.stringify(shortened[key]);
+    }
+    if (!moved.length) {
+      return raw;
+    }
+    return mapJsonStrings(raw, (item) => {
+      const fits = (s: string) => encodedLength(JSON.stringify(s)) <= share + 4;
+      if (!options.originalErrors.has(item) || fits(item)) {
+        return item;
+      }
+      const replacement = shortenToolErrorText(item, note, share);
+      if (fits(replacement)) {
+        return replacement;
+      }
+      return fits("[omitted]") ? "[omitted]" : "";
+    });
+  });
+  return rebuild(restore);
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
@@ -367,6 +409,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     const json = parseErrorJson(block.text);
     if (!json) {
       originalPlain.push(block.text);
+      originalErrors.add(block.text);
     } else {
       for (const field of Object.values(readErrorFields(json.value))) {
         if (typeof field === "string") {
@@ -382,7 +425,22 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const whole =
     typeof details.mcpServer === "string" ||
     (originalPlain.length > 0 &&
-      !blocks.some(({ json }) => json && Object.keys(readErrorFields(json.value)).length > 0));
+      !blocks.some(({ json }) => {
+        if (!json) {
+          return false;
+        }
+        if (Object.keys(readErrorFields(json.value)).length > 0) {
+          return true;
+        }
+        let moved = false;
+        mapJsonStrings(json.body, (item) => {
+          if (originalErrors.has(item)) {
+            moved = true;
+          }
+          return item;
+        });
+        return moved;
+      }));
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks

@@ -84,8 +84,6 @@ function presentExternalRewrite(
       if (source !== "web_search") {
         return after.map((value, index) => frame(previous[index], value));
       }
-      // A formatter can change the URL and reorder rows. Preserve unchanged
-      // fields (including publication dates) by value within each column.
       const columns = new Map<string, Set<string>>();
       for (const row of previous) {
         if (!isRecord(row)) {
@@ -125,7 +123,19 @@ function presentExternalRewrite(
     return after;
   }
   try {
-    return JSON.stringify(frame(JSON.parse(original), JSON.parse(text)));
+    const producerKeys = new Set<string>();
+    const previous: unknown = JSON.parse(original, (key, value: unknown) => {
+      producerKeys.add(key);
+      return value;
+    });
+    let hasNewKeys = false;
+    const next: unknown = JSON.parse(text, (key, value: unknown) => {
+      if (!producerKeys.has(key)) {
+        hasNewKeys = true;
+      }
+      return value;
+    });
+    return hasNewKeys ? wrap(text) : JSON.stringify(frame(previous, next));
   } catch {
     return wrap(text);
   }
