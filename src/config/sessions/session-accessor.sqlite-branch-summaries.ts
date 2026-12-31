@@ -4,7 +4,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
-import type { SessionBranchPosition, SessionBranchScan } from "./session-history-read.types.js";
+import type { SessionBranchPosition } from "./session-history-read.types.js";
 import {
   extractSessionBranchHeadline,
   projectSessionBranchEntry,
@@ -22,8 +22,7 @@ type BranchTree = SessionTranscriptTree<BranchEntry>;
 type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined };
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
 type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
-type ScanProgress = Pick<SessionBranchPosition, "maxSeq"> &
-  Partial<Pick<SessionBranchScan, "parts">>;
+type ScanProgress = Pick<SessionBranchPosition, "maxSeq"> & { parts?: readonly string[] };
 type ScanPart = Pick<SessionBranchPosition, "maxSeq"> & { part?: string; resumed: boolean };
 type ScanStop = Int32Array<SharedArrayBuffer>;
 type BranchEntry = SessionBranchTranscriptEntry | undefined;

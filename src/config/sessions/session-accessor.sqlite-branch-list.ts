@@ -86,7 +86,10 @@ export async function listSessionBranches(
               database,
               sessionKey: sourceKey,
               previous,
-              scan: scan && { ...scan, parts: sendParts ? scan.parts : undefined },
+              scan: scan && {
+                ...scan,
+                parts: sendParts ? scan.parts.map((part) => part.toString("base64")) : undefined,
+              },
               ...(params.signal ? { maxRows: BRANCH_SCAN_PART_ROWS } : {}),
             },
             params.signal,
@@ -96,7 +99,10 @@ export async function listSessionBranches(
           }
           sendParts = result.part === undefined;
           if (result.part !== undefined) {
-            const parts = [...((result.resumed && scan?.parts) || []), result.part];
+            const parts = [
+              ...((result.resumed && scan?.parts) || []),
+              Buffer.from(result.part, "base64"),
+            ];
             scan = advanceSessionBranchScan(database.path, sourceKey, scan ?? previous, {
               ...result.position,
               parts,

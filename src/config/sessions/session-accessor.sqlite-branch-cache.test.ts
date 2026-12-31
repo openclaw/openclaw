@@ -169,7 +169,7 @@ function progress(maxSeq: number, generation = "generation", bytes = 1) {
     generation,
     maxSeq,
     source: { sessionId: "key", databaseIdentity: "database" },
-    parts: ["p".repeat(bytes)],
+    parts: [Buffer.alloc(bytes)],
   };
 }
 
@@ -195,6 +195,30 @@ it("keeps the furthest scan progress of the current transcript", async () => {
   const rewritten = [0, 1].map((seq) => progress(seq, "rewritten", oversized.parts[0]!.length));
   expect(advance(advance(keptScan(), rewritten[0]!), rewritten[1]!)).toBe(rewritten[1]);
   expect(keptScan()).toBeUndefined();
+});
+
+it("shares one byte limit between kept scan parts and lists", async () => {
+  const { advance, keptScan, list, store } = await openScanCache();
+  const first = advance(undefined, progress(0));
+  const part = Buffer.alloc(8 * 1024);
+  const bytesJustUnderLimit = Array.from({ length: 1023 }, () => part);
+  const crowded = { ...progress(1), parts: bytesJustUnderLimit };
+  expect(advance(first, crowded)).toBe(crowded);
+  expect(keptScan()).toEqual(first);
+
+  const other = snapshot("other", "x".repeat(1_600_000));
+  store(other, undefined, "other");
+  advance(first, progress(1, "generation", 9 * 1024 * 1024));
+  expect(keptScan()).toEqual(first);
+  expect(list("other")).toBeDefined();
+
+  const large = progress(1, "generation", 5 * 1024 * 1024);
+  advance(first, large);
+  expect(list("other")).toBeUndefined();
+  expect(keptScan()).toBeDefined();
+  store(other, undefined, "other");
+  expect(keptScan()).toBeUndefined();
+  expect(list("other")).toBeDefined();
 });
 
 it("replaces scan progress with the list that was read from it", async () => {

@@ -42,7 +42,7 @@ export type SessionBranchSummaryReadRequest = {
   database: { agentId: string; path: string };
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
-  scan?: SessionBranchPosition & { parts?: SessionBranchScan["parts"] };
+  scan?: SessionBranchPosition & { parts?: readonly string[] };
   maxRows?: number;
   stop?: Int32Array<SharedArrayBuffer>;
 };
@@ -277,10 +277,14 @@ export function advanceSessionBranchScan(
   if (list && !wasSent(list, sent)) {
     return scan;
   }
+  const partSizes = scan.parts.map((part) => part.buffer.byteLength);
   const entry = chargedEntry(
     key,
     { ...scan, branches: [], writeToken: undefined },
-    scan.parts.reduce((bytes, part) => bytes + part.length, 0),
+    partSizes.reduce(
+      (bytes, size) => bytes + size,
+      estimateRetainedDataSize([partSizes]).approximateBytes,
+    ),
   );
   if (
     entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES ||

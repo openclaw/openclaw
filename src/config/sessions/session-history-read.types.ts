@@ -37,7 +37,7 @@ export type SessionBranchPosition = SessionTranscriptWatermark & {
   source: { sessionId: string; databaseIdentity: string };
 };
 
-export type SessionBranchScan = SessionBranchPosition & { parts: readonly string[] };
+export type SessionBranchScan = SessionBranchPosition & { parts: readonly Buffer[] };
 
 export type SessionBranchSummaryReadResult =
   | ({ status: "ok" } & SessionBranchSummarySnapshot)
