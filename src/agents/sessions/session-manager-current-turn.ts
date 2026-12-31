@@ -27,6 +27,8 @@ export const sessionManagerReadInitialContext: unique symbol = Symbol.for(
   "openclaw.session-manager.read-initial-context",
 );
 
+export const sessionManagerReadCompactionBranch = Symbol("readCompactionBranch");
+
 export const embeddedModelToolBudget = Symbol("embeddedModelToolBudget");
 
 export const sessionManagerInheritedMessages: unique symbol = Symbol.for(

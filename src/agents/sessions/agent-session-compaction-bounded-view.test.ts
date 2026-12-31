@@ -254,7 +254,7 @@ it("keeps history loaded for compaction when the session reloads", async () => {
   expect(reloaded.filter((message, index) => message !== loaded[index])).toEqual([]);
 });
 
-it("measures each stored entry once when compacting before the history limit", async () => {
+it("does not serialize stored entries to choose a model-limit checkpoint", async () => {
   const { dir, scope } = await seedSession("compaction-measures-once", false);
   const manager = await SessionManager.openAsync(scope, dir, {
     maxBytes: 1024 * 1024,
@@ -274,14 +274,13 @@ it("measures each stored entry once when compacting before the history limit", a
   try {
     const compacted = await session[agentSessionRunWarmCompaction](undefined, {
       timeoutMs: 60_000,
-      reason: "history_guard",
-      historyGuardLimits: { maxBytes: 1024 * 1024, maxEvents: 1_000 },
+      reason: "threshold",
     });
     expect(compacted).toBeDefined();
     const measured = stringify.mock.calls.filter(
       ([value]) => value?.type === "message" && value.id === firstId && value.message !== undefined,
     );
-    expect(measured).toHaveLength(1);
+    expect(measured).toHaveLength(0);
   } finally {
     stringify.mockRestore();
     session.dispose();

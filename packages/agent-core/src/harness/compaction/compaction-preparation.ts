@@ -499,11 +499,7 @@ function prepareCompactionSource<
   );
 
   const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
-  const emptyTailEntryId =
-    cutPoint.firstKeptEntryIndex === boundaryEnd && !constraints?.requestBoundary?.preserve
-      ? constraints?.storedHistory?.emptyTailEntryId
-      : undefined;
-  if (cutPoint.firstKeptEntryIndex === boundaryEnd && !emptyTailEntryId) {
+  if (cutPoint.firstKeptEntryIndex === boundaryEnd) {
     return err(
       new CompactionError(
         "summarization_failed",
@@ -512,7 +508,7 @@ function prepareCompactionSource<
     );
   }
   const firstKeptEntry = effectiveEntries[cutPoint.firstKeptEntryIndex];
-  const firstKeptEntryId = firstKeptEntry?.id ?? emptyTailEntryId;
+  const firstKeptEntryId = firstKeptEntry?.id;
   if (!firstKeptEntryId) {
     return err(
       new CompactionError(
@@ -522,15 +518,10 @@ function prepareCompactionSource<
     );
   }
 
-  const historyEnd = constraints?.storedHistory
-    ? boundaryEnd
-    : cutPoint.isSplitTurn
-      ? cutPoint.turnStartIndex
-      : cutPoint.firstKeptEntryIndex;
+  const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
   const messagesToSummarize: M[] = [...resetPreludeMessages];
   const turnPrefixMessages: M[] = [];
-  const summarizeEnd = constraints?.storedHistory ? boundaryEnd : cutPoint.firstKeptEntryIndex;
-  for (let i = boundaryStart; i < summarizeEnd; i++) {
+  for (let i = boundaryStart; i < cutPoint.firstKeptEntryIndex; i++) {
     const entry = effectiveEntries.at(i);
     const msg = entry ? source.message(entry) : undefined;
     if (msg && entry) {

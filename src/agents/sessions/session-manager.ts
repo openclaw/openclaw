@@ -29,6 +29,7 @@ import type {
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
 import { isRetiredCompactionReplay } from "../../config/sessions/session-model-context-entry.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -69,6 +70,7 @@ import {
 } from "./session-manager-core.js";
 import {
   sessionManagerInheritedMessages,
+  sessionManagerReadCompactionBranch,
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
@@ -335,6 +337,40 @@ export class SessionManager extends SessionManagerBranching {
         );
       },
     );
+  }
+
+  async [sessionManagerReadCompactionBranch](modelToolMaxChars: number, signal: AbortSignal) {
+    const target = this.persistenceTarget;
+    const limits = this.boundedContextLimits;
+    if (!target || !limits || "compaction" in limits || !this.boundedHistoryTruncated) {
+      return undefined;
+    }
+    const version = this.getTranscriptSnapshotVersion();
+    const initial = this.captureTranscriptView();
+    const branch = await readSessionManagerModelContextAsync(
+      target,
+      { limits: { ...limits, modelToolMaxChars }, signal },
+      (snapshot) => {
+        if (
+          !version ||
+          !snapshot.version ||
+          !sameSessionTranscriptContextVersion(version, snapshot.version)
+        ) {
+          throw new Error("Session changed before reading the active history for compaction");
+        }
+        return SessionManager.fromSelectedEntries(snapshot.events, this.cwd, snapshot.version)[
+          sessionManagerReadTranscriptBranch
+        ]();
+      },
+      this,
+    );
+    const current = this.captureTranscriptView();
+    if (
+      Object.keys(initial).some((key) => Reflect.get(initial, key) !== Reflect.get(current, key))
+    ) {
+      throw new Error("Session changed while reading the active history for compaction");
+    }
+    return branch;
   }
 
   flushPendingPersistence(): void {}

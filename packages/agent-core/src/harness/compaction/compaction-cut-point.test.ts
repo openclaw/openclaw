@@ -276,95 +276,54 @@ describe("findCutPoint", () => {
     ).toEqual({ firstKeptEntryIndex: 2, turnStartIndex: -1, isSplitTurn: false });
   });
 
-  it.each([
-    { maxBytes: 600, maxEvents: 6, firstKeptEntryIndex: 1 },
-    { maxBytes: 599, maxEvents: 6, firstKeptEntryIndex: 2 },
-    { maxBytes: 600, maxEvents: 5, firstKeptEntryIndex: 2 },
-    { maxBytes: 100, maxEvents: 6, firstKeptEntryIndex: 6 },
-  ])(
-    "retains adjacent state within $maxBytes bytes and $maxEvents events",
-    ({ maxBytes, maxEvents, firstKeptEntryIndex }) => {
-      const states = [
-        { type: "model_change", provider: "test-provider", modelId: "retained-model" },
-        { type: "thinking_level_change", thinkingLevel: "high" },
-        { type: "custom", customType: "plugin-state", data: { enabled: true } },
-        { type: "session_info", name: "Retained session" },
-        { type: "label", targetId: "entry-6", label: "Retained label" },
-      ] as const;
-      const entries: SessionTreeEntry[] = [
-        messageEntry(userText("Earlier work", 1), 0),
-        ...states.map((state, index) =>
-          Object.assign(
-            {
-              id: `entry-${index + 1}`,
-              parentId: `entry-${index}`,
-              timestamp: new Date(2).toISOString(),
-            },
-            state,
-          ),
-        ),
-        messageEntry(userText("Continue here", 3), 6),
-      ];
-      expect(
-        findCutPoint(entries, 0, entries.length, 1, {
-          storedHistory: {
-            maxBytes,
-            targetBytes: maxBytes,
-            maxEvents,
-            entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
-            emptyTailEntryId: "checkpoint",
+  it("retains adjacent model, thinking and session state before the kept message", () => {
+    const states = [
+      { type: "model_change", provider: "test-provider", modelId: "retained-model" },
+      { type: "thinking_level_change", thinkingLevel: "high" },
+      { type: "custom", customType: "plugin-state", data: { enabled: true } },
+      { type: "session_info", name: "Retained session" },
+      { type: "label", targetId: "entry-6", label: "Retained label" },
+    ] as const;
+    const entries: SessionTreeEntry[] = [
+      messageEntry(userText("Earlier work", 1), 0),
+      ...states.map((state, index) =>
+        Object.assign(
+          {
+            id: `entry-${index + 1}`,
+            parentId: `entry-${index}`,
+            timestamp: new Date(2).toISOString(),
           },
-        }),
-      ).toMatchObject({ firstKeptEntryIndex, isSplitTurn: false });
-    },
-  );
+          state,
+        ),
+      ),
+      messageEntry(userText("Continue here", 3), 6),
+    ];
+    expect(findCutPoint(entries, 0, entries.length, 1)).toMatchObject({
+      firstKeptEntryIndex: 1,
+      isSplitTurn: false,
+    });
+  });
 
   const image = [{ type: "image" as const, data: "AAAA", mimeType: "image/jpeg" }];
   it.each([
     { name: "keeps unseen images", content: image, kept: 1 },
-    { name: "keeps unseen images at the stored size limit", content: image, stored: 150, kept: 1 },
     { name: "drops images over the token limit", content: image, maxTokens: 100, kept: 3 },
     { name: "drops a text result", content: "page text", kept: 3 },
   ])("$name before a later user message", (testCase) => {
-    const { content, maxTokens, stored, kept } = testCase;
+    const { content, maxTokens, kept } = testCase;
     const entries = [
       userText("Read the page", 1),
       assistant([toolCall("read", {}, "call-1")], { stopReason: "toolUse" }),
       toolResult(content),
       userText("Focus on the table", 4),
     ].map(messageEntry);
-    const cut = findCutPoint(entries, 0, entries.length, 1, {
-      ...(stored
-        ? {
-            storedHistory: {
-              maxBytes: stored,
-              targetBytes: stored,
-              maxEvents: 10,
-              entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
-              emptyTailEntryId: "checkpoint",
-            },
-          }
-        : {}),
-      ...(maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : {}),
-    });
-    expect(cut.firstKeptEntryIndex).toBe(kept);
-  });
-
-  it.each([
-    { name: "stops at the target", newest: 100, kept: 3 },
-    { name: "keeps a newest message above the target", newest: 350, kept: 4 },
-    { name: "drops a newest message above the limit", newest: 450, kept: 5 },
-  ])("$name when stored size limits the kept history", ({ newest, kept }) => {
-    const entries = [1, 2, 3, 4, 5].map((n) => messageEntry(userText(`Request ${n}`, n), n - 1));
-    const cut = findCutPoint(entries, 0, entries.length, 1_000, {
-      storedHistory: {
-        maxBytes: 400,
-        targetBytes: 200,
-        maxEvents: 10,
-        entryBytes: new Map(entries.map((entry, i) => [entry.id, i === 4 ? newest : 100])),
-        emptyTailEntryId: "checkpoint",
-      },
-    });
+    const cut = findCutPoint(
+      entries,
+      0,
+      entries.length,
+      1,
+      maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : undefined,
+    );
     expect(cut.firstKeptEntryIndex).toBe(kept);
   });
 
