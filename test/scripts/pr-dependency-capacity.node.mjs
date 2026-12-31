@@ -18,7 +18,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -2555,6 +2555,85 @@ if pr_prepare_cache_owner; then echo 'accepted altered helper' >&2; exit 99; fi
 );
 
 test(
+  "selected retirement reads only a bounded stable regular plan",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const fifo = join(f.root, "plan-fifo");
+    succeeded(f.run("mkfifo", [fifo]));
+    const directory = join(f.root, "plan-directory");
+    mkdirSync(directory);
+    const regular = join(f.root, "plan.json");
+    writeFileSync(regular, "{}");
+    const alias = join(f.root, "plan-alias");
+    symlinkSync(regular, alias);
+    const oversized = join(f.root, "plan-large");
+    writeFileSync(oversized, Buffer.alloc(1024 ** 2 + 1));
+    const empty = join(f.root, "plan-empty");
+    writeFileSync(empty, "");
+    for (const path of [fifo, directory, alias, oversized, empty, regular]) {
+      const result = f.run(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { retireDependencyCache } from ${JSON.stringify(pathToFileURL(lifetime).href)};
+let reads = 0;
+const read = fs.readSync;
+fs.readSync = (...args) => { reads++; return read(...args); };
+syncBuiltinESMExports();
+try { retireDependencyCache(${JSON.stringify(path)}, "0".repeat(64), 1000); throw new Error("accepted plan"); }
+catch (error) {
+  if (error.retirement?.reason !== ${JSON.stringify(path === regular ? "plan-seal-differs" : "preimage-changed")}) throw error;
+}
+if (${JSON.stringify(path !== regular)} && reads !== 0) throw new Error("read refused plan bytes");
+`,
+        ],
+        { timeout: 2000, killSignal: "SIGKILL" },
+      );
+      succeeded(result, basename(path));
+      assert.equal(existsSync(join(f.root, ".cache")), false);
+    }
+    for (const change of ["replacement", "growth", "truncation"]) {
+      writeFileSync(regular, "{}");
+      const result = f.run(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { retireDependencyCache } from ${JSON.stringify(pathToFileURL(lifetime).href)};
+const path = ${JSON.stringify(regular)}, change = ${JSON.stringify(change)};
+const open = fs.openSync, close = fs.closeSync, read = fs.readSync;
+let opened, closed = false, reads = 0;
+fs.openSync = (value, ...args) => {
+  const fd = open(value, ...args);
+  if (value === path && opened === undefined) {
+    opened = fd;
+    if (change === "replacement") { fs.renameSync(path, path + ".old"); fs.writeFileSync(path, "{}"); }
+    else if (change === "growth") fs.appendFileSync(path, " ");
+    else fs.truncateSync(path, 1);
+  }
+  return fd;
+};
+fs.closeSync = (fd) => { if (fd === opened) closed = true; return close(fd); };
+fs.readSync = (...args) => { reads++; return read(...args); };
+syncBuiltinESMExports();
+try { retireDependencyCache(path, "0".repeat(64), 1000); throw new Error("accepted changed plan"); }
+catch (error) { if (error.retirement?.reason !== "preimage-changed") throw error; }
+if (reads !== 0 || !closed) throw new Error("changed plan was read or descriptor leaked");
+`,
+      ]);
+      succeeded(result, change);
+      assert.equal(existsSync(join(f.root, ".cache")), false);
+    }
+  },
+);
+
+test(
   "retained frozen reader receives an atomic current-owner hold before projection",
   { skip: process.platform === "win32" },
   async (t) => {
@@ -2653,6 +2732,36 @@ console.log(JSON.stringify(planDependencyCacheRetirement(${JSON.stringify(keys[0
     const planPath = join(f.root, "plan.json");
     writeFileSync(planPath, planResult.stdout);
     const digest = createHash("sha256").update(planResult.stdout).digest("hex");
+    const ledgerBeforeExpiry = readFileSync(join(cache, "lifetime.sqlite"));
+    run("detach-deadline", (_anchor, _fd, child) =>
+      succeeded(
+        child(`
+const { performance } = await import("node:perf_hooks");
+let clock = 0, inspected = false, finalReads = 0, renames = 0;
+Object.defineProperty(performance, "now", { value: () => clock });
+const spawn = cp.spawnSync, list = fs.readdirSync, rename = fs.renameSync;
+cp.spawnSync = (command, args, options) => {
+  const candidate = options?.input && JSON.parse(options.input).candidates?.[0];
+  if (!candidate?.settledInstallation) return spawn(command, args, options);
+  if (!candidate.checkOnly || inspected) throw new Error("started another worker");
+  inspected = true;
+  return {status:0, stdout:JSON.stringify({results:[{id:candidate.id, state:"verified"}]}), stderr:""};
+};
+fs.readdirSync = (path, ...args) => {
+  const result = list(path, ...args);
+  if (inspected && path === cache && ++finalReads === 2) clock = 55_001;
+  return result;
+};
+fs.renameSync = (...args) => { renames++; return rename(...args); };
+syncBuiltinESMExports();
+try { api.retireDependencyCache(${JSON.stringify(planPath)}, ${JSON.stringify(digest)}, 55000); throw new Error("accepted expired detach"); }
+catch (error) { if (error.retirement?.reason !== "operation-timeout" || error.retirement.committed !== false) throw error; }
+if (finalReads < 2 || renames !== 0) throw new Error("detached after final checks exhausted budget");
+`),
+      ),
+    );
+    assert.deepEqual(identity(entry), before);
+    assert.deepEqual(readFileSync(join(cache, "lifetime.sqlite")), ledgerBeforeExpiry);
     run("interrupt", (_anchor, _fd, child) =>
       succeeded(
         child(`

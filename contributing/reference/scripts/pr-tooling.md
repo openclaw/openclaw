@@ -1052,6 +1052,9 @@ scripts/pr dependency-cache-retire --dry-run --key <key> > retirement.json
 scripts/pr dependency-cache-retire retirement.json --plan-sha256 <SHA256> --confirmed-no-running-tools
 ```
 
+Use a nonempty regular plan file of at most 1 MiB. Symlinks, special files and
+a changed plan file refuse before cache access.
+
 Run both modes from a current official-main wrapper. A mismatched linked launcher
 refuses before canonical substitution or extraction, including with developer
 opt-in. This command does not fall back to an older wrapper. Matching linked code

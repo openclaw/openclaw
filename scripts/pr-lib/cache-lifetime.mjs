@@ -10,6 +10,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -2391,7 +2392,49 @@ export function planDependencyCacheRetirement(key, timeoutMs) {
 export function retireDependencyCache(planPath, planSha256, timeoutMs) {
   const selected = retirementOperation(timeoutMs);
   retirementRemaining(selected);
-  const bytes = readFileSync(planPath);
+  const changedPlan = () =>
+    Object.assign(new Error("PR dependency retirement plan preimage changed"), {
+      retirement: { reason: "preimage-changed" },
+    });
+  const before = lstatSync(planPath, { bigint: true });
+  // A FIFO can block before the deadline is checked again. Bound regular-file
+  // reads too, so concurrent growth cannot turn plan admission into an unbounded read.
+  if (!before.isFile() || before.size < 1n || before.size > 1_048_576n) {
+    throw changedPlan();
+  }
+  const unchanged = (stat) =>
+    stat?.isFile() &&
+    same(before, stat) &&
+    ["size", "mtimeNs", "ctimeNs"].every((key) => before[key] === stat[key]);
+  retirementRemaining(selected);
+  const fd = openSync(planPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let bytes;
+  try {
+    if (
+      !unchanged(fstatSync(fd, { bigint: true })) ||
+      !unchanged(lstatSync(planPath, { bigint: true }))
+    ) {
+      throw changedPlan();
+    }
+    bytes = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      retirementRemaining(selected);
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) {
+        throw changedPlan();
+      }
+      offset += count;
+    }
+    if (
+      !unchanged(fstatSync(fd, { bigint: true })) ||
+      !unchanged(lstatSync(planPath, { bigint: true, throwIfNoEntry: false }))
+    ) {
+      throw changedPlan();
+    }
+    retirementRemaining(selected);
+  } finally {
+    closeSync(fd);
+  }
   if (
     !/^[a-f0-9]{64}$/.test(planSha256) ||
     createHash("sha256").update(bytes).digest("hex") !== planSha256
@@ -2498,6 +2541,8 @@ export function retireDependencyCache(planPath, planSha256, timeoutMs) {
           // or adopt a case-only alias of the sealed canonical stage.
           assertRetirementPath(context.cache, resumed ? entry : detached);
           assertRetirementPath(context.cache, resumed ? detached : entry, plan.installation);
+          // Directory checks consume the same budget as the detach they admit.
+          retirementRemaining(selected);
           if (!resumed) {
             selected.stage = "unknown";
             renameSync(entry, detached);

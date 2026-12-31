@@ -1378,6 +1378,21 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result["results"][0]["census"], {"phase": "before", "category": "identity-denied"})
         self.assertTrue(self.anchor.exists())
 
+    def test_batch_preserves_installation_census_failure(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        for category in ("filesystem-unsupported", "mount-input"):
+            with self.subTest(category=category), \
+                    mock.patch.object(OWNER, "process_scan", return_value=({}, OWNER.FileReferences())), \
+                    mock.patch.object(OWNER, "verify_installation_volume",
+                                      side_effect=OWNER.CensusFailure("installation", category)):
+                result = OWNER.batch({"candidates": [self.candidate], "limit": 1, "timeoutMs": 55_000})
+            self.assertEqual(result["results"][0], {
+                "id": "anchor", "state": "blocked", "reason": "process-census-unavailable",
+                "census": {"phase": "installation", "category": category},
+            })
+            self.assertTrue(self.anchor.is_dir())
+
     def test_settled_check_only_then_descriptor_removal_preserves_neighbor(self):
         self.candidate.pop("lease")
         self.candidate.update(settledInstallation=True, checkOnly=True)

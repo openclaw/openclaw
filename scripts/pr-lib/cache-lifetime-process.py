@@ -1076,7 +1076,7 @@ def batch(request):
             continue
         result = retire(item, scan, time.time(), operation)
         if item.get("settledInstallation") and (failure or result.get("reason") == "process-census-unavailable"):
-            result["census"] = failure or {"phase": "census", "category": "unavailable"}
+            result["census"] = failure or result.get("census") or {"phase": "census", "category": "unavailable"}
         removed += result["state"] == "retired"
         results.append(result)
     # Reaping failure outlives the work budget. Keep it separate from a later
