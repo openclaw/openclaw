@@ -314,7 +314,8 @@ export function coalesceAgentRunFrames(
       segmentId = undefined;
       const nextBoundaryId = groupBoundaryId(boundaryGroup);
       if (boundaryGroup.role === "user") {
-        turnMessageId = readSessionMessageIdentity(boundaryGroup.messages[0]?.message)?.id;
+        turnMessageId =
+          readSessionMessageIdentity(boundaryGroup.messages[0]?.message)?.id ?? undefined;
       }
       if (
         boundaryGroup.role === "user" ||
