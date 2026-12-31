@@ -9,7 +9,13 @@ const sessionKey = "agent:main:main";
 suite.define(() => {
   it.each([
     { name: "approved", status: "allowed", decision: "allow-once", text: "Allowed: git push" },
-    { name: "still-open", status: "pending", text: "Waiting for your decision: git push" },
+    { name: "still-open", status: "pending", text: "Your decision wasn’t saved. Choose again." },
+    {
+      name: "refused",
+      status: "pending",
+      text: "Couldn’t complete this request. Ask an admin to grant the required access.",
+      failure: { code: "FORBIDDEN", message: "missing scope: operator.approvals" },
+    },
     { name: "decided-by-other", status: "denied", decision: "deny", text: "Denied: git push" },
     {
       name: "reconnected",
@@ -48,15 +54,17 @@ suite.define(() => {
       if (scenario.disconnect) {
         await gateway.closeLatest(1006, "");
       } else {
-        await gateway.rejectDeferred("approval.resolve", {
-          code: "UNAVAILABLE",
-          message: "request timed out",
-        });
+        await gateway.rejectDeferred(
+          "approval.resolve",
+          scenario.failure ?? { code: "UNAVAILABLE", message: "request timed out" },
+        );
       }
       const capture = () =>
         page.screenshot({ path: path.join(suite.artifactDir, `readback-${scenario.name}.png`) });
       try {
-        await page.getByText(scenario.text, { exact: true }).waitFor();
+        await (scenario.status === "pending" ? card.getByRole("alert") : page)
+          .getByText(scenario.text, { exact: true })
+          .waitFor();
       } catch (error) {
         await capture();
         throw error;

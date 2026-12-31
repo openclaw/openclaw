@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { showToast } from "../lib/toast.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -52,6 +53,7 @@ const reviewOnly =
 registerApprovalsEnglish();
 const unconfirmed =
   "Couldn’t confirm your decision. Refresh to check its status before trying again.";
+const notSaved = "Your decision wasn’t saved. Choose again.";
 const notFound = () =>
   Object.assign(new Error("approval not found"), { details: { reason: "APPROVAL_NOT_FOUND" } });
 const record = (id: string, status: string, decision?: string) => ({
@@ -91,7 +93,7 @@ function fixture(
 function expectQueue(overlays: Overlays, ...ids: string[]) {
   expect(overlays.snapshot.approvalQueue.map((entry) => entry.id)).toEqual(ids);
 }
-function expectError(overlays: Overlays, id: string, text: string) {
+function expectError(overlays: Overlays, id: string, text: string | undefined) {
   expect(overlays.snapshot.approvalErrors.get(id)).toBe(text);
 }
 
@@ -584,7 +586,7 @@ describe("application approval overlays", () => {
     { change: { hello: null }, error: reviewOnly },
     {
       change: { phase: "reconnecting" as const },
-      error: "Connect to the Gateway to change sessions.",
+      error: undefined,
     },
   ])("rejects a rendered action after an unpublished $change update", async ({ change, error }) => {
     const request = successfulRequest();
@@ -706,7 +708,6 @@ describe("application approval overlays", () => {
     ["denied by someone else", record("lost", "denied", "deny"), "Denied: echo lost", []],
     ["expired", record("lost", "expired"), "Expired: echo lost", []],
     ["gone", null, "Expired or no longer available: echo lost", []],
-    ["still open", record("lost", "pending"), "Waiting for your decision: echo lost", ["lost"]],
   ] as const)(
     "reads back a decision whose answer was lost: %s",
     async (_name, reply, text, ids) => {
@@ -735,6 +736,69 @@ describe("application approval overlays", () => {
       expect(decisionsSent(request)).toBe(1);
     },
   );
+
+  it.each([
+    ["the answer was lost", new Error("request timed out"), notSaved],
+    [
+      "the Gateway could not store it",
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "approval resolve unavailable" }),
+      notSaved,
+    ],
+    [
+      "the Gateway refused it",
+      new GatewayRequestError({ code: "INVALID_REQUEST", message: "Update this app to decide." }),
+      "Update this app to decide.",
+    ],
+    [
+      "access is missing",
+      new GatewayRequestError({
+        code: "FORBIDDEN",
+        message: "missing scope: operator.approvals",
+      }),
+      "Couldn’t complete this request. Ask an admin to grant the required access.",
+    ],
+  ])("says why a decision had no effect when %s", async (_name, failure, text) => {
+    vi.mocked(showToast).mockClear();
+    const request = vi.fn<RequestFn>(async (method) => {
+      if (method === "approval.resolve") {
+        throw failure;
+      }
+      return method === "approval.get" ? record("open", "pending") : [];
+    });
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("open", 1_000);
+    await overlays.decideApproval("allow-once", "open");
+    expectQueue(overlays, "open");
+    expectError(overlays, "open", text);
+    expect(overlays.snapshot.approvalBusy).toBe(false);
+    expect(showToast).not.toHaveBeenCalled();
+    expect(decisionsSent(request)).toBe(1);
+  });
+
+  it("unlocks the buttons within ten seconds when the record never arrives", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn(
+      (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) =>
+        method === "approval.resolve"
+          ? Promise.reject(new Error("request timed out"))
+          : method === "approval.get"
+            ? new Promise<unknown>((_resolve, reject) => {
+                if (options?.timeoutMs) {
+                  setTimeout(() => reject(new Error("request timed out")), options.timeoutMs);
+                }
+              })
+            : Promise.resolve([]),
+    );
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("silent", Date.now());
+    void overlays.decideApproval("allow-once", "silent");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(overlays.snapshot.approvalBusy).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(overlays.snapshot.approvalBusy).toBe(false);
+    expectError(overlays, "silent", unconfirmed);
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+  });
 
   it("reads a lost decision back after the connection returns", async () => {
     vi.mocked(showToast).mockClear();

@@ -681,7 +681,7 @@ describe("exec approval card", () => {
 
     view.update({ busy: false, error: "Approval failed: connection lost" });
     flush();
-    expect(view.getByRole("alert").textContent?.trim()).not.toBe("");
+    expect(view.getByRole("alert").textContent?.trim()).toBe("Approval failed: connection lost");
     expect(container.querySelector(".exec-approval-mobile-metadata")?.textContent).toContain(
       "Approval failed: connection lost",
     );

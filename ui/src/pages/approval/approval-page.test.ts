@@ -712,9 +712,17 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   expect(status.querySelector('[data-pose="error"]')?.getAttribute("aria-hidden")).toBe("true");
 });
 
-it.each(["denied", "pending"] as const)(
-  "reads the record back at once when a decision answer is lost: %s",
-  async (status) => {
+it.each([
+  ["denied", new Error("request timed out"), null],
+  ["pending", new Error("request timed out"), "Your decision wasn’t saved. Choose again."],
+  [
+    "pending",
+    new GatewayRequestError({ code: "INVALID_REQUEST", message: "Update this app to decide." }),
+    "Update this app to decide.",
+  ],
+] as const)(
+  "reads the record back at once when a decision fails: %s, %s",
+  async (status, failure, reason) => {
     const recorded: ApprovalGetResult["approval"] =
       status === "pending"
         ? pendingApproval()
@@ -729,7 +737,7 @@ it.each(["denied", "pending"] as const)(
     const request = vi.fn<GatewayRequestHandler>(async (method) => {
       if (method === "approval.resolve") {
         sent = true;
-        throw new Error("request timed out");
+        throw failure;
       }
       return get(sent ? recorded : pendingApproval());
     });
@@ -739,7 +747,7 @@ it.each(["denied", "pending"] as const)(
       expect(request.mock.calls.filter(([method]) => method === "approval.get")).toHaveLength(2);
       expect(busy(page)).toBe("false");
     });
-    expect(page.querySelector('[role="alert"]')).toBeNull();
+    expect(page.querySelector('[role="alert"]')?.textContent?.trim() ?? null).toBe(reason);
     if (status === "pending") {
       expect(decision(page).disabled).toBe(false);
     } else {
@@ -774,7 +782,7 @@ it.each(["success", "failure"] as const)(
     } else {
       held.reject(new Error("Synthetic resolution failure"));
       await waitForSolid(() => {
-        expect(page.querySelector('[role="alert"]')).toBeNull();
+        expect(text(page, '[role="alert"]')).toBe("Your decision wasn’t saved. Choose again.");
         expect(decision(page).disabled).toBe(false);
         expect(decision(page).textContent).not.toContain("Recording");
       });
