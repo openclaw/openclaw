@@ -53,6 +53,9 @@ internal class ChatAttachmentExporter(
   private val staged = ConcurrentHashMap<OwnedKey, StagedChatAttachment>()
   private val resultOwners = ConcurrentHashMap<String, String>()
 
+  /** Names of downloads still being written. Android leaves them out of the list of existing files. */
+  private val pendingNames = mutableSetOf<String>()
+
   /**
    * Attachment references are scoped to a Gateway, session and agent. Cached copies and finished
    * results therefore remember the owner that started their transfer, even if it finishes after the
@@ -194,13 +197,18 @@ internal class ChatAttachmentExporter(
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     var item: Uri? = null
     var identity: ChatAttachmentIdentity? = null
+    var reserved: String? = null
     try {
       fetch(
         descriptor,
         { responseMimeType ->
           val resolved = resolveChatAttachmentIdentity(descriptor, responseMimeType)
-          val taken = existingDownloadNames(collection)
-          val name = uniqueDownloadName(resolved.fileName) { it in taken }
+          val name =
+            synchronized(pendingNames) {
+              val taken = existingDownloadNames(collection) + pendingNames
+              uniqueDownloadName(resolved.fileName) { it in taken }.also(pendingNames::add)
+            }
+          reserved = name
           val values =
             ContentValues().apply {
               put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -225,6 +233,8 @@ internal class ChatAttachmentExporter(
       // An incomplete pending row would otherwise stay in Downloads as a broken file.
       item?.let { pending -> withContext(NonCancellable + Dispatchers.IO) { runCatching { resolver.delete(pending, null, null) } } }
       throw failure
+    } finally {
+      reserved?.let { name -> synchronized(pendingNames) { pendingNames.remove(name) } }
     }
   }
 
