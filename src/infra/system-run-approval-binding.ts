@@ -3,16 +3,21 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
+  isSystemLauncherTarget,
+  matchAllowlist,
   realpathForExec,
+  resolveExecutableRealPath,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
@@ -23,6 +28,7 @@ import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
+  POSIX_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
@@ -54,6 +60,8 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
+export const SHELL_ALLOWLIST_MISS_GUIDANCE =
+  "No rule matches the selected shell. Review the invocation and request one-time approval. If the shell keeps its original name, you can also add a matching shell rule for the resolved path, arguments and working directory.";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
@@ -342,6 +350,116 @@ type SystemRunMutableFileBindingCommand =
 type SystemRunMutableFileBindingResult =
   | { ok: true; binding: SystemRunMutableFileBinding }
   | SystemRunBindingFailure;
+
+export function isSystemShellPath(invocation: string) {
+  const name = path.posix.basename(invocation);
+  return (
+    POSIX_SHELL_WRAPPERS.has(name) &&
+    (invocation === `/bin/${name}` || invocation === `/usr/bin/${name}`)
+  );
+}
+
+async function isInstalledShell(invocation: string, target: string) {
+  if (isSystemShellPath(invocation)) {
+    return true;
+  }
+  const name = path.basename(invocation);
+  if (!POSIX_SHELL_WRAPPERS.has(name)) {
+    return false;
+  }
+  if (await isSystemLauncherTarget(invocation, target)) {
+    return true;
+  }
+  for (const dir of ["/bin", "/usr/bin"]) {
+    if ((await resolveExecutableRealPath(path.join(dir, name))) === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatShellApproval(
+  argv: string[],
+  resolvedPath: string,
+  cwd: string,
+  maskedScript: string,
+) {
+  const target = argv[0] === resolvedPath ? "" : ` (resolves to ${JSON.stringify(resolvedPath)})`;
+  const script = argv.at(-1) === maskedScript ? "" : ` Script ${JSON.stringify(maskedScript)}.`;
+  return `Shell ${JSON.stringify(argv)}${target}. Working directory ${JSON.stringify(cwd)}.${script}`;
+}
+
+export function matchShellReceiver(
+  allowlist: readonly ExecAllowlistEntry[],
+  realPath: string,
+  argv: string[],
+  cwd: string | undefined,
+  platform?: string | null,
+) {
+  const invoked = argv[0] ?? "";
+  if (path.posix.basename(invoked) !== path.posix.basename(realPath)) {
+    return null;
+  }
+  const match = matchAllowlist(
+    allowlist.filter((entry) => entry.pattern === realPath),
+    {
+      kind: "executable",
+      rawExecutable: invoked,
+      resolvedPath: invoked,
+      resolvedRealPath: realPath,
+      executableName: path.posix.basename(invoked),
+    },
+    argv,
+    platform,
+    cwd,
+  );
+  return match ? buildExecApprovalPolicyRuleKey(match) : null;
+}
+
+export async function prepareShellReceiver(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  allowlist?: readonly ExecAllowlistEntry[];
+}) {
+  const execution = await resolveExternalLauncher(params.argv, { ...params, shellCommand: false });
+  const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
+  if (!resolvedPath || !resolvedRealPath) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE } as const;
+  }
+  const installed = await isInstalledShell(resolvedPath, resolvedRealPath);
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    cwd: params.cwd,
+    env: params.env,
+    shellCommand: false,
+    segments: [
+      {
+        raw: rawExecutable,
+        argv: [rawExecutable],
+        resolution: { kind: "command", execution, policy: execution },
+      },
+    ],
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const receiverRuleKey = installed
+    ? null
+    : matchShellReceiver(
+        params.allowlist ?? [],
+        resolvedRealPath,
+        params.argv,
+        params.cwd ?? process.cwd(),
+      );
+  return {
+    ok: true as const,
+    installed,
+    invocationPath: resolvedPath,
+    realPath: resolvedRealPath,
+    receiverRuleKey: receiverRuleKey ?? undefined,
+    binding: prepared.binding,
+  };
+}
 
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);

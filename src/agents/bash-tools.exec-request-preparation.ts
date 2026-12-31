@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
+import { readGatewayShellPath } from "../infra/gateway-shell-path.js";
 import {
   isBlockedHostRequestOverride,
   isDangerousHostEnvOverrideVarName,
@@ -18,10 +19,6 @@ import {
 import { omitGatewayAgentCliPath, omitGatewayIdentityEnv } from "../infra/openclaw-cli-shim.js";
 import { OPENCLAW_CLI_ENV_VAR, buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
-import {
-  getShellPathFromLoginShell,
-  resolveShellEnvFallbackTimeoutMs,
-} from "../infra/shell-env.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -410,7 +407,10 @@ export function createExecRequestPreparation(params: {
   };
 }
 
-export function resolvePreparedExecEnvironment(params: {
+export async function resolvePreparedExecEnvironment(params: {
+  operationalRunInstance?: ExecToolDefaults["operationalRunInstance"];
+  agentId?: string;
+  signal?: AbortSignal;
   execParams: ExecToolArgs;
   host: ExecHost;
   sandbox?: BashSandboxConfig;
@@ -429,14 +429,14 @@ export function resolvePreparedExecEnvironment(params: {
   scratchEnv?: Record<string, string>;
   skillEnv?: SkillEnv;
   warnings: string[];
-}): {
+}): Promise<{
   env: Record<string, string>;
   shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
-} {
+}> {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
@@ -553,11 +553,10 @@ export function resolvePreparedExecEnvironment(params: {
 
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
-    const shellPath = getShellPathFromLoginShell({
-      env: process.env,
-      timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
-    });
-    applyShellPath(env, shellPath);
+    applyShellPath(
+      env,
+      await readGatewayShellPath(params.operationalRunInstance, params.agentId, params.signal),
+    );
     shellPathBaseline = env.PATH;
   }
 

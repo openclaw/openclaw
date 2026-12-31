@@ -49,6 +49,7 @@ const SECRET_SHELL_STATE_PATTERNS = [
 
 type ShellSnapshotWrapOptions = {
   enabled?: boolean;
+  beforeSpawn?: () => Promise<void>;
   command: string;
   shell: string;
   shellArgs: string[];
@@ -56,6 +57,8 @@ type ShellSnapshotWrapOptions = {
   env: Record<string, string | undefined>;
   shellPathBaseline?: string;
 };
+
+class SnapshotAuthorizationError extends Error {}
 
 const snapshotCache = new LruCache<{ createdAtMs: number; promise: Promise<string | null> }>(
   SNAPSHOT_CACHE_MAX_ENTRIES,
@@ -83,7 +86,10 @@ export async function maybeWrapCommandWithShellSnapshot(
           buildRuntimeEnvRestoreScript(opts.env, opts.shellPathBaseline),
         )
       : opts.command;
-  } catch {
+  } catch (error) {
+    if (error instanceof SnapshotAuthorizationError) {
+      throw error.cause;
+    }
     return opts.command;
   }
 }
@@ -105,12 +111,24 @@ async function getOrCreateShellSnapshot(opts: ShellSnapshotWrapOptions): Promise
   const key = buildSnapshotKey(opts);
   const cached = snapshotCache.get(key);
   const now = Date.now();
-  if (cached && now - cached.createdAtMs < SNAPSHOT_REFRESH_MS) {
-    return await cached.promise;
+  const reuse = cached && now - cached.createdAtMs < SNAPSHOT_REFRESH_MS;
+  const entry = reuse
+    ? cached
+    : { createdAtMs: now, promise: createShellSnapshot(opts, key, Boolean(cached)) };
+  if (!reuse) {
+    snapshotCache.set(key, entry);
   }
-  const created = createShellSnapshot(opts, key, Boolean(cached));
-  snapshotCache.set(key, { createdAtMs: now, promise: created });
-  return await created;
+  try {
+    return await entry.promise;
+  } catch (error) {
+    if (error instanceof SnapshotAuthorizationError) {
+      snapshotCache.deleteValue(entry);
+      if (reuse) {
+        return getOrCreateShellSnapshot(opts);
+      }
+    }
+    throw error;
+  }
 }
 
 function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
@@ -175,8 +193,15 @@ async function createShellSnapshot(
   const tmpPath = path.join(snapshotDir, `${key}.${process.pid}.${Date.now()}.tmp`);
   await fs.writeFile(tmpPath, capture, { encoding: "utf8", mode: 0o600 });
   await fs.chmod(tmpPath, 0o600);
-  if (!(await validateSnapshot(opts, tmpPath))) {
-    await fs.rm(tmpPath, { force: true });
+  let valid = false;
+  try {
+    valid = await validateSnapshot(opts, tmpPath);
+  } finally {
+    if (!valid) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+    }
+  }
+  if (!valid) {
     return null;
   }
   await fs.rename(tmpPath, snapshotPath);
@@ -198,6 +223,7 @@ async function validateSnapshot(
   snapshotPath: string,
 ): Promise<boolean> {
   const exitCode = await runShell({
+    beforeSpawn: opts.beforeSpawn,
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
@@ -244,6 +270,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
     const exitCode = await runShell({
+      beforeSpawn: opts.beforeSpawn,
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
@@ -431,6 +458,7 @@ function shQuote(value: string): string {
 }
 
 async function runShell(opts: {
+  beforeSpawn?: () => Promise<void>;
   shell: string;
   shellArgs: string[];
   command: string;
@@ -438,6 +466,13 @@ async function runShell(opts: {
   env: Record<string, string | undefined>;
   timeoutMs: number;
 }): Promise<number | null> {
+  if (opts.beforeSpawn) {
+    try {
+      await opts.beforeSpawn();
+    } catch (cause) {
+      throw new SnapshotAuthorizationError("Shell startup denied", { cause });
+    }
+  }
   return await new Promise((resolve) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
       spawnPlacedAgentShell(

@@ -30,6 +30,7 @@ import { createExecApprovalPresentation } from "../gateway/operator-approval-sto
 import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -53,10 +54,13 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
+usePreparedGatewayShellPath();
+
 const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
+const shellRules = vi.hoisted(() => new Array<{ pattern: string }>());
 const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
 const callGatewayToolMock = vi.hoisted(() =>
   vi.fn(async (method: string) => {
@@ -96,7 +100,7 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
 vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-host-shared.js")>()),
   resolveExecHostApprovalContext: () => ({
-    approvals: { allowlist: [], file: { version: 1, agents: {} } },
+    approvals: { allowlist: shellRules, file: { version: 1, agents: {} } },
     hostSecurity: "allowlist",
     hostAsk: "on-miss",
     askFallback: "deny",
@@ -140,6 +144,7 @@ beforeEach(() => {
   commitExecAuthorizationMock.mockReset();
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
+  shellRules.length = 0;
   allowlistSegment.argv = ["echo", "ok"];
 });
 
@@ -329,7 +334,8 @@ async function runNativeCron(approval: Awaited<ReturnType<typeof runCron>>) {
   try {
     const run = await runExecFixture({
       command: grantCommand,
-      execCommand: approval.execCommandOverride ?? grantCommand,
+      execCommand: approval.execCommandOverride,
+      shellConfig: approval.shellConfig,
       workdir,
       env: {
         PATH: process.env.PATH ?? "",
@@ -421,6 +427,18 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   },
 );
 
+function createCronExecTool() {
+  return createExecTool({
+    agentId: "main",
+    runId: "cron-run-1",
+    cwd: workdir,
+    host: "gateway",
+    security: "allowlist",
+    ask: "on-miss",
+    notifyOnExit: false,
+  });
+}
+
 it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   "uses a %s standing grant through the exec tool without prompting",
   async (binding) => {
@@ -437,15 +455,7 @@ it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
         : { TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...requestedEnv },
     );
     const [originalGrant] = await listCronStandingGrants();
-    const tool = createExecTool({
-      agentId: "main",
-      runId: "cron-run-1",
-      cwd: workdir,
-      host: "gateway",
-      security: "allowlist",
-      ask: "on-miss",
-      notifyOnExit: false,
-    });
+    const tool = createCronExecTool();
     const result = await tool.execute(
       "cron-scratch",
       { command: grantCommand, env: requestedEnv, awaitResults: true },
@@ -481,6 +491,111 @@ it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
     expect(callGatewayToolMock).toHaveBeenCalled();
     expect(readNativeEffects()).toBe("cron-native-launch");
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+const replaceShellRules = (allowlist: typeof shellRules) =>
+  updateExecApprovals({
+    update: { kind: "replace", file: { version: 1, agents: { main: { allowlist } } } },
+  });
+
+async function prepareStartupShell() {
+  const shell = path.join(workdir, "bash");
+  fs.writeFileSync(shell, '#!/bin/sh\necho started >> shell-starts\nexec /bin/bash "$@"\n', {
+    mode: 0o755,
+  });
+  vi.stubEnv("HOME", workdir);
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+  shellRules.push({ pattern: shell });
+  await replaceShellRules(shellRules);
+}
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["shell rule", "standing grant", "shell rule after capture"])(
+  "does not start a scheduled shell after revoking the %s",
+  async (permission) => {
+    await prepareCronRun();
+    await prepareStartupShell();
+    const approval = await runCron();
+    expectApproved(approval);
+    const starts = path.join(workdir, "shell-starts");
+    if (permission === "shell rule after capture") {
+      const shell = approval.shellConfig!;
+      const check = shell.beforeSnapshot!;
+      shell.beforeSnapshot = async () => {
+        if (fs.existsSync(starts)) {
+          await replaceShellRules([]);
+        }
+        return check();
+      };
+    } else if (permission === "shell rule") {
+      await replaceShellRules([]);
+    } else {
+      const [grant] = await listCronStandingGrants();
+      await revokeCronStandingGrant({ grantId: grant!.grantId, revokedBy: "operator" });
+    }
+    await expectNativeDenied(runNativeCron(approval), "standing grant no longer valid");
+    await expectNoNativeEffects(0);
+    if (permission === "shell rule after capture") {
+      expect(fs.readFileSync(starts, "utf8")).toBe("started\n");
+    } else {
+      expect(fs.existsSync(starts)).toBe(false);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "preserves private shell startup for a standing grant without an enforced command",
+  async () => {
+    await prepareStartupShell();
+    fs.writeFileSync(path.join(workdir, ".bashrc"), "ls() { printf 'INITIALIZED\\n'; }\n");
+    allowlistSegment.argv = ["ls"];
+    await prepareCronRun(true, null, undefined, "ls");
+    const result = await createCronExecTool().execute(
+      "cron-startup",
+      { command: "ls", awaitResults: true },
+      controller.signal,
+    );
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: "INITIALIZED\n",
+    });
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["before use", "before launch", "unrelated"])(
+  "checks the scheduled shell permission after a policy change (%s)",
+  async (when) => {
+    await prepareCronRun();
+    const shell = path.join(workdir, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    shellRules.push({ pattern: shell });
+    await replaceShellRules(shellRules);
+    const result = await runCron();
+    expectApproved(result);
+    if (when === "before use") {
+      await replaceShellRules([]);
+      expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+      await expectNoNativeEffects(0);
+      return;
+    }
+    expect(await result.revalidateBeforeExecution?.()).toBeUndefined();
+    await replaceShellRules(when === "unrelated" ? [...shellRules, { pattern: "/bin/date" }] : []);
+    const launch = vi.fn();
+    if (when === "before launch") {
+      expect(() => result.initiateSpawn?.(launch)).toThrow("policy changed");
+      expect(launch).not.toHaveBeenCalled();
+    } else {
+      result.initiateSpawn?.(launch);
+      expect(launch).toHaveBeenCalledOnce();
+    }
+    expect((await listCronStandingGrants())[0]?.useCount).toBe(1);
   },
 );
 

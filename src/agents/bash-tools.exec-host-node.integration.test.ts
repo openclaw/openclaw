@@ -22,11 +22,12 @@ import {
 } from "../infra/agent-run-registry.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
-import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { readExecApprovalsSnapshot, type SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
@@ -53,6 +54,8 @@ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-prepar
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
+usePreparedGatewayShellPath();
+
 const nodeHost = vi.hoisted(() => ({ app: false }));
 vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
@@ -73,6 +76,7 @@ let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
+  plan: SystemRunApprovalPlan;
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -283,7 +287,7 @@ it.each([
 );
 
 it("prepares managed GitHub exec with the node's own sanitized environment", async () => {
-  const environment = withEnv(
+  const environment = await withEnvAsync(
     { GH_TOKEN: "gateway-token", GITHUB_TOKEN: "gateway-fallback", GATEWAY_ONLY: "private" },
     () =>
       resolvePreparedExecEnvironment({
@@ -326,7 +330,7 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   async (key) => {
     for (const value of ["", "explicit-token"]) {
       for (const source of ["env", "pluginEnv"] as const) {
-        expect(() =>
+        await expect(
           resolvePreparedExecEnvironment({
             execParams: {
               command: request.command,
@@ -339,7 +343,7 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
             managedLocalIdentity: true,
             warnings: [],
           }),
-        ).toThrow(`Environment variable '${key}' is forbidden`);
+        ).rejects.toThrow(`Environment variable '${key}' is forbidden`);
       }
       for (const command of ["system.run.prepare", "system.run"]) {
         await expect(
@@ -1367,6 +1371,54 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
       text: expect.stringContaining("working directory without symlink path components"),
     }),
   ]);
+});
+
+it("keeps the standard shell grant through env only for the requested invocation", async () => {
+  saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
+  afterPrepare = async ({ plan }) => {
+    plan.argv = ["/usr/bin/env", ...plan.argv];
+    plan.commandText = formatExecCommand(plan.argv);
+  };
+  await expect(execute({ security: "allowlist" })).resolves.toMatchObject({
+    details: { status: "completed", aggregated: "node-policy-proof" },
+  });
+  afterPrepare = async ({ plan }) => {
+    plan.argv = ["/usr/bin/env", "/bin/sh", "-ec", request.command];
+    plan.commandText = formatExecCommand(plan.argv);
+  };
+  await expect(execute({ security: "allowlist" })).rejects.toThrow(
+    /allowlist miss .*selected shell/,
+  );
+  const denied = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(denied.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("No rule matches the selected shell"),
+  });
+  expect(invokeCount).toBe(1);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
+it("checks a changed node shell before requesting one-time approval", async () => {
+  saveRules([{ pattern: printfRealPath }]);
+  resolveDecision({ decision: "allow-once" });
+  const prepareShell = (shell: string, flag: string) => {
+    afterPrepare = async ({ plan }) => {
+      plan.argv = [shell, flag, request.command];
+      plan.commandText = formatExecCommand(plan.argv);
+    };
+  };
+  prepareShell(path.join(request.workdir, "sh"), "-c");
+  await expect(executeWithApproval()).rejects.toThrow("did not bind the prepared shell");
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+
+  prepareShell("/bin/sh", "-ec");
+  expect((await executeWithApproval()).details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+  });
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(1);
 });
 
 it("uses prepared node policy without administrator access", async () => {

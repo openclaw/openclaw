@@ -10,8 +10,11 @@ import {
   fullGatewayExec,
   nodeCommand,
 } from "../../../../src/agents/bash-tools.lifecycle.test-support.js";
+import { usePreparedGatewayShellPath } from "../../../../src/infra/gateway-shell-path.test-support.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { isProcessPresent } from "../../../scripts/run-process.test-support.js";
+
+usePreparedGatewayShellPath();
 
 type ExecTool = ReturnType<typeof createExecTool>;
 type ProcessTool = ReturnType<typeof createProcessTool>;

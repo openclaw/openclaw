@@ -1,4 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { usePreparedGatewayShellPath } from "../../../infra/gateway-shell-path.test-support.js";
 import type { RunExit, SpawnInput } from "../../../process/supervisor/types.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -17,6 +18,8 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const processOwner = vi.hoisted(() => ({
   wait: vi.fn<() => Promise<RunExit>>(),

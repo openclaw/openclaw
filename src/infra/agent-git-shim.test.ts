@@ -10,6 +10,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { installAgentGitShim } from "./agent-git-shim-install.js";
 import { RESOLVE_AGENT_GIT } from "./agent-git-shim.js";
+import { usePreparedGatewayShellPath } from "./gateway-shell-path.test-support.js";
 import {
   createSourceCliFixture,
   withSourceCliParent,
@@ -19,6 +20,8 @@ import {
   mergeGatewayAgentCliPath,
   prepareGatewayAgentCliShim,
 } from "./openclaw-cli-shim.js";
+
+usePreparedGatewayShellPath();
 
 afterEach(clearGatewayAgentCliShim);
 

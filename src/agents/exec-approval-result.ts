@@ -102,6 +102,15 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
   if (reason.includes("user-denied")) {
     return "Command did not run: an operator declined this execution approval.";
   }
+  if (reason.includes("system_run_denied: approval script operand changed")) {
+    return "Command did not run. The shell or script no longer matches the approval. Review the command and request fresh approval.";
+  }
+  if (reason.includes("system_run_denied: approval cwd changed")) {
+    return "Command did not run. The working directory no longer matches the approval. Check the directory and request fresh approval.";
+  }
+  if (reason.includes("participant-shell-allowlist-miss")) {
+    return "Command did not run. No rule matches the selected shell. A participant cannot request approval. Ask the session creator to check the shell permissions and run the command.";
+  }
   if (reason.includes("participant-allowlist-miss")) {
     return "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.";
   }

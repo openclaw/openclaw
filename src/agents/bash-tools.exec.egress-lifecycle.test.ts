@@ -11,6 +11,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { drainSystemEvents, peekSystemEventEntries } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { stopReleasedProcesses } from "../process/supervisor/released-processes.js";
@@ -49,6 +50,8 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Keep completion admission deferred while the real process and egress owners settle.
 vi.mock("../auto-reply/dispatch.js", async () => {

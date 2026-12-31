@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -33,6 +34,8 @@ import { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import * as gatewayTool from "./tools/gateway.js";
+
+usePreparedGatewayShellPath();
 
 const sandbox = {
   containerName: "test-sandbox",

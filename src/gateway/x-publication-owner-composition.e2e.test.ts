@@ -30,6 +30,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as channelOutbound from "../plugin-sdk/channel-outbound.js";
 import * as ssrfRuntime from "../plugin-sdk/ssrf-runtime.js";
 import {
@@ -69,6 +70,8 @@ import {
   prepareGatewayReplyRuntimeForTest,
   setTestPluginRegistry,
 } from "./test-helpers.js";
+
+usePreparedGatewayShellPath();
 
 type Case =
   | "allowed"

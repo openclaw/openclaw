@@ -341,12 +341,12 @@ After recovery, verify affected jobs before resuming.
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) require every part to match.
+- Match each command in chains (`&&`, `||`, `;`).
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
-- Allowlisting alone cannot authorize `NAME=value cmd` or `NAME=value; cmd`, even with literal or single-quoted values.
-- Arithmetic loops (`for ((…))`) fail analysis. OpenClaw denies commands it cannot bind to approval before prompting.
+- Assignments (`NAME=value cmd`, `NAME=value; cmd`) and arithmetic loops (`for ((…))`) fail allowlist analysis, even with quoted literals.
+- OpenClaw rejects commands it cannot bind before prompting.
 - The macOS app requires an allowlisted shell for shell syntax.
-- Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+- Wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
@@ -354,12 +354,15 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can stop unattended jobs without deleting rules. For unverified interpreters
-like private Bash builds, approve the exact executable, arguments and working directory separately.
+Upgrades can pause jobs without deleting grants. For private shells (including Homebrew Bash),
+[separately approve](/cli/approvals) the resolved path, exact arguments (possibly `eval`) and working directory.
 
-Linux node login startup can change directories, affecting relative launchers,
-`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
-preparation through `exec` with `host=node`, which sends shell text.
+**Allow once** covers the reviewed shell, flags, directory and script.
+Private Bash invoked as `sh` needs approval each time.
+
+Linux login shells can change directories, affecting relative launchers, `PATH`,
+scripts after `-` or `--` and `./-x`. `host=node` sends shell text.
+Even absolute paths may fail preparation.
 
 For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
 and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the

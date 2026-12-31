@@ -21,9 +21,12 @@ import {
   shellCallReceipt,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { runExec } from "../process/exec.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+
+usePreparedGatewayShellPath();
 
 const shellWriteOptions = { preserveActivity: true, skipMaintenance: true };
 

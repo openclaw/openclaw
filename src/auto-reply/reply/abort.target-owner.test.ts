@@ -43,6 +43,7 @@ import {
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import { captureSessionEntryCurrentCheckAsync } from "../../plugin-sdk/session-binding-runtime.js";
 import {
   getConversationSession,
@@ -71,6 +72,8 @@ import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
 import { buildTestCtx } from "./test-ctx.js";
+
+usePreparedGatewayShellPath();
 
 const dirs = createSuiteTempRootTracker({ prefix: "openclaw-stop-owner-" });
 const sessionKey = "agent:main:slack:group:g12345678";

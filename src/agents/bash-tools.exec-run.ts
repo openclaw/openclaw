@@ -475,8 +475,11 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           hostAddedEnvKeys,
           legacyScratchRequestedEnv,
           executionContext,
-        } = resolvePreparedExecEnvironment({
+        } = await resolvePreparedExecEnvironment({
           execParams: params,
+          operationalRunInstance: defaults?.operationalRunInstance,
+          agentId,
+          signal,
           host,
           sandbox,
           channelContext: defaults?.channelContext,
@@ -697,6 +700,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          shellConfig: gatewayApproval?.shellConfig,
           workdir,
           env,
           shellPathBaseline,

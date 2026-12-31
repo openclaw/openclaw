@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { createReadTool } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
 import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
@@ -20,6 +21,8 @@ import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandb
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { withUnsafeMountedSandboxHarness } from "./test-helpers/unsafe-mounted-sandbox.js";
 import type { AnyAgentTool } from "./tools/common.js";
+
+usePreparedGatewayShellPath();
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let rootDir: string, workspaceDir: string, outsideDir: string;

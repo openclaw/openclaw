@@ -7,6 +7,7 @@ import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -50,6 +51,8 @@ import { registerWorkerInferenceSessionControl } from "./worker-environments/inf
 import { createWorkerInferenceDrainService } from "./worker-environments/inference-control.test-helpers.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
 import type { WorkerSessionPlacementRecord } from "./worker-environments/placement-record.js";
+
+usePreparedGatewayShellPath();
 
 vi.mock("../agents/bash-process-control.js", { spy: true });
 

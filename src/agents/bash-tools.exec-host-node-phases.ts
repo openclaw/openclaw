@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { resolveDispatchWrapperTrustPlan } from "../infra/dispatch-wrapper-resolution.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
@@ -42,8 +43,14 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
-import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
+import {
+  APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+  SHELL_ALLOWLIST_MISS_GUIDANCE,
+  isSystemShellPath,
+  matchShellReceiver,
+} from "../infra/system-run-approval-binding.js";
 import {
   parsePreparedSystemRunPayload,
   type PreparedRunExecPolicy,
@@ -54,6 +61,7 @@ import {
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
   formatNodeInvokeFailureToolResult,
@@ -96,6 +104,7 @@ type PreparedNodeRun = {
 type NodeApprovalAnalysis = {
   analysisOk: boolean;
   allowlistSatisfied: boolean;
+  allowlistMissHint?: string;
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
@@ -104,7 +113,7 @@ type NodeApprovalAnalysis = {
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
   autoReviewBlockedByShellStartup: boolean;
-  unboundExecutableLookup: boolean;
+  approvalBindingError?: string;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
   autoReviewArgv?: string[];
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
@@ -486,6 +495,29 @@ export async function prepareNodeSystemRun(params: {
   };
 }
 
+function matchesArgv(argv: string[] | null, expected: string[]) {
+  return argv?.length === expected.length && argv.every((arg, index) => arg === expected[index]);
+}
+
+function hasPreparedPrefixAuthority(
+  argv: string[],
+  receiver: string[],
+  matches: (argv: string[], target: string) => boolean,
+) {
+  const plan = resolveDispatchWrapperTrustPlan(argv);
+  return (
+    !plan.policyBlocked &&
+    matchesArgv(plan.argv, receiver) &&
+    plan.wrapperInvocations.every(({ wrapper, sourceArgv }) => {
+      const executable = sourceArgv[0] ?? "";
+      return (
+        (wrapper === "env" && (executable === "/usr/bin/env" || executable === "/bin/env")) ||
+        (path.posix.isAbsolute(executable) && matches(sourceArgv, executable))
+      );
+    })
+  );
+}
+
 export async function analyzeNodeApprovalRequirement(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
@@ -555,19 +587,46 @@ export async function analyzeNodeApprovalRequirement(params: {
     )?.allowlistEval ?? baseAllowlistEval;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
-  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
-  const isNodeTransport =
-    preparedShellPayload === params.request.command &&
-    transport.length === params.prepared.argv.length &&
-    transport.every((arg, index) => arg === params.prepared.argv[index]);
-  const uncertainCwd = isNodeTransport
-    ? autoReviewBindingEval.uncertainCwd === true
-    : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
+  const transport = params.target.argv;
+  const isNodeTransport = matchesArgv(transport, params.prepared.argv);
+  const changedTransport =
+    preparedShellPayload !== null &&
+    !isNodeTransport &&
+    !params.target.machine &&
+    !params.request.placementDispatch &&
+    !isWindowsNodePlatform(params.target.platform);
+  const transportArgv =
+    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
+  const receiver = params.prepared.plan.mutableFileOperand;
+  const receiverIndex = params.prepared.argv.length - transportArgv.length;
+  const invocation = transportArgv[0] ?? "";
+  const receiverPath = isSystemShellPath(invocation)
+    ? invocation
+    : receiver?.argvIndex === receiverIndex
+      ? receiver.path
+      : undefined;
+  let approvalBindingError: string | undefined;
+  if (changedTransport) {
+    if (
+      (!preparedCommand.ok || approvalCommand !== preparedCommand.commandText) &&
+      !matchesArgv(splitShellArgs(approvalCommand), params.prepared.argv)
+    ) {
+      approvalBindingError = "request a new node plan showing the complete shell invocation";
+    } else if (!receiverPath) {
+      approvalBindingError =
+        "the node did not bind the prepared shell. Retry with the standard shell or update the node.";
+    }
+  }
+  const uncertainCwd =
+    isNodeTransport && preparedShellPayload === params.request.command
+      ? autoReviewBindingEval.uncertainCwd === true
+      : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
+  let allowlistMissHint: string | undefined;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
@@ -595,7 +654,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       nodeApprovalPolicyKnown: false,
       inlineEvalHit,
       autoReviewBlockedByShellStartup: false,
-      unboundExecutableLookup: false,
       autoReviewEligibility: { eligible: false, reason: "SSH commands need one-time approval." },
       allowAlwaysPersistence: { kind: "one-shot", reasons: ["no-reusable-pattern"] },
     };
@@ -627,11 +685,28 @@ export async function analyzeNodeApprovalRequirement(params: {
       if (allowlist) {
         nodeApprovalsFileKnown = true;
         obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovalRules(allowlist);
+        const matchesReceiver = (argv: string[], target: string) =>
+          matchShellReceiver(allowlist, target, argv, approvalCwd, params.target.platform) !== null;
+        const shellAllowed =
+          !changedTransport ||
+          Boolean(
+            receiverPath &&
+            (matchesArgv(transportArgv, transport) || matchesReceiver(transportArgv, receiverPath)),
+          );
+        if (receiverPath && !shellAllowed) {
+          allowlistMissHint = SHELL_ALLOWLIST_MISS_GUIDANCE;
+        }
+        const receiverAllowed =
+          shellAllowed &&
+          (!changedTransport ||
+            receiverIndex === 0 ||
+            hasPreparedPrefixAuthority(params.prepared.argv, transportArgv, matchesReceiver));
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
             const allowlistEligible =
-              !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
+              receiverAllowed &&
+              (!preparedShellPayload || entry.command.trim() === preparedShellPayload.trim());
             const remoteMatch =
               allowlistEligible &&
               !allowlistEval.allowlistSatisfied &&
@@ -692,12 +767,15 @@ export async function analyzeNodeApprovalRequirement(params: {
             };
           }),
         );
-        durableApprovalSatisfied = allowlistEvals.some(
-          (entry) =>
-            (entry.durableApprovalSatisfied &&
-              (entry.allowlistEligible || entry.exactDurableApprovalSatisfied)) ||
-            entry.nodeCommandDurableApprovalSatisfied,
-        );
+        durableApprovalSatisfied =
+          receiverAllowed &&
+          allowlistEvals.some(
+            (entry) =>
+              (!changedTransport || entry.allowlistEligible) &&
+              ((entry.durableApprovalSatisfied &&
+                (entry.allowlistEligible || entry.exactDurableApprovalSatisfied)) ||
+                entry.nodeCommandDurableApprovalSatisfied),
+          );
         allowlistSatisfied = allowlistEvals.some(
           (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
         );
@@ -709,8 +787,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       }
     } catch {}
   }
-  const transportArgv =
-    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
   const transportExecutable = normalizeLowercaseStringOrEmpty(
     path.win32.basename(transportArgv[0]?.trim() ?? ""),
   );
@@ -745,17 +821,23 @@ export async function analyzeNodeApprovalRequirement(params: {
       `${obsoleteGeneratedApprovalCount} older generated exec ${obsoleteGeneratedApprovalCount === 1 ? "rule is" : "rules are"} inactive for this agent on the node because they are not tied to a working directory. Run "openclaw doctor --fix" on the node, then rerun the workflow and choose "Always allow here".`,
     );
   }
-  const autoReviewEligibility = resolveNodeAutoApprovalEligibility({
-    argv: params.prepared.argv,
-    shellPayload: preparedShellPayload,
-    platform: params.target.platform,
-    authorizationPlan: autoReviewBindingEval.authorizationPlan,
-    segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
-  });
+  const autoReviewEligibility = changedTransport
+    ? {
+        eligible: false as const,
+        reason: "The node prepared a different shell invocation. Review its complete command.",
+      }
+    : resolveNodeAutoApprovalEligibility({
+        argv: params.prepared.argv,
+        shellPayload: preparedShellPayload,
+        platform: params.target.platform,
+        authorizationPlan: autoReviewBindingEval.authorizationPlan,
+        segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
+      });
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   return {
     analysisOk,
     allowlistSatisfied,
+    allowlistMissHint,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     renewalHint,
@@ -766,22 +848,26 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewBlockedByShellStartup: inspection.some((segment) =>
       hasPosixShellStartupBeforeInlineCommand(segment.argv),
     ),
-    unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
+    approvalBindingError: inspection.some((segment) => segment.shellBinding === "changed-path")
+      ? APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE
+      : approvalBindingError,
     autoReviewEligibility,
-    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
-      agentId: params.prepared.agentId,
-      segments: baseAllowlistEval.segments,
-      commandText: approvalCommand,
-      cwd: approvalCwd,
-      env: analysisEnv,
-      platform: params.target.platform,
-      strictInlineEval: params.request.strictInlineEval,
-      authorizationPlan: baseAllowlistEval.authorizationPlan,
-      runtimePayload: inlineEvalHit !== null,
-      uncertainCwd,
-      preparedCoverage: params.prepared.allowAlwaysCoverage,
-      unverifiedCompanion: params.prepared.unverifiedCompanion,
-    }),
+    allowAlwaysPersistence: changedTransport
+      ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+      : await resolveAllowAlwaysPersistenceDecision({
+          agentId: params.prepared.agentId,
+          segments: baseAllowlistEval.segments,
+          commandText: approvalCommand,
+          cwd: approvalCwd,
+          env: analysisEnv,
+          platform: params.target.platform,
+          strictInlineEval: params.request.strictInlineEval,
+          authorizationPlan: baseAllowlistEval.authorizationPlan,
+          runtimePayload: inlineEvalHit !== null,
+          uncertainCwd,
+          preparedCoverage: params.prepared.allowAlwaysCoverage,
+          unverifiedCompanion: params.prepared.unverifiedCompanion,
+        }),
     autoReviewArgv,
   };
 }

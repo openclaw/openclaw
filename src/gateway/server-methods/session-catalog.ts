@@ -12,6 +12,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withGatewayCatalogPath } from "../../infra/gateway-shell-path.js";
 import type {
   SessionCatalogCreateTarget,
   SessionCatalogProvider,
@@ -129,7 +130,10 @@ async function authorizeSessionCatalogThread(
     context,
     fallbackAgentId: agentId,
     hostId: request.hostId,
-    list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
+    list: (listRequest) =>
+      withGatewayCatalogPath(agentId, () =>
+        listSessionCatalogProvider(provider, { ...listRequest, agentId }),
+      ),
     listNodes: createSessionCatalogRequestNodeSnapshot(),
     ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
     threadId: request.threadId,

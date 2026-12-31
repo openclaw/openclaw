@@ -7,6 +7,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { readSessionDelegatedParticipation } from "../gateway/session-principal-run-authority.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -26,6 +27,8 @@ import {
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Each test owns the supervisor; subprocesses and cleanup are real.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => supervisor }));

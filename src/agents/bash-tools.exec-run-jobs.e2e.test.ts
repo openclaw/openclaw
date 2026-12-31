@@ -2,6 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
@@ -17,6 +18,8 @@ import {
   runningSession,
 } from "./bash-tools.lifecycle.test-support.js";
 import { awaitRunJob, createProcessTool } from "./bash-tools.process.js";
+
+usePreparedGatewayShellPath();
 
 const scopeKey = "agent:main:one-shot-jobs";
 let state: OpenClawTestState;

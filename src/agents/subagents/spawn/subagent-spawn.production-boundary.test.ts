@@ -14,6 +14,7 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
+import { usePreparedGatewayShellPath } from "../../../infra/gateway-shell-path.test-support.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   getRpcSource,
@@ -165,7 +166,10 @@ describe("recursive spawn production boundary", () => {
 
   registerNativePluginSpawnCases(boundSpawnFixture);
   registerCollectorResultSpawnCases(boundSpawnFixture);
-  registerRequestCustodySpawnCases(boundSpawnFixture);
+  describe("request custody", () => {
+    usePreparedGatewayShellPath();
+    registerRequestCustodySpawnCases(boundSpawnFixture);
+  });
   registerGuestSpawnCases(boundSpawnFixture);
   registerManagedWorktreeSpawnCases({
     ...boundSpawnFixture,

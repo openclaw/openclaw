@@ -11,6 +11,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
@@ -31,6 +32,8 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+
+usePreparedGatewayShellPath();
 
 const dispatchMock = vi.hoisted(() =>
   vi.fn<typeof dispatchInboundMessageWithRoutedChannelDispatcher>(),

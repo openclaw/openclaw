@@ -872,6 +872,58 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32")(
+    "matches the private receiver rule against the safe-bin launch arguments",
+    async () => {
+      const cwd = fixtureDir("node-shell-");
+      const shell = executable(cwd, "bash");
+      const command = [shell, "-c", "head -c 1"];
+      const head = fs.realpathSync(fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head");
+      const planned = [shell, "-c", `${head} -c 1`];
+      const invoke = (
+        argv: string[],
+        commitExecAuthorization?: typeof commitExecAuthorizationLocked,
+      ) => {
+        const argPattern = commandResolution.buildCwdBoundHashedArgPattern(argv, cwd);
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", {
+            main: { allowlist: [{ pattern: shell, argPattern }] },
+          }),
+        );
+        return runLocal({
+          command,
+          cwd,
+          security: "allowlist",
+          ask: "off",
+          commitExecAuthorization,
+        });
+      };
+      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+        const denied = await invoke(command);
+        expectError(denied.sendInvokeResult, "allowlist miss. No rule matches the selected shell");
+        expectError(denied.sendInvokeResult, "one-time approval");
+        expectError(denied.sendInvokeResult, "matching shell rule");
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        const prompt = await runLocal({ command, cwd, security: "allowlist", ask: "on-miss" });
+        expectError(
+          prompt.sendInvokeResult,
+          "approval required. No rule matches the selected shell",
+        );
+        expect(prompt.runCommand).not.toHaveBeenCalled();
+        const accepted = await invoke(planned);
+        expect(runArgv(accepted.runCommand)).toEqual(planned);
+        const revoked = await invoke(
+          planned,
+          mutatePolicyOnCommit((file) => {
+            file.agents = {};
+          }),
+        );
+        expectWriteDenied(revoked);
+        expect(revoked.runCommand).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rewrites nested safe-bin shell chains before execution in allowlist mode",
     async () => {
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
@@ -1231,6 +1283,68 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           expect(runArgv(result.runCommand)).toEqual(argv);
         }
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requires the selected inline shell and preserves a matching approval",
+    async () => {
+      const cwd = fixtureDir("node-shell-");
+      const shell = executable(cwd, "sh");
+      const command = [shell, "-c", "/bin/ls"];
+      const child = { pattern: fs.realpathSync("/bin/ls") };
+      const invoke = (argv: string[]) =>
+        runLocal({ command: argv, cwd, security: "allowlist", ask: "off" });
+      const receiver = {
+        pattern: shell,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [receiver] } }),
+      );
+      const missingChild = await invoke(command);
+      expectError(missingChild.sendInvokeResult, "SYSTEM_RUN_DENIED: allowlist miss", true);
+      expect(missingChild.runCommand).not.toHaveBeenCalled();
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [child, receiver] } }),
+      );
+      expect(runArgv((await invoke(command)).runCommand)).toEqual(command);
+      const alias = path.join(cwd, "bash");
+      fs.symlinkSync(shell, alias);
+      for (const argv of [
+        [shell, "-ec", "/bin/ls"],
+        [alias, "-c", "/bin/ls"],
+      ]) {
+        const different = await invoke(argv);
+        expectError(different.sendInvokeResult, "allowlist miss");
+        expect(different.runCommand).not.toHaveBeenCalled();
+      }
+      const unbound = await buildSystemRunApprovalPlan({ command, cwd }, false);
+      requireApprovalPlan(unbound);
+      const fresh = await runLocal({
+        preparedPlan: unbound.plan,
+        security: "allowlist",
+        ask: "off",
+      });
+      expect(runArgv(fresh.runCommand)).toEqual(command);
+      const delayed = await runLocal({
+        preparedPlan: unbound.plan,
+        approvalDecision: "allow-once",
+      });
+      const shellMismatch =
+        "SYSTEM_RUN_DENIED: approval does not match the current shell. Request a new approval.";
+      expectError(delayed.sendInvokeResult, shellMismatch);
+      expect(delayed.runCommand).not.toHaveBeenCalled();
+
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+      requireApprovalPlan(prepared);
+      fs.appendFileSync(shell, "\n");
+      const changed = await runLocal({
+        preparedPlan: prepared.plan,
+        approvalDecision: "allow-once",
+      });
+      expectError(changed.sendInvokeResult, shellMismatch);
+      expect(changed.runCommand).not.toHaveBeenCalled();
     },
   );
 

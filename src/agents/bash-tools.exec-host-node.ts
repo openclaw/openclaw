@@ -17,7 +17,6 @@ import {
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { isWindowsNodePlatform } from "../infra/node-shell.js";
-import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -165,6 +164,10 @@ async function reviewNodeHostCommand(
   const effectiveSecurity =
     nodeSecurity === undefined ? hostSecurity : minSecurity(hostSecurity, nodeSecurity);
   const effectiveAsk = nodeAsk === undefined ? hostAsk : maxAsk(hostAsk, nodeAsk);
+  const allowlistMissHint =
+    effectiveSecurity === "allowlist" && effectiveAsk !== "always"
+      ? approvalAnalysis.allowlistMissHint
+      : undefined;
   if (effectiveSecurity === "deny") {
     throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
@@ -182,18 +185,17 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
+    const message = "exec denied: host=node allowlist miss (ask=off)";
     throw execHostShared.execDeniedError(
-      "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
+      (allowlistMissHint ? `${message}. ${allowlistMissHint}` : message) + renewalHint,
     );
   }
-  if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
-    throw execHostShared.execDeniedError(
-      "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
-    );
+  if (requiresAsk && approvalAnalysis.approvalBindingError) {
+    throw execHostShared.execDeniedError("exec denied: " + approvalAnalysis.approvalBindingError);
   }
   const denyNonInteractiveApproval = () =>
     buildExecApprovalDeniedToolResult(
-      buildNonInteractiveApprovalDeniedText(params.command) + renewalHint,
+      buildNonInteractiveApprovalDeniedText(params.command, allowlistMissHint) + renewalHint,
       prepared.cwd,
       "approval_required",
     );
@@ -443,6 +445,7 @@ async function reviewNodeHostCommand(
         if (inlineDecision.deniedReason || !inlineDecision.approvedByAsk) {
           throw execHostShared.execDeniedError(
             execHostShared.buildHeadlessExecApprovalDeniedMessage({
+              allowlistMissHint,
               trigger: params.trigger,
               host: "node",
               security: currentFallback?.hostSecurity ?? hostSecurity,

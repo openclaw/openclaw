@@ -5,6 +5,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPreparedShellPath } from "../../infra/shell-env.js";
 import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
@@ -255,7 +256,10 @@ export function resolveProviderCreateTarget(
   }
   let resolution: ProviderCreateTargetResolution;
   try {
-    const target = provider.resolveCreateSession?.({ agentId });
+    const target = withPreparedShellPath(
+      () => null,
+      () => provider.resolveCreateSession?.({ agentId }),
+    );
     const model = target?.model.trim();
     const agentRuntime = target?.agentRuntime.trim();
     resolution =

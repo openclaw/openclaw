@@ -108,6 +108,14 @@ describe("formatExecDeniedUserMessage", () => {
       "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.",
     ],
     [
+      "Exec denied (gateway id=req-1, SYSTEM_RUN_DENIED: approval script operand changed before execution): private-command",
+      "Command did not run. The shell or script no longer matches the approval. Review the command and request fresh approval.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, SYSTEM_RUN_DENIED: approval cwd changed before execution): private-command",
+      "Command did not run. The working directory no longer matches the approval. Check the directory and request fresh approval.",
+    ],
+    [
       "Exec denied (gateway id=req-1, approval-request-failed): uname -a",
       "Command did not run: approval request failed.",
     ],

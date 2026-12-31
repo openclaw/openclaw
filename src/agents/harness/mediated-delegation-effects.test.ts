@@ -22,6 +22,7 @@ import {
   getActiveMcpLoopbackRuntime,
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { resolveMcpLoopbackPolicyTools } from "../../gateway/mcp-http.runtime.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import {
   createOpenClawTestState,
@@ -294,6 +295,7 @@ describe.each([
 ] as const)(
   "$route delegated final effects (stamped visible spawn: $visibleSpawn)",
   ({ route, visibleSpawn }) => {
+    usePreparedGatewayShellPath();
     beforeEach(() => {
       stamped = visibleSpawn;
     });

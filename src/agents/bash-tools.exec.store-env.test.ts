@@ -31,7 +31,7 @@ const { mocks, EGRESS_ENV } = vi.hoisted(() => {
       GIT_SSL_CAINFO: "/state/secret-egress/root-ca.pem",
     },
     mocks: {
-      shellPath: vi.fn<() => string | null>(() => null),
+      shellPath: vi.fn<() => Promise<string | undefined>>(),
       egressActive: false,
       gatewayParams: [] as CapturedEnvironment[],
       nodeHostParams: [] as CapturedEnvironment[],
@@ -62,7 +62,10 @@ vi.mock("../secrets/egress-proxy/registry.js", () => ({
 // mock-isolation: Keep the host login shell out of secret-store environment fixtures.
 vi.mock("../infra/shell-env.js", async () => ({
   ...(await import("./bash-tools.exec-env.test-support.js")).shellEnvironmentMock(),
-  getShellPathFromLoginShell: mocks.shellPath,
+}));
+vi.mock("../infra/gateway-shell-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/gateway-shell-path.js")>()),
+  readGatewayShellPath: mocks.shellPath,
 }));
 // mock-isolation: Capture Gateway execution parameters without running host commands.
 vi.mock("./bash-tools.exec-host-gateway.js", async () =>
@@ -147,7 +150,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  mocks.shellPath.mockReset().mockReturnValue(null);
+  mocks.shellPath.mockReset().mockResolvedValue(undefined);
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-exec-store-env-"));
   vi.stubEnv("AWS_REGION", undefined);
   mocks.egressActive = false;
@@ -211,15 +214,22 @@ it("rejects the unsupported cwd alias before command execution", async () => {
 it.runIf(process.platform !== "win32")("merges login-shell PATH for host=gateway", async () => {
   vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
   vi.stubEnv("PATH", "/usr/bin");
-  mocks.shellPath.mockReturnValue("/custom/bin:/opt/bin");
-  await runGateway({ command: "echo $PATH" });
+  mocks.shellPath.mockResolvedValue("/custom/bin:/opt/bin");
+  await createExecTool({
+    host: "gateway",
+    security: "full",
+    ask: "off",
+    pathPrepend: ["/first"],
+  }).execute("path", { command: "echo $PATH", yieldMs: 120_000 });
   expect(mocks.spawnInputs[0]?.env?.PATH?.split(/[:\s]+/).filter(Boolean)).toEqual([
     "/custom/bin",
     "/opt/bin",
     "/usr/bin",
   ]);
-  expect(mocks.shellPath).toHaveBeenCalledTimes(1);
+  expect(mocks.spawnInputs[0]?.env?.OPENCLAW_PREPEND_PATH).toBe("/first");
+  expect(mocks.shellPath).toHaveBeenCalledOnce();
   expect(mocks.gatewayParams[0]).toMatchObject({
+    env: { PATH: "/first:/custom/bin:/opt/bin:/usr/bin" },
     shellPathBaseline: "/custom/bin:/opt/bin:/usr/bin",
   });
 });
@@ -243,6 +253,7 @@ it.each([
     if (process.platform === "win32" && "PATH" in env) {
       return;
     }
+    mocks.shellPath.mockRejectedValue(new Error("Login PATH is unavailable"));
     await expect(runGateway({ command: "echo $PATH", env })).rejects.toThrow(error);
     expect(mocks.shellPath).not.toHaveBeenCalled();
   },

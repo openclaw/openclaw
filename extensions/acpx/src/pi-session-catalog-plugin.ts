@@ -92,6 +92,7 @@ export function registerPiSessionCatalog(api: OpenClawPluginApi): void {
     id: "pi",
     label: "Pi",
     supportsProcessHomeIsolation: true,
+    usesLoginShellPath: true,
     automaticExportHosts: () => [PI_LOCAL_SESSION_HOST_ID],
     list: async (query) => {
       const source = query.exportSource;

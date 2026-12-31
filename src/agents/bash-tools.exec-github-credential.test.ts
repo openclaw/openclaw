@@ -7,6 +7,7 @@ import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   clearGatewayAgentCliShim,
   prepareGatewayAgentCliShim,
@@ -21,6 +22,8 @@ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-prepar
 import { runExecProcess } from "./bash-tools.exec-runtime.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
 import { refreshManagedGitHubProfileFiles } from "./github-tool-profile-files.js";
+
+usePreparedGatewayShellPath();
 
 const boundary = vi.hoisted(() => ({ spawn: vi.fn(), prepare: vi.fn() }));
 vi.mock("../process/supervisor/index.js", () => ({
@@ -315,7 +318,7 @@ printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
     hostsPath = path.join(profileDir, "hosts.yml");
     await fs.mkdir(profileDir, { recursive: true, mode: 0o700 });
     await writeToken();
-    const resolved = resolvePreparedExecEnvironment({
+    const resolved = await resolvePreparedExecEnvironment({
       execParams: { command: "echo synthetic" },
       host: "gateway",
       defaultPathPrepend: [],

@@ -7,7 +7,9 @@ import {
 } from "../config/runtime-snapshot.js";
 import { createRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readGatewayShellPath, startGatewayShellPath } from "../infra/gateway-shell-path.js";
 import { requestGatewayRestartWithSignalAdmission } from "../infra/restart.js";
+import * as shellEnv from "../infra/shell-env.js";
 import {
   getLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -29,17 +31,21 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { installWatcherMock } from "./config-reload.watcher.test-support.js";
+import { createChannelManager } from "./server-channels.js";
 import {
   captureConfigWriteListener,
   createConfigWriteNotification,
   createConfigWriteListenerRef,
+  createDirectConfigWriteFixture,
   createManagedReloadTestParams,
   createValidConfigSnapshot,
   enableChannelReloadsForTest,
   makePluginReloadResult,
   publishConfigWrite,
 } from "./server-reload-handlers.config.test-support.js";
+import { startManagedGatewayConfigReloader } from "./server-reload-managed.js";
 import {
   createTestRuntimeSecretsActivator,
   makePreparedSecretsSnapshot,
@@ -52,6 +58,96 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   rejectPendingPreparedModelRuntimeReplacement: vi.fn(),
   refreshPreparedModelRuntimeSnapshots: vi.fn(async () => {}),
 }));
+
+it.skipIf(process.platform === "win32")(
+  "updates login PATH only when the Gateway commits a change to exec policy",
+  async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const state = await createOpenClawTestState({
+      label: "reload-login",
+      layout: "home",
+      applyEnv: true,
+    });
+    cleanup.defer(() => state.cleanup());
+    const watcher = installWatcherMock();
+    const originalRegistry = captureActivePluginRegistrySnapshot();
+    const owner = new AbortController();
+    cleanup.defer(() => {
+      owner.abort();
+      watcher.restore();
+      clearSecretsRuntimeSnapshot();
+      clearRuntimeConfigSnapshot();
+      restoreActivePluginRegistrySnapshot(originalRegistry);
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("SHELL", "/bin/sh");
+    const registry = createTestRegistry([]);
+    setActivePluginRegistry(registry);
+    const denied = { tools: { deny: ["exec"] } };
+    const enabled = { tools: { deny: ["canvas"] } };
+    const writer = createDirectConfigWriteFixture(denied);
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    const channelManager = createChannelManager({
+      scheduler,
+      getRuntimeConfig: () => denied,
+      getPluginRegistry: () => registry,
+      channelLogs: {},
+      channelRuntimeEnvs: {},
+    });
+    let reject = true;
+    setRuntimeConfigSnapshot(denied);
+    using prepare = vi.spyOn(shellEnv, "prepareShellPathFromLoginShell");
+    startGatewayShellPath(denied, owner.signal);
+    await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+    prepare.mockClear();
+    const reloader = startManagedGatewayConfigReloader(
+      createManagedReloadTestParams({
+        initialConfig: denied,
+        scheduler,
+        readSnapshot: writer.readSnapshot,
+        subscribeToWrites: writer.subscribeToWrites,
+        channelManager,
+        activateRuntimeSecrets: createTestRuntimeSecretsActivator(async ({ config }) => {
+          if (reject) {
+            throw new Error("invalid candidate");
+          }
+          return makePreparedSecretsSnapshot(config);
+        }),
+      }),
+    );
+    cleanup.defer(() => reloader.stop());
+    await reloader.ready;
+    const write = async (config: OpenClawConfig, revision: number) => {
+      const listener = writer.ref.current;
+      assert(listener);
+      const result = publishConfigWrite(
+        listener,
+        createConfigWriteNotification(
+          config,
+          `policy-${revision}`,
+          revision,
+          `runtime-${revision}`,
+          `source-${revision}`,
+        ),
+      );
+      await clock.wake();
+      return result;
+    };
+    await expect(write(enabled, 1)).resolves.toBe("failed");
+    await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+    expect(prepare).not.toHaveBeenCalled();
+    reject = false;
+    await expect(write(enabled, 2)).resolves.toBe("applied");
+    const path = await readGatewayShellPath();
+    expect(path).toBeTruthy();
+    await expect(write({ ...enabled, logging: { level: "warn" } }, 3)).resolves.toBe("applied");
+    await expect(readGatewayShellPath()).resolves.toBe(path);
+    expect(prepare).toHaveBeenCalledOnce();
+    await expect(write(denied, 4)).resolves.toBe("applied");
+    await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+  },
+);
 
 it.each([false, true])(
   "starts replacement channels with the current Gateway owner (awaiting RPC: %s)",

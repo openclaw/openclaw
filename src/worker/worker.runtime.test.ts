@@ -65,6 +65,7 @@ import { createToolSurfacePresentationForTest } from "../agents/tool-surface-pla
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { runExec } from "../process/exec.js";
 import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -98,6 +99,8 @@ import {
   type WorkerExecFixtureOptions,
 } from "./worker-tool-surface.test-support.js";
 import { createWorkerRuntimeEnvironment, runWorkerDescriptor } from "./worker.runtime.js";
+
+usePreparedGatewayShellPath();
 
 const browserRuntimeMocks = vi.hoisted(() => ({
   createWorkerBrowserToolRuntime: vi.fn(),

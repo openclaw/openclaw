@@ -30,6 +30,7 @@ export type ExecApprovalUsageAuthorization = {
   bypassHostApprovalFloors?: boolean;
   allowlistSatisfied: boolean;
   policySnapshot?: ExecApprovalPolicySnapshot;
+  receiverRuleKey?: string;
   requireAutoAllowSkills?: boolean;
   requireExactCommandApproval?: boolean;
   requireDurableAllowlistApproval?: boolean;

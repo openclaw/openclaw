@@ -72,6 +72,7 @@ export function createNativeSessionCatalogGate(params: {
     }
   };
   return {
+    legacyDefaultAllowed,
     catalog(provider: SessionCatalogProvider): SessionCatalogProvider {
       const {
         createListOperation,

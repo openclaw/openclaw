@@ -8,9 +8,13 @@ import { resetExecApprovalsMigrationGateForTest } from "../infra/exec-approvals-
 import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { readGatewayShellPath, withGatewayCatalogPath } from "../infra/gateway-shell-path.js";
+import * as shellEnv from "../infra/shell-env.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
+import { writeArtifacts } from "../plugins/public-surface.test-support.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -68,6 +72,108 @@ async function startGateway(
     }
   });
 }
+
+it.skipIf(process.platform === "win32")(
+  "starts listening independently of the login PATH and releases it on close",
+  async () => {
+    await using state = await createStartupTestState("gateway-login-startup", {
+      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+      OPENCLAW_LOAD_SHELL_ENV: "0",
+      OPENCLAW_GATEWAY_PASSWORD: undefined,
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    });
+    const claim = await acquireGatewayE2ePortBlock();
+    const token = "synthetic-startup-login-token";
+    await state.writeConfig({
+      gateway: {
+        mode: "local",
+        auth: { mode: "token", token },
+        port: claim.port,
+        controlUi: { enabled: false },
+      },
+      agents: { entries: { main: {} } },
+      plugins: { enabled: false },
+      discovery: { mdns: { mode: "off" } },
+    });
+    state.applyEnv();
+    const lookup = Promise.withResolvers<string>();
+    using prepare = vi
+      .spyOn(shellEnv, "prepareShellPathFromLoginShell")
+      .mockReturnValue(lookup.promise);
+    const server = await startGateway(claim, token, state.env);
+    try {
+      expect(prepare).toHaveBeenCalledOnce();
+      const pending = readGatewayShellPath();
+      lookup.resolve("/login/bin");
+      await expect(pending).resolves.toBe("/login/bin");
+    } finally {
+      await server.close();
+    }
+    await expect(readGatewayShellPath()).rejects.toThrow("no active owner");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "prepares login PATH for a local catalog attached after startup with host exec disabled",
+  async () => {
+    await using state = await createStartupTestState("gateway-catalog-path", {
+      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+      OPENCLAW_LOAD_SHELL_ENV: "0",
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_GATEWAY_PASSWORD: undefined,
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+      SHELL: "/bin/sh",
+    });
+    const plugin = path.join(state.root, "catalog");
+    const id = "local-catalog";
+    writeArtifacts(plugin, {
+      "package.json": { name: id, openclaw: { extensions: ["./index.cjs"] } },
+      "openclaw.plugin.json": {
+        id,
+        activation: { onStartup: true },
+        configSchema: { type: "object", properties: {} },
+      },
+      "index.cjs": `module.exports = {
+        id: "local-catalog",
+        register(api) {
+          api.registerSessionCatalog({
+            id: "local", label: "Local", supportsProcessHomeIsolation: true,
+            list: async () => [], read: async ({hostId, threadId}) => ({hostId, threadId, items: []})
+          });
+        }
+      };`,
+    });
+    const claim = await acquireGatewayE2ePortBlock();
+    const token = "synthetic-catalog-path-token";
+    await state.writeConfig({
+      gateway: {
+        mode: "local",
+        auth: { mode: "token", token },
+        port: claim.port,
+        controlUi: { enabled: false },
+      },
+      tools: { deny: ["exec"] },
+      plugins: { allow: [id], load: { paths: [plugin] }, entries: { [id]: { enabled: true } } },
+      discovery: { mdns: { mode: "off" } },
+    });
+    state.applyEnv();
+    const server = await startGateway(claim, token, state.env);
+    try {
+      await server.startupSettled;
+      expect(getActivePluginRegistry()?.sessionCatalogs.map((entry) => entry.pluginId)).toContain(
+        id,
+      );
+      await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+      const read = () =>
+        withGatewayCatalogPath("main", async () =>
+          shellEnv.getShellPathFromLoginShell({ env: process.env }),
+        );
+      await expect(read()).resolves.toEqual(expect.any(String));
+    } finally {
+      await server.close();
+    }
+  },
+);
 
 it("serves readiness without foreground agent integrity checks for retained legacy approvals", async () => {
   await using state = await createStartupTestState("gateway-conflicting-legacy-approvals");

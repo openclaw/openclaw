@@ -16,6 +16,7 @@ import {
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -45,6 +46,8 @@ import { createEmbeddedRunSessionPromptState } from "./run/session-prompt-state.
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { makeTerminalInput, textAssistant } from "./run/terminal-resolution.test-support.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
+
+usePreparedGatewayShellPath();
 
 const assertActive = () => {};
 

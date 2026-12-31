@@ -100,7 +100,7 @@ describe("gateway-hosted exec approvals", () => {
 
   async function startApprovalGateway(
     buildConfig: (workspaceDir: string) => Partial<OpenClawConfig>,
-    options: { extraEnvKeys?: string[]; configReload?: boolean } = {},
+    options: { extraEnvKeys?: string[] } = {},
   ) {
     const extraEnvKeys = options.extraEnvKeys ?? [];
     const envSnapshot = captureEnv([...TEST_ENV_KEYS, ...extraEnvKeys]);
@@ -141,7 +141,7 @@ describe("gateway-hosted exec approvals", () => {
       setTestEnvValue("OPENCLAW_SKIP_CANVAS_HOST", "1");
       setTestEnvValue("OPENCLAW_SKIP_BROWSER_CONTROL_SERVER", "1");
       setTestEnvValue("OPENCLAW_SKIP_PROVIDERS", "1");
-      setTestEnvValue("OPENCLAW_TEST_MINIMAL_GATEWAY", options.configReload ? "0" : "1");
+      setTestEnvValue("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
       clearRuntimeConfigSnapshot();
       clearSessionStoreCacheForTest();
 
@@ -470,7 +470,7 @@ describe("gateway-hosted exec approvals", () => {
             hooks: { enabled: true, token: `\${${oldName}}` },
           };
         },
-        { extraEnvKeys: [oldName, newName], configReload: true },
+        { extraEnvKeys: [oldName, newName] },
       );
       const wake = async (bearer: string) =>
         (

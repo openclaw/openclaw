@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { intersectExecPolicyCeilings } from "../infra/exec-policy.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { prepareSandboxFsContext } from "../skills/runtime/refresh.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
@@ -14,6 +15,8 @@ import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
+
+usePreparedGatewayShellPath();
 
 const tempDirs = useStateDatabaseTempDirs();
 
