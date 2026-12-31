@@ -538,20 +538,23 @@ describe("project issue creation through the guest tool and registered Gateway m
     createdAt: createdAt(0),
   };
   it.each([
-    { name: "comment", args: comment, item: postedComment, status: "posted" },
-    { name: "issue", args: input, item: filedIssue, status: "created" },
+    { name: "comment", args: comment, item: postedComment, status: "posted", seconds: 0 },
+    { name: "issue", args: input, item: filedIssue, status: "created", seconds: 2 },
   ])("returns the $name GitHub accepted when its response was lost", async (scenario) => {
-    const { args, item, status } = scenario;
+    const { args, item, status, seconds } = scenario;
     const { invoke } = await lostResponseFixture();
     mocks.runCommand
-      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockImplementationOnce(async () => {
+        vi.setSystemTime(dispatchSecond + 2100);
+        throw new Error("connection closed");
+      })
       .mockResolvedValueOnce(
         commandResult(
           JSON.stringify([
             { ...item, authorId: 7 },
             { ...item, body: "Other" },
-            { ...item, createdAt: createdAt(1) },
-            item,
+            { ...item, createdAt: createdAt(3) },
+            { ...item, createdAt: createdAt(seconds) },
           ]),
         ),
       );
@@ -559,7 +562,9 @@ describe("project issue creation through the guest tool and registered Gateway m
     expect(mocks.runCommand.mock.calls.map(([argv]) => argv[argv.indexOf("--method") + 1])).toEqual(
       ["POST", "GET"],
     );
-    const lookup = mocks.runCommand.mock.calls[1]?.[0].find((arg) => arg.includes("since="));
+    const lookup = mocks.runCommand.mock.calls[1]?.[0].find((arg: string) =>
+      arg.includes("since="),
+    );
     const [endpoint, query] = lookup?.split("?") ?? [];
     expect(endpoint).toBe(
       item === postedComment
