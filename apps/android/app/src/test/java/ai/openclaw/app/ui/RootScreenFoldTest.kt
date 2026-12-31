@@ -368,14 +368,15 @@ class RootScreenFoldTest {
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
       val clip = transcript.fetchSemanticsNode().boundsInRoot
+      val headerBottom = composeRule.onNodeWithContentDescription("Jump to latest").fetchSemanticsNode().boundsInRoot.bottom + 8f
       val before = renderedText(text)
       val character =
         text.indices.first { index ->
-          val glyph = before.second.getBoundingBox(index).translate(before.first.positionInRoot)
+          val glyph = before.second.getBoundingBox(index).translate(placedInRoot(before.first))
           !text[index].isWhitespace() && glyph.width > 0f && glyph.height > 0f &&
-            glyph.top >= clip.top && glyph.bottom <= clip.bottom
+            glyph.top >= headerBottom && glyph.bottom <= clip.bottom
         }
-      val originalGlyph = before.second.getBoundingBox(character).translate(before.first.positionInRoot)
+      val originalGlyph = before.second.getBoundingBox(character).translate(placedInRoot(before.first))
       assertTrue("Read inside the old response, not its beginning or the live tail", character > 0 && character < text.lastIndex)
       val relativeY = originalGlyph.top - clip.top
       val session = model.chatSessionKey.value
@@ -384,7 +385,7 @@ class RootScreenFoldTest {
         resize(width)
         val currentClip = transcript.fetchSemanticsNode().boundsInRoot
         val after = renderedText(text)
-        val glyph = after.second.getBoundingBox(character).translate(after.first.positionInRoot)
+        val glyph = after.second.getBoundingBox(character).translate(placedInRoot(after.first))
         assertEquals(text, after.second.layoutInput.text.text)
         assertEquals(session, model.chatSessionKey.value)
         assertEquals("Resizing must not replace or append history", messages, model.chatMessages.value)
@@ -1117,6 +1118,12 @@ class RootScreenFoldTest {
     node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     return node.fetchSemanticsNode() to layouts.single()
   }
+
+  // After a scroll, positionInRoot can lag behind the placed row. Add up each layer instead.
+  private fun placedInRoot(node: SemanticsNode): Offset =
+    generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
+      .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
+      .fold(Offset.Zero, Offset::plus)
 
   private fun windowBounds(node: SemanticsNodeInteraction): Rect {
     val bounds = node.getUnclippedBoundsInRoot()

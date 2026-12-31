@@ -71,6 +71,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -309,6 +311,7 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap, headerInset ->
+      SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
       val context = LocalContext.current
       val scope = rememberCoroutineScope()
       var original by remember(fullMessageOwner) { mutableStateOf<String?>(null) }
@@ -327,7 +330,6 @@ internal fun ChatMessageList(
       }
       LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner) { ChatReaders(onQuoteText) }
-      val context = LocalContext.current
       val openFile = remember(readers, attachmentExport, context) { { path: String -> readers.openSessionFile(context, attachmentExport, path) } }
       CompositionLocalProvider(
         LocalChatReaderNavigation provides readerScroll.navigation,
