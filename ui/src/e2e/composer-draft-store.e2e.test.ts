@@ -128,7 +128,13 @@ suite.define(() => {
         ).toMatchObject({ status: "persisted" });
         const badge = row.getByRole("img", { name: "Unsent draft" });
         await badge.waitFor();
-        await expect.poll(() => badge.locator("svg path").count()).toBe(2);
+        await expect
+          .poll(() =>
+            badge
+              .locator(".session-css-icon")
+              .evaluate((element) => decodeURIComponent(getComputedStyle(element).maskImage)),
+          )
+          .toContain('d="m15 5 4 4"');
         await captureUiProof(suite, page, "saved-selection", "with-draft.png");
         expect(
           await store.evaluate(
