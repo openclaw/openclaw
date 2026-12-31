@@ -151,7 +151,7 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
   const config = source === "config";
   const firstRead = createDeferredCore<unknown>();
   const retry = createDeferredCore<unknown>();
-  const readStarted = createDeferredCore<void>();
+  const readStarted = createDeferredCore();
   const read = vi
     .fn()
     .mockImplementationOnce(() => {
