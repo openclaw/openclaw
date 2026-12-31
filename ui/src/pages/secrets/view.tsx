@@ -1,4 +1,4 @@
-import { createMemo, For, Loading, Show } from "solid-js";
+import { createMemo, createUniqueId, For, Loading, Show } from "solid-js";
 import type { SecretStoreEntry } from "../../../../packages/gateway-protocol/src/index.js";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
@@ -368,6 +368,7 @@ function SecretDialog(props: {
 }
 
 function EntryDialog(props: SecretsStoreViewProps) {
+  const nameHintId = createUniqueId();
   let nameInput!: HTMLInputElement;
   return (
     <Show when={props.state.dialogMode === "add" || props.state.dialogMode === "edit"}>
@@ -380,6 +381,8 @@ function EntryDialog(props: SecretsStoreViewProps) {
             }}
             class="settings-input mono"
             name="name"
+            aria-label={t("secretsStore.name")}
+            aria-describedby={props.state.dialogMode === "edit" ? nameHintId : undefined}
             autocomplete="off"
             spellcheck="false"
             autofocus
@@ -390,6 +393,9 @@ function EntryDialog(props: SecretsStoreViewProps) {
               props.state.act((state) => state.patchDraft({ name: event.currentTarget.value }))
             }
           />
+          <Show when={props.state.dialogMode === "edit"}>
+            <small id={nameHintId}>{t("secretsStore.nameReadOnlyHint")}</small>
+          </Show>
         </label>
         <TextAreaField view={props} field="value" />
         <fieldset class="secrets-store-modes">
