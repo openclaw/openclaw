@@ -414,14 +414,28 @@ describe("speech with saved API keys", () => {
     }),
   );
 
-  it("says that ElevenLabs refused the saved key and tries it once", () =>
-    withSpeech({ provider: "elevenlabs", refuse: true }, async ({ cfg, keys, state }) => {
-      await saveKey(state, "synthetic-revoked");
-      const result = await synthesizeSpeech({ text, cfg });
-      expect(result).toMatchObject({
-        success: false,
-        error: expect.stringMatching(/saved API key.*401.*Invalid API key/),
-      });
-      expect(keys).toEqual(["synthetic-revoked"]);
-    }));
+  it.each(["chosen", "fallback"] as const)(
+    "says that %s ElevenLabs refused the saved key and tries it once",
+    (selection) =>
+      withSpeech(
+        { provider: selection === "chosen" ? "elevenlabs" : "unavailable", refuse: true },
+        async ({ cfg, keys, state }) => {
+          await saveKey(state, "synthetic-revoked");
+          if (selection === "fallback") {
+            cfg.agents = {
+              ...cfg.agents,
+              defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+            };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg, cfg);
+          }
+          const result = await synthesizeSpeech({ text, cfg });
+          expect(result).toMatchObject({
+            success: false,
+            error: expect.stringMatching(/saved API key.*401.*Invalid API key/),
+          });
+          expect(keys).toEqual(["synthetic-revoked"]);
+        },
+      ),
+  );
 });

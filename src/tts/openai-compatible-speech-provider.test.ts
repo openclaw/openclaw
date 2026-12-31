@@ -360,6 +360,29 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it("redacts the actual request key from rejected speech without losing the reason", async () => {
+    const release = vi.fn(async () => {});
+    postJsonRequestMock.mockResolvedValue({
+      response: new Response(
+        JSON.stringify({ message: "Service refused SV123; check account access." }),
+        { status: 403 },
+      ),
+      release,
+    });
+    const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+    const result = provider.synthesize({
+      ...defaultRequest,
+      providerConfig: { apiKey: "SV123" },
+    });
+
+    await expect(result).rejects.toThrow(/HTTP 403.*Service refused.*check account access/);
+    await expect(result).rejects.not.toThrow("SV123");
+    expect(mockFirstObjectArg(postJsonRequestMock).headers.get("Authorization")).toBe(
+      "Bearer SV123",
+    );
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it.each(["JSON", "empty"])("rejects %s successful bodies as malformed audio", async (kind) => {
     const release = vi.fn(async () => {});
     postJsonRequestMock.mockResolvedValue({

@@ -334,6 +334,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
+    let recoveredApiKey: string | undefined;
     try {
       const providerRegistry = params.providerRegistry;
       const target = params.target;
@@ -405,6 +406,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             message: `${provider}: not configured`,
           };
         }
+        if (prepared.providerConfig.apiKey !== context.providerConfig.apiKey) {
+          recoveredApiKey = normalizeOptionalString(prepared.providerConfig.apiKey);
+        }
         if (target === "telephony" && !candidateProvider.synthesizeTelephony) {
           return {
             kind: "skip",
@@ -475,17 +479,34 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           ? { ...request.providerOverrides, ...overrides.providerOverrides }
           : request.providerOverrides,
       };
-      const synthesis = await operation.synthesize({
-        text: prepared.text,
-        cfg,
-        agentDir: params.agentDir,
-        selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
-        providerConfig: prepared.providerConfig,
-        target: params.target,
-        providerOverrides: prepared.providerOverrides,
-        timeoutMs,
-        signal: params.signal,
-      });
+      let synthesis: TSynthesis;
+      try {
+        synthesis = await operation.synthesize({
+          text: prepared.text,
+          cfg,
+          agentDir: params.agentDir,
+          selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
+          providerConfig: prepared.providerConfig,
+          target: params.target,
+          providerOverrides: prepared.providerOverrides,
+          timeoutMs,
+          signal: params.signal,
+        });
+      } catch (error: unknown) {
+        if (
+          recoveredApiKey &&
+          prepared.providerConfig.apiKey === recoveredApiKey &&
+          error instanceof Error &&
+          "status" in error &&
+          error.status === 401
+        ) {
+          const message = `${resolvedProvider.provider.label} refused your saved API key. Check the key and its remaining quota.`;
+          const { createSubsystemLogger } = await import("../logging/subsystem.js");
+          createSubsystemLogger("tts").warn(message);
+          throw new Error(`${message} ${error.message}`, { cause: error });
+        }
+        throw error;
+      }
       try {
         params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
