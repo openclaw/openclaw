@@ -39,11 +39,9 @@ const HTTP_METHODS = new Set([
   "TRACE",
 ]);
 
-type PendingTurnError = { reason?: string; message?: string };
 export type RetainedChannelTurn = {
   context?: SpanContext;
   reported: boolean;
-  pendingError?: PendingTurnError;
 };
 
 export function createDiagnosticsTraceRuntime(
@@ -56,7 +54,7 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const provisionalErrors = new WeakMap<ReturnType<typeof tracer.startSpan>, PendingTurnError>();
+  const provisionalErrors = new WeakSet<ReturnType<typeof tracer.startSpan>>();
   const channelTurnSpans = new WeakMap<
     ReturnType<typeof tracer.startSpan>,
     (() => void) | undefined
@@ -91,7 +89,6 @@ export function createDiagnosticsTraceRuntime(
     retainedChannelTurns.set(key, {
       context: { traceId, spanId, traceFlags },
       reported,
-      pendingError: reported ? undefined : provisionalErrors.get(span),
     });
     pruneMapToMaxSize(retainedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
   };
@@ -508,18 +505,9 @@ export function createDiagnosticsTraceRuntime(
     span.end(endTimeMs);
   };
 
-  const markChannelTurnFailed = (
-    span: ReturnType<typeof tracer.startSpan>,
-    failure?: PendingTurnError,
-  ) => {
-    setSpanAttrs(span, {
-      "openclaw.outcome": "error",
-      ...(failure?.reason ? { "openclaw.reason": failure.reason } : {}),
-    });
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      ...(failure?.message ? { message: failure.message } : {}),
-    });
+  const markChannelTurnFailed = (span: ReturnType<typeof tracer.startSpan>) => {
+    setSpanAttrs(span, { "openclaw.outcome": "error" });
+    span.setStatus({ code: SpanStatusCode.ERROR });
   };
 
   const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
@@ -543,11 +531,7 @@ export function createDiagnosticsTraceRuntime(
             runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
         },
       );
-    const failure = retained?.pendingError;
-    if (failure) {
-      provisionalErrors.set(span, failure);
-    }
-    channelTurnSpans.set(span, failure ? () => markChannelTurnFailed(span, failure) : undefined);
+    channelTurnSpans.set(span, undefined);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
     return (failed: boolean) => {
@@ -669,6 +653,13 @@ export function createDiagnosticsTraceRuntime(
     spanWithDuration,
     channelTurnBridge: {
       startChannelTurn,
+      hasRetainedDeliveryParent(scope: DiagnosticTraceContext) {
+        return Boolean(
+          scope.spanId &&
+          retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, scope.spanId))
+            ?.context,
+        );
+      },
       retryChannelTurn(
         scope: DiagnosticTraceContext,
         state: "provisional" | "waiting" | "cancelled",
@@ -680,12 +671,11 @@ export function createDiagnosticsTraceRuntime(
           );
           if (retained) {
             retained.reported = false;
-            delete retained.pendingError;
           }
         }
         if (span && channelTurnSpans.has(span)) {
           if (state === "provisional") {
-            provisionalErrors.set(span, {});
+            provisionalErrors.add(span);
             return;
           }
           provisionalErrors.delete(span);

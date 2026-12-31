@@ -1303,7 +1303,9 @@ function emitDiagnosticEventWithTrust(
   ) {
     resumeChannelTurnTrace(
       enriched.trace,
-      enriched.type === "message.processed" && enriched.outcome === "error",
+      enriched.type === "message.processed" && enriched.outcome === "error"
+        ? enriched.error
+        : undefined,
     );
   }
   let cronJob: DiagnosticCronJob | undefined;

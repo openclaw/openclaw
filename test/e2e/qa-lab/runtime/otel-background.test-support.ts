@@ -258,6 +258,7 @@ export async function sendOtelChannelReply(
   restart?: {
     when: "record" | "before" | "after" | "attempt" | "settling" | "backoff";
     run: () => void | Promise<void>;
+    onBackoff?: () => void | Promise<void>;
   },
 ) {
   try {
@@ -328,6 +329,7 @@ export async function sendOtelChannelReply(
               {
                 retryDelaysMs: [0],
                 sleep: async () => {
+                  await restart?.onBackoff?.();
                   if (restart?.when === "backoff") {
                     await restart.run();
                   }
@@ -517,7 +519,7 @@ export async function deliverTelegramTestVideo(messageId: string) {
   }
 }
 
-function deliverAnnouncement(trace: DiagnosticTraceContext) {
+export function deliverAnnouncement(trace: DiagnosticTraceContext) {
   return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
 }
 

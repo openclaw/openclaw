@@ -43,9 +43,16 @@ export async function runWithSessionInitConflictRetry<T>(
   const retryDelaysMs = options?.retryDelaysMs;
   const maxRetries = retryDelaysMs?.length ?? SESSION_INIT_CONFLICT_MAX_ATTEMPTS - 1;
   const sleep = options?.sleep ?? sleepWithAbort;
+  const canRetryReportedError = (message: string) =>
+    !options?.signal?.aborted &&
+    isReplySessionInitConflictError(
+      message.replace(/^(?:ReplySessionInitConflictError|Error): /u, ""),
+    );
   for (let attemptIndex = 0; ; attemptIndex += 1) {
     try {
-      return await (attemptIndex < maxRetries ? runRetryableChannelAttempt(attempt) : attempt());
+      return await (attemptIndex < maxRetries
+        ? runRetryableChannelAttempt(attempt, canRetryReportedError)
+        : attempt());
     } catch (error) {
       if (
         !isReplySessionInitConflictError(error) ||

@@ -77,6 +77,7 @@ type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBrid
   unknown
 > &
   Readonly<{
+    hasRetainedDeliveryParent?: (trace: DiagnosticTraceContext) => boolean;
     startChannelTurn?: (
       trace: DiagnosticTraceContext,
       channel: string,
@@ -109,25 +110,28 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 const preparedTurn = new AsyncContext<{
   trace: DiagnosticTraceContext;
   message: object | undefined;
-  retryable?: boolean;
+  canRetry?: (message: string) => boolean;
   resume: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
-export function runRetryableChannelAttempt<T>(attempt: () => Promise<T>): Promise<T> {
+export function runRetryableChannelAttempt<T>(
+  attempt: () => Promise<T>,
+  canRetry: (message: string) => boolean,
+): Promise<T> {
   const turn = preparedTurn.getStore();
   return turn && turn.trace === getActiveDiagnosticTraceContext()
-    ? preparedTurn.run({ ...turn, retryable: true }, attempt)
+    ? preparedTurn.run({ ...turn, canRetry }, attempt)
     : attempt();
 }
 
 export function resumeChannelTurnTrace(
   trace: DiagnosticTraceContext | undefined,
-  processingFailed: boolean,
+  processingError: string | undefined,
 ) {
   const turn = preparedTurn.getStore();
   if (turn && turn.trace === trace) {
     turn.resume();
-    if (processingFailed && turn.retryable) {
+    if (typeof processingError === "string" && turn.canRetry?.(processingError)) {
       try {
         tracePropagationState.activeBridge?.retryChannelTurn?.(trace, "provisional");
       } catch {}
@@ -394,9 +398,18 @@ export function runWithExportedDiagnosticTraceContext<T>(
   run: () => T,
 ): T {
   const bridge = tracePropagationState.activeBridge;
-  return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
-    ? runWithDiagnosticTraceContext(trace, run)
-    : run();
+  if (trace?.spanId && bridge) {
+    let available = Boolean(resolveExportedTraceContext(bridge, trace)?.spanId);
+    if (!available) {
+      try {
+        available = bridge.hasRetainedDeliveryParent?.(trace) === true;
+      } catch {}
+    }
+    if (available) {
+      return runWithDiagnosticTraceContext(trace, run);
+    }
+  }
+  return run();
 }
 
 export function captureNodeInvokeTraceparent(): string | undefined {
