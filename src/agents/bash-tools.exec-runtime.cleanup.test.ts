@@ -2,7 +2,11 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
-import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
+import {
+  captureExecRequestOwners,
+  createExecRequestOwner,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
@@ -911,6 +915,33 @@ it.each(["task", "persistent task", "stdin"])(
     }
   },
 );
+
+it("keeps a command moved off its request running when that request stops", async () => {
+  const owner = createExecRequestOwner({ runId: "workflow-run", sessionKey: "agent:main:orders" });
+  const movedExit = createDeferred<RunExit>();
+  const otherExit = createDeferred<RunExit>();
+  const cancelMoved = vi.fn();
+  const cancelOther = vi.fn();
+  queueRun(() => movedExit.promise, "", { cancel: cancelMoved });
+  queueRun(() => otherExit.promise, "", { cancel: cancelOther });
+  const moved = await runTestExecProcess({ requestOwners: [owner] });
+  const other = await runTestExecProcess({ requestOwners: [owner] });
+  try {
+    expect(owner.pendingProcesses.size).toBe(2);
+    moved.session.detachFromRequest?.();
+    expect(owner.pendingProcesses.size).toBe(1);
+
+    owner.controller.abort();
+
+    expect(cancelOther).toHaveBeenCalledWith("manual-cancel");
+    expect(cancelMoved).not.toHaveBeenCalled();
+    expect(moved.session.requestCancelled).not.toBe(true);
+  } finally {
+    movedExit.resolve(createRunExit());
+    otherExit.resolve(createRunExit());
+    await Promise.allSettled([moved.promise, other.promise]);
+  }
+});
 
 describe("operator source lifetime", () => {
   afterEach(() => {

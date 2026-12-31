@@ -3,6 +3,7 @@ import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
   execRequestMatches,
+  isForkedProcessOwner,
   readExecRequestOwners,
   waitingExecRequestOwners,
   withholdWaitingResults,
@@ -367,7 +368,7 @@ function collectExecRequestOwners(
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
       if (
-        (session.adopted || session.request) &&
+        session.adopted &&
         !session.mcpTask &&
         !session.requestCancelled &&
         !options?.includeIndependentServices
@@ -385,7 +386,12 @@ function collectExecRequestOwners(
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
     ...waitingExecRequestOwners(),
-  ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
+  ].filter(
+    (owner) =>
+      execRequestMatches(owner, target) &&
+      accept(owner.identity) &&
+      (options?.includeIndependentServices === true || !isForkedProcessOwner(owner)),
+  );
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };
 }
