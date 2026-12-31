@@ -253,10 +253,9 @@ suite.define(() => {
       const card = thread
         .locator(".chat-assistant-attachment-card--compact")
         .filter({ hasText: label });
-      const controls = [
-        card.getByRole("link", { name: /download/i }),
-        card.locator(".chat-assistant-attachment-card__expand"),
-      ];
+      const download = card.getByRole("link", { name: /download/i });
+      const open = card.locator(".chat-assistant-attachment-card__expand");
+      const controls = [download, open];
       const preview = thread.getByText(`${label} · fixture`, { exact: true });
       const capture = async (stage: string) => {
         for (const control of controls) {
@@ -273,10 +272,10 @@ suite.define(() => {
       await capture("unregistered");
       expect(reads).toBe(0);
       const originalCard = await card.elementHandle();
-      const originalDownload = await controls[0].elementHandle();
-      const originalOpen = await controls[1].elementHandle();
+      const originalDownload = await download.elementHandle();
+      const originalOpen = await open.elementHandle();
       const focus = async (control: "download" | "open") => {
-        await (control === "download" ? controls[0] : controls[1]).focus();
+        await (control === "download" ? download : open).focus();
       };
       const expectRetainedCard = async (stage: string, control: "download" | "open") => {
         expect(
@@ -316,8 +315,8 @@ suite.define(() => {
       expect((await frame.boundingBox())?.height).toBe(0);
       await capture("failed");
       expect(reads).toBe(2);
-      await expect.poll(() => controls[0].getAttribute("href")).toBeTruthy();
-      expect(await controls[1].isEnabled()).toBe(true);
+      await expect.poll(() => download.getAttribute("href")).toBeTruthy();
+      expect(await open.isEnabled()).toBe(true);
     });
   });
 
