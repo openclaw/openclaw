@@ -6,6 +6,7 @@ import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
@@ -133,21 +134,28 @@ export function ForwardedAttribution(props: {
         props.options.agents?.some((agent) => agent.id === agentId)),
     );
   };
+  const sent = createMemo(() => readSentTo(props.group.messages?.[0]?.message));
   const from = () =>
-    props.group.recipientSession
-      ? t("chat.messages.replyTo")
-      : props.options.updateCount === undefined
-        ? t("chat.messages.forwardedFrom")
-        : t(
-            props.options.updateCount === 1
-              ? "chat.messages.interSessionUpdateFrom"
-              : "chat.messages.interSessionUpdatesFrom",
-            { count: String(props.options.updateCount) },
-          );
+    sent()
+      ? t(`chat.toolCards.sessionSend.${sent()!.state}`)
+      : props.group.recipientSession
+        ? t("chat.messages.replyTo")
+        : props.options.updateCount === undefined
+          ? t("chat.messages.forwardedFrom")
+          : t(
+              props.options.updateCount === 1
+                ? "chat.messages.interSessionUpdateFrom"
+                : "chat.messages.interSessionUpdatesFrom",
+              { count: String(props.options.updateCount) },
+            );
   return (
     <span class="chat-reply-attribution chat-reply-attribution--forwarded">
       <span class="chat-reply-attribution__icon" aria-hidden="true">
-        <Icon name={props.group.recipientSession ? "cornerUpLeft" : "forward"} />
+        <Icon
+          name={
+            sent() ? "messageSquare" : props.group.recipientSession ? "cornerUpLeft" : "forward"
+          }
+        />
       </span>{" "}
       <Show
         when={source().linkableSourceKey}

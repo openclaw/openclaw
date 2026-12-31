@@ -55,6 +55,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
+    public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
@@ -185,6 +186,8 @@ public final class OpenClawChatViewModel {
     }
 
     public internal(set) var healthOK: Bool = false
+    /// Set while the session behind this chat does not exist yet; its first send creates it.
+    var sessionOpener: (key: String, open: OpenClawChatSessionOpener)?
     /// Bumped after every successful group-catalog mutation so views keyed on it
     /// refetch; catalog-only changes (e.g. creating an empty group) alter no
     /// session rows and would otherwise stay stale until reconnect.
@@ -412,6 +415,10 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
+    @ObservationIgnored var displayedRecentPage: OpenClawChatRecentPage?
+    @ObservationIgnored var recentPageDenied = false
+    @ObservationIgnored public var recentPageForSelection: (@MainActor (String) -> OpenClawChatRecentPage?)?
+    @ObservationIgnored public var confirmedRecentPage: (@MainActor (String) async -> OpenClawChatRecentPage?)?
     var showsLatestRowsOnly = false
     /// Guard the cache pre-paint: once a live response applied (even an empty
     /// one), a slow cache read must never paint stale rows over it.
@@ -466,10 +473,19 @@ public final class OpenClawChatViewModel {
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored
     var canonicalOutboxMessageKeys = CanonicalMessageKeys()
-    @ObservationIgnored
     var outboxDeliveryTask: Task<Void, Never>?
-    @ObservationIgnored
     var outboxConfirmationTask: Task<Void, Never>?
+
+    public var canReadInactiveChats: Bool {
+        self.canFinishInactiveChatRead && self.outboxFlushTask == nil
+    }
+
+    public var canFinishInactiveChatRead: Bool {
+        self.hasLoadedLiveHistory && self.healthOK && !self.isLoading && !self.isLoadingOlderHistory &&
+            !self.hasPendingRunActivity && !self.isSending &&
+            !self.isSubmittingDraft && !self.isSendingAttachmentDraft
+    }
+
     @ObservationIgnored
     var pendingOutboxConfirmation: (
         targets: [OutboxDeliveryTarget: Set<String>],
@@ -1222,6 +1238,7 @@ extension OpenClawChatViewModel {
         }
         let sessionKey = requestedSessionKey ?? self.sessionKey
         guard !self.isTransportDetached, sessionKey == self.sessionKey else { return }
+        guard !self.isAwaitingSessionOpen else { return }
         if requestedSessionKey == nil { self.knownSwarmSupport = nil }
         if self.swarmSessionKey != sessionKey {
             self.swarmEnabled = false
@@ -1550,7 +1567,8 @@ extension OpenClawChatViewModel {
         intent: SessionSwitchIntent,
         newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
-        cachedMessages: [OpenClawChatMessage]? = nil)
+        cachedMessages: [OpenClawChatMessage]? = nil,
+        recentPage: OpenClawChatRecentPage? = nil)
     {
         let next = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !next.isEmpty else { return }
@@ -1599,12 +1617,19 @@ extension OpenClawChatViewModel {
         {
             let source = self.currentSessionSnapshot()
             let cacheAgentID = Self.transcriptCacheAgentID(sessionKey: next, agentID: deliveryAgentID)
+            let candidate = self.recentPageForSelection?(next)
             let task = Task.detached(priority: .userInitiated) { [weak self] in
                 guard !Task.isCancelled else { return }
-                let rows = await transcriptCache.loadTranscript(sessionKey: next, agentID: cacheAgentID)
+                let selection = await transcriptCache.selection(
+                    sessionKey: next, agentID: cacheAgentID, recentPage: candidate)
                 await MainActor.run { [weak self] in
                     guard !Task.isCancelled, let self, self.isCurrentSession(source) else { return }
-                    self.applySessionSwitch(to: next, intent: .externalSync, cachedMessages: rows)
+                    let current = selection.page == nil || self.recentPageForSelection?(next) == selection.page
+                    self.applySessionSwitch(
+                        to: next,
+                        intent: .externalSync,
+                        cachedMessages: current ? selection.messages : [],
+                        recentPage: current ? selection.page : nil)
                 }
             }
             self.pendingCachedSelection = (next, task)
@@ -1633,6 +1658,7 @@ extension OpenClawChatViewModel {
             self.webConversation?.navigate?(context, intent == .userInitiated ? .user : .synchronization)
         }
         if let cachedMessages, !cachedMessages.isEmpty {
+            self.displayedRecentPage = recentPage
             self.paintCachedTranscript(cachedMessages, session: self.currentSessionSnapshot())
         }
         self.startBootstrap(sessionKey: next, transcriptAlreadyRead: cachedMessages != nil)
@@ -1677,7 +1703,11 @@ extension OpenClawChatViewModel {
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
         let retained = preservingTranscriptPresentation ? self.retainedTranscriptPresentation : []
-        if !preservingTranscriptPresentation { self.transcriptPresentationTarget = nil }
+        if !preservingTranscriptPresentation {
+            self.transcriptPresentationTarget = nil
+            self.displayedRecentPage = nil
+            self.recentPageDenied = false
+        }
         self.historyDeltaMessageIDs = []
         self.historyRouteLocalUserEchoIDs = []
         self.historyRequiresCanonicalReplacement = false

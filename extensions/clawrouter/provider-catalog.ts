@@ -526,7 +526,7 @@ function buildRoutedModel(
       thinkingLevels.push("persistent");
     }
   }
-  const permittedTiers =
+  const responsesOffer =
     provider.id === "openai" && api === "openai-responses"
       ? provider.httpOffers.find(
           (offer) =>
@@ -535,8 +535,11 @@ function buildRoutedModel(
             offer.endpoint === endpoint &&
             offer.requestFormat === "openai.responses" &&
             offer.methods.includes("POST"),
-        )?.permittedServiceTiers
+        )
       : undefined;
+  const permittedTiers = responsesOffer?.permittedServiceTiers;
+  const platformOnly =
+    responsesOffer?.productIds?.length === 1 && responsesOffer.productIds[0] === "platform-api";
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -546,7 +549,16 @@ function buildRoutedModel(
     modelId: upstream,
   });
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
+  const supportsPromptCache =
+    provider.id === "openai" &&
+    api === "openai-responses" &&
+    id === `openai/${upstream}` &&
+    upstream.startsWith("gpt-") &&
+    rootUrl === normalizeClawRouterRootUrl(undefined);
   const compat = {
+    ...(supportsPromptCache
+      ? { supportsPromptCacheKey: true, supportsLongCacheRetention: platformOnly }
+      : {}),
     ...nativeFacts?.compat,
     ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
@@ -607,6 +619,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(supportsPromptCache ? { openaiPromptCacheModel: upstream } : {}),
       ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,

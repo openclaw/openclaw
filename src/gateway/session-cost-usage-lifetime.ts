@@ -41,12 +41,11 @@ export function startSessionCostUsageProjectionLifetime(params: {
       if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
-      const config = params.getConfig();
       work.run(() =>
         requestCostUsageCacheRefresh({
-          config,
+          config: params.getConfig,
           agentId,
-          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, config),
+          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, params.getConfig()),
           sessionFiles,
           coalesce,
           publish,
@@ -171,11 +170,10 @@ export function startSessionCostUsageProjectionLifetime(params: {
         if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(target.agentId)) {
           return;
         }
-        const config = params.getConfig();
-        if (config.session?.store !== target.config?.session?.store) {
+        if (params.getConfig().session?.store !== target.config?.session?.store) {
           return;
         }
-        work.run(() => requestCostUsageCacheRefresh({ ...target, config }));
+        work.run(() => requestCostUsageCacheRefresh({ ...target, config: params.getConfig }));
       }),
     async stop() {
       offTranscript();

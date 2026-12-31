@@ -123,7 +123,7 @@ struct ChatReplyAttributionTests {
 
         #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "Recorded name", targetID: nil))
         #expect(self.lines([original, reply])[reply.presentationID] == ChatReplyLine(
-            name: "Recorded name", targetID: original.presentationID, preview: "Earlier"))
+            name: "Current name", targetID: original.presentationID, preview: "Earlier"))
     }
 
     @Test
@@ -151,12 +151,21 @@ struct ChatReplyAttributionTests {
     @Test
     func `the reply target survives the transcript cache`() throws {
         let reply = try self.person(
-            "victor", "Victor", "Done",
-            extra: #","id":"m-2","replyToId":"m-1","replyToPreview":{"text":"Earlier","senderLabel":"josh"}"#)
+            "victor",
+            "Victor",
+            "Done",
+            extra: #"""
+            ,"id":"m-2","replyToId":"m-1","replyToPreview":{"text":"Earlier","senderLabel":"iPhone"},
+            "replyToMessage":{"ok":true,"message":{"role":"user","content":"Earlier","__openclaw":{
+            "id":"m-1","senderIdentity":{"type":"profile","id":"ada"},"senderName":"Ada",
+            "senderProfileAvatarUrl":"/api/users/ada/avatar?v=2"}}}
+            """#)
         let restored = try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: JSONEncoder().encode(#require(OpenClawChatSQLiteTranscriptCache.cacheableMessages([reply]).first)))
         #expect(restored.sourceMetadata?.replyToId == "m-1")
-        #expect(restored.sourceMetadata?.replyToPreview?.senderLabel == "josh")
+        #expect(restored.sourceMetadata?.replyToPreview?.senderLabel == "iPhone")
+        #expect(self.lines([restored])[restored.presentationID] == ChatReplyLine(
+            name: "Ada", targetID: nil, avatar: .profile(id: "ada", revision: "2")))
     }
 }
