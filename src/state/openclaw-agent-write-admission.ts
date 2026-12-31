@@ -94,6 +94,7 @@ async function withAvailableWriter<T>(
   run: () => T | Promise<T>,
   signal?: AbortSignal,
   selection?: PostgresWriterSelection,
+  preferOldestIdle = false,
 ): Promise<T> {
   signal?.throwIfAborted();
   const { writer } = admission;
@@ -114,7 +115,9 @@ async function withAvailableWriter<T>(
         available: [...postgresWriterIndices],
         waiting: [],
       });
-  const preferred = typeof selection === "function" ? selection() : undefined;
+  const preferred =
+    (typeof selection === "function" ? selection() : undefined) ??
+    (preferOldestIdle ? available.at(-1) : undefined);
   const position =
     required !== undefined
       ? available.indexOf(required)
@@ -580,7 +583,13 @@ async function runAgentDatabasePathWriteAdmission<T>(
               return readWriter !== "history" &&
                 ((worker && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
-                ? await withAvailableWriter(storePath, dispatch, signal, readWriter)
+                ? await withAvailableWriter(
+                    storePath,
+                    dispatch,
+                    signal,
+                    readWriter,
+                    worker && (queueKeys?.length ?? 0) > 1,
+                  )
                 : await dispatch();
             } finally {
               if (holders.at(-1) === holder) {

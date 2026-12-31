@@ -310,6 +310,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await (await admit(scope)).databaseClaim.release();
     expect(opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? [])).toHaveLength(1);
   });
+  it("uses each shared writer for independent transcript appends before contention", async () => {
+    using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(true);
+    const chats = Array.from({ length: 3 }, () => chat(undefined, "transcripts"));
+    using opens = vi.spyOn(SqliteWorkerBroker.prototype, "open");
+    for (const target of chats) {
+      const id = await send(target, "seed");
+      expect(await ids(target)).toEqual([id]);
+    }
+    const writers = opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? []);
+    expect(new Set(writers)).toEqual(new Set([0, 1, 2]));
+  });
   it("keeps sequential chats on the most recently released writer", async () => {
     const indices: number[] = [];
     for (let i = 0; i < 6; i++) {
