@@ -2,14 +2,16 @@ import { isDeepStrictEqual } from "node:util";
 import { iterateSessionContextMessages } from "../../packages/agent-core/src/harness/session/session.js";
 import type { InternalBackgroundResults } from "../../packages/agent-core/src/internal-hooks.js";
 import { buildExecResultUpdate } from "../../packages/agent-core/src/operator-messages.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import type { Model } from "../llm/types.js";
-import { logWarn } from "../logger.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
+import { getCurrentSessionControllerOwner } from "../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import { getSessionControllerOperation } from "../sessions/session-controller.js";
+import {
+  getSessionControllerEntryForOperation,
+  isCurrentSessionControllerOperation,
+} from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
-import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { releaseOwedOfRun, takeOwedForRun } from "../sessions/wake.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 
@@ -24,37 +26,31 @@ type ResultMessage = {
 };
 
 type RunResults = {
-  startedBy: ReadonlySet<string | undefined>;
   message?: ResultMessage;
   attempt?: object;
 };
 
 const resultsByRun = new WeakMap<ReplyOperation, RunResults>();
 
-export function startingRun(
-  { agentId, storePath, sessionKey }: ChatRef,
-  command: Pick<ProcessSession, "startedAt" | "startedByRunId">,
-): ReplyOperation | undefined {
-  try {
-    const run = getSessionControllerOperation(
-      sessionKey,
-      captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
-    );
-    return run &&
-      resultsByRun.get(run)?.startedBy.has(command.startedByRunId) &&
-      run.startedAtMs <= command.startedAt
-      ? run
-      : undefined;
-  } catch (error) {
-    logWarn(
-      `exec: completion stays queued because the starting run could not be resolved (${formatErrorMessage(error)}).`,
-    );
-    return undefined;
-  }
+export function launchingRun(): ProcessSession["startedBy"] {
+  const run = getCurrentSessionControllerOwner();
+  return run && new WeakRef(run);
 }
 
-function openRun(run: ReplyOperation, runId: string): RunResults {
-  const results: RunResults = { startedBy: new Set([runId]) };
+export function startingRun({ agentId, sessionKey }: ChatRef, { startedBy }: ProcessSession) {
+  const run = startedBy?.deref();
+  return run &&
+    !run.result &&
+    resultsByRun.has(run) &&
+    isCurrentSessionControllerOperation(run) &&
+    getSessionControllerEntryForOperation(run).aliases.has(sessionKey) &&
+    (!run.agentId || run.agentId === normalizeAgentId(agentId))
+    ? run
+    : undefined;
+}
+
+function openRun(run: ReplyOperation): RunResults {
+  const results: RunResults = {};
   resultsByRun.set(run, results);
   const end = () => {
     resultsByRun.delete(run);
@@ -84,10 +80,9 @@ export type AttemptResults = ReturnType<typeof createAttemptResults>;
 
 export function createAttemptResults(
   run: ReplyOperation | undefined,
-  runId: string,
   readBranch: () => TranscriptBranch,
 ) {
-  const results = run && (resultsByRun.get(run) ?? openRun(run, runId));
+  const results = run && (resultsByRun.get(run) ?? openRun(run));
   const attempt = {};
   if (results) {
     results.attempt = attempt;

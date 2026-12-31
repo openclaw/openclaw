@@ -20,6 +20,7 @@ import type {
   ProcessRunActivity,
   TerminationReason,
 } from "../process/supervisor/types.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
@@ -93,6 +94,7 @@ export interface ProcessSession {
     markRead?: (covering?: DurableReadMark) => DurableReadMark;
   };
   startedByRunId?: string;
+  startedBy?: WeakRef<ReplyOperation>;
   startedByTaskRunId?: string;
   taskOwnershipChecked?: boolean;
   pendingSubagentTask?: {

@@ -63,6 +63,7 @@ type Row = {
   [field: string]: unknown;
 };
 type Run = {
+  key: string;
   runId: string;
   sessionId: string;
   startedAtMs: number;
@@ -94,6 +95,7 @@ const chat = vi.hoisted(() => ({
   queueCalls: [] as ("ok" | "throw" | "fail")[],
   onSave: undefined as (() => void) | undefined,
   active: undefined as Run | undefined,
+  current: new Map<string, Run>(),
   mailbox: [] as FollowUp[],
   followUps: [] as string[],
   async storage(kind: StorageCall) {
@@ -236,9 +238,10 @@ vi.mock("../config/sessions/session-pending-input-store.js", async (importOrigin
     },
   })),
 }));
-vi.mock("../sessions/session-controller.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../sessions/session-controller.js")>()),
-  getSessionControllerOperation: vi.fn(() => chat.active),
+vi.mock("../sessions/session-controller.identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/session-controller.identity.js")>()),
+  isCurrentSessionControllerOperation: vi.fn((run: Run) => chat.current.get(run.key) === run),
+  getSessionControllerEntryForOperation: vi.fn((run: Run) => ({ aliases: new Set([run.key]) })),
 }));
 vi.mock("../sessions/session-controller.message-injection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/session-controller.message-injection.js")>()),
@@ -259,7 +262,7 @@ const LONGEST_RETRY = 60_000;
 const OLD_WRITES = 30_000;
 
 const startAttempt = (run: Omit<Run, "attempt">) =>
-  createAttemptResults(run as unknown as ReplyOperation, run.runId, () => run.branch);
+  createAttemptResults(run as unknown as ReplyOperation, () => run.branch);
 
 const asSaved: Write = (copy) => copy;
 const writes: Write[] = [
@@ -303,9 +306,10 @@ const modelOf = ({ route }: Pick<Run, "route">) => ({
   baseUrl: "https://example.test",
 });
 
-function startRun(runId = RUN, reports = true): Run {
+function startRun(runId = RUN, reports = true, key = CHAT): Run {
   const ended = createDeferredCore();
   const started: Omit<Run, "attempt"> = {
+    key,
     runId,
     sessionId: "chat-session",
     startedAtMs: Date.now(),
@@ -317,11 +321,15 @@ function startRun(runId = RUN, reports = true): Run {
     replayed: [],
     end: () => {
       chat.active = undefined;
+      if (chat.current.get(key) === run) {
+        chat.current.delete(key);
+      }
       ended.resolve();
     },
   };
   const run: Run = Object.assign(started, { attempt: startAttempt(started) });
   chat.active = run;
+  chat.current.set(key, run);
   if (reports) {
     run.attempt.take(modelOf(run));
     run.attempt.noteSent(() => []);
@@ -434,6 +442,8 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
+const launchedBy = (run: Run) => new WeakRef(run as unknown as ReplyOperation);
+
 function command(name: string, extra: Partial<ProcessSession> = {}) {
   const session = createProcessSessionFixture({ id: name, backgrounded: true });
   Object.assign(session, {
@@ -442,6 +452,7 @@ function command(name: string, extra: Partial<ProcessSession> = {}) {
     notifyOnExit: true,
     exitCode: 1,
     startedByRunId: RUN,
+    startedBy: chat.active && launchedBy(chat.active),
     notifySessionTarget: {
       agentId: "main",
       sessionKey: CHAT,
@@ -1145,10 +1156,11 @@ it("leaves a result in a cron run's chat to main's one immediate attempt", async
 });
 
 it("reads no result past one of another run", async () => {
-  startRun("earlier-run").end();
+  const earlier = startRun("earlier-run");
+  earlier.end();
   startRun();
   await exit("a");
-  await exit("b", { startedByRunId: "earlier-run" });
+  await exit("b", { startedByRunId: "earlier-run", startedBy: launchedBy(earlier) });
   await exit("c");
   expect(await reads()).toEqual(["a"]);
   await accept();
@@ -1186,8 +1198,8 @@ it("never offers one chat's result to a run of the same name in another chat", a
   const run = startRun();
   await exit("a");
   await request();
-  const other = startRun();
   const sessionKey = "agent:main:other";
+  const other = startRun(RUN, true, sessionKey);
   const { notifySessionTarget } = command("target");
   await exit("b", {
     sessionKey,
@@ -1282,7 +1294,7 @@ it("reads a result in the next attempt when one closed before it sent another re
 
 it("does not give the result of a command without a known run to any run", async () => {
   startRun();
-  await exit("a", { startedByRunId: undefined });
+  await exit("a", { startedByRunId: undefined, startedBy: undefined });
   expect(await reads()).toEqual([]);
 });
 
@@ -1349,8 +1361,9 @@ it("reads the unread result of a follow-up whose other result was polled", async
 });
 
 it("reads its result when an earlier run with the same ID shares the follow-up", async () => {
+  const first = startRun();
   const earlier = command("a");
-  startRun().end();
+  first.end();
   await vi.advanceTimersByTimeAsync(1);
   startRun();
   await maybeNotifyOnExit(earlier, "failed", false);
@@ -1524,7 +1537,7 @@ it("does the same work for one chat however many others are busy, and then keeps
     const { grown } = await watchCollections(async () => {
       const elsewhere = Array.from({ length: others }, (_, index) => `agent:main:other-${index}`);
       for (const sessionKey of elsewhere) {
-        busy.push(startRun("other-run", false));
+        busy.push(startRun("other-run", false, sessionKey));
         for (const name of ["x", "y"]) {
           const target = { ...command(name).notifySessionTarget, sessionKey };
           void maybeNotifyOnExit(
@@ -1601,12 +1614,27 @@ it("lets go of what a run holds when it is stopped by force", async () => {
 });
 
 it("does not give a result to a later run that has the ID of the one that started it", async () => {
+  const first = startRun();
   const session = command("a");
-  startRun().end();
+  first.end();
   await vi.advanceTimersByTimeAsync(1);
   startRun();
   await maybeNotifyOnExit(session, "failed", false);
   expect(await reads()).toEqual([]);
+  await finish();
+  expect(names(chat.followUps)).toEqual(["a"]);
+});
+
+it("gives a result only to the operation that launched it when another one shares its run ID", async () => {
+  const replaced = startRun();
+  const run = startRun();
+  await exit("b", { startedBy: launchedBy(run) });
+  await exit("a", { startedBy: launchedBy(replaced) });
+  take(replaced);
+  await request();
+  expect([replaced, run].map(({ taken }) => names(taken))).toEqual([[], ["b"]]);
+  await accept();
+  replaced.end();
   await finish();
   expect(names(chat.followUps)).toEqual(["a"]);
 });

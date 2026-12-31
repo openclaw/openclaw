@@ -689,7 +689,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const readBranch = () => session.sessionManager[sessionManagerReadTranscriptBranch]();
   const backgroundResults = createAttemptResults(
     readRunOperatorAuthority(attempt)?.participationCeiling ? undefined : attempt.replyOperation,
-    attempt.runId,
     readBranch,
   );
   setInternalBackgroundResults(session.agent, backgroundResults);

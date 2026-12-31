@@ -47,7 +47,6 @@ const model = {
   id: "model",
   baseUrl: "https://example.test",
 };
-const RUN_ID = "shared-run-id";
 const HIDDEN = "run-failed-before-reply";
 const result = 'Exec completed\n"quoted" \ud83d';
 const text = buildExecResultUpdate("exec:a", result).content;
@@ -60,7 +59,7 @@ let copy: CustomMessage;
 
 const startRun = () => ({ ownerSettlement: createDeferredCore().promise }) as ReplyOperation;
 function startAttempt(of: ReplyOperation) {
-  const started = createAttemptResults(of, RUN_ID, () => transcript.getBranch());
+  const started = createAttemptResults(of, () => transcript.getBranch());
   started.take(model);
   started.noteSent(() => []);
   return started;
@@ -75,7 +74,7 @@ const offerTo = (to: ReplyOperation) =>
 
 function startRunWithResult() {
   const started = startRun();
-  createAttemptResults(started, RUN_ID, () => []);
+  createAttemptResults(started, () => []);
   offerTo(started);
   return started;
 }
@@ -169,7 +168,7 @@ it("is not confirmed or cleared by a run with the same ID in another chat", () =
 
 it("is confirmed only by the current attempt of a run, and by its own request", () => {
   attempt.noteSent(() => [text]);
-  const next = createAttemptResults(run, RUN_ID, () => transcript.getBranch());
+  const next = createAttemptResults(run, () => transcript.getBranch());
   void next.onTurnAccepted();
   void attempt.onTurnAccepted();
   expect(delivered).not.toHaveBeenCalled();
@@ -257,7 +256,7 @@ it.each([
   ["model", { id: "another" }],
   ["endpoint", { baseUrl: "https://other.test" }],
 ])("takes nothing along to another %s before it reported a request", (_name, change) => {
-  const next = createAttemptResults(startRunWithResult(), RUN_ID, () => []);
+  const next = createAttemptResults(startRunWithResult(), () => []);
   next.take(model);
   next.noteSent(() => []);
   expect(next.take({ ...model, ...change })).toEqual([]);
@@ -267,7 +266,7 @@ it.each([
 });
 
 it("takes nothing along after a request that its route or another one could not report", () => {
-  const next = createAttemptResults(startRunWithResult(), RUN_ID, () => []);
+  const next = createAttemptResults(startRunWithResult(), () => []);
   next.take(model);
   next.noteSent(() => []);
   next.startCall();

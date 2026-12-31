@@ -363,7 +363,7 @@ async function play(
 
   const branch: SessionTreeEntry[] = [];
   const run = { ownerSettlement: createDeferredCore().promise } as ReplyOperation;
-  const attempt = createAttemptResults(run, "run", () => branch);
+  const attempt = createAttemptResults(run, () => branch);
   let isFinished = false;
   const finishDue = () => {
     if (!isFinished && replies.length <= (finishes === "before" ? 2 : 1)) {

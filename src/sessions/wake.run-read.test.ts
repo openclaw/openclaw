@@ -143,7 +143,7 @@ function startRun() {
   crashRun = () => ended.reject(new Error("crashed"));
   branch = [];
   sent = [];
-  attempt = createAttemptResults(run, "run", () => branch);
+  attempt = createAttemptResults(run, () => branch);
   take();
   send();
 }

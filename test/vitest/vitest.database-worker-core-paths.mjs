@@ -359,6 +359,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/config/sessions/session-sharing-store.incognito.test.ts",
   "src/gateway/session-incognito-lifetime.actor.test.ts",
   "src/state/openclaw-agent-pending-inputs-schema.test.ts",
+  "src/agents/bash-tools.exec-launching-run.test.ts",
   "src/agents/bash-tools.visible-subagent-notify.test.ts",
   "src/agents/agent-command.admission-failure.test.ts",
   "src/agents/agent-command.cancellation.test.ts",

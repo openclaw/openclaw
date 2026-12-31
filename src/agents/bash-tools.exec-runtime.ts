@@ -77,6 +77,7 @@ import type { DurableExecOptions } from "./bash-tools.exec-types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
+import { launchingRun } from "./exec-result-offers.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -313,6 +314,7 @@ export async function runExecProcess({
         eventRouting: opts.eventRouting,
         notifyDeliveryContext: normalizeDeliveryContext(opts.notifyDeliveryContext),
         notifyOnExit: opts.notifyOnExit,
+        startedBy: opts.notifyOnExit ? launchingRun() : undefined,
         notifyOnExitEmptySuccess: opts.notifyOnExitEmptySuccess === true,
         exitNotified: false,
         startedAt,
