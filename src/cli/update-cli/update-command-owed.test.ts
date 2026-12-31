@@ -1,8 +1,17 @@
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as ledger from "../../infra/update-run-ledger.js";
+import { formatUpdateOwedWarning } from "../../infra/update-run-owed-step.js";
+import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
+import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import * as state from "../../state/openclaw-state-db.js";
-import { recordOwedUpdateStep, settleOwedStepsAfterFinalization } from "./update-command-owed.js";
+import { withEnv } from "../../test-utils/env.js";
+import {
+  recordOwedUpdateStep,
+  settleOwedStepsAfterFinalization,
+  warnOwedUpdateStep,
+} from "./update-command-owed.js";
 import {
   createOwedPluginStepWarning,
   createPostCorePluginUpdateResult,
@@ -13,6 +22,32 @@ afterEach(async () => {
   vi.useRealTimers();
   await state.closeOpenClawStateDatabaseAsync();
   state.closeOpenClawStateDatabaseForTest();
+});
+
+it("keeps the live repair profile out of history when the owed write fails", () => {
+  const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-owed-") } };
+  const { runId } = ledger.createUpdateRun({ trigger: "cli" }, options);
+  using writer = new DatabaseSync(state.openOpenClawStateDatabase(options).path);
+  writer.exec("BEGIN IMMEDIATE");
+  const step = { id: "shell-completion" as const, reason: "read-only cache" };
+  const recorded = recordOwedUpdateStep({ runId, ...options, busyTimeoutMs: 1 }, step);
+  writer.exec("ROLLBACK");
+  expect(recorded).toBe(false);
+  const steps: UpdateStepResult[] = [];
+  withEnv({ OPENCLAW_PROFILE: "work" }, () => warnOwedUpdateStep({ steps }, step, recorded));
+  expect(steps[0]?.advisory?.message).toContain("openclaw --profile work update repair");
+  for (const row of steps.flatMap(updateRunStepsFromResultStep)) {
+    ledger.recordUpdateRunStep(runId, row, options);
+  }
+  ledger.finishUpdateRun(runId, { status: "succeeded" }, options);
+  const saved = ledger.getUpdateRun(runId, options);
+  expect(saved?.status).toBe("succeeded");
+  const warning = saved?.steps.find((row) => row.step === "warning:shell-completion");
+  expect(warning?.detail).toContain("openclaw update repair");
+  expect(warning?.detail).not.toContain("--profile");
+  expect(formatUpdateOwedWarning(warning?.detail ?? "", { OPENCLAW_PROFILE: "other" })).toContain(
+    "openclaw --profile other update repair",
+  );
 });
 
 it("leaves a step owed by the earlier update when the update that took it over fails", () => {

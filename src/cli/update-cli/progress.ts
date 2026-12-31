@@ -10,7 +10,11 @@ import { formatUpdateDoctorLintFinding } from "../../infra/update-doctor-lint.js
 import { formatUpdateFailureFact } from "../../infra/update-failure-facts-format.js";
 import { getUpdateRun } from "../../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
-import { formatUpdateOwedStep, listUpdateOwedSteps } from "../../infra/update-run-owed-step.js";
+import {
+  formatUpdateOwedStep,
+  formatUpdateOwedWarning,
+  listUpdateOwedSteps,
+} from "../../infra/update-run-owed-step.js";
 import { getUpdateRunForProgressAsync } from "../../infra/update-run-reader.js";
 import {
   toPublicUpdateRun,
@@ -356,7 +360,7 @@ export async function prepareResult(
     );
     for (const warning of updateRunWarningMessages(summary.steps)) {
       if (warning !== reportHints.printedWarning) {
-        defaultRuntime.log(`Warning: ${warning}`);
+        defaultRuntime.log(`Warning: ${formatUpdateOwedWarning(warning, process.env)}`);
       }
     }
     for (const owed of reportedRun ? listUpdateOwedSteps(reportedRun) : []) {

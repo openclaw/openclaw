@@ -42,7 +42,7 @@ import {
 import { projectUpdateRunHistory } from "../../infra/update-run-history-projection.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
-import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
+import { formatUpdateOwedStep, formatUpdateOwedWarning } from "../../infra/update-run-owed-step.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
 import {
   formatUpdateStatusInspectionError,
@@ -626,7 +626,7 @@ async function inspectUpdateStatus(
         defaultRuntime.log(historical ?? summary);
       }
       for (const warning of updateRunWarningMessages(run.steps)) {
-        printWarning(safeMessage(`Warning: ${warning}`));
+        printWarning(safeMessage(`Warning: ${formatUpdateOwedWarning(warning, process.env)}`));
       }
       const omission = historical ? formatUpdateRunOmittedSteps(run.steps) : undefined;
       for (const line of historical && omission ? [omission] : []) {

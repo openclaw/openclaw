@@ -127,8 +127,23 @@ export function formatUpdateOwedStep(
   const { label, retry } = isUpdateOwedStepId(step.id)
     ? UPDATE_OWED_STEPS[step.id]
     : { label: `Update step ${step.id}`, retry: "Update OpenClaw to a version that retries it." };
-  const guidance = retry.replace(/openclaw update(?: repair)?/gu, (command) =>
+  return `${label} is owed: ${step.reason.replace(/[.\s]+$/u, "")}. ${formatRetry(retry, env)}`;
+}
+
+function formatRetry(retry: string, env: Record<string, string | undefined>): string {
+  return retry.replace(/openclaw update(?: repair)?/gu, (command) =>
     formatRecoveryCommand(command, env),
   );
-  return `${label} is owed: ${step.reason.replace(/[.\s]+$/u, "")}. ${guidance}`;
+}
+
+export function formatUpdateOwedWarning(
+  warning: string,
+  env: Record<string, string | undefined>,
+): string {
+  const fallback = Object.values(UPDATE_OWED_STEPS).find(
+    ({ label, retry }) => warning.startsWith(`${label} is owed: `) && warning.endsWith(retry),
+  );
+  return fallback
+    ? warning.slice(0, -fallback.retry.length) + formatRetry(fallback.retry, env)
+    : warning;
 }
