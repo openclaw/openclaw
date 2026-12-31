@@ -395,16 +395,24 @@ final class OpenClawSnapshotUITests: XCTestCase {
         // hittability probe can time out even with the field visible and enabled.
         protectedInput.tap()
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
-        let introduction = keyboard.buttons["Continue"]
-        let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
-        // The keyboard can appear before either QuickPath or its keys. Query existence
-        // first because checking a missing button's hit point retries until the wait expires.
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated { introduction.exists || letter.exists }
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        let introductionLabel = "Continue"
+        let letterLabel = "h"
+        let control = keyboard.descendants(matching: .any).matching(NSPredicate(
+            format: "(elementType == %lu AND (label == %@ OR identifier == %@))" +
+                " OR (elementType == %lu AND label ==[c] %@)",
+            XCUIElement.ElementType.button.rawValue,
+            introductionLabel,
+            introductionLabel,
+            XCUIElement.ElementType.key.rawValue,
+            letterLabel)).firstMatch
+        guard control.waitForExistence(timeout: 10) else {
+            self.attachScreenshot(named: "protected-question-keyboard-missing")
+            XCTFail("The keyboard showed neither the QuickPath introduction nor the expected letter")
+            return
+        }
+        let introduction = keyboard.buttons[introductionLabel]
         if introduction.exists { introduction.tap() }
+        let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", letterLabel)).firstMatch
         XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
 
         // Repositioning within an already-focused protected field must not let the

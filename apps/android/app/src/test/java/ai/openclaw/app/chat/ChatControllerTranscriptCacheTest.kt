@@ -170,6 +170,7 @@ class ChatControllerTranscriptCacheTest {
         )
         assertTrue(controller.messagesFromCache.value)
         assertEquals(listOf(mainSessionKey), controller.sessions.value.map { it.key })
+        assertEquals(null, controller.homeSessionKey())
         assertFalse(controller.healthOk.value)
 
         val accepted =

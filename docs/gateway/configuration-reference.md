@@ -125,12 +125,14 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 
 These waits have their own settings in `timeouts`. Raising `session-title` does not extend them.
 
-| Operation key                    | Default  | What it controls                                                                                                  |
-| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `gateway.chat-history-wait`      | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                |
-| `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
-| `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
-| `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
+| Operation key                     | Default  | What it controls                                                                                                                       |
+| --------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `cli-state-read`                  | 5000 ms  | How long a one-shot CLI command waits for a schema lease before a fresh shared SQLite read.                                            |
+| `gateway.chat-history-wait`       | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                                     |
+| `gateway.cron-add-naming`         | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                                             |
+| `gateway.discussion-title-wait`   | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                                        |
+| `gateway.session-file-stat-probe` | 2000 ms  | Shared budget for passive `sessions.files.stat` file-availability probes in one request. A probe that cannot finish returns `unknown`. |
+| `projects.project-checkout-wait`  | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                      |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 
@@ -141,6 +143,8 @@ Find the key and its default in the [operation timeout catalog (JSON)](https://g
 Use the exact operation name as one quoted key, including any dots. Values run from `1` to `2147000000` milliseconds. There's no wildcard. To return to the built-in default, remove the key from both the config and the environment. Don't set it to `0`.
 
 For a CLI or service that starts before it can read the config, set `OPENCLAW_TIMEOUTS` in its launch environment. Use a JSON object such as `{"session-title":45000}`. When both sources set the same key, the config value wins. For Gateway and CLI operations that take whole seconds, OpenClaw rounds the millisecond override up.
+
+For example, `OPENCLAW_TIMEOUTS='{"cli-state-read":750}' openclaw skills list --json` allows up to 750 ms for another command to finish setting up shared state. The command and its read worker share that budget. This setting leaves query execution and Gateway reads unchanged. Offline maintenance still refuses reads immediately.
 
 Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched.
 

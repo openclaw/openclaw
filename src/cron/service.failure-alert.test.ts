@@ -375,6 +375,24 @@ describe("CronService failure alerts", () => {
       await runJob(job, 3, waiting);
     }));
 
+  it.each([
+    { name: "off for the Gateway", failureAlert: undefined, alerts: 0 },
+    { name: "set on the automation", failureAlert: { after: 1 }, alerts: 1 },
+  ])("a listed owner's alert follows the setting: $name", ({ failureAlert, alerts }) =>
+    withAlerts(
+      async ({ sendCronFailureAlert, addJob, runJob }) => {
+        const job = await addJob("Garden check", { failureAlert });
+        await runJob(job, alerts, {
+          status: "error",
+          error: operatorRefusalText("requester-access-ended", "run this automation"),
+          failureNotificationDetail: { kind: "sender-not-owner" },
+        });
+        expect(sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
+      },
+      { failureAlert: { enabled: false } },
+    ),
+  );
+
   it("tells a listed owner once when a watched command cannot start, also after a restart", () =>
     withAlerts(async ({ cron, createService, sendCronFailureAlert, addJob }) => {
       const job = await addJob("Garden watch", {

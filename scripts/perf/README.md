@@ -6100,6 +6100,27 @@ and a foreign key.
 )
 ```
 
+To exercise the first check on the agent schema, replace the fixture command
+with `node scripts/perf/backup-verify-fixture.mjs --transcripts "$scratch/state" interleaved`.
+Run again in a fresh directory with `grouped` in place of `interleaved`. Both
+insert the same events across 5,000 sessions with the indexes already in place.
+Only the insertion order changes. Compare hashes within each fixture. For a
+larger control, append `--archives` to either transcript command. It doubles
+the event count and adds 15 GiB of synthetic archive data. Allow at least
+60 GiB of free disk for this run.
+
+On a fresh agent copy, the first check samples numeric row IDs at each end
+of the session and sequence index. A large backward jump and frequent long
+strides in both samples suggest that several index pages per session compete
+for space. The reader checks how many rows survive within the first, middle
+and last qualifying gaps at each end. It shifts memory from the mapping to
+the cache only when the estimated working set fits the larger cache and the
+source fits in available memory. On a cold copy larger than available memory,
+fewer read calls can still take longer. Row IDs can differ from physical
+page order. Grouped events, sparse samples, missing indexes and small copies
+keep the ordinary settings. Both checks still verify the full database and
+its foreign keys.
+
 To compare with an older revision that lacks the snapshot command, use two
 disposable checkouts with dependencies installed. Copy the candidate's
 `scripts/perf/backup-verify-measure.mjs` to the same path in the baseline
@@ -6111,15 +6132,22 @@ Warm leaves caches alone. Cold requests eviction before each integrity check.
 Pressure repeats the request every 200 ms on the private staged image only.
 Compare read calls, physical reads, and elapsed time for each check separately.
 Thread counts exclude the measurement probe but include reads by the code under
-test. Missing thread counters produce null I/O fields. The OS can ignore eviction
-requests, so check the measured disk bytes.
+test. The first check includes sampling costs. Only reads during verification
+count toward the second check's threshold. Use thread counters to compare the
+readers. Top-level byte counts include setup, compaction and any child
+processes reaped before the final sample, including eviction helpers.
+`writeBytes` and `cancelledWriteBytes` report [Linux I/O accounting](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)
+separately. Buffered writes can be cancelled before reaching storage.
+Missing counters produce null I/O fields. The OS can ignore eviction
+requests, so check the measured disk reads.
 
 SQLite [maps the start of each file](https://www.sqlite.org/mmap.html).
 When index lookups keep fetching pages beyond it, the second check can
 trade some of that mapping for more space in the page cache. Compare
-`readers` with the measured bytes from the first check. The cache can grow
-only on Linux with Node.js when both images exceed 256 MiB, the first check
-reads at least twice the source size from disk, and OpenClaw sees at least
+`readers` with the measured bytes from the first check. The second check
+requires both images to exceed 256 MiB and the first check to read at least
+twice the source size from disk before it can use the larger cache. Both
+adjustments require Linux with Node.js, a source over 256 MiB and at least
 1 GiB available with no reported memory limit. A process limit can constrain
 the heap even when a container has free memory. Bun keeps the original settings
 because it can report the host's free memory inside a container.

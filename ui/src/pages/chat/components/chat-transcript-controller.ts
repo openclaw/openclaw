@@ -5,13 +5,13 @@ import {
   type ChatScrollToEndOptions,
 } from "../scroll.ts";
 import type { SearchTablePans } from "./chat-search-table-pans.ts";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
 import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type {
   ChatTranscriptSession,
   TranscriptCallbacks,
   TranscriptMessageTarget,
 } from "./chat-transcript-session.ts";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 
 export type ChatTranscript = ReturnType<typeof createChatTranscript>;
 
@@ -20,7 +20,7 @@ export function createChatTranscript(
   callbacks: TranscriptCallbacks = {},
 ) {
   let activeSessionKey: string | null = null;
-  let sessionVirtualizer: ChatSessionVirtualizerHost | null = null;
+  let host: ChatTranscriptHost | null = null;
   let connected = false;
   const listeners = new Set<() => void>();
   const publish = () => {
@@ -40,100 +40,83 @@ export function createChatTranscript(
       return activeSessionKey;
     },
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
-      if (!sessionVirtualizer || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
-        sessionVirtualizer?.dispose();
+      if (!host || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
+        host?.dispose();
         const paneId = scrollPaneId();
         const savedPosition = getChatSessionScrollPosition(paneId, sessionKey);
-        const initialOffset = savedPosition?.anchorToEnd
-          ? null
-          : (savedPosition?.scrollTop ?? null);
         activeSessionKey = sessionKey;
-        sessionVirtualizer = new ChatSessionVirtualizerHost(
+        host = new ChatTranscriptHost(
           publish,
-          initialOffset,
+          savedPosition?.anchorToEnd ? null : (savedPosition ?? null),
           (position) => saveChatSessionScrollPosition(paneId, sessionKey, position),
           callbacks,
         );
         if (connected) {
-          sessionVirtualizer.connect();
+          host.connect();
         }
       }
-      return render(sessionVirtualizer);
+      return render(host);
     },
     get continuesReading(): boolean {
-      if (!sessionVirtualizer || sessionVirtualizer.searchReturn.hasPrepend) {
-        return false;
-      }
-      const input = sessionVirtualizer.offsetState;
-      return input.touchActive || (input.nativeInputActive && !input.inputTargetsStart);
-    },
-    get isMaintenanceScroll(): boolean {
-      return sessionVirtualizer?.isMaintenanceScroll ?? false;
+      return host?.position.readerActive ?? false;
     },
     get isProgrammaticScroll(): boolean {
-      return sessionVirtualizer?.isProgrammaticScroll ?? false;
+      return host?.isProgrammaticScroll ?? false;
     },
     get hasMessageRows(): boolean {
-      return sessionVirtualizer?.hasMessageRows ?? false;
+      return host?.hasMessageRows ?? false;
     },
-    get awaitingStartRow(): boolean {
-      const key = sessionVirtualizer?.searchReturn.firstMessageKey;
-      return Boolean(
-        key &&
-        sessionVirtualizer?.scrollElement?.scrollTop === 0 &&
-        !sessionVirtualizer.messageElements.elements
-          .get(key)
-          ?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-      );
+    get startDistance(): number {
+      return host?.startDistance ?? 0;
     },
-    get observedScrollTop(): number | null {
-      return sessionVirtualizer?.observedScrollTop ?? null;
+    get readingRow() {
+      return host?.readingRow ?? {};
     },
     get isPositionSettled(): boolean {
-      return sessionVirtualizer?.isPositionSettled ?? false;
+      return host?.isPositionSettled ?? false;
     },
     get isFramePlaced(): boolean {
-      return sessionVirtualizer?.isFramePlaced ?? false;
+      return host?.isFramePlaced ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
-      return sessionVirtualizer?.scrollToEnd(options) ?? false;
+      return host?.scrollToEnd(options) ?? false;
     },
     scrollToOffset(
       offset: number,
       onSettled?: (position: ChatSessionScrollPosition) => void,
     ): void {
-      sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
+      host?.restoreScrollOffset(offset, onSettled);
     },
     trackSearchTables(pans: SearchTablePans): void {
-      if (sessionVirtualizer) {
-        sessionVirtualizer.searchReturn.tablePans = pans;
+      if (host) {
+        host.searchReturn.tablePans = pans;
       }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
-      return sessionVirtualizer?.revealMessage(target) ?? false;
+      return host?.revealMessage(target) ?? false;
     },
     cancelScroll(): void {
-      sessionVirtualizer?.cancelScroll();
+      host?.cancelScroll();
     },
     get scrollElement(): HTMLDivElement | null {
-      return sessionVirtualizer?.scrollElement ?? null;
+      return host?.scrollElement ?? null;
     },
     get messageElements() {
-      return sessionVirtualizer?.messageElements;
+      return host?.messageElements;
     },
     syncViewportGeometry(): void {
-      sessionVirtualizer?.syncViewportGeometry();
+      host?.syncViewportGeometry();
     },
     start(this: void): void {
       connected = true;
-      sessionVirtualizer?.connect();
+      host?.connect();
     },
     update(this: void): void {
-      sessionVirtualizer?.update();
+      host?.update();
     },
     dispose(this: void): void {
       connected = false;
-      sessionVirtualizer?.disconnect();
+      host?.disconnect();
     },
   };
 }

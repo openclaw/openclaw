@@ -572,6 +572,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.supportsInputCustody
     }
 
+    func supportsLocalOutboxCapture() async -> Bool {
+        await self.state.supportsInputCustody
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         await self.state.routeLeaseGate?.wait()
         if let routeUnavailableReason {
@@ -589,8 +593,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                         idempotencyKey: idempotencyKey,
                         attachments: attachments)
                 },
-                requestHistoryWithReceipts: { sessionKey, _, ids in
-                    try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
+                requestHistoryWithReceipts: { sessionKey, _, cursor, ids in
+                    try await transport.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: ids)
                 }))
         }
         let expectedRoute = await state.routeGeneration
@@ -621,7 +625,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     replyToId: target.replyToId,
                     expectedRoute: expectedRoute)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, ids in
+            requestHistoryWithReceipts: { sessionKey, agentID, _, ids in
                 let history = try await transport.requestHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
@@ -1355,7 +1359,16 @@ struct ChatViewModelBusySendTests {
             preview: nil)]
         #expect(vm.canSend)
         #expect(vm.canChooseSendMode)
+        let route = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.routeLeaseGate = route
+        }
         let send = try #require(vm.send(queueMode: mode))
+        await route.waitUntilStarted()
+        let saved = await store.loadCommands()
+        await route.release()
+        #expect(saved.first?.attachments.first?.data == Data([1, 2, 3]))
         await send.value
         #expect(vm.input.isEmpty)
         #expect(vm.attachments.isEmpty)
@@ -2892,8 +2905,14 @@ struct ChatViewModelOutboxTests {
             var edits = 0
             var returnLists = 0
             var restored = false
-            func accept() { self.edits += 1 }
-            func restore() { self.restored = true }
+            func accept() {
+                self.edits += 1
+            }
+
+            func restore() {
+                self.restored = true
+            }
+
             func list() -> (accepted: Bool, restored: Bool) {
                 if self.edits > 0 { self.returnLists += 1 }
                 return (self.edits > 0, self.restored)
@@ -2901,11 +2920,24 @@ struct ChatViewModelOutboxTests {
         }
         let source = Source()
         func row(_ id: String, _ key: String, _ state: String) -> [String: Any] {
-            ["id": id, "sessionKey": key, "agentId": "main", "state": state, "createdAt": 1,
-             "text": id == "s" ? "Proposal" : "Another idea", "author": ["type": "human", "id": "guest"]]
+            [
+                "id": id,
+                "sessionKey": key,
+                "agentId": "main",
+                "state": state,
+                "createdAt": 1,
+                "text": id == "s" ? "Proposal" : "Another idea",
+                "author": ["type": "human", "id": "guest"],
+            ]
         }
-        let offer = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("s", a, "pending")]])
-        let other = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("b", b, "pending")]])
+        let offer = try JSONSerialization.data(withJSONObject: [
+            "role": "owner",
+            "suggestions": [row("s", a, "pending")],
+        ])
+        let other = try JSONSerialization.data(withJSONObject: [
+            "role": "owner",
+            "suggestions": [row("b", b, "pending")],
+        ])
         let receipt = try JSONSerialization.data(withJSONObject: ["suggestion": row("s", a, "accepted")])
         let empty = Data(#"{"role":"owner","suggestions":[]}"#.utf8)
         let viewer = Data(#"{"role":"viewer","suggestions":[]}"#.utf8)
@@ -2934,8 +2966,13 @@ struct ChatViewModelOutboxTests {
             }
         }
         func lease(_ user: String, write: Bool) -> OpenClawChatCollaborationRouteLease {
-            .init(routeID: route, methods: ["session.suggestions.resolve", "session.suggestions.list"],
-                  userID: user, hasOperatorWriteAccess: write, isCurrent: { true }, send: send)
+            .init(
+                routeID: route,
+                methods: ["session.suggestions.resolve", "session.suggestions.list"],
+                userID: user,
+                hasOperatorWriteAccess: write,
+                isCurrent: { true },
+                send: send)
         }
         let original = lease("manager", write: true)
         await transport.state.update { $0.collaborationLease = original }
@@ -3486,27 +3523,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys == [command.id])
     }
 
-    @Test(arguments: [true, false])
-    func `socket loss replays the original outbox command once`(replayLosesSocket: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func `socket loss replays the original outbox command once`(
+        startsOnline: Bool,
+        replayLosesSocket: Bool) async throws
+    {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let transport = OutboxTestTransport(healthy: false)
+        let transport = OutboxTestTransport(healthy: startsOnline)
         let vm = await makeOutboxViewModel(transport: transport, outbox: store)
         await MainActor.run { vm.load() }
         await vm.bootstrapTask?.value
         try await waitForOutboxState { vm.hasRestoredOutboxMessages }
-        try await sendWhileOffline(vm, text: "interrupted at the socket")
-        let command = try #require(await store.loadCommands().first)
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.supportsInputCustody = true
             $0.socketLossesRemaining = replayLosesSocket ? 2 : 1
             $0.sendGate = gate
         }
-        await transport.goOnline()
+        await MainActor.run {
+            vm.input = "interrupted at the socket"
+            vm.send()
+        }
+        if !startsOnline {
+            try await waitForOutboxState { !vm.isSubmittingDraft }
+            #expect(await store.loadCommands().map(\.status) == [.queued])
+            await transport.goOnline()
+        }
         await gate.waitUntilStarted()
-        let firstFlush = try #require(await vm.outboxFlushTask)
+        let inFlight = await store.loadCommands()
+        let flush = await vm.outboxFlushTask
         await gate.release()
+        let command = try #require(inFlight.first)
+        #expect(command.status == .sending)
+        let firstFlush = try #require(flush)
         await firstFlush.value
         #expect(await store.loadCommands().map(\.status) == [.queued])
         #expect(await transport.state.socketLossKeys == [command.id])

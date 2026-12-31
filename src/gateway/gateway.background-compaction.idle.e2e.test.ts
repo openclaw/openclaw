@@ -5,6 +5,7 @@ import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cach
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import * as memoryState from "../plugins/memory-state.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import {
   OTHER_MODEL,
@@ -18,6 +19,7 @@ const {
   requests,
   answers,
   summaryBodies,
+  notesBodies,
   held,
   compactionPhases,
   stored,
@@ -64,6 +66,48 @@ describe("shared memory idle gateway (400k)", () => {
     expect(answers.at(-1)).toContain("Asked during the idle summary");
     expect(compactions(key)).toBe(1);
   }, 180_000);
+
+  it.each(["from memory", "after a restart"])(
+    "returns to a direct chat with its own memory provider on the idle summary, %s",
+    async (origin) => {
+      fx.contextWindow = 400_000;
+      await start("memory");
+      const key = `agent:main:idle-owner-notes-${origin.replaceAll(" ", "-")}`;
+      fx.summaries = "write";
+      await fill(key, 250_000);
+      requests.length = 0;
+      const provider = vi
+        .spyOn(memoryState, "getMemoryProviderRuntime")
+        .mockReturnValue({ open: async () => ({ provider: null }) });
+      const { idle } = await runIdleSummary(key);
+      await idle;
+      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+      await waitForSessionMaintenance(key);
+      provider.mockRestore();
+      expect(requests).toEqual(["summary"]);
+      if (origin === "after a restart") {
+        promptCacheKeepWarmState.held.clear();
+      }
+      vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+      requests.length = 0;
+      await send(key, "Asked two hours later", 20_000);
+      await until(() => expect(requests).toEqual(["answer", "notes"]));
+      await waitForSessionMaintenance(key);
+      for (const body of [answers.at(-1), notesBodies.at(-1)]) {
+        expect(body).toContain("carried-by-checkpoint");
+        expect(body).toContain("Asked two hours later");
+        expect(body).toContain("[m:1 User] First question");
+        expect(body?.split("First question")).toHaveLength(2);
+      }
+      expect(compactions(key)).toBe(1);
+      expect(stored(key)?.idleSummary).toBeUndefined();
+      requests.length = 0;
+      await send(key, "Asked right after", 21_000);
+      await waitForSessionMaintenance(key);
+      expect(requests).toEqual(["answer"]);
+    },
+    180_000,
+  );
 
   it("saves the notes that failed beside an idle summary before it applies it", async () => {
     fx.contextWindow = 400_000;

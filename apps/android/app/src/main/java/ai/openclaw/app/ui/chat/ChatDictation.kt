@@ -297,6 +297,8 @@ internal class ChatDictationController(
     }
   }
 
+  fun interrupt() = settle(null, ChatDictationState.Idle, keepPartial = true)
+
   fun cancel() = cancel(null)
 
   private fun cancel(operation: Long?) = settle(operation, ChatDictationState.Idle)
@@ -326,8 +328,10 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {
+        val transcript = event.text.trim()
+        if (transcript.isEmpty()) return
         synchronized(lock) {
-          if (operation == generation && _state.value.isActive) _partialTranscript.value = event.text.trim()
+          if (operation == generation && _state.value.isActive) _partialTranscript.value = transcript
         }
       }
 
@@ -351,8 +355,10 @@ internal class ChatDictationController(
     nextState: ChatDictationState,
     transcript: String? = null,
     requireCompletion: Boolean = false,
+    keepPartial: Boolean = false,
   ) {
     val permission: ComposerMicPermission?
+    val result: String?
     val pending =
       synchronized(lock) {
         if (operation != null && operation != generation) return
@@ -360,6 +366,7 @@ internal class ChatDictationController(
         if (requireCompletion && completion == null) return
         permission = pendingPermission
         pendingPermission = null
+        result = if (keepPartial) _partialTranscript.value else transcript
         completion.also {
           completion = null
           _partialTranscript.value = ""
@@ -377,7 +384,7 @@ internal class ChatDictationController(
       }
     if (shouldRelease) releaseMic()
     permission?.cancel()
-    pending?.complete(transcript?.trim()?.takeIf(String::isNotEmpty))
+    pending?.complete(result?.trim()?.takeIf(String::isNotEmpty))
   }
 }
 
@@ -419,7 +426,7 @@ internal fun rememberChatDictationController(viewModel: MainViewModel): ChatDict
   DisposableEffect(controller, lifecycleOwner) {
     val observer =
       LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_STOP) controller.cancel()
+        if (event == Lifecycle.Event.ON_STOP) controller.interrupt()
       }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
