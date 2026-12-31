@@ -7,6 +7,10 @@ import {
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
+import {
+  resolveCronDeliveryDefaultsScope,
+  resolveCronFailureAlertDefaults,
+} from "./delivery-defaults.js";
 import { resolveFailureAlert } from "./service/failure-alerts.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
@@ -138,20 +142,21 @@ function resolveValidationAlert(
   );
 }
 
-function inheritedFailureChannel(params: CronDeliveryValidation) {
+function inheritedFailureRoute(params: CronDeliveryValidation) {
   const route = resolveValidationAlert(params, params.failureAlert);
-  if (
-    route?.mode === "announce" &&
-    (route.channel !== "last" ||
-      route.to ||
-      resolveCronDeliverySessionKey(params.owner ?? {}) ||
-      (params.failureAlert && params.failureAlert.channel === "last"))
-  ) {
-    return route.channel;
+  if (route?.mode !== "announce" || route.channel !== "last") {
+    return route;
   }
-  return params.delivery?.mode === "announce"
-    ? resolveAnnounceValidationChannel(params.delivery)
-    : undefined;
+  const defaults = resolveCronFailureAlertDefaults(
+    resolveCronDeliveryDefaultsScope(params.cfg.cron, params.owner ?? {}, params.defaultAgentId),
+  );
+  const selectedLast =
+    resolveCronDeliverySessionKey(params.owner ?? {}) ||
+    (params.failureAlert && normalizeMessageChannel(params.failureAlert.channel) === "last") ||
+    (params.delivery?.mode === "announce" &&
+      normalizeMessageChannel(params.delivery.channel) === "last") ||
+    (defaults?.mode !== "webhook" && normalizeMessageChannel(defaults?.channel) === "last");
+  return { ...route, channel: selectedLast ? "last" : undefined };
 }
 
 export async function assertValidCronAnnounceDelivery(
@@ -179,7 +184,11 @@ export async function assertValidCronAnnounceDelivery(
     });
   }
 
-  if (params.failureAlert === false && params.failureDestinationUnchanged) {
+  if (
+    params.failureDestinationUnchanged &&
+    (params.failureAlert === false ||
+      (!params.failureAlert && params.cfg.cron?.failureAlert?.enabled === false))
+  ) {
     return;
   }
   const failureDestination = params.delivery?.failureDestination;
@@ -197,14 +206,21 @@ export async function assertValidCronAnnounceDelivery(
       to: failureDestination.to,
       field: "delivery.failureDestination.channel",
     });
+    let channel = resolveAnnounceValidationChannel(failureDestination);
+    if (
+      !channel &&
+      !failureDestination.to &&
+      (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
+    ) {
+      const inherited = inheritedFailureRoute(params);
+      if (inherited?.mode === "webhook") {
+        return;
+      }
+      channel = inherited?.channel;
+    }
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
-      channel:
-        resolveAnnounceValidationChannel(failureDestination) ??
-        (!failureDestination.to &&
-        (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
-          ? inheritedFailureChannel(params)
-          : undefined),
+      channel,
       field: "delivery.failureDestination.channel",
     });
   }

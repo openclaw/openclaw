@@ -212,6 +212,10 @@ describe("cron default failure-alert route", () => {
       { mode: "announce", accountId: undefined },
       { mode: "webhook", to: "https://example.test/alerts", accountId: undefined },
     ],
+    [
+      { channel: "slack", to: "channel:C123" },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
   ] as const)(
     "keeps webhook inheritance without overriding a recipient clear: %j",
     (failureDestination, expected) => {

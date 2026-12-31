@@ -117,9 +117,10 @@ export function resolveFailureDestination(
     const hasAccountIdField = Object.hasOwn(routeOverride, "accountId");
     const hasModeField = Object.hasOwn(routeOverride, "mode");
     const hasThreadField = Object.hasOwn(routeOverride, "threadId");
-    if (hasToField) {
+    if (hasToField && overrideTo === undefined) {
       inheritedWebhook = undefined;
-    } else if (hasAccountIdField && overrideAccountId === undefined && inheritedWebhook) {
+    }
+    if (hasAccountIdField && overrideAccountId === undefined && inheritedWebhook) {
       inheritedWebhook = { ...inheritedWebhook, accountId: undefined };
     }
     const recipientChanged =
