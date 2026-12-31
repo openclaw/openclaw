@@ -11,6 +11,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { holdNextCronCreatorRead } from "../../cron/creator-channel.test-support.js";
+import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
 import * as listRevision from "../../cron/list-snapshot-revision.js";
 import type { CronService } from "../../cron/service.js";
 import * as cronSort from "../../cron/service/list-page-sort.js";
@@ -124,6 +125,52 @@ async function listScoped(
 describe("cron.list scoped SQLite snapshots", () => {
   const fork = "agent:main:fork:room";
   const empty = "agent:main:fork:empty";
+  it("persists archive retirement only for temporary jobs from the current creator", async () => {
+    const sourceConversation = {
+      sessionKey: fork,
+      sessionId: "creator",
+      lifecycleRevision: "current",
+    };
+    const temporary: CronStoredJob = {
+      ...createCronJob({ id: "check", enabled: true, lifetime: "temporary" }),
+      sourceConversation,
+    };
+    const jobs = [
+      temporary,
+      { ...temporary, id: "paused", enabled: false },
+      {
+        ...temporary,
+        id: "replaced",
+        sourceConversation: { ...sourceConversation, lifecycleRevision: "old" },
+      },
+      { ...temporary, id: "delivery", sessionKey: fork, sourceConversation: undefined },
+      { ...temporary, id: "lasting", lifetime: "lasting" as const },
+      { ...temporary, id: "legacy", lifetime: undefined },
+    ];
+    await withCronStore(
+      jobs.length,
+      async ({ cron, storePath }) => {
+        const result = await disableCronJobsBoundToSessions({
+          cron,
+          cfg: {},
+          sessions: new Map([[fork, { ...sourceConversation, agentId: "main" }]]),
+          prepareGuard: async () => () => {},
+        });
+        expect(result).toEqual({ paused: 4, retired: 2, skipped: 0 });
+        const stored = (await loadCronStore(storePath)).jobs;
+        expect(stored).toHaveLength(jobs.length);
+        expect(stored.every((job) => !job.enabled)).toBe(true);
+        expect(
+          stored
+            .filter((job) => job.state.retiredAtMs !== undefined)
+            .map((job) => job.id)
+            .toSorted(),
+        ).toEqual(["check", "paused"]);
+      },
+      { jobs },
+    );
+  });
+
   const scriptJob = (id: "room" | "empty", sessionKey: string): CronStoredJob => ({
     ...createCronJob({
       id,

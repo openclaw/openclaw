@@ -4,6 +4,10 @@ import {
   getLoadedChannelPlugin,
   listChannelPlugins,
 } from "../../channels/plugins/index.js";
+import {
+  channelRegistrationAliases,
+  channelRegistrationId,
+} from "../../channels/plugins/registry-loader.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
@@ -20,15 +24,13 @@ export function findChannelPluginInRegistry(
   if (!normalizedChannel) {
     return undefined;
   }
-  return registry.channels.find((entry) => {
-    const plugin = entry.plugin;
-    return (
-      normalizeOptionalLowercaseString(plugin.id) === normalizedChannel ||
-      plugin.meta.aliases?.some(
+  return registry.channels.find(
+    (entry) =>
+      normalizeOptionalLowercaseString(channelRegistrationId(entry)) === normalizedChannel ||
+      channelRegistrationAliases(entry)?.some(
         (alias) => normalizeOptionalLowercaseString(alias) === normalizedChannel,
-      )
-    );
-  })?.plugin;
+      ),
+  )?.plugin;
 }
 
 export function getRuntimeVisibleChannelPlugin(channel: ChannelId): ChannelPlugin | undefined {
@@ -47,11 +49,11 @@ export function listRuntimeVisibleChannelPlugins(): ChannelPlugin[] {
   }
   const scopedPlugins = new Map<string, ChannelPlugin>();
   for (const entry of scopedRegistry.channels) {
-    const plugin = entry.plugin;
-    if (!plugin.id || scopedPlugins.has(plugin.id)) {
+    const id = channelRegistrationId(entry);
+    if (!id || scopedPlugins.has(id)) {
       continue;
     }
-    scopedPlugins.set(plugin.id, plugin);
+    scopedPlugins.set(id, entry.plugin);
   }
   return [...plugins.filter((plugin) => !scopedPlugins.has(plugin.id)), ...scopedPlugins.values()];
 }

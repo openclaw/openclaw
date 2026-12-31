@@ -1,7 +1,9 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerSessionAutomationEnglish } from "./en-session-automation.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
+const automation = registerSessionAutomationEnglish.catalog.sessionsView;
 const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessionsView;
 const sharedWorktrees = registerSessionOrganizationSharedEnglish.catalog.worktrees;
 
@@ -21,6 +23,18 @@ const enSessionOrganization = {
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
+    archiveAutomationSkipped: automation.archiveAutomationSkipped,
+    archiveAutomationUnknown: automation.archiveAutomationUnknown,
+    archiveAutomationEnabledOne: automation.archiveAutomationEnabledOne,
+    archiveAutomationEnabledMany: automation.archiveAutomationEnabledMany,
+    archiveAutomationUnknownOne: automation.archiveAutomationUnknownOne,
+    archiveAutomationUnknownMany: automation.archiveAutomationUnknownMany,
+    archiveAutomationChangedOne: automation.archiveAutomationChangedOne,
+    archiveAutomationChangedMany: automation.archiveAutomationChangedMany,
+    archiveAutomationDisabledOne: automation.archiveAutomationDisabledOne,
+    archiveAutomationDisabledMany: automation.archiveAutomationDisabledMany,
+    archiveAutomationPaused: automation.archiveAutomationPaused,
+    archiveAutomationCheck: automation.archiveAutomationCheck,
     title: sharedSessions.title,
     subtitle: sharedSessions.subtitle,
     store: "Store: {path}",
@@ -175,6 +189,7 @@ const enSessionOrganization = {
     archiveSessionNestedOther:
       "“{session}” has {count} directly nested sessions. If you archive only this session, those nested sessions move to the top level.",
     archiveThisSession: "Archive only this session",
+    archiveTreeEffects: "If you archive all: {effects}",
     archiveSessionNestedOffline:
       'Archive only "{session}"? Its directly nested sessions move to the top level. Reconnect to archive the complete subtree.',
     archiveAllSessions: "Archive all ({count})",
@@ -195,6 +210,38 @@ const enSessionOrganization = {
     automationPauseMore: "+{count} more",
     archiveAnyway: "Archive anyway",
     deleteAnyway: "Delete anyway",
+    deleteAutomationUnverified:
+      "Chat deleted. Some linked automations may still be running. Check Automations.",
+    deleteAutomationUnavailable:
+      "Could not check all linked automations. Review them in Automations, then try again.",
+    deleteAutomationChanged:
+      "The linked automations changed. Review them again before deleting the chat.",
+    archiveAdminOnly: automation.archiveAdminOnly,
+    archiveAutomationRetired: automation.archiveAutomationRetired,
+    restoredReview: automation.restoredReview,
+    restoredReviewAction: automation.restoredReviewAction,
+    restoredBatch: automation.restoredBatch,
+    resumeTitle: automation.resumeTitle,
+    resumeMessage: automation.resumeMessage,
+    resumeAction: automation.resumeAction,
+    resumeCancel: automation.resumeCancel,
+    resumeNone: automation.resumeNone,
+    resumeFailed: automation.resumeFailed,
+    resumeChanged: automation.resumeChanged,
+    resumeResults: automation.resumeResults,
+    resumeSucceeded: automation.resumeSucceeded,
+    resumeEnabled: automation.resumeEnabled,
+    resumePaused: automation.resumePaused,
+    resumeSkipped: automation.resumeSkipped,
+    resumeUnknown: automation.resumeUnknown,
+    resumeRetry: automation.resumeRetry,
+    automationArchiveIncomplete: "Some linked automations couldn’t be listed.",
+    automationArchiveEffects:
+      "Temporary automations created here stop now. Recover them in Automations before they expire. Other linked automations pause.",
+    automationArchiveRetention:
+      "Temporary automations created here stop now. You have {period} to recover them in Automations before permanent deletion. Other linked automations pause.",
+    automationEnds: "Stops now · Temporary",
+    automationPauses: "Pauses",
     archiveTreeRootRequired:
       "Archive the parent session and its nested sessions, not an individual subagent session.",
     archiveRunningSessions:

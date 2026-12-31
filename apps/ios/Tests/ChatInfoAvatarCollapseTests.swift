@@ -64,20 +64,24 @@ struct ChatInfoAvatarCollapseTests {
     }
 
     @Test func `the name leaves the page before the bar shows it`() {
-        #expect(ChatInfoAvatarMotion.titleOpacity(offset: -40) == 1)
-        #expect(ChatInfoAvatarMotion.titleOpacity(offset: 60) == 1)
-        #expect(ChatInfoAvatarMotion.titleOpacity(offset: ChatInfoAvatarMotion.titleHandoff) == 0)
+        for handoff: CGFloat in [72, ChatInfoAvatarMotion.titleHandoff, 160] {
+            #expect(ChatInfoAvatarMotion.titleOpacity(offset: -40, handoff: handoff) == 1)
+            #expect(ChatInfoAvatarMotion.titleOpacity(offset: handoff - 20, handoff: handoff) == 1)
+            #expect(ChatInfoAvatarMotion.titleOpacity(offset: handoff, handoff: handoff) == 0)
+        }
         #expect(ChatInfoAvatarMotion.titleHandoff < ChatInfoAvatarMotion.size)
     }
 
     @Test func `a page that scrolls can always finish the collapse`() {
-        for content: CGFloat in [701, 750, 797, 900] {
-            let room = ChatInfoAvatarMotion.missingScroll(content: content, visible: 700)
-            #expect(content + room - 700 > ChatInfoAvatarMotion.titleHandoff)
+        for handoff: CGFloat in [72, ChatInfoAvatarMotion.titleHandoff, 160] {
+            for content: CGFloat in [701, 750, 797, 900] {
+                let room = ChatInfoAvatarMotion.missingScroll(content: content, visible: 700, handoff: handoff)
+                #expect(content + room - 700 > handoff)
+            }
+            #expect(ChatInfoAvatarMotion.missingScroll(content: 700, visible: 700, handoff: handoff) == 0)
+            #expect(ChatInfoAvatarMotion.missingScroll(content: 900, visible: 700, handoff: handoff) == 0)
+            #expect(ChatInfoAvatarMotion.missingScroll(content: 700, visible: 0, handoff: handoff) == 0)
         }
-        #expect(ChatInfoAvatarMotion.missingScroll(content: 700, visible: 700) == 0)
-        #expect(ChatInfoAvatarMotion.missingScroll(content: 900, visible: 700) == 0)
-        #expect(ChatInfoAvatarMotion.missingScroll(content: 700, visible: 0) == 0)
     }
 
     @Test func `pulling the page down moves the avatar without shrinking it`() {

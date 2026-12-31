@@ -17,11 +17,13 @@ export type ChatThinkingTarget = Pick<
   | "modelProvider"
   | "thinkingDefault"
   | "thinkingLevel"
+  | "effectiveThinkingLevel"
   | "thinkingLevels"
   | "thinkingOptions"
 >;
 
 export type ChatThinkingSelectState = {
+  adjusted: boolean;
   selection: {
     source: "override" | "default";
     value: string;
@@ -232,7 +234,12 @@ export function resolveChatThinkingSelectState(params: {
     options.push(ultra);
   }
   const defaultLevel = profile?.thinkingDefault ?? "";
-  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
+  const active = session?.effectiveThinkingLevel;
+  const selected =
+    currentOverride && !seen.has(currentOverride) && active && seen.has(active)
+      ? active
+      : currentOverride;
+  const effectiveOverride = nonReasoningOffOnly && selected === "off" ? "" : selected;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
   const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {
@@ -252,6 +259,7 @@ export function resolveChatThinkingSelectState(params: {
     ? (options[selectionIndex]?.label ?? formatThinkingOverrideLabel(effectiveOverride))
     : inherited.displayLabel;
   return {
+    adjusted: selected !== currentOverride,
     selection:
       selectionIndex >= 0
         ? { kind: "anchored", source, value: selectionValue, displayLabel, index: selectionIndex }

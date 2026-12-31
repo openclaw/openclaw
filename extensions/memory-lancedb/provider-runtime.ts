@@ -160,7 +160,7 @@ export function createLanceDbMemoryProviderRuntime(
                 vector,
                 maxResults + PROVIDER_SEARCH_OVERFETCH_EXTRA,
                 minScore,
-                { timeoutMs, beforeRead: assertReadAllowed },
+                { timeoutMs, beforeRead: assertReadAllowed, omitReplyRetries: true },
               ),
           });
           let recall: Awaited<typeof recallOperation.result>;

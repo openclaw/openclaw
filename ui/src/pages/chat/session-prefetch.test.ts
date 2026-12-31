@@ -39,7 +39,7 @@ function historySnapshot(message: string, sessionId = `session-${message}`): Cha
   };
 }
 
-describe("session navigation intent prefetch", () => {
+describe("saved chat refresh", () => {
   let fixture: ReturnType<typeof createSessionPrefetchFixture>;
   let cache: ChatMessageCache;
   let store: SessionSnapshotStore;
@@ -67,7 +67,6 @@ describe("session navigation intent prefetch", () => {
       activity: [{ messageId: "wait-result", items: [] }],
     });
     updatePrefetch(prefetchState(request, [row(sessionKey, NOW - 1)]));
-    fixture.intend(sessionKey);
     await advancePrefetch();
 
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })?.messages).toEqual([
@@ -76,7 +75,7 @@ describe("session navigation intent prefetch", () => {
     expect(result).not.toHaveProperty("activity");
   });
 
-  it("keeps unchanged intended history while another session becomes active", async () => {
+  it("keeps an unchanged refresh while another session becomes active", async () => {
     const key = "agent:main:report";
     const otherKey = "agent:main:active";
     const queuedKey = "agent:main:queued";
@@ -89,13 +88,11 @@ describe("session navigation intent prefetch", () => {
       openSessionKeys: [otherKey],
     });
     updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(request).toHaveBeenCalledOnce();
 
     updatePrefetch({
       ...snapshot,
-      listRevision: 2,
       rows: [{ ...unchanged }, { ...queued, hasActiveRun: true }, { ...other, updatedAt: NOW + 1 }],
     });
     response.resolve(historyResult(key));
@@ -113,6 +110,8 @@ describe("session navigation intent prefetch", () => {
   it.each([
     "session removal before a list revision",
     "session replacement on a new revision",
+    "archiving",
+    "a new turn",
     "client replacement",
     "same-client reconnect",
     "session invalidation",
@@ -128,8 +127,7 @@ describe("session navigation intent prefetch", () => {
         : row(key, NOW - 1);
     const snapshot = prefetchState(request, [original]);
     updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(request).toHaveBeenCalledOnce();
 
     let expected: ChatSessionSnapshot | null = null;
@@ -138,9 +136,12 @@ describe("session navigation intent prefetch", () => {
     } else if (change === "session replacement on a new revision") {
       updatePrefetch({
         ...snapshot,
-        listRevision: 2,
         rows: [{ ...original, sessionId: "replacement" }],
       });
+    } else if (change === "archiving") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, archived: true }] });
+    } else if (change === "a new turn") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, hasActiveRun: true }] });
     } else if (change === "client replacement") {
       updatePrefetch({ ...snapshot, client: createTestGatewayClient(request) });
     } else if (change === "same-client reconnect") {
@@ -183,8 +184,7 @@ describe("session navigation intent prefetch", () => {
           : page.promise,
       );
       updatePrefetch(prefetchState(request, [row(key, NOW + 1)]));
-      fixture.intend(key);
-      await advancePrefetch(300);
+      await advancePrefetch();
       expect(
         request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor),
       ).toEqual(["stored-cursor", undefined]);
@@ -202,50 +202,114 @@ describe("session navigation intent prefetch", () => {
     },
   );
 
-  it("does not fetch unopened history on connect or roster refresh without navigation intent", async () => {
-    const request = historyRequest();
-    const state = prefetchState(request, [
-      row("agent:main:recent", NOW),
-      row("agent:main:older", NOW - 1),
-    ]);
+  it("refreshes recent chats one at a time, once per finished turn", async () => {
+    const keys = ["agent:main:newest", "agent:main:older"] as const;
+    const first = createDeferred<ReturnType<typeof historyResult>>();
+    const request = historyRequest().mockReturnValueOnce(first.promise);
+    const rows = [
+      row(keys[1], NOW - 1),
+      row(keys[0], NOW),
+      { ...row("agent:main:running", NOW), hasActiveRun: true },
+      { ...row("agent:main:archived", NOW), archived: true },
+      row("agent:main:cron:nightly", NOW),
+      row("agent:main:subagent:helper", NOW),
+      row("agent:main:dashboard:incognito-private", NOW),
+      { ...row("agent:main:marked-private", NOW), incognito: true as const },
+    ];
+    const state = prefetchState(request, rows);
     updatePrefetch(state);
-    await advancePrefetch(1_000);
-    updatePrefetch({ ...state, listRevision: 2 });
-    await advancePrefetch(31_000);
+    await advancePrefetch(10_000);
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([keys[0]]);
 
-    expect(request).not.toHaveBeenCalled();
+    first.resolve(historyResult(keys[0]));
+    await settlePromises();
+    await advancePrefetch(10_000);
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(keys);
+
+    updatePrefetch({ ...state, rows: rows.map((entry) => ({ ...entry })) });
+    await advancePrefetch(10_000);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    updatePrefetch({ ...state, rows: [row("agent:main:running", NOW + 1), ...rows.slice(0, 2)] });
+    await advancePrefetch(10_000);
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([...keys, "agent:main:running"]);
   });
 
-  it.each(["presented alias", "fresh snapshot", "full presented cache"])(
-    "does not prefetch intent already owned by %s",
+  it("refreshes only the five other chats the user opened last", async () => {
+    const request = historyRequest();
+    const busy = "agent:main:busy";
+    const snoozed = "agent:main:snoozed";
+    const neverOpened = "agent:main:never-opened";
+    const opened = Array.from({ length: 6 }, (_, index) => `agent:main:opened-${index}`);
+    const current = opened.at(-1)!;
+    for (const sessionKey of [busy, ...opened.slice(0, 5), snoozed, current]) {
+      updatePrefetch(prefetchState(request, null, { openSessionKeys: [sessionKey] }));
+      cacheChatSessionSnapshot(cache, snapshotHost, { sessionKey }, historySnapshot(sessionKey));
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    appendChatMessageToCache(
+      cache,
+      snapshotHost,
+      { sessionKey: busy },
+      { role: "assistant", content: "Another reply" },
+    );
+    await store.flush();
+
+    updatePrefetch(
+      prefetchState(
+        request,
+        [
+          row(neverOpened, NOW + 100),
+          row(busy, NOW + 100),
+          { ...row(snoozed, NOW + 100), snoozedUntil: NOW + 3_600_000 },
+          ...opened.map((key) => row(key, NOW + 50)),
+        ],
+        { openSessionKeys: [current], neverOpenedSessionKeys: [neverOpened] },
+      ),
+    );
+    for (let index = 0; index < 8; index += 1) {
+      await advancePrefetch();
+    }
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(opened.slice(0, 5).toReversed());
+  });
+
+  it("pauses while another page covers the chat page", async () => {
+    const request = historyRequest();
+    const state = prefetchState(request, [row("agent:main:recent", NOW)]);
+    updatePrefetch({ ...state, pagePresented: false });
+    await advancePrefetch(10_000);
+    expect(request).not.toHaveBeenCalled();
+
+    updatePrefetch(state);
+    await advancePrefetch();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["presented alias", "fresh snapshot"])(
+    "does not refresh a chat covered by %s",
     async (owner) => {
       const sessionKey = "agent:main:main";
       const request = historyRequest();
       if (owner === "fresh snapshot") {
-        writeSnapshotFixture(store, cacheKey(sessionKey), historySnapshot("fresh"));
+        const sessionInfo = row(sessionKey, NOW - 1);
+        writeSnapshotFixture(store, cacheKey(sessionKey), {
+          ...historySnapshot("fresh"),
+          historyState: { stateRevision: {}, sessionInfo },
+        });
         await store.flush();
       }
       updatePrefetch(
         prefetchState(request, [row(sessionKey, NOW - 1)], {
-          openSessionKeys:
-            owner === "presented alias"
-              ? ["main"]
-              : owner === "full presented cache"
-                ? Array.from(
-                    { length: MAX_CACHED_CHAT_SESSIONS },
-                    (_, index) => `agent:main:presented-${index}`,
-                  )
-                : ["agent:main:foreground"],
+          openSessionKeys: [owner === "presented alias" ? "main" : "agent:main:foreground"],
         }),
       );
-      fixture.intend(sessionKey);
-      await advancePrefetch(300);
+      await advancePrefetch();
 
       expect(request).not.toHaveBeenCalled();
     },
   );
 
-  it("defers new intent when a presented transcript starts loading mid-cycle", async () => {
+  it("gives way when a presented transcript starts loading", async () => {
     const response = createDeferred<ReturnType<typeof historyResult>>();
     const request = historyRequest().mockReturnValueOnce(response.promise);
     const state = prefetchState(
@@ -258,12 +322,10 @@ describe("session navigation intent prefetch", () => {
       { openSessionKeys: ["agent:main:main"] },
     );
     updatePrefetch(state);
-    fixture.intend("agent:main:recent-1");
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
 
     updatePrefetch({ ...state, loadingSessionKeys: ["agent:main:main"] });
-    fixture.intend("agent:main:recent-2");
     response.resolve(historyResult("agent:main:recent-1"));
     await settlePromises();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
@@ -272,8 +334,10 @@ describe("session navigation intent prefetch", () => {
     host.dispatchEvent(
       new CustomEvent("openclaw-chat-transcript-loading-changed", { bubbles: true }),
     );
-    await advancePrefetch(300);
+    await advancePrefetch();
+    await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([
+      "agent:main:recent-1",
       "agent:main:recent-1",
       "agent:main:recent-2",
     ]);
@@ -294,8 +358,7 @@ describe("session navigation intent prefetch", () => {
       { openSessionKeys: ["agent:main:main"] },
     );
     updatePrefetch(state);
-    fixture.intend(sessionKey);
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(readSpy).toHaveBeenCalledWith(cacheKey(sessionKey));
     expect(request).not.toHaveBeenCalled();
 
@@ -312,18 +375,13 @@ describe("session navigation intent prefetch", () => {
     pane.dispatchEvent(
       new CustomEvent("openclaw-chat-transcript-loading-changed", { bubbles: true }),
     );
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([sessionKey]);
   });
 
-  it("preserves presented snapshots while warming intended background sessions", async () => {
+  it("preserves presented snapshots while refreshing background sessions", async () => {
     const presentedSessionKey = "agent:main:presented";
-    cacheChatSessionSnapshot(
-      cache,
-      snapshotHost,
-      { sessionKey: presentedSessionKey },
-      historySnapshot("presented"),
-    );
+    vi.setSystemTime(NOW - 100);
     for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
       cacheChatSessionSnapshot(
         cache,
@@ -332,6 +390,13 @@ describe("session navigation intent prefetch", () => {
         historySnapshot(`stale-${index}`),
       );
     }
+    vi.setSystemTime(NOW);
+    cacheChatSessionSnapshot(
+      cache,
+      snapshotHost,
+      { sessionKey: presentedSessionKey },
+      historySnapshot("presented"),
+    );
     await store.flush();
 
     const request = historyRequest();
@@ -341,11 +406,13 @@ describe("session navigation intent prefetch", () => {
     );
     const rows = [row(presentedSessionKey, NOW), ...backgroundRows];
 
-    updatePrefetch({ client, listRevision: 1, openSessionKeys: [presentedSessionKey], rows });
+    updatePrefetch({ client, openSessionKeys: [presentedSessionKey], rows });
     for (const { key } of backgroundRows) {
-      fixture.intend(key);
       await advancePrefetch(1_000);
       await store.flush();
+      expect(await store.read(cacheKey(key))).toMatchObject({
+        messages: historySnapshot(key).messages,
+      });
     }
 
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
@@ -354,50 +421,13 @@ describe("session navigation intent prefetch", () => {
     expect(
       readChatSessionSnapshot(cache, snapshotHost, { sessionKey: presentedSessionKey }),
     ).toEqual(historySnapshot("presented"));
-    expect(store.readSavedAt(cacheKey(presentedSessionKey))).not.toBeNull();
+    expect(await store.read(cacheKey(presentedSessionKey))).toEqual(historySnapshot("presented"));
 
-    updatePrefetch({ client, listRevision: 11, openSessionKeys: [presentedSessionKey], rows });
+    updatePrefetch({ client, openSessionKeys: [presentedSessionKey], rows });
     await advancePrefetch(31_000);
     await store.flush();
     expect(request).toHaveBeenCalledTimes(backgroundRows.length);
-    expect(store.readSavedAt(cacheKey("agent:main:background-0"))).not.toBeNull();
-  });
-
-  it("coalesces pointer sweeps into the latest intent", async () => {
-    const request = historyRequest();
-    const state = prefetchState(
-      request,
-      [row("agent:main:swept", NOW), row("agent:main:intended", NOW - 1)],
-      { hiddenConversationSessionKeys: ["agent:main:foreground"] },
-    );
-    updatePrefetch(state);
-    await advancePrefetch(300);
-    const target = document.createElement("a");
-    fixture.shell.append(target);
-    target.dataset.sessionKey = "agent:main:swept";
-    target.dispatchEvent(new Event("pointerover", { bubbles: true }));
-    await advancePrefetch(30);
-    updatePrefetch({ ...state, listRevision: 2 });
-    target.dataset.sessionKey = "agent:main:intended";
-    target.dispatchEvent(new Event("pointerover", { bubbles: true }));
-    await advancePrefetch(44);
-    expect(request).not.toHaveBeenCalled();
-    await advancePrefetch(1);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:intended"]);
-    const newer = {
-      ...state,
-      listRevision: 3,
-      rows: [row("agent:main:swept", NOW), row("agent:main:intended", Date.now() + 1)],
-    };
-    updatePrefetch(newer);
-    updatePrefetch({ ...newer, listRevision: 4 });
-    await advancePrefetch(29_999);
-    expect(request).toHaveBeenCalledOnce();
-    await advancePrefetch(1);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([
-      "agent:main:intended",
-      "agent:main:intended",
-    ]);
+    expect(await store.read(cacheKey("agent:main:background-0"))).not.toBeNull();
   });
 
   it("rewarms complete stored history after an interleaved append miss", async () => {
@@ -452,7 +482,6 @@ describe("session navigation intent prefetch", () => {
     }));
 
     updatePrefetch(prefetchState(request, [row(sessionKey, NOW + 1)]));
-    fixture.intend(sessionKey);
     await advancePrefetch(2_000);
 
     expect(request).toHaveBeenCalledWith(
@@ -468,7 +497,7 @@ describe("session navigation intent prefetch", () => {
       sessionId: "session-delta",
     };
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })).toEqual(expected);
-    expect(store.readSavedAt(cacheKey(sessionKey))).toBeGreaterThan(previousSavedAt ?? 0);
+    expect(store.readSavedAt(cacheKey(sessionKey))).toBe(previousSavedAt);
     await store.flush();
     expect(await new SessionSnapshotStore().read(cacheKey(sessionKey))).toEqual(expected);
   });
@@ -513,7 +542,6 @@ describe("session navigation intent prefetch", () => {
     }));
 
     updatePrefetch(prefetchState(request, [row(sessionKey, NOW + 1)]));
-    fixture.intend(sessionKey);
     await advancePrefetch(2_000);
 
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })?.deltaCursor).toBe(
@@ -521,21 +549,20 @@ describe("session navigation intent prefetch", () => {
     );
   });
 
-  it("pauses intent while hidden and resumes when the tab becomes visible", async () => {
+  it("pauses while hidden and resumes when the tab becomes visible", async () => {
     const request = historyRequest();
     updatePrefetch(prefetchState(request, [row("agent:main:hidden", NOW - 1)]));
-    fixture.intend("agent:main:hidden");
     fixture.setVisibility("hidden");
-    await advancePrefetch(300);
+    await advancePrefetch();
 
     expect(request).not.toHaveBeenCalled();
     fixture.setVisibility("visible");
     document.dispatchEvent(new Event("visibilitychange"));
-    await advancePrefetch(75);
+    await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:hidden"]);
   });
 
-  it("logs fetch errors without retrying or stopping later navigation intent", async () => {
+  it("logs fetch errors without retrying or stopping later chats", async () => {
     const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
     const request = vi.fn(async (_method: string, params: unknown) => {
       const sessionKey = (params as { sessionKey: string }).sessionKey;
@@ -551,11 +578,9 @@ describe("session navigation intent prefetch", () => {
       ]),
     );
 
-    fixture.intend("agent:main:failed");
-    await advancePrefetch(300);
+    await advancePrefetch();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:failed"]);
-    fixture.intend("agent:main:succeeded");
-    await advancePrefetch(300);
+    await advancePrefetch();
 
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([
       "agent:main:failed",
