@@ -397,7 +397,7 @@ To route prompts to other chats, use the shared `approvals.exec` and `approvals.
 
 ## Events and operational behavior
 
-- Message edits and deletes, reactions, member joins and leaves, channel creation and renames, pins, shortcuts, block actions, and modals become system events. Thread broadcasts are processed as normal messages.
+- Edits, deletions, reactions, member joins/leaves, channel creation/renames, pins, shortcuts, block actions, and modals become system events. Deleting waiting messages withdraws them, not work already started. Thread broadcasts are normal messages.
 - Reaction, pin, member, edit/delete, and interaction events are dropped when OpenClaw cannot learn the conversation type. Grant `channels:read`, `groups:read`, and `mpim:read` to avoid this.
 - When the bot joins an allowed channel, it posts one introduction. Disable it with `channels.slack.joinIntro: false` or `channels.slack.accounts.<accountId>.joinIntro`. See [group join introductions](/channels#group-join-introductions).
 - `channel_id_changed` can migrate channel config keys when `configWrites` is enabled.
