@@ -138,23 +138,6 @@ Allowing `write` also allows `apply_patch`, but denying `write` does not deny `a
 }
 ```
 
-### Add a tool to existing lists
-
-If a profile is set, the tool must be in that profile or in `alsoAllow`. An agent's own `alsoAllow`
-replaces the global one, even when it is empty, so keep the tools you still need in it.
-
-Every `allow` list that applies must also include the tool. An empty global or agent `allow` list
-limits nothing, so do not add to it. Remove it when you add the first `alsoAllow` entry beside it.
-
-| `allow` lists that apply  | How to add a tool                                                                                                                                           |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| None                      | Add it to `tools.alsoAllow` for all agents without their own, or to one agent's `alsoAllow`.                                                                |
-| Only global `tools.allow` | Add it there and to the agent's `alsoAllow`.                                                                                                                |
-| The agent's own           | Add it there, and to `tools.allow` if you have one. If a profile is set and neither it nor `alsoAllow` has the tool, set the agent's `profile` to `"full"`. |
-
-A tool you add to `tools.allow` can also reach other agents. Before you set `"full"`, check the `allow`
-lists: tools that the old profile blocked can become available, and `gateway` can gain actions.
-
 ### Turning off a built-in tool
 
 To turn off one built-in tool, deny it by name:

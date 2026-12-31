@@ -20,22 +20,20 @@ Designed to be called from workflow engines (for example, Lobster via
 }
 ```
 
-2. Allow the tool (it is registered with `optional: true`):
+2. Allowlist the tool (it is registered with `optional: true`):
 
 ```json
 {
   "agents": {
-    "entries": {
-      "main": {
-        "tools": { "alsoAllow": ["llm-task"] }
+    "list": [
+      {
+        "id": "main",
+        "tools": { "allow": ["llm-task"] }
       }
-    }
+    ]
   }
 }
 ```
-
-If you already have an `allow` or `alsoAllow` list, see
-[Add a tool to existing lists](https://docs.openclaw.ai/gateway/config-tools/tool-policy#add-a-tool-to-existing-lists).
 
 ## Config (optional)
 

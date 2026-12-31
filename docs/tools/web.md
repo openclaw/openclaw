@@ -500,8 +500,10 @@ do not include web tools. Add the ones you want with `alsoAllow`:
 }
 ```
 
-If you already have an `allow` or `alsoAllow` list, see
-[Add a tool to existing lists](/gateway/config-tools/tool-policy#add-a-tool-to-existing-lists).
+If you already have an `alsoAllow` list, add the tool to that list instead. An agent's own list
+replaces the global one. With a non-empty `allow` list, add the tool there and put `alsoAllow` at the
+other level (global or agent). Global grants can also reach other agents. See
+[Tool policy](/gateway/config-tools/tool-policy).
 
 ## Related
 
