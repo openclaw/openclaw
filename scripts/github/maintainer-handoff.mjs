@@ -5,6 +5,7 @@ import {
   DECISION,
   labelsOf,
   trustedClawSweeper,
+  sourceMatches,
   time,
 } from "./barnacle-state.mjs";
 
@@ -250,21 +251,8 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return no("unverified-handoff");
   }
-  const proof = snapshot.timeline
-    .filter(
-      (event) =>
-        ["labeled", "unlabeled"].includes(event.event) && event.label?.name === "proof: sufficient",
-    )
-    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
-    .at(-1);
-  if (
-    marker.verdict !== "pass" &&
-    (!labels.includes("proof: sufficient") ||
-      proof?.event !== "labeled" ||
-      proof.actor?.id !== CLAWSWEEPER ||
-      !time(proof.created_at))
-  ) {
-    return no("proof-required");
+  if (marker.verdict !== "pass") {
+    return { state: "unknown", reason: "unverified-current-proof" };
   }
   if (snapshot.changeRequestedAt) {
     return no("changes-requested");
@@ -275,12 +263,46 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (snapshot.checkRollup !== "SUCCESS") {
     return no("checks-not-passing");
   }
-  const gate = snapshot.runs
+  const baseChanges = snapshot.timeline.filter((event) => event.event === "base_ref_changed");
+  if (baseChanges.some((event) => !time(event.created_at))) {
+    return { state: "unknown", reason: "unknown-base-change" };
+  }
+  const baseChangedAt = Math.max(0, ...baseChanges.map((event) => time(event.created_at)));
+  if (marker.at < baseChangedAt) {
+    return no("review-before-base-change");
+  }
+  const ciRun = snapshot.workflowRuns
     .filter(
       (run) =>
-        run.name === "openclaw/ci-gate" &&
+        run.path === ".github/workflows/ci.yml" &&
         run.head_sha === pr.head.sha &&
-        run.app?.slug === "github-actions",
+        sourceMatches(pr, run) &&
+        Number.isSafeInteger(run.check_suite_id) &&
+        run.check_suite_id > 0 &&
+        time(run.created_at) &&
+        time(run.created_at) >= baseChangedAt &&
+        run.pull_requests?.some(
+          (item) =>
+            item.number === pr.number &&
+            item.head?.sha === pr.head.sha &&
+            item.base?.ref === pr.base?.ref &&
+            item.base?.repo?.id === pr.base?.repo?.id,
+        ),
+    )
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  if (!ciRun) {
+    return { state: "unknown", reason: "unverified-ci-context" };
+  }
+  if (ciRun.status !== "completed" || ciRun.conclusion !== "success") {
+    return no("ci-not-passing");
+  }
+  const gate = snapshot.runs
+    .filter(
+      (check) =>
+        check.name === "openclaw/ci-gate" &&
+        check.head_sha === pr.head.sha &&
+        check.app?.slug === "github-actions" &&
+        check.check_suite?.id === ciRun.check_suite_id,
     )
     .toSorted((a, b) => b.id - a.id)[0];
   if (!gate || gate.status !== "completed" || gate.conclusion !== "success") {

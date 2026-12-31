@@ -97,7 +97,10 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   if (readiness.some((item) => item.readiness.state === "unknown")) {
     return {
       status: "reconcile",
-      reason: "Current review evidence is incomplete; no protected allowance was guessed.",
+      reason: `Capacity reconciliation required: ${readiness
+        .filter((item) => item.readiness.state === "unknown")
+        .map((item) => `#${item.snapshot.pr.number} (${item.readiness.reason})`)
+        .join(", ")}. No protected allowance was guessed.`,
     };
   }
   const ready = readiness

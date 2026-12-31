@@ -37,6 +37,7 @@ function entry(number, ready = false) {
       user: author,
       author_association: "CONTRIBUTOR",
       assignees: [],
+      base: { ref: "main", sha: "d".repeat(40), repo: { id: 1 } },
       head: {
         sha: HEAD,
         ref: `feature-${number}`,
@@ -75,6 +76,7 @@ function entry(number, ready = false) {
       created_at: reviewed,
       updated_at: reviewed,
       body: [
+        `<!-- clawsweeper-verdict:pass item=${number} sha=${HEAD} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->`,
         `<!-- clawsweeper-review-state:ready item=${number} sha=${HEAD} v=1 -->`,
         `<!-- clawsweeper-review-version item=${number} reviewed_at=${reviewed} sha=${HEAD} source_revision=${"b".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
         `<!-- clawsweeper-review item=${number} -->`,
@@ -82,11 +84,35 @@ function entry(number, ready = false) {
     });
     snapshot.runs.push({
       id: number,
+      check_suite: { id: number },
       name: "openclaw/ci-gate",
       head_sha: HEAD,
       app: { slug: "github-actions" },
       status: "completed",
       conclusion: "success",
+    });
+  }
+  if (ready) {
+    snapshot.workflowRuns.push({
+      id: number,
+      check_suite_id: number,
+      head_sha: HEAD,
+      head_branch: snapshot.pr.head.ref,
+      head_repository: { id: 55 },
+      event: "pull_request",
+      path: ".github/workflows/ci.yml",
+      created_at: reviewed,
+      updated_at: reviewed,
+      status: "completed",
+      conclusion: "success",
+      run_attempt: 1,
+      pull_requests: [
+        {
+          number,
+          head: structuredClone(snapshot.pr.head),
+          base: structuredClone(snapshot.pr.base),
+        },
+      ],
     });
   }
   return snapshot;
@@ -164,7 +190,40 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
               .flatMap((item) => item.runs),
           }),
       },
-      actions: { listWorkflowRunsForRepo: async () => data({ workflow_runs: [], total_count: 0 }) },
+      actions: {
+        listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
+          const run = [...state.values()]
+            .flatMap((item) => item.workflowRuns)
+            .find((item) => item.id === run_id);
+          return data({
+            jobs: [
+              {
+                id: run_id * 1000,
+                run_id,
+                run_attempt: attempt_number,
+                head_sha: run.head_sha,
+                started_at: run.created_at,
+                status: "completed",
+                conclusion: "success",
+                steps: [{ status: "completed", conclusion: "success", started_at: run.created_at }],
+              },
+            ],
+            total_count: 1,
+          });
+        },
+        getWorkflowRunAttempt: async ({ run_id }) =>
+          data(
+            [...state.values()]
+              .flatMap((item) => item.workflowRuns)
+              .find((item) => item.id === run_id),
+          ),
+        listWorkflowRunsForRepo: async ({ head_sha }) => {
+          const runs = [...state.values()]
+            .filter((item) => item.pr.head.sha === head_sha)
+            .flatMap((item) => item.workflowRuns);
+          return data({ workflow_runs: runs, total_count: runs.length });
+        },
+      },
       repos: {
         getCollaboratorPermissionLevel: async () =>
           data({ permission: "read", role_name: "read", user: author }),
@@ -317,9 +376,12 @@ describe("protected contributor capacity", () => {
       },
     ],
     [
-      "missing proof",
+      "proof-blocked review",
       (s) => {
-        s.pr.labels.pop();
+        s.comments[0].body = s.comments[0].body.replace(
+          "review-state:ready",
+          "review-state:blocked",
+        );
       },
     ],
     [
@@ -542,11 +604,15 @@ describe("protected contributor capacity", () => {
     await h.run();
     assert.deepEqual(closed(h), [21]);
   });
-  it("does not authenticate a proof label applied by the contributor", () => {
+  it("does not infer current proof from a legacy marker and a lingering proof label", () => {
     const s = entry(1, true);
-    s.timeline[1].actor = author;
-    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    s.comments[0].body = s.comments[0].body.split("\n").slice(1).join("\n");
+    assert.deepEqual(quotaReadiness(s, NOW), {
+      state: "unknown",
+      reason: "unverified-current-proof",
+    });
   });
+
   it("treats a missing check rollup as incomplete rather than a zero allowance", () => {
     const s = entry(1, true);
     s.checkRollup = null;
@@ -589,8 +655,6 @@ describe("protected contributor capacity", () => {
     const s = entry(1, true);
     s.pr.labels = [{ name: READY }];
     s.timeline = s.timeline.filter((event) => event.label.name !== PROOF);
-    const reviewed = s.comments[0].updated_at;
-    s.comments[0].body = `<!-- clawsweeper-verdict:pass item=1 sha=${HEAD} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->\n${s.comments[0].body}`;
     assert.equal(quotaReadiness(s, NOW).state, "ready");
     s.comments[0].body = s.comments[0].body.replace(
       "clawsweeper-verdict:pass",
@@ -607,16 +671,14 @@ describe("protected contributor capacity", () => {
   ]) {
     it(`uses authenticated ${role ?? "unavailable"} reviewer authority on ${reviewHead.slice(0, 1)}`, async () => {
       const h = harness(inventory(21, 1));
-      h.state
-        .get(1)
-        .reviews.push({
-          id: "review-node",
-          databaseId: 9000,
-          submittedAt: "2026-12-21T00:00:00Z",
-          state: "CHANGES_REQUESTED",
-          commit: { oid: reviewHead },
-          author: { __typename: "User", id: 900, login: "reviewer" },
-        });
+      h.state.get(1).reviews.push({
+        id: "review-node",
+        databaseId: 9000,
+        submittedAt: "2026-12-21T00:00:00Z",
+        state: "CHANGES_REQUESTED",
+        commit: { oid: reviewHead },
+        author: { __typename: "User", id: 900, login: "reviewer" },
+      });
       h.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => {
         if (username === "reviewer" && role === null) {
           throw Object.assign(new Error("Unavailable"), { status: 403 });
@@ -710,5 +772,58 @@ describe("protected contributor capacity", () => {
     await existing.label();
     assert.deepEqual(existing.state.get(1).pr.labels, []);
     assert.deepEqual(closed(existing), []);
+  });
+
+  for (const action of ["opened", "reopened"]) {
+    it(`evaluates the current ${action} episode after a contributor push`, async () => {
+      const h = harness(inventory(21), 21, action);
+      if (action === "reopened") {
+        h.state
+          .get(21)
+          .timeline.push({
+            id: 901,
+            event: "reopened",
+            created_at: new Date(NOW).toISOString(),
+            actor: author,
+          });
+        h.context.payload.pull_request.updated_at = new Date(NOW).toISOString();
+      }
+      h.state.get(21).pr.head.sha = "c".repeat(40);
+      h.state.get(21).pr.updated_at = new Date(NOW + 1000).toISOString();
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.ok(h.writes.some((write) => write.body?.includes(`head=${"c".repeat(40)}`)));
+    });
+  }
+  it("does not credit another PR's successful CI on the same head", async () => {
+    const h = harness(inventory(21, 1));
+    h.state.get(1).workflowRuns[0].pull_requests[0].number = 999;
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.ok(result.reason.includes("#1 (unverified-ci-context)"));
+    assert.deepEqual(closed(h), []);
+  });
+  it("does not credit a gate from a different check suite", () => {
+    const s = entry(1, true);
+    s.runs[0].check_suite.id = 999;
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+  });
+  it("requires applicable review and CI after base retargeting, not every main advance", () => {
+    const s = entry(1, true);
+    s.pr.base.sha = "e".repeat(40);
+    assert.equal(quotaReadiness(s, NOW).state, "ready");
+    s.pr.base.ref = "release";
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    s.pr.base.ref = "main";
+    s.timeline.push({
+      id: 902,
+      event: "base_ref_changed",
+      created_at: "2026-12-22T00:00:00Z",
+      actor: author,
+    });
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
 });

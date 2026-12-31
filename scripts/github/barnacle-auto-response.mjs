@@ -1346,7 +1346,6 @@ async function applyCapacityAdmission({
   }
   if (
     !event ||
-    event.head?.sha !== pullRequest.head.sha ||
     (context.payload.action === "opened"
       ? episode.key !== "initial" || event.created_at !== pullRequest.created_at
       : timeOf(event.updated_at) !== episode.at)
