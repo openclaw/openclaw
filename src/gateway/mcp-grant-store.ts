@@ -422,7 +422,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
-    ...(params.toolCallsAllowed ? { toolCallsAllowed: params.toolCallsAllowed } : {}),
+    toolCallsAllowed: params.toolCallsAllowed,
     admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,

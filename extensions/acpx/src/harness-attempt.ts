@@ -2442,7 +2442,11 @@ export async function runAcpHarnessAttempt(params: {
     if (failure || signal.aborted) {
       if (refresh && !publicationStarted) {
         try {
-          if (await params.bindings?.abandon(bindingKey, refresh, assertActive)) {
+          if (
+            await params.bindings?.abandon(bindingKey, refresh, () =>
+              params.generationSignal.throwIfAborted(),
+            )
+          ) {
             if (refreshHandle) {
               await runtime.close({ handle: refreshHandle, reason: "abandoned-session-refresh" });
             }

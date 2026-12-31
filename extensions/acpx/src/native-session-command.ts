@@ -217,12 +217,15 @@ export function createAcpxNativeSessionCommand(params: {
       if (!binding) {
         return "Native session refresh is unavailable.";
       }
-      if (binding.pending) {
-        return `Native binding ${binding.revision}. Refresh ${binding.pending.operationId} is queued for the next turn.`;
-      }
-      return binding.committed
-        ? `Native binding ${binding.revision}. Refresh ${binding.committed.operationId} committed.`
-        : `Native binding ${binding.revision}.`;
+      return [
+        `Native binding ${binding.revision}.`,
+        binding.committed ? `Refresh ${binding.committed.operationId} committed.` : undefined,
+        binding.pending
+          ? `Refresh ${binding.pending.operationId} is queued for the next turn.`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ");
     });
   }
 

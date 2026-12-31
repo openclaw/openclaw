@@ -128,6 +128,24 @@ describe("/acpx agent sessions", () => {
       }),
     ).toContain("Refresh request-1 is queued");
     expect(piControls.refresh).toHaveBeenCalledWith(chat, "initial", "request-1", assertCurrent);
+    const committed = {
+      expectedRevision: "initial",
+      operationId: "request-1",
+      candidateRevision: "candidate",
+    };
+    const pending = {
+      expectedRevision: "candidate",
+      operationId: "request-2",
+      candidateRevision: "candidate-two",
+    };
+    piControls.refresh.mockResolvedValue({ revision: "candidate", pending, committed });
+    piControls.binding.mockResolvedValue({ revision: "candidate", pending, committed });
+    const owner = { assertOwnerCurrent: assertCurrent, runtimeContext };
+    for (const args of ["refresh initial request-1", "binding"]) {
+      const status = await run(args, owner);
+      expect(status).toContain("Refresh request-1 committed.");
+      expect(status).toContain("Refresh request-2 is queued");
+    }
   });
 
   it("lists the bound agent's sessions with resume hints", async () => {

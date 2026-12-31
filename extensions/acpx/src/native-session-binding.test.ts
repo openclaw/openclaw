@@ -23,7 +23,7 @@ afterEach(async () => {
 function openBindings() {
   const runtime = createPluginRuntimeMock();
   runtime.state.openKeyedStoreV2 = (options, authority = { assertCurrent }) =>
-    createPluginStateKeyedStoreV2ForTests("acpx", options, authority);
+    createPluginStateKeyedStoreV2ForTests("acpx", { ...options, env: state.env }, authority);
   return createNativeSessionBindings(runtime.state);
 }
 

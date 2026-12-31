@@ -1297,6 +1297,13 @@ describe("mcp loopback server", () => {
       "delivered",
     );
     expect(execute).toHaveBeenCalledOnce();
+    ready = false;
+    expect(activateMcpLoopbackClientGrantCapture(grant.captureParams)).toBeTruthy();
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it("allows native discovery but denies calls until the current turn observes its tools", async () => {
