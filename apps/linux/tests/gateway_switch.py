@@ -832,6 +832,30 @@ class GatewaySwitchFixture(GatewayFixture):
         os.environ["XDG_MENU_PREFIX"] = ""
         if self.chrome.command("xdg-open", "openclaw://dashboard") != "bare openclaw://dashboard":
             raise RuntimeError("Registration stranded a working handler outside the active menu")
+        # A hidden user index can coexist with a different working
+        # router in another menu. Restart outside that menu.
+        quoted.write_text(remaining.read_text().replace("router %u", "menu %u"))
+        for active, other in (("", "xfce-"), ("xfce-", "")):
+            for prefix, handler in ((active, launcher), (other, quoted)):
+                system_index.with_name(prefix + system_index.name).write_text(
+                    f"[MIME Cache]\n{mime}={handler.name};\n"
+                )
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+            unchanged = {p: p.read_bytes() for p in (system_index, menu, quoted, preferences, local_package)}
+            for phase in ("before", "after"):
+                if phase == "after":
+                    os.environ["XDG_MENU_PREFIX"] = active
+                    app = restart_for_registration()
+                    if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
+                        raise RuntimeError("Package withdrawal exposed the shared row to another menu")
+                os.environ["XDG_MENU_PREFIX"] = other
+                if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+                    raise RuntimeError(f"Wrong menu receiver {phase} package removal")
+                if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError(f"Wrong GIO receiver {phase} package removal")
+            if any(p.read_bytes() != data for p, data in unchanged.items()):
+                raise RuntimeError("Package cleanup edited a menu or desktop choice")
+        record("restart preserves the other menu and the shared GIO handler")
         if old_prefix is None:
             del os.environ["XDG_MENU_PREFIX"]
         else:
@@ -878,6 +902,29 @@ class GatewaySwitchFixture(GatewayFixture):
         if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
             raise RuntimeError("Package removal changed the TryExec fallback")
         router.unlink()
+        # Both xdg-open versions prefer a readable vendor path when
+        # the direct copy is unreadable. GIO may skip both copies.
+        vendor = applications / "vendor" / "router.desktop"
+        vendor.parent.mkdir()
+        vendor.write_text(remaining.read_text().replace("router %u", "vendor %u"))
+        direct = applications / "vendor-router.desktop"
+        direct.write_bytes(bare.read_bytes())
+        direct.chmod(0)
+        cache.write_text(f"[MIME Cache]\n{mime}={direct.name};{launcher.name};{remaining.name};\n")
+        before = self.chrome.command("gio", "open", "openclaw://dashboard")
+        for phase in ("before", "after"):
+            if phase == "after":
+                app = restart_for_registration()
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "vendor openclaw://dashboard":
+                raise RuntimeError(f"Wrong vendor receiver {phase} package removal")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != before:
+            raise RuntimeError("Package cleanup displaced the GIO fallback")
+        if cache.read_text() != f"[MIME Cache]\n{mime}={direct.name};{remaining.name};\n":
+            raise RuntimeError("Deleting a later package entry displaced the vendor launcher")
+        direct.unlink()
+        vendor.unlink()
+        vendor.parent.rmdir()
+        record("restart keeps the readable vendor launcher ahead of the fallback")
         files.unlink()
         bare.unlink()
         system_bridge.unlink()

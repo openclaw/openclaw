@@ -793,17 +793,19 @@ fn generic_program(entry: &str) -> Option<(&str, UriDelivery)> {
 }
 
 #[cfg(target_os = "linux")]
+fn generic_paths(dir: &Path, id: &str) -> impl Iterator<Item = PathBuf> {
+    let direct = (id.ends_with(".desktop") && !id.contains('/')).then(|| dir.join(id));
+    let vendor = direct
+        .as_ref()
+        .and_then(|_| id.split_once('-'))
+        .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."))
+        .map(|(prefix, file)| dir.join(prefix).join(file));
+    direct.into_iter().chain(vendor)
+}
+
+#[cfg(target_os = "linux")]
 fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
-    if !id.ends_with(".desktop") || id.contains('/') {
-        return Ok(None);
-    }
-    // Check the same two filenames as xdg-open, including vendor/app.
-    let nested = id
-        .split_once('-')
-        .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."));
-    for path in std::iter::once(dir.join(id))
-        .chain(nested.map(|(prefix, file)| dir.join(prefix).join(file)))
-    {
+    for path in generic_paths(dir, id) {
         if path.try_exists()? {
             return Ok(Some(path));
         }
@@ -812,12 +814,38 @@ fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
+fn generic_handler(path: &Path) -> std::io::Result<Option<UriDelivery>> {
+    use std::io::ErrorKind;
+
+    // xdg-open tests readability, not existence, before choosing between
+    // vendor-app.desktop and vendor/app.desktop. Ownership still sees both.
     let mut bytes = Vec::new();
-    if !path.is_file() || !read_desktop(path, &mut bytes, 1024 * 1024)? {
-        return Err(std::io::Error::other("Incomplete desktop command"));
+    let read = path.metadata().and_then(|metadata| {
+        if !metadata.is_file() {
+            return Ok(false);
+        }
+        read_desktop(path, &mut bytes, 1024 * 1024)
+    });
+    match read {
+        Ok(true) => Ok(Some(generic_delivery(&String::from_utf8_lossy(&bytes)))),
+        Ok(false) => Err(std::io::Error::other("Incomplete desktop command")),
+        Err(e) => match e.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied => {
+                Ok(None)
+            }
+            _ => Err(e),
+        },
     }
-    Ok(generic_delivery(&String::from_utf8_lossy(&bytes)))
+}
+
+#[cfg(target_os = "linux")]
+fn generic_command(dir: &Path, id: &str) -> std::io::Result<Option<UriDelivery>> {
+    for path in generic_paths(dir, id) {
+        if let Some(command) = generic_handler(&path)? {
+            return Ok(Some(command));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(target_os = "linux")]
@@ -855,10 +883,7 @@ fn generic_route(
         // when the new command is quoted or unavailable.
         let direct = match planned.take() {
             Some(support) => Some(support),
-            None => generic_desktop(&dir, id)?
-                .as_deref()
-                .map(generic_handler)
-                .transpose()?,
+            None => generic_command(&dir, id)?,
         };
         if let Some(support) = direct {
             if let Some(route) = delivery(support) {
@@ -878,8 +903,9 @@ fn generic_route(
         };
         let mut found = None;
         if nested_match(std::iter::once(dir), id, |path| {
-            let value = generic_handler(path)?;
-            found = Some(combine(value, found.unwrap_or(value)));
+            if let Some(value) = generic_handler(path)? {
+                found = Some(combine(value, found.unwrap_or(value)));
+            }
             Ok(false)
         })? {
             return Err(std::io::Error::other("Incomplete desktop search"));
@@ -936,8 +962,7 @@ fn resolved_handler(id: &str) -> bool {
     // below a user launcher whose command is unavailable.
     installed_handler(id)
         || application_directories().any(|dir| {
-            let found = generic_desktop(&dir, id)
-                .and_then(|path| path.as_deref().map(generic_handler).transpose());
+            let found = generic_command(&dir, id);
             !matches!(found, Ok(None | Some(UriDelivery::Missing)))
         })
         || nested_launcher(application_directories(), id).unwrap_or(true)
@@ -2442,26 +2467,33 @@ fn register_handler(
             let retained =
                 gio_position().filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
             if let Some(i) = route(skip, omit).or(retained) {
-                // On a failed query or another menu, a partial replacement
-                // can mask a working opener. A complete route works for both.
-                let unknown_scan = || {
-                    scan && queried.is_empty()
-                        && backup_conflict(
-                            application_directories(),
-                            &mime,
-                            &[&generated, &launcher],
-                        )
-                };
+                // The user row is shared. Making it visible hides both
+                // plain and menu-specific routes even when they work.
                 let roots = || application_directories().skip(1);
                 let expose = expose
                     && prior_order.get(i).is_some_and(|id| {
+                        if *visible {
+                            return true;
+                        }
+                        let conflict = |other: &str| other != id && serves(other);
+                        if roots()
+                            .find_map(|dir| menu_leader(&dir, "", &mime))
+                            .as_deref()
+                            .is_some_and(conflict)
+                            || menu_conflict(roots(), &mime, conflict).unwrap_or(true)
+                        {
+                            return false;
+                        }
+                        // A failed cacheless query leaves the old receiver
+                        // unknown. Only expose a partial route if none can work.
                         generic_route(id).is_ok_and(|s| s >= UriDelivery::BothOpeners)
-                            || (!unknown_scan()
-                                && !roots()
-                                    .find_map(|dir| menu_leader(&dir, "", &mime))
-                                    .as_deref()
-                                    .is_some_and(serves)
-                                && !menu_conflict(roots(), &mime, serves).unwrap_or(true))
+                            || !scan
+                            || !queried.is_empty()
+                            || !backup_conflict(
+                                application_directories(),
+                                &mime,
+                                &[&generated, &launcher],
+                            )
                     });
                 return arrange(skip, i, expose);
             }
@@ -3277,11 +3309,7 @@ mod tests {
         let backup = vendor.join("backup.desktop");
         let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
-        let works = |id| {
-            generic_desktop(&applications, id)
-                .unwrap()
-                .is_some_and(|path| generic_handler(&path).unwrap() == UriDelivery::Explicit)
-        };
+        let works = |id| generic_command(&applications, id).unwrap() == Some(UriDelivery::Explicit);
         assert!(works("vendor-backup.desktop"));
         let nested = |id| nested_launcher(std::iter::once(applications.clone()), id).unwrap();
         assert!(nested("backup.desktop"));
