@@ -6,6 +6,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -223,8 +224,9 @@ internal fun ClawSecondaryButton(
   enabled: Boolean = true,
   icon: ImageVector? = null,
   loading: Boolean = false,
+  contentPadding: PaddingValues = buttonPadding,
 ) {
-  ClawButton(text, onClick, modifier, enabled, icon, loading, ClawTheme.colors.accentSoft, ClawTheme.colors.selectedText, buttonPadding)
+  ClawButton(text, onClick, modifier, enabled, icon, loading, ClawTheme.colors.accentSoft, ClawTheme.colors.selectedText, contentPadding)
 }
 
 /** A quiet action such as Cancel, Retry or View all. */
@@ -236,8 +238,9 @@ internal fun ClawTextButton(
   enabled: Boolean = true,
   icon: ImageVector? = null,
   color: Color = ClawTheme.colors.text,
+  contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
 ) {
-  ClawButton(text, onClick, modifier, enabled, icon, loading = false, Color.Transparent, color, PaddingValues(horizontal = 12.dp, vertical = 8.dp))
+  ClawButton(text, onClick, modifier, enabled, icon, loading = false, Color.Transparent, color, contentPadding)
 }
 
 /** An icon on a compact disc, for actions that float over content. */
@@ -288,6 +291,8 @@ internal fun ClawActionButton(
   enabled: Boolean = true,
   neutral: Boolean = false,
   loading: Boolean = false,
+  onLongClickLabel: String? = null,
+  onLongClick: (() -> Unit)? = null,
 ) {
   val colors = ClawTheme.colors
   val container =
@@ -303,7 +308,7 @@ internal fun ClawActionButton(
       else -> colors.textMuted
     }
   val edge = if (neutral || !enabled) Color.Transparent else colors.primaryEdge
-  ClawIconTouchTarget(onClick = onClick, enabled = enabled, modifier = modifier, disabledAlpha = 1f) {
+  ClawIconTouchTarget(onClick = onClick, enabled = enabled, modifier = modifier, disabledAlpha = 1f, onLongClickLabel = onLongClickLabel, onLongClick = onLongClick) {
     Box(Modifier.size(ClawTheme.spacing.control).background(container, CircleShape).border(1.dp, edge, CircleShape), contentAlignment = Alignment.Center) {
       if (loading) {
         ClawSpinner(contentDescription = contentDescription, color = content)
@@ -321,6 +326,8 @@ private fun ClawIconTouchTarget(
   enabled: Boolean,
   modifier: Modifier = Modifier,
   disabledAlpha: Float = DISABLED_ALPHA,
+  onLongClickLabel: String? = null,
+  onLongClick: (() -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
@@ -331,7 +338,15 @@ private fun ClawIconTouchTarget(
         .size(ClawTheme.spacing.touchTarget)
         .clip(CircleShape)
         .clawFocusRing(interactionSource, CircleShape)
-        .clickable(interactionSource, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick),
+        .combinedClickable(
+          interactionSource = interactionSource,
+          indication = LocalIndication.current,
+          enabled = enabled,
+          role = Role.Button,
+          onLongClickLabel = onLongClickLabel,
+          onLongClick = onLongClick,
+          onClick = onClick,
+        ),
     contentAlignment = Alignment.Center,
     content = { content() },
   )
@@ -636,6 +651,7 @@ internal fun ClawRow(
   horizontalPadding: Dp = 12.dp,
   spacing: Dp = 16.dp,
   detailSpacing: Dp = 1.dp,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
   trailing: (@Composable () -> Unit)? = value?.let { { ClawRowValue(it) } },
   onClick: (() -> Unit)? = null,
@@ -658,7 +674,7 @@ internal fun ClawRow(
           },
         ).heightIn(min = ClawTheme.spacing.row)
         .padding(horizontal = horizontalPadding, vertical = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
+    verticalAlignment = verticalAlignment,
     horizontalArrangement = Arrangement.spacedBy(spacing),
   ) {
     leading?.invoke()
