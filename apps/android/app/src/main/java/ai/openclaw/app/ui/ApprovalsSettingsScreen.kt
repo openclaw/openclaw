@@ -162,9 +162,13 @@ private fun CommandReviewPage(
     actions = { RefreshButton(connected, onRefresh) },
     footer = {
       when {
-        expired -> ClawSecondaryButton(nativeString("View approvals"), onBack)
+        expired -> {
+          ClawSecondaryButton(nativeString("View approvals"), onBack)
+        }
 
-        record != null -> ClawSecondaryButton(nativeString("Done"), onBack)
+        record != null -> {
+          ClawSecondaryButton(nativeString("Done"), onBack)
+        }
 
         else -> {
           if ("deny" in decisions) ClawTextButton(nativeString("Deny"), { onResolve("deny") }, enabled = enabled)

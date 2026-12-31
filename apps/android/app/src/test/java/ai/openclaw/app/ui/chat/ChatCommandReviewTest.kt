@@ -40,8 +40,7 @@ class ChatCommandReviewTest {
 
   private val now = System.currentTimeMillis()
 
-  private fun request(id: String = "build") =
-    GatewayExecApprovalSummary(id = id, commandText = verbatimText("npm run $id"), allowedDecisions = listOf("allow-once", "deny"), createdAtMs = now, expiresAtMs = now + 120_000)
+  private fun request(id: String = "build") = GatewayExecApprovalSummary(id = id, commandText = verbatimText("npm run $id"), allowedDecisions = listOf("allow-once", "deny"), createdAtMs = now, expiresAtMs = now + 120_000)
 
   @Test
   fun reviewOpenWhenAnotherClientDecidesStaysReadableWithoutDecisions() {

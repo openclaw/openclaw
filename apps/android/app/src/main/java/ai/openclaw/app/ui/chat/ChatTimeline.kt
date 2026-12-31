@@ -179,8 +179,7 @@ internal fun prepareChatHistory(
 }
 
 /** Newest rows come first, so a decision goes just below the last message sent before it. */
-private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int =
-  indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
+private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int = indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
 
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
@@ -273,7 +272,10 @@ private fun ChatTimelineItem.stoppedReviews(): List<ChatTimelineItem.CommandRece
     ?.tools
     .orEmpty()
     .mapNotNull { tool ->
-      val review = tool.activity.reviews.lastOrNull()?.takeUnless { it.status == ChatCommandReviewStatus.Allowed || it.status == ChatCommandReviewStatus.Reviewing } ?: return@mapNotNull null
+      val review =
+        tool.activity.reviews
+          .lastOrNull()
+          ?.takeUnless { it.status == ChatCommandReviewStatus.Allowed || it.status == ChatCommandReviewStatus.Reviewing } ?: return@mapNotNull null
       val command = completedCommandText(tool.activity) ?: readableToolName(tool.activity.name)
       ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Automatic("${tool.identity.first}:${tool.identity.second}:${review.id}", command, review))
     }.asReversed()

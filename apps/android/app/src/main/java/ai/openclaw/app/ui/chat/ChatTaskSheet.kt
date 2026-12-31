@@ -106,13 +106,26 @@ internal fun ChatTaskCard(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val shape = RoundedCornerShape(18.dp)
-  Column(modifier.fillMaxWidth().clip(shape).background(ClawTheme.colors.surface).border(1.dp, ClawTheme.colors.hairline, shape), content = content)
+  Column(
+    modifier
+      .fillMaxWidth()
+      .clip(shape)
+      .background(ClawTheme.colors.surface)
+      .border(1.dp, ClawTheme.colors.hairline, shape),
+    content = content,
+  )
 }
 
 /** Separates two rows of a [ChatTaskCard], starting under their text. */
 @Composable
 internal fun ChatTaskCardDivider(startIndent: Dp = 54.dp) {
-  Box(Modifier.padding(start = startIndent).fillMaxWidth().height(1.dp).background(ClawTheme.colors.hairline))
+  Box(
+    Modifier
+      .padding(start = startIndent)
+      .fillMaxWidth()
+      .height(1.dp)
+      .background(ClawTheme.colors.hairline),
+  )
 }
 
 @Composable

@@ -143,7 +143,10 @@ internal fun commandApprovalNotes(approval: GatewayExecApprovalSummary): List<Pa
   listOfNotNull(
     approval.commandPreview?.let { it to false },
     approval.scope?.let { it.summary.resolveNativeText() to false },
-    approval.scope?.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { it to false },
+    approval.scope
+      ?.command
+      ?.takeIf { approval.kind == GatewayApprovalKind.Plugin }
+      ?.let { it to false },
     approval.externalResolutionLabel?.let { it to false },
     approval.warningText?.let { it to true },
     approval.errorText?.let { gatewayExecApprovalTextForDisplay(it) to true },
