@@ -303,8 +303,9 @@ struct CommandSessionsScreen: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
-                // The side rail holds Search only beside a drawer; the open iPhone Duo can hide its sidebar.
-                if self.headerSidebarAction?.drawerPresentation == nil {
+                if let action = self.headerSidebarAction, action.usesSplitRail,
+                   action.sideRail?.isSettledPresented == false
+                {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: self.openSearch) {
                             RootSidebarIcon(systemName: "magnifyingglass").rootSidebarGlassCircle()

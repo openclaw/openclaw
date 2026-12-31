@@ -39,15 +39,13 @@ struct ChatActionsMenu: View {
         return sections.filter { !$0.isEmpty }
     }
 
-    /// The side rail shows Side Chat and Share as buttons while they fit, above a menu with everything else.
-    /// New Chat has its own button there.
     nonisolated static func railLayout(
         _ sections: [[Item]],
-        foldsActions: Bool) -> (buttons: [Item], menu: [[Item]])
+        foldsActions: Bool) -> (showsSideChat: Bool, menu: [[Item]])
     {
-        let buttons = foldsActions ? [] : sections.joined().filter { $0 == .sideChat || $0 == .share }
-        let menu = sections.map { $0.filter { $0 != .newChat && !buttons.contains($0) } }
-        return (buttons, menu.filter { !$0.isEmpty })
+        let showsSideChat = !foldsActions && sections.joined().contains(.sideChat)
+        let menu = sections.map { $0.filter { $0 != .newChat && !(showsSideChat && $0 == .sideChat) } }
+        return (showsSideChat, menu.filter { !$0.isEmpty })
     }
 
     private static let sideChatSymbol = "bubble.left.and.text.bubble.right"
@@ -103,9 +101,7 @@ struct ChatActionsMenu: View {
     var body: some View {
         Group {
             if let sideRail {
-                self.railGroup(foldsActions: RootSideRail.room(
-                    in: sideRail,
-                    offersShare: self.share != nil).foldsActions)
+                self.railGroup(foldsActions: RootSideRail.room(in: sideRail).foldsActions)
             } else {
                 self.menu(self.sections).glassEffect(.regular.interactive(), in: Circle())
             }
@@ -128,13 +124,10 @@ struct ChatActionsMenu: View {
     @ViewBuilder
     private func railGroup(foldsActions: Bool) -> some View {
         let layout = Self.railLayout(self.sections, foldsActions: foldsActions)
-        if !layout.buttons.isEmpty || !layout.menu.isEmpty {
+        if layout.showsSideChat || !layout.menu.isEmpty {
             VStack(spacing: 0) {
-                if layout.buttons.contains(.sideChat) {
+                if layout.showsSideChat {
                     self.railButton("Side Chat", systemImage: Self.sideChatSymbol) { self.sideChat?() }
-                }
-                if layout.buttons.contains(.share) {
-                    self.railButton("Share…", systemImage: Self.shareSymbol) { self.share?() }
                 }
                 if !layout.menu.isEmpty { self.menu(layout.menu) }
             }

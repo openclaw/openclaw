@@ -55,8 +55,8 @@ struct ChatActionsMenuTests {
             canShare: true,
             canSideChat: true)
         let layout = ChatActionsMenu.railLayout(sections, foldsActions: foldsActions)
-        #expect(layout.buttons == (foldsActions ? [] : [.sideChat, .share]))
-        #expect(layout.menu == (foldsActions ? [[.sideChat, .share]] : []) + [
+        #expect(layout.showsSideChat == !foldsActions)
+        #expect(layout.menu == [foldsActions ? [.sideChat, .share] : [.share]] + [
             [.pin, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
@@ -64,7 +64,7 @@ struct ChatActionsMenuTests {
 
     @Test func `an unsaved chat has nothing to show in the side rail`() {
         let layout = ChatActionsMenu.railLayout([[.newChat]], foldsActions: false)
-        #expect(layout.buttons.isEmpty)
+        #expect(!layout.showsSideChat)
         #expect(layout.menu.isEmpty)
     }
 

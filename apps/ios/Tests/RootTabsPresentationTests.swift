@@ -871,32 +871,14 @@ struct RootTabsPresentationTests {
         #expect(!RootTabs.pinnableSidebarPages.contains(.chat))
     }
 
-    @Test func `side rail shows only the pages that fit below the bar's buttons`() {
-        func rail(
-            menuButtonTop: CGFloat?,
-            contentBottom: CGFloat = 644,
-            offersShare: Bool) -> (slots: Int, pages: [RootTabs.SidebarDestination], foldsActions: Bool)
-        {
-            let room = RootSideRail.room(
-                menuButtonTop: menuButtonTop,
-                contentBottom: contentBottom,
-                offersShare: offersShare)
-            let pages = RootSideRail.pages(pinned: [.sessions, .cron, .usage], slots: room.slots)
-            return (room.slots, pages, room.foldsActions)
-        }
-
-        // Search takes the slot after the last page.
-        #expect(rail(menuButtonTop: 179, offersShare: false) == (4, [.chat, .sessions, .cron], false))
-        #expect(rail(menuButtonTop: 179, offersShare: true) == (3, [.chat, .sessions], false))
-        // A Live Activity pushes the menu button down; pages leave and the chat keeps its buttons.
-        #expect(rail(menuButtonTop: 269, offersShare: false) == (2, [.chat], false))
-        #expect(rail(menuButtonTop: 269, offersShare: true) == (2, [.chat], false))
-        #expect(rail(menuButtonTop: 280, offersShare: true) == (2, [.chat], true))
-        // A single slot belongs to Search.
-        #expect(rail(menuButtonTop: 300, offersShare: true) == (1, [], true))
-        // The keyboard leaves room only for the menu button, New Chat and the chat menu.
-        #expect(rail(menuButtonTop: 179, contentBottom: 368, offersShare: true) == (0, [], true))
-        #expect(rail(menuButtonTop: nil, offersShare: true) == (0, [], false))
+    @Test func `side rail makes room for keyboard and live activities`() {
+        let full = RootSideRail.room(menuButtonTop: 269, contentBottom: 644)
+        #expect(full.showsNewChat && !full.foldsActions)
+        let typing = RootSideRail.room(menuButtonTop: 175, contentBottom: 390)
+        #expect(typing.showsNewChat && typing.foldsActions)
+        #expect(390 - typing.bottomPadding < 374)
+        #expect(!RootSideRail.room(menuButtonTop: 240, contentBottom: 374).showsNewChat)
+        #expect(!RootSideRail.room(menuButtonTop: nil, contentBottom: 644).showsNewChat)
     }
 
     @Test func `drawer content follows reveal and dismiss drag`() {

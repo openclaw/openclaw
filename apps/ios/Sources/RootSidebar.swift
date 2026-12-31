@@ -5,6 +5,7 @@ import SwiftUI
 struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var shownChildren: [String: Int] = [:]
@@ -97,6 +98,11 @@ struct RootSidebar: View {
                     .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
+            if self.showsFooter, self.hasVerticalToolbar {
+                RootSidebarSettingsButton(
+                    isSelected: self.selectedDestination == .settings,
+                    selectDestination: self.selectDestination)
+            }
             RootSidebarGatewayControl(fallbackName: self.gatewayName) {
                 self.selectSidebarDestination(.gateway)
             }

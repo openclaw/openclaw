@@ -4,51 +4,44 @@ struct RootSideRail: View {
     static let controlWidth: CGFloat = 44
     static let edgeInset: CGFloat = 26
     static let stripWidth: CGFloat = 84
-    /// From the menu button's top: that button, New Chat and up to two more from the page.
-    static let headerControlsHeight: CGFloat = 254
-    /// The same, with Side Chat, Share and the chat menu in one group.
-    static let sharedChatControlsHeight: CGFloat = 274
-    static let pageHeight: CGFloat = 46
-    static let maximumSlots = 4
+    static let spacing: CGFloat = 10
     static let bottomPadding: CGFloat = 8
     static let sidebarHeaderInset: CGFloat = 18
     static let coveredCardOverlap: CGFloat = 8
 
-    @AppStorage(RootTabs.pinnedSidebarPagesStorageKey) private var pinnedPagesStorage: String = ""
     @Environment(NodeAppModel.self) private var appModel
 
     let presentation: RootSidebarPresentation
     let selectedDestination: RootTabs.SidebarDestination
-    let showsPages: Bool
+    let isPageRootUncovered: Bool
     let animation: Animation?
     let selectDestination: (RootTabs.SidebarDestination) -> Void
     let openSearch: () -> Void
 
+    private var showsNewChat: Bool {
+        guard self.isPageRootUncovered else { return false }
+        guard self.selectedDestination == .chat else { return true }
+        guard let model = self.appModel.chatPresentation.viewModel else { return false }
+        return !model.isNewChatDraft
+    }
+
     var body: some View {
         let isPresented = self.presentation.isPresented
-        let slots = Self.room(
-            in: self.presentation,
-            offersShare: self.appModel.chatPresentation.viewModel?.gatewayHasMultiplePeople == true).slots
-        ZStack(alignment: .bottom) {
+        let room = Self.room(in: self.presentation)
+        VStack(spacing: Self.spacing) {
             if isPresented {
-                RootSidebarFooter(
-                    axis: .vertical,
-                    isSettingsSelected: self.selectedDestination == .settings,
-                    selectDestination: self.selectDestination,
-                    openSearch: self.openSearch)
-                    .transition(.opacity)
-            } else if self.showsPages, slots > 0 {
-                self.pageSwitcher(Self.pages(
-                    pinned: RootTabs.visiblePinnedSidebarPages(
-                        from: self.pinnedPagesStorage,
-                        isDesktopAvailable: self.appModel.isDesktopObserveAvailable),
-                    slots: slots))
-                    .transition(.opacity)
+                RootSidebarSettingsButton(
+                    isSelected: self.selectedDestination == .settings,
+                    selectDestination: self.selectDestination)
+                RootSidebarSearchButton(action: self.openSearch)
+            }
+            if isPresented || (room.showsNewChat && self.showsNewChat) {
+                RootSidebarNewChatButton(selectDestination: self.selectDestination, isVertical: true)
+                    .accessibilityIdentifier("RootTabs.Rail.newChat")
             }
         }
         .frame(width: Self.controlWidth)
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, Self.bottomPadding)
+        .padding(.bottom, room.bottomPadding)
         .animation(self.animation, value: isPresented)
     }
 
@@ -57,81 +50,28 @@ struct RootSideRail: View {
         edge == .leading ? max(0, self.stripWidth - safeAreaLeading) : 0
     }
 
-    static func room(
-        in presentation: RootSidebarPresentation,
-        offersShare: Bool) -> (slots: Int, foldsActions: Bool)
-    {
-        self.room(
-            menuButtonTop: presentation.menuButtonTop,
-            contentBottom: presentation.contentBottom,
-            offersShare: offersShare)
+    struct Room {
+        let showsNewChat: Bool
+        let foldsActions: Bool
+        let bottomPadding: CGFloat
     }
 
-    /// Slots left at the bottom for Chat, pinned pages and Search. When a keyboard or Live Activity leaves fewer
-    /// than two, the chat's buttons fold into its menu. Every page gets the same answer, so the slots never move.
-    static func room(
-        menuButtonTop: CGFloat?,
-        contentBottom: CGFloat?,
-        offersShare: Bool) -> (slots: Int, foldsActions: Bool)
-    {
-        guard let menuButtonTop, let contentBottom else { return (0, false) }
-        func slots(below controlsHeight: CGFloat) -> Int {
-            let height = contentBottom - self.bottomPadding - menuButtonTop - controlsHeight
-            return max(0, min(self.maximumSlots, Int(height / self.pageHeight)))
+    static func room(in presentation: RootSidebarPresentation) -> Room {
+        self.room(menuButtonTop: presentation.menuButtonTop, contentBottom: presentation.contentBottom)
+    }
+
+    static func room(menuButtonTop: CGFloat?, contentBottom: CGFloat?) -> Room {
+        guard let menuButtonTop, let contentBottom else {
+            return Room(showsNewChat: false, foldsActions: false, bottomPadding: self.bottomPadding)
         }
-        let slotsBesideActions = slots(below: offersShare ? self.sharedChatControlsHeight : self.headerControlsHeight)
-        return slotsBesideActions >= 2
-            ? (slotsBesideActions, false)
-            : (slots(below: self.headerControlsHeight), true)
-    }
-
-    /// Search always takes the last slot, even when it is the only one.
-    static func pages(pinned: [RootTabs.SidebarDestination], slots: Int) -> [RootTabs.SidebarDestination] {
-        Array(([.chat] + pinned).prefix(max(0, slots - 1)))
-    }
-
-    private func pageSwitcher(_ pages: [RootTabs.SidebarDestination]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(pages) { self.pageButton($0) }
-            self.searchButton
-        }
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .accessibilityElement(children: .contain)
-    }
-
-    private var searchButton: some View {
-        Button(action: self.openSearch) {
-            RootSidebarIcon(systemName: "magnifyingglass")
-                .foregroundStyle(OpenClawSidebarPalette.muted)
-                .frame(width: Self.controlWidth, height: Self.pageHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "Search"))
-        .accessibilityIdentifier("RootTabs.Rail.search")
-    }
-
-    private func pageButton(_ destination: RootTabs.SidebarDestination) -> some View {
-        let isSelected = destination == self.selectedDestination ||
-            (destination == .chat && self.selectedDestination.settingsSheetPath != nil)
-        return Button {
-            self.selectDestination(destination)
-        } label: {
-            RootSidebarIcon(
-                systemName: destination.systemImage,
-                pointSize: RootSidebarIcon.pagePointSize(for: destination))
-                .symbolVariant(isSelected ? .fill : .none)
-                .foregroundStyle(isSelected ? OpenClawSidebarPalette.textStrong : OpenClawSidebarPalette.muted)
-                .frame(width: Self.controlWidth, height: Self.pageHeight)
-                .background {
-                    if isSelected { Circle().fill(OpenClawSidebarPalette.selection).padding(3) }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: destination.sidebarTitle))
-        .accessibilityIdentifier("RootTabs.Rail.\(destination.rawValue)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        let toolbarGroupGap: CGFloat = 22
+        let available = contentBottom - menuButtonTop - toolbarGroupGap - self.spacing
+        let foldsActions = available < 4 * self.controlWidth + self.bottomPadding
+        let bottomPadding = self.bottomPadding + (foldsActions ? self.controlWidth / 2 : 0)
+        return Room(
+            showsNewChat: available >= 3 * self.controlWidth + bottomPadding,
+            foldsActions: foldsActions,
+            bottomPadding: bottomPadding)
     }
 }
 
@@ -161,63 +101,87 @@ struct SideRailItemSizeAnchor: UIViewRepresentable {
 }
 
 struct RootSidebarFooter: View {
-    @Environment(NodeAppModel.self) private var appModel
-
-    var axis: Axis = .horizontal
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     let isSettingsSelected: Bool
     let selectDestination: (RootTabs.SidebarDestination) -> Void
     let openSearch: () -> Void
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
-            if self.axis == .vertical {
-                VStack(spacing: 10) {
-                    self.settingsButton
-                    self.searchButton
+            HStack(spacing: 8) {
+                if !self.hasVerticalToolbar {
+                    RootSidebarSettingsButton(
+                        isSelected: self.isSettingsSelected,
+                        selectDestination: self.selectDestination)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    self.settingsButton
-                    self.searchButton
-                    Spacer(minLength: 0)
-                    self.newChatButton.frame(minWidth: 44)
-                }
+                RootSidebarSearchButton(action: self.openSearch)
+                Spacer(minLength: 0)
+                RootSidebarNewChatButton(selectDestination: self.selectDestination, isVertical: false)
+                    .frame(minWidth: 44)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private var settingsButton: some View {
-        self.iconButton(systemName: "gearshape", label: String(localized: "Settings")) {
-            self.selectDestination(.settings)
+struct RootSidebarSettingsButton: View {
+    let isSelected: Bool
+    let selectDestination: (RootTabs.SidebarDestination) -> Void
+
+    var body: some View {
+        Button { self.selectDestination(.settings) } label: {
+            RootSidebarIcon(systemName: "gearshape").rootSidebarGlassCircle()
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(OpenClawSidebarPalette.text)
+        .accessibilityLabel(String(localized: "Settings"))
         .background(
-            self.isSettingsSelected ? OpenClawSidebarPalette.selection : Color.clear,
+            self.isSelected ? OpenClawSidebarPalette.selection : Color.clear,
             in: RoundedRectangle(cornerRadius: OpenClawProMetric.controlRadius, style: .continuous))
         .accessibilityIdentifier("RootTabs.Sidebar.Destination.settings")
-        .accessibilityAddTraits(self.isSettingsSelected ? .isSelected : [])
+        .accessibilityAddTraits(self.isSelected ? .isSelected : [])
     }
+}
 
-    private var searchButton: some View {
-        self.iconButton(
-            systemName: "magnifyingglass",
-            label: String(localized: "Search"),
-            action: self.openSearch)
-            .accessibilityIdentifier("RootTabs.Sidebar.Search")
+private struct RootSidebarSearchButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: self.action) {
+            RootSidebarIcon(systemName: "magnifyingglass").rootSidebarGlassCircle()
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(OpenClawSidebarPalette.text)
+        .accessibilityLabel(String(localized: "Search"))
+        .accessibilityIdentifier("RootTabs.Sidebar.Search")
     }
+}
 
-    private var newChatButton: some View {
+private struct RootSidebarNewChatButton: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
+    let selectDestination: (RootTabs.SidebarDestination) -> Void
+    let isVertical: Bool
+
+    var body: some View {
         Button {
             self.appModel.requestNewChat()
             self.selectDestination(.chat)
         } label: {
-            self.newChatLabel
-                .frame(minHeight: 44)
-                .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                .contentShape(Capsule())
+            if self.isVertical {
+                RootSidebarIcon(systemName: "plus.bubble.fill")
+                    .frame(width: RootSideRail.controlWidth, height: RootSideRail.controlWidth)
+                    .contentShape(Circle())
+            } else {
+                self.newChatLabel.frame(minHeight: 44).contentShape(Capsule())
+            }
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .foregroundStyle(self.hasVerticalToolbar ? Color(uiColor: .systemBackground) : OpenClawSidebarPalette
+            .textStrong)
+        .glassEffect(
+            self.hasVerticalToolbar ? .regular.tint(.primary).interactive() : .regular.interactive(),
+            in: Capsule())
         .disabled(!self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
     }
@@ -235,19 +199,5 @@ struct RootSidebarFooter: View {
 
             RootSidebarIcon(systemName: "plus").frame(width: 44)
         }
-    }
-
-    private func iconButton(
-        systemName: String,
-        label: String,
-        action: @escaping () -> Void) -> some View
-    {
-        Button(action: action) {
-            RootSidebarIcon(systemName: systemName)
-                .rootSidebarGlassCircle()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(OpenClawSidebarPalette.text)
-        .accessibilityLabel(label)
     }
 }
