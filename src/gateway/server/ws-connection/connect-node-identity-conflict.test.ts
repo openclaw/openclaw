@@ -1,7 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 import type { NodeConnectivityResult, NodeSession } from "../../node-session.types.js";
+import { resolveDeviceMetadataVerdict } from "./connect-device-metadata.js";
 import {
   checkNodeIdentityHolder,
+  formatNodeIdentityApprovalRefusal,
   formatNodeIdentityConflictMessage,
   formatNodeIdentityConflictRefusal,
   formatNodeIdentityReplacementAttemptMessage,
@@ -9,8 +11,6 @@ import {
 } from "./connect-node-identity-conflict.js";
 
 const nodeHost = { clientId: "node-host", clientMode: "node" } as const;
-const linuxClaim = { ...nodeHost, platform: "linux", deviceFamily: "Linux" };
-const macClaim = { ...nodeHost, platform: "macos", deviceFamily: "Mac" };
 const linuxPin = { platform: "linux", deviceFamily: "Linux" };
 
 function session(connId: string, extra: Partial<NodeSession> = {}): NodeSession {
@@ -37,18 +37,41 @@ function registry(sessions: (NodeSession | undefined)[], probe: NodeConnectivity
 
 const check = (
   reg: ReturnType<typeof registry>,
-  claim: { platform?: string; deviceFamily?: string } = macClaim,
-  connId = "new",
-  pinned: { platform?: string; deviceFamily?: string } = linuxPin,
+  metadataChange = true,
+  connId: string | undefined = "new",
 ) =>
   checkNodeIdentityHolder({
     registry: reg,
     nodeId: "device-1",
     connId,
-    claim: { ...nodeHost, ...claim },
-    pinned,
+    metadataChange,
     probeTimeoutMs: 50,
   });
+
+const verdict = (
+  claim: { platform?: string; deviceFamily?: string },
+  paired: { platform?: string; deviceFamily?: string } = linuxPin,
+) => resolveDeviceMetadataVerdict({ claim: { ...nodeHost, ...claim }, paired }).metadataChange;
+
+describe("resolveDeviceMetadataVerdict", () => {
+  test("a claim matching the pin is no metadata change", () => {
+    expect(verdict({ platform: "linux", deviceFamily: "Linux" })).toBe(false);
+  });
+
+  test("a legacy platform alias of the pin is no metadata change", () => {
+    const macPin = { platform: "macos", deviceFamily: "Mac" };
+    expect(verdict({ platform: "darwin", deviceFamily: "Mac" }, macPin)).toBe(false);
+  });
+
+  test("an omitted family against a pin that has none is no metadata change", () => {
+    expect(verdict({ platform: "linux" }, { platform: "linux" })).toBe(false);
+  });
+
+  test("another platform or family is a metadata change", () => {
+    expect(verdict({ platform: "macos", deviceFamily: "Mac" })).toBe(true);
+    expect(verdict({ platform: "linux", deviceFamily: "Mac" })).toBe(true);
+  });
+});
 
 describe("checkNodeIdentityHolder", () => {
   test("no registered session means nothing to check", async () => {
@@ -59,44 +82,29 @@ describe("checkNodeIdentityHolder", () => {
 
   test("the connection's own session is not a conflict", async () => {
     const reg = registry([session("same")], { ok: true });
-    await expect(check(reg, macClaim, "same")).resolves.toEqual({ kind: "none" });
+    await expect(check(reg, true, "same")).resolves.toEqual({ kind: "none" });
     expect(reg.checkConnectivity).not.toHaveBeenCalled();
   });
 
-  test("matching metadata is the same node replacing its socket, with no probe", async () => {
+  test("a claim the pin admits is the same node replacing its socket, with no probe", async () => {
+    // The verdict is the pin's, whatever the holder itself reported.
+    const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
+    const reg = registry([holder], { ok: true });
+    await expect(check(reg, false)).resolves.toEqual({ kind: "replacement", holder });
+    expect(reg.checkConnectivity).not.toHaveBeenCalled();
+  });
+
+  test("a metadata change is probed even when the claim matches the holder", async () => {
+    const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
+    const reg = registry([holder], { ok: true });
+    await expect(check(reg, true)).resolves.toEqual({ kind: "conflict", holder });
+    expect(reg.checkConnectivity).toHaveBeenCalledWith("device-1", 50);
+  });
+
+  test("with no claiming connection, as for an approval, any live holder counts", async () => {
     const holder = session("old");
     const reg = registry([holder], { ok: true });
-    await expect(check(reg, linuxClaim)).resolves.toEqual({ kind: "replacement", holder });
-    expect(reg.checkConnectivity).not.toHaveBeenCalled();
-  });
-
-  test("a legacy platform alias of the holder is still a replacement", async () => {
-    const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
-    const reg = registry([holder], { ok: true });
-    await expect(
-      check(reg, { platform: "darwin", deviceFamily: "Mac" }, "new", {
-        platform: "macos",
-        deviceFamily: "Mac",
-      }),
-    ).resolves.toEqual({ kind: "replacement", holder });
-  });
-
-  test("a claim the approved pin admits is a replacement, whatever the holder reports", async () => {
-    // The pairing pinned no family; the holder reported one and the reconnect omits it.
-    const holder = session("old", { deviceFamily: "Linux" });
-    const reg = registry([holder], { ok: true });
-    await expect(check(reg, { platform: "linux" }, "new", { platform: "linux" })).resolves.toEqual({
-      kind: "replacement",
-      holder,
-    });
-    expect(reg.checkConnectivity).not.toHaveBeenCalled();
-  });
-
-  test("a claim the approved pin refuses is probed even when it matches the holder", async () => {
-    const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
-    const reg = registry([holder], { ok: true });
-    await expect(check(reg, macClaim)).resolves.toEqual({ kind: "conflict", holder });
-    expect(reg.checkConnectivity).toHaveBeenCalledWith("device-1", 50);
+    await expect(check(reg, true, undefined)).resolves.toEqual({ kind: "conflict", holder });
   });
 
   test("another platform against a holder that answers is a live conflict", async () => {
@@ -156,6 +164,26 @@ test("the refusal sent to the node names both sides without connection details",
   );
   expect(message).toContain("copied state directory");
   for (const leaked of ["192.0.2.10", "192.0.2.20", "ip=", "conn=", "since=", "2026-12-15"]) {
+    expect(message).not.toContain(leaked);
+  }
+});
+
+test("the approval refusal names the holder without connection details", () => {
+  const message = formatNodeIdentityApprovalRefusal({
+    deviceId: "device-1",
+    holder: nodeIdentityPeerFromSession(session("old", { displayName: "node-a" })),
+    requested: {
+      displayName: "node-b",
+      platform: "macos",
+      deviceFamily: "Mac",
+      remoteIp: "192.0.2.20",
+    },
+  });
+  expect(message).toContain(
+    "device=device-1 holder=[name=node-a platform=linux family=Linux] requested=[name=node-b platform=macos family=Mac];",
+  );
+  expect(message).toContain("stop the holder first");
+  for (const leaked of ["192.0.2.10", "192.0.2.20", "ip=", "conn=", "since="]) {
     expect(message).not.toContain(leaked);
   }
 });

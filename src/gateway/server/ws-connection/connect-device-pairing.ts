@@ -50,6 +50,7 @@ import {
 } from "./connect-admission.js";
 import {
   pairedDeviceAllowsBootstrapProfile,
+  resolveDeviceMetadataVerdict,
   resolvePairedAccessScopes,
   resolvePinnedClientMetadata,
 } from "./connect-device-metadata.js";
@@ -676,6 +677,17 @@ export async function authorizeGatewayConnectDevice(
       pairedClientId = paired.clientId;
       pairedBrowserOrigin = paired.browserOrigin;
       hasServerApprovedDeviceTokenBaseline = true;
+      // One approved-metadata verdict for this connect: the live-holder check and
+      // metadata pinning below both consume it.
+      const metadataPinning = resolveDeviceMetadataVerdict({
+        claim: {
+          clientId: connectParams.client.id,
+          clientMode: connectParams.client.mode,
+          platform: connectParams.client.platform,
+          deviceFamily: connectParams.client.deviceFamily,
+        },
+        paired,
+      });
       // Refuse before metadata pinning files a change: a copied state directory
       // must not let two live nodes on different machines evict each other.
       if (role === "node") {
@@ -690,13 +702,7 @@ export async function authorizeGatewayConnectDevice(
           registry: buildRequestContext().nodeRegistry,
           nodeId: device.id,
           connId,
-          claim: {
-            clientId: connectParams.client.id,
-            clientMode: connectParams.client.mode,
-            platform: connectParams.client.platform,
-            deviceFamily: connectParams.client.deviceFamily,
-          },
-          pinned: { platform: paired.platform, deviceFamily: paired.deviceFamily },
+          metadataChange: metadataPinning.metadataChange,
         });
         if (holderCheck.kind === "conflict") {
           const peers = {
@@ -740,6 +746,7 @@ export async function authorizeGatewayConnectDevice(
         devicePublicKey,
         clientAccessMetadata,
         requirePairing,
+        metadataPinning,
       });
       if (!existingDevice.ok) {
         return undefined;

@@ -107,6 +107,32 @@ describe("one device identity, two live nodes", () => {
     }
   }
 
+  async function approve(requestId: string) {
+    const admin = await connectGatewayClient({
+      url: `ws://127.0.0.1:${port}`,
+      token: "secret",
+      scopes: ["operator.admin"],
+    });
+    try {
+      return await admin.request("device.pair.approve", { requestId });
+    } finally {
+      await admin.stopAndWait({ timeoutMs: 2_000 });
+    }
+  }
+
+  async function pendingFor(deviceId: string) {
+    return (await listDevicePairing()).pending.filter((entry) => entry.deviceId === deviceId);
+  }
+
+  async function waitDisconnected(deviceId: string) {
+    await expect
+      .poll(async () => (await connectedNode(deviceId))?.connected ?? false, {
+        timeout: 5_000,
+        interval: 20,
+      })
+      .toBe(false);
+  }
+
   function expectIdentityInUse(deviceId: string, holder: string, refused: string) {
     return expect.objectContaining({
       // The holder's address, connection id and connection time stay in the Gateway log.
@@ -170,6 +196,38 @@ describe("one device identity, two live nodes", () => {
     expect(pending).toEqual([]);
     expect((await getPairedDevice(identity.deviceId))?.platform).toBe("linux");
     expect((await connectedNode(identity.deviceId))?.displayName).toBe("node-a");
+  });
+
+  test("a change filed while the holder was stopped is not approved once it is back, then hands over", async () => {
+    const identity = await sharedIdentity("outstanding-approval");
+    // node-b connects while node-a is stopped, so its metadata change is filed.
+    await expect(connectNode(identity, "node-b", macNode)).rejects.toBeDefined();
+    const [request] = await pendingFor(identity.deviceId);
+    expect(request?.platform).toBe("macos");
+    const holder = await connectNode(identity, "node-a", linuxNode);
+
+    await expect(approve(request!.requestId)).rejects.toEqual(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^(?!.*(?: ip=| conn=| since=))device metadata change not approved.*holder=\[name=node-a .*requested=\[name=node-b /,
+        ),
+        details: expect.objectContaining({
+          code: ConnectErrorDetailCodes.DEVICE_IDENTITY_IN_USE,
+          deviceId: identity.deviceId,
+        }),
+      }),
+    );
+    expect((await pendingFor(identity.deviceId)).map((entry) => entry.requestId)).toEqual([
+      request!.requestId,
+    ]);
+    expect((await getPairedDevice(identity.deviceId))?.platform).toBe("linux");
+    expect((await connectedNode(identity.deviceId))?.displayName).toBe("node-a");
+
+    // Once the holder stops, approving the same request is the deliberate handover.
+    await holder.stopAndWait({ timeoutMs: 2_000 });
+    await waitDisconnected(identity.deviceId);
+    await approve(request!.requestId);
+    expect((await getPairedDevice(identity.deviceId))?.platform).toBe("macos");
   });
 
   test("once the holder disconnects, the same identity connects normally", async () => {

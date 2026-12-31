@@ -1,6 +1,5 @@
 import type { NodeConnectivityResult, NodeSession } from "../../node-session.types.js";
 import { formatPeerTextForLog } from "../../ws-log.js";
-import { resolvePinnedClientMetadata } from "./connect-device-metadata.js";
 
 /** How long a registered node gets to answer a ping before a newcomer may replace it. */
 const NODE_IDENTITY_LIVENESS_PROBE_MS = 2_000;
@@ -20,58 +19,38 @@ type NodeIdentityPeer = {
   connectedAtMs?: number;
 };
 
-type NodeIdentityClaim = {
-  clientId?: string;
-  clientMode?: string;
-  platform?: string;
-  deviceFamily?: string;
-};
-
-/** The platform and device family the approved pairing pinned for this device. */
-type NodeIdentityPin = {
-  platform?: string;
-  deviceFamily?: string;
-};
-
 export type NodeIdentityHolderCheck =
   | { kind: "none" }
   | { kind: "replacement"; holder: NodeSession }
   | { kind: "conflict"; holder: NodeSession };
 
 /**
- * Classifies a node connect against the session that already holds its device identity.
+ * Classifies a metadata claim on a device identity against the live node
+ * session that already holds that identity.
  *
- * The decision uses the approved pairing pin, by the same comparison metadata
- * pinning makes, never the holder's own reported metadata: a claim the pin admits
- * (an omitted family against an unpinned family included) is one node replacing
- * its socket, as upstream intends. A claim that would file a metadata change while
- * the holder still answers a ping is a second machine running from a copied state
- * directory: admitting it files a change that evicts the holder, which then does
- * the same in return. A holder that does not answer is a stale socket and may be
- * replaced.
+ * The caller passes the approved-metadata verdict it already holds (from
+ * `resolveDeviceMetadataVerdict`, the metadata owner), so the pin is compared once.
+ * A claim the pin admits is one node replacing its socket. A claim that would
+ * change the pin while the holder still answers a ping comes from a second
+ * machine running from a copied state directory: admitting it, or approving the
+ * change it filed, evicts the holder, which then files the change back. A holder
+ * that does not answer is a stale socket and may be replaced.
+ *
+ * `connId` is the claiming connection, when there is one; an approval has none.
  */
 export async function checkNodeIdentityHolder(params: {
   registry: NodeIdentityRegistry;
   nodeId: string;
-  connId: string;
-  claim: NodeIdentityClaim;
-  pinned: NodeIdentityPin;
+  connId?: string;
+  metadataChange: boolean;
   probeTimeoutMs?: number;
 }): Promise<NodeIdentityHolderCheck> {
-  const { registry, nodeId, connId, claim, pinned } = params;
+  const { registry, nodeId, connId } = params;
   const holder = registry.get(nodeId);
-  if (!holder || holder.connId === connId) {
+  if (!holder || (connId !== undefined && holder.connId === connId)) {
     return { kind: "none" };
   }
-  const { platformMismatch, deviceFamilyMismatch } = resolvePinnedClientMetadata({
-    clientId: claim.clientId,
-    clientMode: claim.clientMode,
-    claimedPlatform: claim.platform,
-    claimedDeviceFamily: claim.deviceFamily,
-    pairedPlatform: pinned.platform,
-    pairedDeviceFamily: pinned.deviceFamily,
-  });
-  if (!platformMismatch && !deviceFamilyMismatch) {
+  if (!params.metadataChange) {
     return { kind: "replacement", holder };
   }
   const probe = await registry.checkConnectivity(
@@ -147,6 +126,25 @@ export function formatNodeIdentityConflictRefusal(params: {
     `holder=[${describePeerIdentity(params.holder).join(" ")}] ` +
     `refused=[${describePeerIdentity(params.refused).join(" ")}]; ` +
     NODE_IDENTITY_CONFLICT_REMEDY
+  );
+}
+
+/**
+ * The refusal of an approval for a pending metadata change while another live
+ * node holds the identity. It names the holder without its connection details;
+ * approving once the holder has stopped is the deliberate handover.
+ */
+export function formatNodeIdentityApprovalRefusal(params: {
+  deviceId: string;
+  holder: NodeIdentityPeer;
+  requested: NodeIdentityPeer;
+}): string {
+  return (
+    `device metadata change not approved: a live node connection holds this identity: device=${params.deviceId} ` +
+    `holder=[${describePeerIdentity(params.holder).join(" ")}] ` +
+    `requested=[${describePeerIdentity(params.requested).join(" ")}]; ` +
+    "approving would disconnect the holder, so stop the holder first to hand the identity over, " +
+    "or give the requesting node its own state directory and pair it separately"
   );
 }
 

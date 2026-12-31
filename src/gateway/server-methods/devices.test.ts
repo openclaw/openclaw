@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureNodeWakeLifecycle } from "../node-wake-state.js";
 import { setDeviceTokenBindingOwner } from "../openclaw-id/device-token-binding.js";
@@ -212,7 +212,10 @@ it.each(["admin", "self", "shared"] as const)(
     if (shared) {
       expect(pairing.getPendingDevicePairing).toHaveBeenCalledWith(requestId);
     }
-    expect(approval.approveDevicePairing).toHaveBeenCalledWith(requestId, { callerScopes });
+    expect(approval.approveDevicePairing).toHaveBeenCalledWith(
+      requestId,
+      expect.objectContaining({ callerScopes }),
+    );
     expectDeviceSuccess(opts, { requestId, device: { ...approved, tokens: undefined } });
     if (mode === "self") {
       expect(opts.context.broadcast).toHaveBeenCalledWith(
@@ -235,6 +238,99 @@ it.each(["admin", "self", "shared"] as const)(
       });
       expectPrivate(events, ["device-1", "device-2", "pk-2"]);
     }
+  },
+);
+
+it.each([
+  ["refuses it while the holder answers", { ok: true }, false],
+  [
+    "approves it past a holder that does not answer",
+    { ok: false, error: { code: "TIMEOUT", message: "node connectivity check timed out" } },
+    true,
+  ],
+] as const)(
+  "a node metadata change over a registered holder: %s",
+  async (_case, probe, approves) => {
+    const nodePending = {
+      requestId: "req-node",
+      deviceId: "node-1",
+      publicKey: "pk-node",
+      role: "node",
+      roles: ["node"],
+      clientId: "node-host",
+      clientMode: "node",
+      displayName: "node-b",
+      platform: "macos",
+      deviceFamily: "Mac",
+      remoteIp: "192.0.2.20",
+      ts: Date.now(),
+    };
+    const existing = {
+      deviceId: "node-1",
+      publicKey: "pk-node",
+      role: "node",
+      roles: ["node"],
+      platform: "linux",
+      deviceFamily: "Linux",
+      approvedAtMs: 50,
+      createdAtMs: 50,
+    };
+    const holder = {
+      nodeId: "node-1",
+      connId: "conn-a",
+      displayName: "node-a",
+      platform: "linux",
+      deviceFamily: "Linux",
+      remoteIp: "192.0.2.10",
+      connectedAtMs: 1,
+    };
+    // The approval owner runs the admission check under its lock, against the request it commits.
+    approval.approveDevicePairing.mockImplementation(
+      async (
+        requestId: string,
+        options?: { isApprovalCurrent?: (state: Record<string, unknown>) => boolean },
+      ) =>
+        options?.isApprovalCurrent?.({ pending: nodePending, existing }) === false
+          ? { status: "forbidden", reason: "approval-policy-changed" }
+          : { status: "approved", requestId, device: { ...existing, platform: "macos" } },
+    );
+    const opts = createOptions(
+      "device.pair.approve",
+      { requestId: "req-node" },
+      createDeviceClient(["operator.admin"]),
+    );
+    const registry = opts.context.nodeRegistry as unknown as Record<string, unknown>;
+    registry.get = vi.fn(() => holder);
+    registry.checkConnectivity = vi.fn(async () => probe);
+
+    // Reset after the assertions; a reset before them would clear the recorded calls.
+    onTestFinished(() => {
+      approval.approveDevicePairing.mockReset();
+    });
+    await invoke(opts);
+
+    expect(pairing.getPendingDevicePairing).not.toHaveBeenCalled();
+    expect(registry.checkConnectivity).toHaveBeenCalledOnce();
+    if (approves) {
+      expect(approval.approveDevicePairing).toHaveBeenCalledTimes(2);
+      expect(opts.respond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ requestId: "req-node" }),
+        undefined,
+      );
+      return;
+    }
+    expect(approval.approveDevicePairing).toHaveBeenCalledOnce();
+    expect(opts.respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^(?!.*(?: ip=| conn=| since=))device metadata change not approved.*holder=\[name=node-a .*requested=\[name=node-b /,
+        ),
+        details: expect.objectContaining({ code: "DEVICE_IDENTITY_IN_USE", deviceId: "node-1" }),
+      }),
+    );
   },
 );
 

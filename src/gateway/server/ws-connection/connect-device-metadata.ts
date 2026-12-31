@@ -266,3 +266,25 @@ export function resolvePinnedClientMetadata(params: {
     ...(isNativeAppPlatformVersionRefresh ? { refreshPairedPlatform: params.claimedPlatform } : {}),
   };
 }
+
+export type PinnedClientMetadata = ReturnType<typeof resolvePinnedClientMetadata>;
+
+/**
+ * The approved-metadata verdict for a claim against a paired device's pin: the
+ * one comparison every caller consumes, so a handshake decides it once.
+ * `metadataChange` is true when admitting the claim would change the pin.
+ */
+export function resolveDeviceMetadataVerdict(params: {
+  claim: { clientId?: string; clientMode?: string; platform?: string; deviceFamily?: string };
+  paired: { platform?: string; deviceFamily?: string };
+}): PinnedClientMetadata & { metadataChange: boolean } {
+  const pinning = resolvePinnedClientMetadata({
+    clientId: params.claim.clientId,
+    clientMode: params.claim.clientMode,
+    claimedPlatform: params.claim.platform,
+    claimedDeviceFamily: params.claim.deviceFamily,
+    pairedPlatform: params.paired.platform,
+    pairedDeviceFamily: params.paired.deviceFamily,
+  });
+  return { ...pinning, metadataChange: pinning.platformMismatch || pinning.deviceFamilyMismatch };
+}
