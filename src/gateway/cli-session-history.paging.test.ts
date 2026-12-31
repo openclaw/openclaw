@@ -472,7 +472,10 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
         await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
       }
       if (offset === 2 && mode === "rewrite") {
-        await fs.writeFile(filePath, (await fs.readFile(filePath, "utf8")).replace("Row 7", "Replacement"));
+        await fs.writeFile(
+          filePath,
+          (await fs.readFile(filePath, "utf8")).replace("Row 7", "Replacement"),
+        );
         expect(await read(offset, size)).toMatchObject({ windowReset: true, messages: [] });
         expect(() => work.publicationWindow(key, 7)).toThrow("No complete read");
         return;
@@ -483,8 +486,13 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
           const other = await historyFixture(fixture.state, nativeId, "other-eviction-" + i);
           try {
             await other.setEvents([local("other-local", null, "Other local", 0, "user")]);
-            await fs.writeFile(path.join(path.dirname(filePath), nativeId + ".jsonl"), native("other-row", "Other", 1));
-            await fixture.owner.run(other.target.database, () => readNativePage(historyParams(other, fixture.homeDir, 1), other.readers));
+            await fs.writeFile(
+              path.join(path.dirname(filePath), nativeId + ".jsonl"),
+              native("other-row", "Other", 1),
+            );
+            await fixture.owner.run(other.target.database, () =>
+              readNativePage(historyParams(other, fixture.homeDir, 1), other.readers),
+            );
           } finally {
             other.owner.close();
           }

@@ -886,7 +886,9 @@ export function createSessionsHistoryTool(opts?: {
                   ? undefined
                   : {
                       olderCursor: page.olderCursor,
-                      tailId: readOffset ? history?.tailId : readChatHistoryMessageId(page.messages.at(-1)),
+                      tailId: readOffset
+                        ? history?.tailId
+                        : readChatHistoryMessageId(page.messages.at(-1)),
                       total: page.totalMessages,
                       readWindow: page.readWindow,
                     };

@@ -2,7 +2,6 @@ import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
-  cliPayloadHash,
   DEDUPE_TIMESTAMP_WINDOW_MS,
   RESERVED_FOR_MEDIA_MATCH,
   mergeCliHistoryRow,
@@ -182,17 +181,6 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         ordinal,
         bytes,
       }));
-  }
-
-  *prefixRows(count: number) {
-    for (let i = 0; i < count; i++) {
-      const { local_seq, metadata, import_ref } = this.order[i]!;
-      yield {
-        local_seq,
-        metadata,
-        payloadHash: import_ref === null ? null : cliPayloadHash(this.imports[import_ref]!.payload),
-      };
-    }
   }
 
   message(id: number): unknown {

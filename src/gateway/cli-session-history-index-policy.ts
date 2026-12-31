@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -503,10 +502,6 @@ export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly
   return ordered;
 }
 
-export function cliPayloadHash(payload: string | null) {
-  return payload === null ? null : createHash("sha256").update(payload).digest("base64url");
-}
-
 export type CliHistoryIndex = {
   readonly count: number;
   readonly importedCount: number;
@@ -517,9 +512,6 @@ export type CliHistoryIndex = {
     start: number,
     end: number,
   ) => Pick<HistoryRow, "id" | "local_seq" | "metadata" | "ordinal" | "bytes">[];
-  prefixRows: (
-    count: number,
-  ) => Iterable<Pick<HistoryRow, "local_seq" | "metadata"> & { payloadHash: string | null }>;
   message: (id: number) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;

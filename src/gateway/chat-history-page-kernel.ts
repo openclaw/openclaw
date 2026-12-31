@@ -103,9 +103,14 @@ export async function readChatHistoryPageKernel(
           readOnly: options.readOnly,
         })
       : undefined;
-    if (tail && (!tail.found || tail.windowReset || !tail.displaySource ||
-      createTranscriptDisplaySource([tail.displaySource]) !== pageCursor?.source ||
-      tail.historical !== pageCursor?.historical)) {
+    if (
+      tail &&
+      (!tail.found ||
+        tail.windowReset ||
+        !tail.displaySource ||
+        createTranscriptDisplaySource([tail.displaySource]) !== pageCursor?.source ||
+        tail.historical !== pageCursor?.historical)
+    ) {
       return { messages: [], windowReset: true };
     }
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {

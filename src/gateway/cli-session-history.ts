@@ -72,7 +72,7 @@ const indexes = new Map<string, CachedIndex>();
 const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
 
-function mergedPrefix(index: CliHistoryIndex, count: number) {
+function mergedPrefix(index: CliSessionHistoryIndex, count: number) {
   const hash = createHash("sha256");
   for (const row of index.prefixRows(count)) {
     hash.update(JSON.stringify([row.local_seq, row.metadata])).update(row.payloadHash ?? "null");
@@ -229,7 +229,7 @@ export async function prepareCliSessionHistoryReader(
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
   const keyForWindow = (
-    window: Pick<CachedIndex, "index" | "displaySource" | "readWindow">,
+    window: Pick<CachedIndex, "displaySource" | "readWindow"> & { index: CliSessionHistoryIndex },
     count = window.index.count,
   ) =>
     JSON.stringify([
@@ -354,7 +354,12 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (
+        activeSource &&
+        revision?.database &&
+        currentSource?.[1] === source[1] &&
+        index instanceof CliSessionHistoryIndex
+      ) {
         cached = {
           database: revision?.database,
           key,
@@ -409,6 +414,7 @@ export async function prepareCliSessionHistoryReader(
     indexCursorSource = params.pageCursor.source;
   } else if (
     cached.database &&
+    index instanceof CliSessionHistoryIndex &&
     params.pageCursor?.tailId &&
     params.pageCursor.source !== indexCursorSource
   ) {
@@ -416,7 +422,7 @@ export async function prepareCliSessionHistoryReader(
     if (end !== undefined && end + 1 < index.count) {
       const count = end + 1;
       if (cached.prefixKey?.count !== count) {
-        cached.prefixKey = { count, key: keyForWindow(cached, count) };
+        cached.prefixKey = { count, key: keyForWindow({ ...cached, index }, count) };
       }
       const prefixSource = createTranscriptDisplaySource([cached.prefixKey.key]);
       if (params.pageCursor.source === prefixSource) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -16,7 +17,6 @@ import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
-  cliPayloadHash,
   DEDUPE_TIMESTAMP_WINDOW_MS,
   RESERVED_FOR_MEDIA_MATCH,
   mergeCliHistoryRow,
@@ -256,7 +256,8 @@ export class CliSessionHistoryIndex {
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
-    this.importHashes[row.id] = cliPayloadHash(row.payload);
+    this.importHashes[row.id] =
+      row.payload === null ? null : createHash("sha256").update(row.payload).digest("base64url");
     for (const text of [row.text, row.drift_text]) {
       if (text !== null) {
         this.importedTextChecksums.add(crc32(text));

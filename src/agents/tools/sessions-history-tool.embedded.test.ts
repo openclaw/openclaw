@@ -229,10 +229,12 @@ it.each([false, true])(
       while (offset < 999) {
         const size = Math.min(200, 999 - offset);
         const page = await read(offset, size);
-        expect(page).toMatchObject({ nextOffset: offset + size, contentTruncated: false });
+        const nextOffset = offset + size + (offset === 0 ? 1 : 0);
+        expect(page).toMatchObject({ nextOffset, contentTruncated: false });
         assert(Array.isArray(page.messages));
+        expect(page.messages).toHaveLength(size);
         seen.unshift(...page.messages.map((row) => Number(asOptionalRecord(row)?.timestamp)));
-        offset += size;
+        offset = nextOffset;
         if (replace) {
           const original = await fs.readFile(archivePath, "utf8");
           await fs.writeFile(
