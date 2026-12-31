@@ -30,13 +30,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -52,9 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.commonmark.Extension
@@ -460,73 +453,13 @@ private fun MarkdownRendering.RenderListItem(
 @Composable
 private fun MarkdownRendering.RenderTableBlock(table: TableBlock) {
   val rows = remember(table, inlineStyles) { buildTableRows(table, inlineStyles) }
-  if (rows.isEmpty()) return
-
-  val maxCols = rows.maxOf { row -> row.cells.size }.coerceAtLeast(1)
-  val scrollState = rememberScrollState()
-  val moreColumnsShade = ClawTheme.colors.textMuted.copy(alpha = 0.35f)
-
-  Layout(
-    content = {
-      for (row in rows) {
-        for (index in 0 until maxCols) {
-          val cell = row.cells.getOrNull(index)
-          val anchor = rememberChatReaderAnchor()
-          Text(
-            text = cell?.text ?: AnnotatedString(""),
-            textAlign = cell?.alignment,
-            style = if (row.isHeader) ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold) else inlineStyles.baseCallout,
-            color = textColor,
-            onTextLayout = anchor?.onTextLayout ?: {},
-            modifier =
-              Modifier
-                .then(anchor?.modifier ?: Modifier)
-                .border(1.dp, ClawTheme.colors.textMuted.copy(alpha = 0.22f))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-          )
-        }
-      }
-    },
-    modifier =
-      Modifier
-        .drawWithContent {
-          drawContent()
-          if (scrollState.canScrollForward) {
-            val shadeWidth = 24.dp.toPx()
-            val edge = if (layoutDirection == LayoutDirection.Ltr) size.width else 0f
-            val inner = if (layoutDirection == LayoutDirection.Ltr) edge - shadeWidth else shadeWidth
-            drawRect(
-              brush = Brush.horizontalGradient(listOf(Color.Transparent, moreColumnsShade), startX = inner, endX = edge),
-              topLeft = Offset(minOf(inner, edge), 0f),
-              size = Size(shadeWidth, size.height),
-            )
-          }
-        }.horizontalScroll(scrollState)
-        .border(1.dp, ClawTheme.colors.textMuted.copy(alpha = 0.25f)),
-  ) { cells, _ ->
-    val cellRows = cells.chunked(maxCols)
-    val maxCellWidth = minOf(150.dp * fontScale, 176.dp).roundToPx()
-    val columnWidths = List(maxCols) { column -> cellRows.maxOf { it[column].maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(maxCellWidth) }
-    val placeableRows = cellRows.map { row -> row.mapIndexed { column, cell -> cell.measure(Constraints.fixedWidth(columnWidths[column])) } }
-    val rowHeights = placeableRows.map { row -> row.maxOf { it.height } }
-    layout(columnWidths.sum(), rowHeights.sum()) {
-      var y = 0
-      placeableRows.forEachIndexed { index, row ->
-        var x = 0
-        row.forEachIndexed { column, cell ->
-          cell.placeRelative(x, y)
-          x += columnWidths[column]
-        }
-        y += rowHeights[index]
-      }
-    }
-  }
+  if (rows.isNotEmpty()) ChatMarkdownTable(rows, textColor)
 }
 
 private fun buildTableRows(
   table: TableBlock,
   inlineStyles: InlineStyles,
-): List<TableRenderRow> =
+): List<ChatTableRow> =
   markdownSiblings(table.firstChild)
     .flatMap { section ->
       val rows =
@@ -536,13 +469,13 @@ private fun buildTableRows(
           else -> emptySequence()
         }
       rows.map { row ->
-        TableRenderRow(
+        ChatTableRow(
           isHeader = section is TableHead,
           cells =
             markdownSiblings(row.firstChild)
               .filterIsInstance<TableCell>()
               .map { cell ->
-                TableRenderCell(
+                ChatTableCell(
                   text = buildInlineMarkdown(cell.firstChild, inlineStyles),
                   alignment =
                     when (cell.alignment) {
@@ -1093,16 +1026,6 @@ private data class InlineStyles(
   val inlineCodeColor: Color,
   val linkColor: Color,
   val baseCallout: TextStyle,
-)
-
-private data class TableRenderRow(
-  val isHeader: Boolean,
-  val cells: List<TableRenderCell>,
-)
-
-private data class TableRenderCell(
-  val text: AnnotatedString,
-  val alignment: TextAlign?,
 )
 
 /**
