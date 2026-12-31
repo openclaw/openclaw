@@ -236,6 +236,8 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
   @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
   val reviews: List<ChatCommandReview> = emptyList(),
+  /** Confirmed by the Gateway when this call saved an automation. */
+  val createdAutomationId: String? = null,
 )
 
 @Serializable

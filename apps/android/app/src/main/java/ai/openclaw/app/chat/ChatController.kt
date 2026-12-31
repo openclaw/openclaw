@@ -10558,6 +10558,7 @@ private fun parseToolActivityContent(
         connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
         nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,
         reviews = parseChatCommandReviews(obj["details"].asObjectOrNull()),
+        createdAutomationId = if (resultBlock && !isChatToolError(obj)) parseCreatedAutomationId(name, obj["details"]) else null,
       ),
   )
 }

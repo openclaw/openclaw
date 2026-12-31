@@ -61,6 +61,7 @@ internal fun ShellDestination(
           onOpenChatInfo = nav::openChatInfo,
           onCloseChatInfo = nav::closeChatInfo,
           onOpenDashboard = nav::openSessionDashboard,
+          onOpenAutomation = nav::openAutomation,
           onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
           onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
@@ -138,16 +139,21 @@ internal fun ShellDestination(
       }
 
       Tab.Settings -> {
-        SettingsShellScreen(
-          viewModel = viewModel,
-          route = nav.settingsRoute,
-          showSidebarButton = showSidebarButton,
-          onOpenSidebar = onOpenSidebar,
-          onRouteChange = nav::openNestedSettingsRoute,
-          onOpenTab = nav::openDetailTab,
-          onBack = nav::back,
-          onOpenCommand = onOpenCommand,
-        )
+        val automationJobId = nav.automationJobId
+        if (automationJobId != null) {
+          CronJobDetailSettingsScreen(viewModel = viewModel, jobId = automationJobId, jobName = null, onBack = nav::back)
+        } else {
+          SettingsShellScreen(
+            viewModel = viewModel,
+            route = nav.settingsRoute,
+            showSidebarButton = showSidebarButton,
+            onOpenSidebar = onOpenSidebar,
+            onRouteChange = nav::openNestedSettingsRoute,
+            onOpenTab = nav::openDetailTab,
+            onBack = nav::back,
+            onOpenCommand = onOpenCommand,
+          )
+        }
       }
     }
   }

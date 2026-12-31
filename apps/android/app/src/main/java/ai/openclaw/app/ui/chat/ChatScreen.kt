@@ -166,6 +166,7 @@ internal fun ChatScreen(
   onOpenSessions: () -> Unit = {},
   sessionActions: SessionActions? = null,
   onOpenChatInfo: (() -> Unit)? = null,
+  onOpenAutomation: (String) -> Unit = {},
   onOpenAgents: () -> Unit = {},
   onOpenSideChat: (() -> Unit)? = null,
 ) {
@@ -178,6 +179,7 @@ internal fun ChatScreen(
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
   val browserTabs = remember(messages) { chatBrowserTabs(messages) }
   val turnBrowserTabs = remember(messages) { chatTurnBrowserTabs(messages) }
+  val turnAutomations = remember(messages) { chatTurnAutomations(messages) }
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
   val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
@@ -1049,6 +1051,8 @@ internal fun ChatScreen(
     browserTabs = turnBrowserTabs,
     onOpenBrowserTab = { openBrowserTab = it },
     detailsExpanded = detailsExpanded,
+    turnAutomations = turnAutomations,
+    automationReceipts = { ids -> ChatAutomationReceipts(viewModel, composerOwner, ids, onOpenAutomation) },
     header = { jumpMenuAction, compactHeight, tabletop ->
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
