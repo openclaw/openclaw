@@ -129,13 +129,16 @@ export function createMergeOutcomeFixtureHarness() {
     };
   }
 
-  function fixture(
+  const fixture = createFixture.bind(null, temps);
+
+  function createFixture(
+    dirs: typeof temps,
     sourceMessage?: string,
     sourceVersions: Array<[string, string?]> = [["after\n"]],
     promisor = false,
     sourceAuthor?: { name: string; email: string },
   ) {
-    const root = realpathSync(temps.make("pr-merge-outcome-"));
+    const root = realpathSync(dirs.make("pr-merge-outcome-"));
     const template = (fixtureTemplate ??= createFixtureTemplate(
       templateDirs.make("pr-merge-outcome-template-"),
     ));
@@ -1550,6 +1553,7 @@ Run the following to resolve the merge conflicts locally:
 
   return {
     fixture,
+    suiteFixture: createFixture.bind(null, templateDirs),
     reuseCompletedSetup,
     expectNoProbeFetch,
     createLegacyRefusal,

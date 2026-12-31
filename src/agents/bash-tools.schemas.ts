@@ -41,7 +41,13 @@ export const execSchema = Type.Object({
   background: Type.Optional(
     Type.Boolean({
       description:
-        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
+        "Start a service that survives this turn, request Stop and one-shot CLI exit. Without pty on a Gateway with systemd user manager or macOS login, it also survives restart but accepts no input. Session reset, new, deletion, archive, subagent exit or process kill stops it. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
+    }),
+  ),
+  replyOnExit: Type.Optional(
+    Type.Boolean({
+      description:
+        "Set true for each background result the user is waiting for. Omit for internal checks.",
     }),
   ),
   timeoutSeconds: Type.Optional(
@@ -137,10 +143,13 @@ function buildExecSchemas(defaults?: ExecSchemaDefaults) {
     }),
   });
   return offersSecretProxyOptOut(defaults)
-    ? { standard: complete, completion: Type.Omit(complete, ["yieldMs", "background"]) }
+    ? {
+        standard: complete,
+        completion: Type.Omit(complete, ["yieldMs", "background", "replyOnExit"]),
+      }
     : {
         standard: Type.Omit(complete, ["secretProxy"]),
-        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background"]),
+        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background", "replyOnExit"]),
       };
 }
 

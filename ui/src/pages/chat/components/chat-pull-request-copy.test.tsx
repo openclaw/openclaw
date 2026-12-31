@@ -38,6 +38,7 @@ it.each(["desktop", "mobile"] as const)(
       <Show when={visible()}>
         {mode === "desktop" ? (
           <PullRequestActions
+            onOpenChange={() => {}}
             label="Pull request actions"
             disabled={false}
             presented

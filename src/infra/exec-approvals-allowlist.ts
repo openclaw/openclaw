@@ -43,6 +43,7 @@ import {
   isShellApplet,
   isSystemLauncherTarget,
   isVerifiedShellApplet,
+  requiresExecApprovalRenewal,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
 } from "./exec-command-resolution.js";
@@ -135,6 +136,17 @@ async function isSafeBinUsage(params: {
     return false;
   }
   return validateSafeBinArgv(argv, profile, { binName: execName });
+}
+
+export { requiresExecApprovalRenewal };
+
+export function execApprovalRenewalHint(
+  allowlist: readonly ExecAllowlistEntry[],
+  platform?: string | null,
+): string {
+  return allowlist.some((entry) => requiresExecApprovalRenewal(entry, platform))
+    ? '\nOlder saved approvals may need renewal. Review the command in an interactive session with the same host, agent and working directory. If you intend to run it, choose "Always allow here" when offered.'
+    : "";
 }
 
 export type ExecAllowlistEvaluation = {

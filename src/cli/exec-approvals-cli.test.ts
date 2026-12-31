@@ -187,6 +187,43 @@ describe("exec approvals CLI", () => {
     expect(loggedOutput()).not.toContain("shell applets");
   });
 
+  it.each([
+    ["local", [], process.platform === "win32" ? "argv+cwd" : "renew"],
+    ["macOS node", ["--node", "macbook"], "renew"],
+    ["Windows node", ["--node", "windows"], "argv+cwd"],
+    ["unknown Gateway OS", ["--gateway"], "renew on POSIX"],
+  ] as const)(
+    "shows which saved approvals need renewal on the %s target",
+    async (_name, args, scope) => {
+      const argPattern = "sha256:cwd-argv:v1:" + "a".repeat(64);
+      localSnapshot.file = {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: "/saved", source: "allow-always", argPattern },
+              { pattern: "/manual", argPattern },
+              {
+                pattern: "/current",
+                source: "allow-always",
+                argPattern: argPattern.replace(":v1:", ":v2:"),
+              },
+            ],
+          },
+        },
+      };
+      if (args.length) {
+        callGatewayFromCli.mockResolvedValueOnce(localSnapshot);
+      }
+      await runApprovalsCommand(["approvals", "get", ...args]);
+      const rows = loggedOutput().split("\n");
+      expect(rows.find((line) => line.includes("/saved"))).toContain(scope);
+      for (const pattern of ["/manual", "/current"]) {
+        expect(rows.find((line) => line.includes(pattern))).toContain("argv+cwd");
+      }
+    },
+  );
+
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {
     const pattern = "/tmp/safe\u001b[31mred\u001b[0m\u001b]0;pwned\u0007\nnext\trow\rback\bspace🦞";
     setLocalSocket("/tmp/local-exec-approvals.sock", "fixture-token");

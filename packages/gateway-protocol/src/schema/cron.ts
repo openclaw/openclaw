@@ -105,11 +105,13 @@ const CronRunDiagnosticsSchema = closedObject({
   summary: Type.Optional(Type.String()),
   entries: Type.Array(CronRunDiagnosticSchema),
 });
+const CronLifetimeSchema = Type.Union([Type.Literal("temporary"), Type.Literal("lasting")]);
 const CronCommonOptionalFields = {
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   sessionKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   description: Type.Optional(Type.String()),
   enabled: Type.Optional(Type.Boolean()),
+  lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
 };
 
@@ -207,6 +209,7 @@ const CronAgentTurnPayloadSchema = cronAgentTurnPayloadSchema({
   toolsAllow: Type.Array(Type.String()),
   thinking: Type.String(),
   timeoutSeconds: Type.Number({ minimum: 0 }),
+  tokenBudget: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 });
 const CronCommandPayloadSchema = cronCommandPayloadSchema({
   argv: Type.Array(NonEmptyString, { minItems: 1 }),
@@ -240,6 +243,10 @@ const CronPayloadPatchSchema = Type.Union([
     toolsAllow: Type.Union([Type.Array(Type.String()), Type.Null()]),
     thinking: Type.Union([Type.String(), Type.Null()]),
     timeoutSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+    tokenBudget: Type.Union([
+      Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+      Type.Null(),
+    ]),
   }),
   cronCommandPayloadSchema({
     argv: Type.Optional(Type.Array(NonEmptyString, { minItems: 1 })),
@@ -525,6 +532,7 @@ const CronJobResultSchema = closedObject({
   name: NonEmptyString,
   description: Type.Optional(Type.String()),
   enabled: Type.Boolean(),
+  lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
   createdAtMs: CronDateTimestampMsSchema,
   updatedAtMs: CronDateTimestampMsSchema,

@@ -638,9 +638,10 @@ export function runCronSchedulerInWorker(
       result.jobs.push(...requested.launches.map((entry) => entry.job));
       result.jobs.push(...requested.skipped.flatMap((entry) => (entry.job ? [entry.job] : [])));
     }
-    if (overflow.size > 0 && (actor.startupBatch || result.accepted.length > 0)) {
+    const gating = result.accepted.filter((entry) => !isAgentWork(entry.job));
+    if (overflow.size > 0 && (actor.startupBatch || gating.length > 0)) {
       actor.startupBatch ??= { immediateReceiptIds: new Map(), overflow: new Map() };
-      for (const entry of result.accepted) {
+      for (const entry of gating) {
         actor.startupBatch.immediateReceiptIds.set(entry.runReceipt.receiptId, entry.job.id);
       }
       for (const [id, pending] of overflow) {
@@ -653,14 +654,24 @@ export function runCronSchedulerInWorker(
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
-      collectChanges(
-        result,
-        scheduleUnownedCronJobsInWorker(database, {
-          storeKey: input.storeKey,
-          options,
-          snapshot: { nowMs },
-        }).outcome,
-      );
+      try {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      } catch (err) {
+        if (result.launches.length === 0) {
+          throw err;
+        }
+        createCronMutationLogger(result.logs).warn(
+          { err: String(err) },
+          "cron timer maintenance failed after claims committed; retrying on a later tick",
+        );
+      }
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];

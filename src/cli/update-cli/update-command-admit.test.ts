@@ -976,7 +976,7 @@ module.exports = {
         expect.objectContaining({
           code: "database-migration-owner-live",
           message: expect.stringContaining(
-            `A Gateway (PID ${pid}) owns the state and this update does not stop it.`,
+            `A Gateway (PID ${pid}) owns the state. Stop it with Ctrl+C or its service manager. Rerun your original update command.`,
           ),
         }),
       ],

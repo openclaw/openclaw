@@ -316,6 +316,13 @@ describe("memory reindex state", () => {
       code,
       owner: "configuration",
     });
+    const mixed = createIdentityParams({
+      ...params,
+      configuredSources: ["memory", "sessions"],
+      configuredScopeHash: "added-folder",
+    });
+    const state = resolveMemoryIndexIdentityState(mixed);
+    expect(canRepairIndexConfiguration(state, mixed.meta)).toBe(false);
   });
 
   it("retains the primary provider identity when its model is empty", () => {
@@ -535,13 +542,32 @@ describe("memory reindex state", () => {
     );
   });
 
-  it("marks identity dirty when configured sources add sessions", () => {
-    expect(identity({ configuredSources: ["memory", "sessions"] })).toMatchObject({
+  it("can add sessions to notes but cannot reuse notes for a sessions-only index", () => {
+    expect(identity({ configuredSources: ["memory", "sessions"] })).toEqual({ status: "valid" });
+    expect(identity({ configuredSources: ["sessions"] })).toMatchObject({
       status: "mismatched",
       code: "sources",
       owner: "configuration",
     });
   });
+
+  it.each([
+    { sources: ["memory", "sessions"], hasIndexedSessions: false, rebuilds: true },
+    { sources: ["memory"], hasIndexedSessions: true, rebuilds: false },
+    { sources: ["memory", "sessions"], hasIndexedSessions: true, rebuilds: false },
+  ] as const)(
+    "rebuilds for chats only unless the index holds chats (saved $sources, chats indexed: $hasIndexedSessions)",
+    ({ sources, hasIndexedSessions, rebuilds }) => {
+      const params = createIdentityParams({
+        meta: createMeta({ sources: [...sources] }),
+        configuredSources: ["sessions"],
+        hasIndexedSessions,
+      });
+      const state = resolveMemoryIndexIdentityState(params);
+      expect(state).toMatchObject({ status: "mismatched", code: "sources" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(rebuilds);
+    },
+  );
 
   it("marks identity dirty when multimodal settings change", () => {
     const firstScopeHash = scope(["/tmp/workspace/media"]);

@@ -56,10 +56,15 @@ suite.define(() => {
           },
         };
         let status: ResetStatus = { state: "idle" };
+        const unknownCommands = { count: 3, endedAccess: "g1" };
         let firstPreview = true;
         const preview = Promise.withResolvers<void>();
         const gateway = await installMockGateway(page, scenario, {
           requestHandlers: {
+            "openclawId.status": () => ({
+              ...scenario.methodResponses["openclawId.status"],
+              ...(status.state === "published" ? { unknownCommands } : {}),
+            }),
             "openclawId.reset": async (input) => {
               switch (requireRecord(input).action) {
                 case "status":
@@ -159,18 +164,32 @@ suite.define(() => {
           ["approved", "Reset approved"],
           ["committing", "Applying the reset"],
           ["publication_pending", "Remote access stays closed"],
-          ["published", "Set up a device again"],
+          ["published", "3 background commands are still running"],
         ] as const) {
           if (["cancelled", "expired", "failed"].includes(status.state)) {
             await dialog.getByRole("button", { name: "Retry" }).click();
             await begin();
           }
-          status = { state };
+          status = state === "published" ? { state, unknownCommands } : { state };
           await gateway.emitGatewayEvent("openclawId.people.changed", {});
           await check(state, text);
         }
         await dialog.getByRole("button", { name: "Close" }).click();
         await dialog.waitFor({ state: "hidden" });
+        if (width === 400 && !(await page.locator(".sidebar-issues-button:visible").count())) {
+          await navigationDrawerToggle(page).click();
+        }
+        await page.locator(".sidebar-issues-button:visible").click();
+        const notice = page.locator(
+          '#sidebar-issues-panel [data-attention-kind="openClawIdUnknownCommands"]',
+        );
+        await notice.locator("summary").click();
+        const guide = notice.getByRole("link", { name: "How to check and stop them" });
+        await guide.waitFor();
+        expect(await guide.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/cli/id#check-commands-that-are-still-running",
+        );
+        await capture("inbox");
       },
     );
   });

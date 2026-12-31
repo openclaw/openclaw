@@ -64,6 +64,9 @@ const loadIsolatedCompletion = createLazyRuntimeModule(
 const loadConfigParsing = createLazyRuntimeModule(
   () => import("./src/app-server/config-parsing.js"),
 );
+const loadScheduledAppAuthority = createLazyRuntimeModule(
+  () => import("./src/app-server/scheduled-app-authority.js"),
+);
 const loadSettledTurnFinalizer = createLazyRuntimeModule(
   () => import("./src/app-server/settled-turn-finalizer.js"),
 );
@@ -264,6 +267,10 @@ export function createCodexAppServerAgentHarness(
       visibleReplies: "message_tool",
     },
     authBootstrap: "harness",
+    resolveScheduledAuthProfileId: async (authority) => {
+      const { resolveScheduledCodexAppAuthProfileId } = await loadScheduledAppAuthority();
+      return resolveScheduledCodexAppAuthProfileId(authority);
+    },
     resolveIsolatedCompletionRuntime,
     resolveSessionRuntimeOwnership: (params) => {
       assertOwnershipCurrent(params);

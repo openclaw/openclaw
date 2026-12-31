@@ -12,6 +12,15 @@ public struct OpenClawChatGatewayRequest: Sendable, Equatable {
         self.params = params
         self.timeoutMs = timeoutMs
     }
+
+    /// The Gateway refuses the message when this entry is no longer part of the chat.
+    public func expectingLeaf(_ entryID: String?) -> Self {
+        guard let entryID, !entryID.isEmpty else { return self }
+        return Self(
+            method: self.method,
+            params: self.params.merging(["expectedLeafEntryId": AnyCodable(entryID)]) { $1 },
+            timeoutMs: self.timeoutMs)
+    }
 }
 
 public enum OpenClawChatSessionUnreadPatch: Sendable, Equatable {

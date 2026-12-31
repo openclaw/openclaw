@@ -484,7 +484,10 @@ it.for<CutOff>([
   if (cut) {
     expect(report.cronRuns).toMatchObject({
       entries: [
-        { status: "error", error: expect.stringMatching(/created this automation was refused/) },
+        {
+          status: "error",
+          error: expect.stringMatching(/^OpenClaw did not (run this automation|start a session)/),
+        },
       ],
     });
   }

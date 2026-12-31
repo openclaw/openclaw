@@ -137,7 +137,19 @@ process.exitCode = result.status ?? 2;
       .split("<<'EOF_TOOLING'\n")[1]
       .split("\nEOF_TOOLING")[0];
     const refused = run(
-      ["--input-type=module", "-", refusingHelper, process.env.HOME, destination, "", owner],
+      [
+        "--input-type=module",
+        "-",
+        refusingHelper,
+        process.env.HOME,
+        destination,
+        "",
+        owner,
+        "",
+        "bash",
+        "-p",
+        resolve("scripts/pr-lib/export-tree.sh"),
+      ],
       {
         ...process.env,
         OPENCLAW_PR_GIT: "git",

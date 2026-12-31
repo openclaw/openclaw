@@ -304,6 +304,7 @@ it.each([
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["test/e2e/mxc-duplex.live.test.ts", "OPENCLAW_E2E_MXC"],
   ["test/e2e/mxc-plugin-command.live.test.ts", "OPENCLAW_E2E_MXC"],
+  ["src/gateway/gateway.background-compaction.live.test.ts", "OPENCLAW_LIVE_BACKGROUND_COMPACTION"],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [

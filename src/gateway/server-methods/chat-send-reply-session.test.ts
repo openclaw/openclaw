@@ -114,6 +114,35 @@ it.each([
   },
 );
 
+it("keeps the reply outstanding across a model switch until an answer arrives", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { dispatch, append, runId } = await createReplyTranscriptFixture();
+    dispatch.captureAgentTranscriptStart();
+    const notice = {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: "Switched to the backup model.",
+      openclawDeliveryMirror: {
+        kind: "model-fallback",
+        runId,
+        fromModel: "one/main",
+        toModel: "two/backup",
+      },
+    };
+    await append("switch", notice);
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "missing",
+    });
+    await append("answer", { role: "assistant", content: notice.content });
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "delivered",
+    });
+  });
+});
+
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {
     const { dispatch, append } = await createReplyTranscriptFixture();
