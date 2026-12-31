@@ -872,21 +872,13 @@ describeLive("quiet steering with real caller authority", () => {
         }
         gate.release.resolve();
         await instance.stopGateway();
+        const replayGate = relay.arm();
         await instance.startGateway();
         expect(instance.child?.pid).not.toBe(oldPid);
         high = await connect(0);
         low = await connect(1);
         third = await connect(2);
-        const recovered = await history(key, [queued.runId]);
-        console.error(
-          "[quiet-live] cold-boundary " +
-            JSON.stringify({
-              oldPid,
-              newPid: instance.child?.pid,
-              receipts: recovered.inputReceipts,
-              pending: recovered.pendingInputs,
-            }),
-        );
+        replayGate.release.resolve();
         await waitRun(queued.runId);
         const after = await history(key, [queued.runId]);
         expect(
