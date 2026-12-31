@@ -562,8 +562,8 @@ describe("session hook context wiring", () => {
       sessionKey,
       sessionId: "retiring",
     });
-    const entered = createDeferred<void>();
-    const resume = createDeferred<void>();
+    const entered = createDeferred();
+    const resume = createDeferred();
     sessionCleanupMocks.resetRegisteredAgentHarnessSessions.mockImplementationOnce(async () => {
       entered.resolve();
       await resume.promise;
