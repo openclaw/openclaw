@@ -157,7 +157,11 @@ export function readSessionActorMemoryVisibleDelta(
     unread === messages
       ? cursor.lastMessagePosition + 1
       : resumeResetWindow(unread, cursor.lastMessagePosition);
+  const isTouchedFiles = limits.projection === "touched-files";
+  const maxInspectedBytes = Math.max(maxBytes * 4, maxBytes);
   let serializedBytes = 0;
+  let inspectedBytes = 0;
+  let scannedMessages = 0;
   let hasMore = false;
   let requiredBytes: number | undefined;
   let lastEventSeq = cursor.lastEventSeq;
@@ -166,9 +170,24 @@ export function readSessionActorMemoryVisibleDelta(
     [];
   for (let index = next; index < unread.length; index++) {
     const row = unread[index]!;
-    if (limits.projection === "touched-files") {
+    if (isTouchedFiles) {
+      if (scannedMessages >= maxMessages) {
+        hasMore = true;
+        break;
+      }
+      scannedMessages += 1;
       const message = asOptionalObjectRecord(asOptionalObjectRecord(row.event)?.message);
-      if (message?.role !== "assistant" || !mayContainTouchedFileTool(row.eventJson)) {
+      if (message?.role !== "assistant") {
+        lastEventSeq = row.rawSeq;
+        lastMessagePosition = row.messagePosition!;
+        continue;
+      }
+      if (inspectedBytes > 0 && inspectedBytes + row.serializedBytes > maxInspectedBytes) {
+        hasMore = true;
+        break;
+      }
+      inspectedBytes += row.serializedBytes;
+      if (!mayContainTouchedFileTool(row.eventJson)) {
         lastEventSeq = row.rawSeq;
         lastMessagePosition = row.messagePosition!;
         continue;
