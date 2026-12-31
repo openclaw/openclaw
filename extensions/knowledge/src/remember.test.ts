@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
+import { deriveMemoryFlushRequestId, publicationRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
@@ -365,41 +365,64 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   expect(none.items[0]!.status).toBe("duplicate");
 });
 
-it.each([1, 2])(
-  "a grouped note save finishes an interrupted save of %i facts without repeating them",
-  async (interrupted) => {
+it.each(["the same import", "a chat save"])(
+  "a grouped note import settles an interrupted save only from %s",
+  async (origin) => {
     const f = await fixture();
-    const access = accessFor(f.owner, true);
     const facts = ["The lab closes on Mondays.", "Badges expire in June.", "Rowan runs intake."];
-    const group = (texts: string[]) => ({
-      input: archiveRequest(
-        texts.join("\n"),
-        texts.map((text) => ({ text, kind: "fact" as const })),
-        randomUUID(),
-      ),
-      lines: texts.map((_, n) => ({ start_line: n + 1, end_line: n + 1 })),
+    const note = facts.join("\n");
+    const file = { path: "MEMORY.md", sha256: digest(note) };
+    await writeFile(path.join(f.root, file.path), note);
+    f.owner.tool.workspaceDir = f.root;
+    f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+    const checkpoints = new Map<string, unknown>();
+    Object.assign(f.api.runtime.state, {
+      openKeyedStoreV2: () => ({
+        lookup: async (key: string) => checkpoints.get(key),
+        register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      }),
     });
-    const save = (storage: KnowledgeStorage, { input, lines }: ReturnType<typeof group>) =>
-      storage.remember(input, access, "agent", undefined, undefined, undefined, lines);
-    const first = group(facts.slice(0, interrupted));
-    await expect(save(f.stopAt("after-accept"), first)).rejects.toThrow("interrupted");
+    const single = { excerpt: facts[1]!, items: [{ kind: "fact" as const, text: facts[1]! }] };
+    const sourceKey = JSON.stringify([f.config.vaultId, "main", "private", file.path]);
+    const own = origin === "the same import";
+    const requestId = own
+      ? publicationRequestId(canonical(["memory-import", sourceKey, file.sha256, single]))
+      : randomUUID();
+    await expect(
+      f
+        .stopAt("after-accept")
+        .remember(
+          { ...single, attribution: file.path, requestId },
+          accessFor(f.owner, true),
+          "agent",
+        ),
+    ).rejects.toThrow("interrupted");
+    const state = async () =>
+      (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt?.state;
 
-    const retried = await save(new KnowledgeStorage(f.config), group(facts));
-
-    expect(retried.receipt?.state).toBe("published");
-    expect(retried.items.map((item) => item.status)).toEqual(
-      facts.map((_, n) => (n < interrupted ? "duplicate" : "inserted")),
-    );
-    const { receipt } = await f.service.mutation(
-      { requestId: first.input.requestId!, includeFiles: false },
+    const saving = f.service.memory_import_progress(
+      {
+        operation: "save",
+        file,
+        result: {
+          excerpt: facts[0]!,
+          items: facts.map((text, n) => ({ kind: "fact", text, ...(n && { excerpt: text }) })),
+        },
+      },
       f.owner,
     );
-    expect(receipt?.state).toBe("published");
-    expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(facts.length);
-    for (const [n, item] of retried.items.entries()) {
-      expect((await f.record(item.id)).evidence).toMatchObject([
-        { verified: true, excerpt: facts[n] },
-      ]);
+
+    if (!own) {
+      await expect(saving).rejects.toThrow(/publication pending/);
+      expect(await state()).toBe("accepted");
+      return;
+    }
+    await expect(saving).resolves.toMatchObject({ saved: 2, alreadyKnown: 1 });
+    expect(await state()).toBe("published");
+    const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+    expect(records.map(({ title }) => title).toSorted()).toEqual(facts.toSorted());
+    for (const { id, title } of records) {
+      expect((await f.record(id)).evidence).toMatchObject([{ verified: true, excerpt: title }]);
     }
   },
 );
