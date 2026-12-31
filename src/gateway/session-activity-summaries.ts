@@ -749,7 +749,7 @@ export function createSessionActivitySummaries(deps: {
               );
               ready = listed.authoritative !== false;
             } finally {
-              for (const [id, request] of [...pendingRoutes]) {
+              for (const [id, request] of pendingRoutes) {
                 if (request.load !== load) {
                   continue;
                 }
@@ -796,7 +796,7 @@ export function createSessionActivitySummaries(deps: {
     const storePath = scope(target).storePath;
     const consume = (entry: SessionEntry | undefined) => {
       if (storePath !== storePathFor(target.agentId)) {
-        return;
+        return undefined;
       }
       return trackAsyncWork(() => trackAdmission(ensure(target, entry, runEnded))).catch(
         logAdmissionFailure,
