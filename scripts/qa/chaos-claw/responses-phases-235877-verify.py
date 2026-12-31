@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "responses-phases-235877"
-PARENT = "a40f3da1c2407fb49c6d8508f2d4555026164656"
+PARENT = "b53fd3e4469e066bcb3c2e776ed5520eff006731"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -241,7 +241,9 @@ def trial(status):
     result=dict(profile=PROFILE,suite=SUITE,title=TITLE,harness=build["harness"],parent=PARENT,run=build["run"],attempt=1,
                 product=PRODUCT,tree=TREE,final=fp(answer),outcome="inconclusive",cases=[],caseDiagnostics=[dict(variant=v,state="unknown") for v in ("control","phased")],
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),priorRun="52890551071",prepRun="52862523074",
-                priorAuthStop=dict(run="52899434068",head=PARENT,attempt=1,failedAuthJob="163770349666",
+                priorAuthStopTwo=dict(run="52900165361",head=PARENT,attempt=1,failedAuthJob="163772754826",
+                                      skippedTrialJob="163772943977",terminalJobs=19,artifacts=0),
+                priorAuthStop=dict(run="52899434068",head="a40f3da1c2407fb49c6d8508f2d4555026164656",attempt=1,failedAuthJob="163770349666",
                                    skippedTrialJob="163770412479",terminalJobs=19,artifacts=0),
                 priorPhaseSecond=dict(run="52896783700",head="079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb",attempt=1,jobs=["163761746765","163761895750"],artifact="18302510376",
                                       sha256="f0a202168ef40cfa55862bfbccfae7fd33d2fae1d5778f790054a82f001c3411"),

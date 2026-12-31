@@ -456,9 +456,10 @@ jobs:
             }
             if (["queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE)) {
               const phaseCase = process.env.CHECK_PROFILE === "responses-phases-235877";
-              const phaseParent = "a40f3da1c2407fb49c6d8508f2d4555026164656";
+              const phaseParent = "b53fd3e4469e066bcb3c2e776ed5520eff006731";
+              const phaseFirstStop = "a40f3da1c2407fb49c6d8508f2d4555026164656";
               const phaseSecond = "079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb";
-              const phaseNotBeforeMs = 1798690366 * 1000;
+              const phaseNotBeforeMs = 1798693442 * 1000;
               const phaseFirst = "3b0bba0426c698305b7ee068877cbf45b0a087a8";
               const phaseBase = "5f697d58e84cd51f9404982b767559fb34997d87";
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
@@ -474,6 +475,10 @@ jobs:
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
               const signedParent = phaseCase ? phaseParent : parent;
+              const phaseChain = [context.sha, phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
+                parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead,
+                oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead];
+              const chainPath = "/commits?" + new URLSearchParams({ sha: context.sha, per_page: String(phaseChain.length), page: "1" });
               if (phaseCase && Date.now() < phaseNotBeforeMs) return core.setFailed("Prior anonymous rate window has not reset.");
               const inputs = context.payload.inputs ?? {};
               if (context.payload.repository?.private !== false || inputs.runner_group ||
@@ -490,12 +495,15 @@ jobs:
               // Public evidence only. No Octokit, token, redirects, dynamic links or report fallback.
               const api = "https://api.github.com/repos/openclaw/openclaw";
               let check = "child identity", retryLeft = 1, bytesLeft = 2 * 1024 * 1024;
+              // Signed prefix (1); preparation (4); twelve other historical runs (3 each),
+              // two auth stops (3 each); current unique dispatch (1). No quota probe.
+              let phaseReadsLeft = 48;
               const insist = ok => { if (!ok) throw new Error("hold"); };
               const left = () => Math.floor(prepReadEnd - performance.now());
               const read = async (name, path, cap = 256 * 1024) => {
                 check = name;
                 for (;;) {
-                  insist(left() > 0);
+                  insist(left() > 0 && (!phaseCase || phaseReadsLeft > 0));
                   let status = "none", transient = false, logged = false;
                   const ctl = new AbortController();
                   const timer = setTimeout(() => ctl.abort(), Math.min(10000, left()));
@@ -518,11 +526,22 @@ jobs:
                     core.info([name, "HTTP=" + status, ...values].join(" "));
                     logged = true;
                     insist(!invalid && !exhausted && !r.headers.has("retry-after"));
+                    if (phaseCase) {
+                      const available = r.headers.get("x-ratelimit-remaining");
+                      // On success, leave one unit after the final read. A transient HTTP
+                      // error has not delivered this read, so a retry needs one extra unit.
+                      insist(available !== null && /^[0-9]{1,12}$/.test(available) &&
+                        Number(available) >= phaseReadsLeft + (status === 200 ? 0 : 1));
+                    }
                     transient = [502, 503, 504].includes(status);
                     insist(status === 200);
                     const length = r.headers.get("content-length");
                     insist(length === null || (/^[0-9]{1,12}$/.test(length) && Number(length) <= Math.min(cap, bytesLeft)));
-                    insist(!/\brel\s*=\s*"?next\b/i.test(r.headers.get("link") ?? ""));
+                    // Only the exact signed-prefix read may advertise older history. Its
+                    // required length and every parent link are verified below; never follow Link.
+                    if (!(phaseCase && name === "signed-chain" && path === chainPath)) {
+                      insist(!/\brel\s*=\s*"?next\b/i.test(r.headers.get("link") ?? ""));
+                    }
                     const chunks = [];
                     let n = 0;
                     for await (const chunk of r.body) {
@@ -531,7 +550,9 @@ jobs:
                       chunks.push(chunk);
                     }
                     insist(n > 0 && left() > 0);
-                    return JSON.parse(Buffer.concat(chunks, n).toString("utf8"));
+                    const value = JSON.parse(Buffer.concat(chunks, n).toString("utf8"));
+                    if (phaseCase) phaseReadsLeft--;
+                    return value;
                   } catch (e) {
                     if (!logged) core.info(name + " HTTP=" + status);
                     const transport = ["ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
@@ -544,11 +565,23 @@ jobs:
               };
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
-                for (const [name, sha, expected] of [["signed-child", context.sha, signedParent], ...(phaseCase ? [["signed-phase-auth-stop", phaseParent, phaseSecond], ["signed-second-phase-trial", phaseSecond, phaseFirst], ["signed-first-phase-trial", phaseFirst, phaseBase], ["signed-phase-prerequisite", phaseBase, parent]] : []), ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
-                  ["signed-qualified", qualifiedHead, null]]) {
-                  const c = await read(name, "/git/commits/" + sha);
-                  insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
-                    (!expected || (c.parents?.length === 1 && c.parents[0].sha === expected)));
+                if (phaseCase) {
+                  insist(phaseChain.length === 16 && new Set(phaseChain).size === phaseChain.length);
+                  const rows = await read("signed-chain", chainPath);
+                  insist(Array.isArray(rows) && rows.length === phaseChain.length);
+                  for (const [i, expectedSha] of phaseChain.entries()) {
+                    const c = rows[i], expectedParent = phaseChain[i + 1] ?? "881f0b187b2dcc35ee2bf37f3cb379ef142c74f9";
+                    insist(c?.sha === expectedSha && Array.isArray(c.parents) && c.parents.length === 1 &&
+                      c.parents[0]?.sha === expectedParent && c.commit?.verification?.verified === true &&
+                      c.commit.verification.reason === "valid");
+                  }
+                } else {
+                  for (const [name, sha, expected] of [["signed-child", context.sha, signedParent], ["signed-manager-second-attempt", parent, managerFirstHead], ["signed-manager-recovery-attempt", managerFirstHead, recoveryThirdHead], ["signed-recovery-third-attempt", recoveryThirdHead, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                    ["signed-qualified", qualifiedHead, null]]) {
+                    const c = await read(name, "/git/commits/" + sha);
+                    insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
+                      (!expected || (c.parents?.length === 1 && c.parents[0].sha === expected)));
+                  }
                 }
                 const verifyRun = (r, id, sha, profile, conclusion) => {
                   insist(r?.id === id && r.repository?.full_name === "openclaw/openclaw" && r.head_repository?.full_name === "openclaw/openclaw" &&
@@ -695,23 +728,28 @@ jobs:
                       artifact.workflow_run.head_sha === head && artifact.name === "responses-phases-235877-" + head + "-" + id + "-1" &&
                       artifact.digest === "sha256:" + digest);
                   }
-                  // This attempt failed authorization; it is not a run of the browser trial.
-                  const stopped = await onlyDispatch("unique-phase-auth-stop", phaseParent);
-                  verifyRun(stopped, 52899434068, phaseParent, "responses-phases-235877", "failure");
-                  insist(stopped.workflow_id === prior.workflow_id);
-                  const stoppedJobs = await attemptJobs("phase-auth-stop-jobs", stopped);
-                  insist(stoppedJobs.length === 19 && stoppedJobs.every(j => j.conclusion === (j.id === 163770349666 ? "failure" : "skipped")));
-                  for (const [id, name, conclusion] of [[163770349666, "Authorize workflow actor", "failure"],
-                    [163770412479, "Verify real Responses phases through a Chromium reload", "skipped"]]) {
-                    const rows = stoppedJobs.filter(j => j.id === id || j.name === name);
-                    insist(rows.length === 1 && rows[0].id === id && rows[0].name === name && rows[0].conclusion === conclusion);
+                  // Both attempts stopped at authorization; neither is a trial or receipt.
+                  for (const [tag, head, id, authJob, trialJob] of [
+                    ["phase-auth-stop", phaseFirstStop, 52899434068, 163770349666, 163770412479],
+                    ["phase-auth-stop-two", phaseParent, 52900165361, 163772754826, 163772943977],
+                  ]) {
+                    const stopped = await onlyDispatch("unique-" + tag, head);
+                    verifyRun(stopped, id, head, "responses-phases-235877", "failure");
+                    insist(stopped.workflow_id === prior.workflow_id);
+                    const stoppedJobs = await attemptJobs(tag + "-jobs", stopped);
+                    insist(stoppedJobs.length === 19 && stoppedJobs.every(j => j.conclusion === (j.id === authJob ? "failure" : "skipped")));
+                    for (const [jobId, name, conclusion] of [[authJob, "Authorize workflow actor", "failure"],
+                      [trialJob, "Verify real Responses phases through a Chromium reload", "skipped"]]) {
+                      const rows = stoppedJobs.filter(j => j.id === jobId || j.name === name);
+                      insist(rows.length === 1 && rows[0].id === jobId && rows[0].name === name && rows[0].conclusion === conclusion);
+                    }
+                    const empty = await read(tag + "-artifacts", "/actions/runs/" + id + "/artifacts?per_page=100&page=1");
+                    insist(empty.total_count === 0 && Array.isArray(empty.artifacts) && empty.artifacts.length === 0);
                   }
-                  const empty = await read("phase-auth-stop-artifacts", "/actions/runs/52899434068/artifacts?per_page=100&page=1");
-                  insist(empty.total_count === 0 && Array.isArray(empty.artifacts) && empty.artifacts.length === 0);
                 }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
-                insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
+                insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor && (!phaseCase || phaseReadsLeft === 0));
                 const created = Date.parse(current.created_at), now = Date.now();
                 insist(Number.isFinite(created) && (!phaseCase || created >= phaseNotBeforeMs) &&
                   created <= now && now < created + 30 * 60000 && left() > 0);
@@ -3849,7 +3887,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=a40f3da1c2407fb49c6d8508f2d4555026164656
+          parent=b53fd3e4469e066bcb3c2e776ed5520eff006731
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/responses-phases-235877-verify.py)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3858,7 +3896,7 @@ jobs:
           done
           sha256sum -c --strict --status <<'SHA256'
           890dd487d5ea286186559f7db4740e5231a1301fcdb7b754e4caefeeab8c417d  scripts/qa/chaos-claw/responses-phases-235877-run.sh
-          b11f59ffa2d1f42073f55cd29d82d902d29400eba7002a17a3f2d9008123d878  scripts/qa/chaos-claw/responses-phases-235877-verify.py
+          c814ac2c61b27cd451d3efd0b3f8b72c39b6e617e6b2cd7c83de6bc7ba66995f  scripts/qa/chaos-claw/responses-phases-235877-verify.py
           1f84f9274a72cc724d33ecfe0ec9fc522b332ad8aa2e4cf12fb9370283604a05  scripts/qa/chaos-claw/responses-phases-235877.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
