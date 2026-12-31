@@ -3220,12 +3220,13 @@ class ChatController internal constructor(
     if (routing?.mainSessionKey == "global") return "global"
     val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
     if (routing == null) {
-      _sessions.value
-        .firstOrNull {
+      val home =
+        _sessions.value.firstOrNull {
           it.isMain == true && (resolveAgentIdFromMainSessionKey(it.key) ?: it.ownerAgentId) == agentId
-        }?.let { return it.key }
+        }
+      return home?.key
     }
-    val mainKey = routing?.mainKey?.takeIf { it.isNotBlank() } ?: "main"
+    val mainKey = routing.mainKey?.takeIf { it.isNotBlank() } ?: "main"
     return "agent:$agentId:$mainKey"
   }
 
