@@ -108,6 +108,15 @@ class ChatScreenTest {
   }
 
   @Test
+  fun onlyArchivedChatsAndLostWorkspacesReplaceTheComposer() {
+    val session = ChatSessionEntry(key = "agent:main:dashboard:work", updatedAtMs = 1L)
+    assertNull(chatBlock(session))
+    assertEquals(ChatBlock.Archived, chatBlock(session.copy(archived = true, worktreeState = "unavailable")))
+    assertEquals(ChatBlock.WorkspaceUnavailable, chatBlock(session.copy(worktreeState = "unavailable")))
+    for (state in listOf("ready", "removed-snapshot", "removed-fresh")) assertNull(chatBlock(session.copy(worktreeState = state)))
+  }
+
+  @Test
   fun branchMessageCountReadsAsASentence() {
     assertEquals("1 message", branchMessageCountText(1))
     assertEquals("2 messages", branchMessageCountText(2))

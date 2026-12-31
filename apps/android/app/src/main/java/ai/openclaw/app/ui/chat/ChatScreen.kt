@@ -14,6 +14,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SelectedTalkTarget
@@ -143,6 +144,7 @@ internal fun ChatScreen(
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
+  onOpenSessions: () -> Unit = {},
 ) {
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
   var talkStarting by remember { mutableStateOf(false) }
@@ -987,175 +989,194 @@ internal fun ChatScreen(
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
-    ChatComposer(
-      owner = composerOwner,
-      onInputPositioned = { composerAnchor = it },
-      agentName = viewModel.chatComposerAgentName(composerOwner),
-      ownerReady = composerOwnerReady,
-      compactHeight = compactHeight,
-      detailsExpanded = detailsExpanded,
-      onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
-      composerNotices = {
-        if (!tabletop) conversationStatus()
-        renameWarnings.forEach { (id, warning) ->
-          ComposerWarning(warning) {
-            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
-            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
-          }
+    val composerNotices: @Composable () -> Unit = {
+      if (!tabletop) conversationStatus()
+      renameWarnings.forEach { (id, warning) ->
+        ComposerWarning(warning) {
+          TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
+          TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
         }
-      },
-      progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
-      focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
-      onFocusHandled = { composerFocus = null },
-      onFocusEnd = { focusComposer(ComposerFocus.End) },
-      readValue = { inputDrafts[composerOwner] },
-      onValueChange = {
-        if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
-        sendMessageTooLong = false
-        sendCheckpointFull = false
-        inputDrafts[composerOwner] = it
-      },
-      attachments = attachments,
-      thinkingLevel = effortPreview ?: thinkingLevel,
-      thinkingOptions = thinkingLevelSelection.options,
-      thinkingSupported = thinkingSupported,
-      thinkingLevelEnabled = canWriteSessionSettings,
-      fastMode = fastMode,
-      fastModeEnabled = fastModeEnabled,
-      selectedModelLabel = selectedModelLabel,
-      modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
-      offlineStatus = offlineStatus,
-      activeRunCount = selectedActiveRun.count,
-      shareStaging = shareStaging,
-      sendInFlight = sendInFlight,
-      shareImportNotice = shareImportNotice,
-      modelUnavailableMessage = modelUnavailableMessage,
-      onDismissShareImportNotice = {
-        sendMessageTooLong = false
-        sendCheckpointFull = false
-        composerState.clearAttachmentOmission(composerOwner)
-      },
-      commands = chatCommands,
-      onOpenEffortPicker = { effortPicker.open(composerOwner, sessionKey) },
-      onOpenModelPicker = { openComposerPicker(ChatComposerPickerPage.Models) },
-      onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
-      onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
-      voiceNoteState = voiceNoteState,
-      voiceNoteElapsedMs = voiceNoteElapsedMs,
-      voiceNoteLevel = voiceNoteLevel,
-      recordVoiceNoteEnabled =
-        !talkActive &&
-          !composerOwner.gatewayStableId.isNullOrBlank() &&
-          pendingRunCount == 0 &&
-          !micCaptureActive &&
-          !dictationActive &&
-          !sendInFlight,
-      onStartVoiceNote = {
-        scope.launch {
-          val ownerSnapshot = composerOwner
-          val mediaAuthorizationId = composerState.beginMediaAcquisition(ownerSnapshot) ?: return@launch
-          if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-            composerState.cancelMediaAcquisition(mediaAuthorizationId)
-            return@launch
+      }
+    }
+    val block = chatBlock(activeSession)
+    if (block != null) {
+      ChatBlockedStrip(
+        block = block,
+        notices = {
+          if (compactHeight && !tabletop) headerContent(onJumpToLatest) {}
+          composerNotices()
+        },
+        canRestore = gatewayConnectionDisplay.isConnected && canWriteSessionSettings && !activeSession?.sessionId.isNullOrBlank(),
+        onRestore = {
+          activeSession?.let { session ->
+            scope.launch { viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, expectedSessionId = session.sessionId, archived = false)) }
           }
-          dictationController.cancel()
-          val started =
-            voiceNoteRecorder.start(mediaAuthorizationId) {
-              voiceNoteCommitCheckpoint.consume(mediaAuthorizationId)
-              composerState.cancelMediaAcquisition(mediaAuthorizationId)
-            }
-          if (started) {
-            if (
-              viewModel.isCurrentChatComposerOwner(ownerSnapshot) &&
-              composerState.isMediaAcquisitionActive(mediaAuthorizationId)
-            ) {
-              voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
-              detailsExpanded = false
-            } else {
-              voiceNoteRecorder.cancel()
-            }
-          }
-        }
-      },
-      onCancelVoiceNote = voiceNoteRecorder::cancel,
-      onFinishVoiceNote = voiceNoteRecorder::finish,
-      dictationState = dictationState,
-      dictationPartialTranscript = dictationPartialTranscript,
-      dictationEnabled =
-        !talkActive &&
-          pendingRunCount == 0 &&
-          !micCaptureActive &&
-          !sendInFlight &&
-          (voiceNoteState is VoiceNoteRecorderState.Idle || voiceNoteState is VoiceNoteRecorderState.Failure),
-      onToggleDictation = {
-        if (dictationActive) {
-          dictationController.finish()
-        } else {
+        },
+        onOpenSessions = onOpenSessions,
+      )
+    } else {
+      ChatComposer(
+        owner = composerOwner,
+        onInputPositioned = { composerAnchor = it },
+        agentName = viewModel.chatComposerAgentName(composerOwner),
+        ownerReady = composerOwnerReady,
+        compactHeight = compactHeight,
+        detailsExpanded = detailsExpanded,
+        onDetailsExpandedChange = { detailsExpanded = it },
+        conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
+        composerNotices = composerNotices,
+        progressCard = progressCard,
+        progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+        focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
+        onFocusHandled = { composerFocus = null },
+        onFocusEnd = { focusComposer(ComposerFocus.End) },
+        readValue = { inputDrafts[composerOwner] },
+        onValueChange = {
+          if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
+          sendMessageTooLong = false
+          sendCheckpointFull = false
+          inputDrafts[composerOwner] = it
+        },
+        attachments = attachments,
+        thinkingLevel = effortPreview ?: thinkingLevel,
+        thinkingOptions = thinkingLevelSelection.options,
+        thinkingSupported = thinkingSupported,
+        thinkingLevelEnabled = canWriteSessionSettings,
+        fastMode = fastMode,
+        fastModeEnabled = fastModeEnabled,
+        selectedModelLabel = selectedModelLabel,
+        modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
+        offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
+        offlineStatus = offlineStatus,
+        activeRunCount = selectedActiveRun.count,
+        shareStaging = shareStaging,
+        sendInFlight = sendInFlight,
+        shareImportNotice = shareImportNotice,
+        modelUnavailableMessage = modelUnavailableMessage,
+        onDismissShareImportNotice = {
+          sendMessageTooLong = false
+          sendCheckpointFull = false
+          composerState.clearAttachmentOmission(composerOwner)
+        },
+        commands = chatCommands,
+        onOpenEffortPicker = { effortPicker.open(composerOwner, sessionKey) },
+        onOpenModelPicker = { openComposerPicker(ChatComposerPickerPage.Models) },
+        onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
+        onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
+        voiceNoteState = voiceNoteState,
+        voiceNoteElapsedMs = voiceNoteElapsedMs,
+        voiceNoteLevel = voiceNoteLevel,
+        recordVoiceNoteEnabled =
+          !talkActive &&
+            !composerOwner.gatewayStableId.isNullOrBlank() &&
+            pendingRunCount == 0 &&
+            !micCaptureActive &&
+            !dictationActive &&
+            !sendInFlight,
+        onStartVoiceNote = {
           scope.launch {
             val ownerSnapshot = composerOwner
-            val transcript = dictationController.start()
-            // Recognition can finish after navigation. Only the composer that started
-            // dictation may receive its transcript; otherwise a late result crosses drafts.
-            if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-              inputDrafts[ownerSnapshot] =
-                appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
+            val mediaAuthorizationId = composerState.beginMediaAcquisition(ownerSnapshot) ?: return@launch
+            if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
+              composerState.cancelMediaAcquisition(mediaAuthorizationId)
+              return@launch
+            }
+            dictationController.cancel()
+            val started =
+              voiceNoteRecorder.start(mediaAuthorizationId) {
+                voiceNoteCommitCheckpoint.consume(mediaAuthorizationId)
+                composerState.cancelMediaAcquisition(mediaAuthorizationId)
+              }
+            if (started) {
+              if (
+                viewModel.isCurrentChatComposerOwner(ownerSnapshot) &&
+                composerState.isMediaAcquisitionActive(mediaAuthorizationId)
+              ) {
+                voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
+                detailsExpanded = false
+              } else {
+                voiceNoteRecorder.cancel()
+              }
             }
           }
-        }
-      },
-      talkActive = talkActive,
-      talkStarting = talkStarting,
-      onToggleTalk = {
-        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
-          onToggleTalk()
-        } else if (!talkStarting) {
-          val target = viewModel.selectedTalkTarget()
-          talkStarting = true
-          scope.launch {
-            try {
-              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
-            } catch (failure: CancellationException) {
-              throw failure
-            } catch (_: Exception) {
-              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
-            } finally {
-              talkStarting = false
+        },
+        onCancelVoiceNote = voiceNoteRecorder::cancel,
+        onFinishVoiceNote = voiceNoteRecorder::finish,
+        dictationState = dictationState,
+        dictationPartialTranscript = dictationPartialTranscript,
+        dictationEnabled =
+          !talkActive &&
+            pendingRunCount == 0 &&
+            !micCaptureActive &&
+            !sendInFlight &&
+            (voiceNoteState is VoiceNoteRecorderState.Idle || voiceNoteState is VoiceNoteRecorderState.Failure),
+        onToggleDictation = {
+          if (dictationActive) {
+            dictationController.finish()
+          } else {
+            scope.launch {
+              val ownerSnapshot = composerOwner
+              val transcript = dictationController.start()
+              // Recognition can finish after navigation. Only the composer that started
+              // dictation may receive its transcript; otherwise a late result crosses drafts.
+              if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
+                inputDrafts[ownerSnapshot] =
+                  appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
+              }
             }
           }
-        }
-      },
-      onFixConnection = onOpenGatewaySettings,
-      onRetryConnection = viewModel::refreshGatewayConnection,
-      onOpenProvidersModels = ::openProviderSignIn,
-      onCopyDiagnostics = {
-        copyGatewayDiagnosticsReport(
-          context = context,
-          screen = "chat composer",
-          gatewayAddress = gatewayAddress,
-          statusText = offlineStatus,
-        )
-      },
-      onAbort = viewModel::abortChat,
-      onSend = {
-        // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-        val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
-        if (currentShare != null || composerOwner in sendStates) {
-          return@ChatComposer
-        }
-        val ownerSnapshot = composerOwner
-        if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
-        val result =
-          viewModel.beginChatComposerSend(
-            owner = ownerSnapshot,
-            thinking = thinkingLevel,
+        },
+        talkActive = talkActive,
+        talkStarting = talkStarting,
+        onToggleTalk = {
+          if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
+            onToggleTalk()
+          } else if (!talkStarting) {
+            val target = viewModel.selectedTalkTarget()
+            talkStarting = true
+            scope.launch {
+              try {
+                if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
+              } catch (failure: CancellationException) {
+                throw failure
+              } catch (_: Exception) {
+                viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
+              } finally {
+                talkStarting = false
+              }
+            }
+          }
+        },
+        onFixConnection = onOpenGatewaySettings,
+        onRetryConnection = viewModel::refreshGatewayConnection,
+        onOpenProvidersModels = ::openProviderSignIn,
+        onCopyDiagnostics = {
+          copyGatewayDiagnosticsReport(
+            context = context,
+            screen = "chat composer",
+            gatewayAddress = gatewayAddress,
+            statusText = offlineStatus,
           )
-        sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-        sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-      },
-    )
+        },
+        onAbort = viewModel::abortChat,
+        onSend = {
+          // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+          val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
+          if (currentShare != null || composerOwner in sendStates) {
+            return@ChatComposer
+          }
+          val ownerSnapshot = composerOwner
+          if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
+          val result =
+            viewModel.beginChatComposerSend(
+              owner = ownerSnapshot,
+              thinking = thinkingLevel,
+            )
+          sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+          sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+        },
+      )
+    }
   }
 
   attachmentPicker.visible?.let { opening ->

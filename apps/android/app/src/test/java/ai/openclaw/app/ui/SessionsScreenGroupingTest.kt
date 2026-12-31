@@ -4,6 +4,8 @@ import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionAgentStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -16,7 +18,7 @@ class SessionsScreenGroupingTest {
   fun sessionActionsNeverChangeAnotherGateway() {
     var gateway = "gateway-a"
     val sent = mutableListOf<ChatSessionPatch>()
-    val actions = SessionActions({ gateway }, { sent += it })
+    val actions = SessionActions(CoroutineScope(Dispatchers.Unconfined), { gateway }, { sent.add(it) })
     val pressed = session("agent:main:dashboard:work")
 
     actions.openMenu(pressed)
@@ -27,6 +29,14 @@ class SessionsScreenGroupingTest {
     actions.openMenu(pressed)
     actions.commit(pressed.patch().copy(label = "Renamed"))
     assertEquals(listOf(pressed.key to "Renamed"), sent.map { it.key to it.label })
+
+    sent.clear()
+    actions.setArchived(pressed, true)
+    val undo = requireNotNull(actions.undo)
+    gateway = "gateway-a"
+    actions.restoreArchived(undo)
+    assertEquals(listOf<Boolean?>(true), sent.map { it.archived })
+    assertEquals(null, actions.undo)
   }
 
   @Test
