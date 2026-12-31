@@ -3,6 +3,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -285,6 +286,12 @@ class SecurePrefs(
 
   private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
   val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
+
+  private val _chatEndPullEnabled = MutableStateFlow(plainPrefs.getBoolean("chat.endPull.enabled", false))
+  val chatEndPullEnabled: StateFlow<Boolean> = _chatEndPullEnabled
+
+  private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -964,6 +971,10 @@ class SecurePrefs(
   fun setVoiceWakeWords(words: List<String>) = _voiceWakeWords.persistStringList(voiceWakeWordsKey, VoiceWakePreferences.sanitizeTriggerWords(words))
 
   fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
+
+  fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
 
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 

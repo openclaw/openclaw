@@ -209,6 +209,7 @@ internal fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val endPull = rememberChatEndPull(readerScroll.listState, enabled = timeline.items.isNotEmpty() && !historyPaging.hasNewer && !historyLoading)
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -235,7 +236,12 @@ internal fun ChatMessageList(
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier =
+                Modifier
+                  .fillMaxSize()
+                  .nestedScroll(readerScroll.nestedScrollConnection)
+                  .then(endPull.modifier)
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -427,6 +433,7 @@ internal fun ChatMessageList(
               }
             }
 
+            ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
