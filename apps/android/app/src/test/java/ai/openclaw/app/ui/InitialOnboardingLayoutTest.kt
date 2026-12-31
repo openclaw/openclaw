@@ -16,7 +16,6 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.node.readAndroidPermissionSnapshot
 import ai.openclaw.app.ui.design.ClawDesignTheme
-import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -155,9 +154,14 @@ class InitialOnboardingLayoutTest {
       assertInputPresentation("Password optional", "synthetic-password", secret = true, scroll = true)
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
       composeRule.onNodeWithContentDescription("Back").performClick()
-      composeRule.onNodeWithText("Scan QR or setup code").performClick()
-      composeRule.onNodeWithText("Enter setup code").performClick()
-      assertInputPresentation("Paste setup code", "synthetic-setup-code", secret = true)
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNodeWithText("Continue").assertIsNotEnabled()
+      composeRule.onNodeWithTag("setup-code").performTextReplacement("synthetic-setup-code")
+      composeRule.onNodeWithTag("setup-code").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
+      composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
+      composeRule.onNodeWithText("Get new code").performClick()
+      composeRule.onNodeWithText("Setup guide").assertIsDisplayed()
     }
   }
 
@@ -944,10 +948,10 @@ class InitialOnboardingLayoutTest {
   fun defaultFontKeepsWelcomeContentAndActionVisible() {
     var connectClicked = false
     setContent(fontScale = 1f, viewportHeight = 720.dp) {
-      WelcomeScreen(mascotMood = MascotMood.Idle, onConnect = { connectClicked = true })
+      WelcomeScreen(onContinue = { connectClicked = true })
     }
 
-    composeRule.onNodeWithText("Security notice").assertIsDisplayed()
+    composeRule.onNodeWithText("Device access").assertIsDisplayed()
     composeRule.onNodeWithText("Continue").assertIsDisplayed().performClick()
     assertTrue(connectClicked)
   }
@@ -956,11 +960,11 @@ class InitialOnboardingLayoutTest {
   fun largeFontKeepsWelcomeActionFixedWhileContentScrolls() {
     var connectClicked = false
     setContent(fontScale = 1.3f, viewportHeight = 480.dp) {
-      WelcomeScreen(mascotMood = MascotMood.Idle, onConnect = { connectClicked = true })
+      WelcomeScreen(onContinue = { connectClicked = true })
     }
 
     val viewport = composeRule.onNodeWithTag(OnboardingViewportTag)
-    val content = composeRule.onNodeWithText("Security notice")
+    val content = composeRule.onNodeWithText("Device access")
     val action = composeRule.onNodeWithText("Continue").assertIsDisplayed()
     val scrollable = composeRule.onNode(hasScrollAction()).assertExists()
     val viewportBounds = viewport.getUnclippedBoundsInRoot()
@@ -988,68 +992,26 @@ class InitialOnboardingLayoutTest {
   }
 
   @Test
-  fun defaultFontKeepsGatewayContentAndActionsVisible() {
-    var manualSetupClicked = false
+  fun everySetupMethodIsVisibleAtTheDefaultFontWithoutAskingForTheCamera() {
+    var chosen: String? = null
     setContent(fontScale = 1f, viewportHeight = 720.dp) {
-      GatewaySetupScreen(
+      SetupMethodsScreen(
+        reading = false,
         onBack = {},
-        onSetupCode = {},
-        onManualSetup = { manualSetupClicked = true },
+        onGuide = { chosen = "guide" },
+        onScan = { chosen = "scan" },
+        onChooseImage = { chosen = "image" },
+        onEnterCode = { chosen = "code" },
+        onManual = { chosen = "manual" },
       )
     }
 
-    composeRule.onNodeWithText("Android setup guide").assertIsDisplayed()
-    composeRule.onNodeWithText("Scan QR or setup code").assertIsDisplayed()
-    composeRule.onNodeWithText("Set up manually").assertIsDisplayed().performClick()
-    assertTrue(manualSetupClicked)
-  }
-
-  @Test
-  fun largeFontKeepsGatewayActionsFixedWhileContentScrolls() {
-    var setupCodeClicked = false
-    setContent(fontScale = 1.3f, viewportHeight = 480.dp) {
-      GatewaySetupScreen(
-        onBack = {},
-        onSetupCode = { setupCodeClicked = true },
-        onManualSetup = {},
-      )
+    for ((label, method) in listOf("Scan QR code" to "scan", "Choose an image" to "image", "Enter setup code" to "code", "Set up manually" to "manual")) {
+      composeRule.onNodeWithText(label).assertIsDisplayed().performClick()
+      assertEquals(method, chosen)
     }
-
-    val viewport = composeRule.onNodeWithTag(OnboardingViewportTag)
-    val content = composeRule.onNodeWithText("Android setup guide")
-    val primaryAction = composeRule.onNodeWithText("Scan QR or setup code").assertIsDisplayed()
-    val secondaryAction = composeRule.onNodeWithText("Set up manually").assertIsDisplayed()
-    val scrollable = composeRule.onNode(hasScrollAction()).assertExists()
-    val viewportBounds = viewport.getUnclippedBoundsInRoot()
-    val contentBeforeScroll = content.getUnclippedBoundsInRoot()
-    val primaryActionBeforeScroll = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionBeforeScroll = secondaryAction.getUnclippedBoundsInRoot()
-    assertFullyInside(primaryActionBeforeScroll, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionBeforeScroll, viewportBounds, "Gateway secondary action")
-
-    scrollable.performTouchInput { swipeUp() }
-    composeRule.waitForIdle()
-
-    val contentAfterScroll = content.getUnclippedBoundsInRoot()
-    val primaryActionAfterScroll = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionAfterScroll = secondaryAction.getUnclippedBoundsInRoot()
-    assertTrue("Gateway content should move upward after a swipe", contentAfterScroll.top < contentBeforeScroll.top)
-    assertEquals("Gateway primary action should remain fixed while content scrolls", primaryActionBeforeScroll, primaryActionAfterScroll)
-    assertEquals("Gateway secondary action should remain fixed while content scrolls", secondaryActionBeforeScroll, secondaryActionAfterScroll)
-    assertFullyInside(primaryActionAfterScroll, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionAfterScroll, viewportBounds, "Gateway secondary action")
-
-    content.performScrollTo().assertIsDisplayed()
-    composeRule.waitForIdle()
-
-    val primaryActionAfterContentReached = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionAfterContentReached = secondaryAction.getUnclippedBoundsInRoot()
-    assertEquals("Gateway primary action should remain fixed when content is reached", primaryActionBeforeScroll, primaryActionAfterContentReached)
-    assertEquals("Gateway secondary action should remain fixed when content is reached", secondaryActionBeforeScroll, secondaryActionAfterContentReached)
-    assertFullyInside(primaryActionAfterContentReached, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionAfterContentReached, viewportBounds, "Gateway secondary action")
-    primaryAction.assertIsDisplayed().performClick()
-    assertTrue(setupCodeClicked)
+    composeRule.onNodeWithContentDescription("Setup guide").performClick()
+    assertEquals("guide", chosen)
   }
 
   @Test

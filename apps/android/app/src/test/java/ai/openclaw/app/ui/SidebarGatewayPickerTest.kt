@@ -318,15 +318,15 @@ class SidebarGatewayPickerTest {
     openPicker()
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement("not a setup code")
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement("not a setup code")
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
     composeRule.onNodeWithText("Setup code", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithTag("gateway-add-preview").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertDoesNotExist()
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Code not accepted").assertDoesNotExist()
+    composeRule.onNodeWithText("Continue").performClick()
     composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
     capture("add-gateway-confirmation", preferredDialogTag = "gateway-addition")
     composeRule.runOnIdle {
@@ -339,8 +339,8 @@ class SidebarGatewayPickerTest {
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Continue").performClick()
     composeRule.onNodeWithTag("gateway-add-connect").performScrollTo().performClick()
     awaitFocus(endpoint.stableId)
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
@@ -590,7 +590,7 @@ class SidebarGatewayPickerTest {
       composeRule.onNodeWithContentDescription(label).performScrollTo().performTextReplacement(value)
       composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
     }
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+    composeRule.onNodeWithText("Continue").performClick()
     composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
     composeRule.onNodeWithText("Cancel").performScrollTo().performClick()

@@ -449,17 +449,15 @@ class FoldAwareDialogTest {
 
   @Test
   @Config(shadows = [UnreadableGalleryImage::class])
-  fun scanErrorKeepsIllustrationMessageAndChoicesReachableWithoutLeavingThePane() {
+  fun unreadableImageKeepsEveryRecoveryReachableAndNeverReopensThePicker() {
     fontScale = 2f
     withModel { model, _ ->
       MlKitContext.initializeIfNeeded(RuntimeEnvironment.getApplication())
       setContent { OnboardingFlow(model) }
       composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Scan QR or setup code").performClick()
-      composeRule.onNodeWithText("Choose from gallery").performClick()
 
-      fun returnUnreadableImage() {
-        val uri = Uri.parse("content://ai.openclaw.fixture/missing-image")
+      fun pickUnreadableImage(action: String) {
+        composeRule.onNodeWithText(action).performClick()
         val request = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
         assertEquals(Intent.ACTION_GET_CONTENT, request.intent.action)
         composeRule.runOnIdle {
@@ -467,33 +465,17 @@ class FoldAwareDialogTest {
             (activity as ComponentActivity).activityResultRegistry.dispatchResult(
               request.requestCode,
               Activity.RESULT_OK,
-              Intent().setData(uri),
+              Intent().setData(Uri.parse("content://ai.openclaw.fixture/missing-image")),
             ),
           )
         }
-        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
       }
-      returnUnreadableImage()
-      inDialog("QR code not accepted").assertExists()
-      val first = latestDialog()
-      emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
-      composeRule.onNodeWithText("QR code not accepted").performScrollTo().assertIsDisplayed()
-      capture("scan-error-title")
-      for (label in listOf("Choose another image", "Enter setup code")) {
-        val action = inDialog(label).performScrollTo().assertIsDisplayed()
-        assertInside(screenBounds(action, dialogView(first)), Rect(0, 0, 490, 490))
-      }
-      capture("scan-error-actions")
-      inDialog("Choose another image").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(first.isShowing)
-      returnUnreadableImage()
-      val second = latestDialog()
-      assertNotSame(first, second)
-      inDialog("Enter setup code").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(second.isShowing)
-      composeRule.onNode(hasSetTextAction() and hasText("Paste setup code")).assertIsDisplayed()
+      pickUnreadableImage("Choose an image")
+      capture("scan-error")
+      pickUnreadableImage("Choose another image")
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
       assertNull("Choosing another image must launch the picker only once", shadowOf(activity).nextStartedActivityForResult)
     }
   }
