@@ -199,11 +199,15 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         updateLabel: async () => data({}),
       },
       pulls: {
-        list: async ({ head }) =>
+        list: async ({ head, state: requestedState = "open" }) =>
           data(
             [...state.values()]
               .map((item) => item.pr)
-              .filter((pr) => `${pr.head.repo.owner.login}:${pr.head.ref}` === head),
+              .filter(
+                (pr) =>
+                  `${pr.head.repo.owner.login}:${pr.head.ref}` === head &&
+                  (requestedState === "all" || pr.state === requestedState),
+              ),
           ),
         get: async (params) => data(pick(params).pr),
         listReviewComments: pages((item) => item.reviewComments),
@@ -871,10 +875,17 @@ describe("protected contributor capacity", () => {
     const decision = await h.read();
     assert.equal(decision.status, "admit");
     assert.equal(decision.protected, 1);
-    h.github.rest.pulls.list = async () => ({
-      data: [h.state.get(1).pr, { ...h.state.get(1).pr, number: 999 }],
-    });
-    assert.equal((await h.read()).status, "reconcile");
+    const closedOtherBase = structuredClone(h.state.get(1));
+    closedOtherBase.pr.number = 999;
+    closedOtherBase.pr.state = "closed";
+    closedOtherBase.pr.base.ref = "release";
+    closedOtherBase.workflowRuns = [];
+    closedOtherBase.runs = [];
+    closedOtherBase.statuses = [];
+    h.state.set(999, closedOtherBase);
+    const ambiguous = await h.read();
+    assert.equal(ambiguous.status, "reconcile");
+    assert.ok(ambiguous.reason.includes("unverified-ci-context"));
   });
   for (const removedAfterReopen of [true, false]) {
     it(`preserves a carried manual hold only when it covered the reopened episode: ${removedAfterReopen}`, async () => {
