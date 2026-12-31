@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -24,7 +24,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { sandboxFixture } from "./cron-stream-sandbox.test-support.js";
 import { exitResult } from "./cron-stream-watchers.test-helpers.js";
-import { readOperatorRefusalCause } from "./operator-refusal.js";
+import { operatorRefusalText, readOperatorRefusalCause } from "./operator-refusal.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { buildGatewayCronService } from "./server-cron.js";
 
@@ -155,6 +155,8 @@ async function withAutomations(
     allow: (access: Access) => void;
     add: (job: Pick<CronJobCreate, "schedule" | "payload">) => Promise<string>;
     pause: (id: string) => Promise<unknown>;
+    resume: (id: string, state?: CronStoredJob["state"]) => Promise<unknown>;
+    broadcast: ReturnType<typeof vi.fn>;
     read: (id: string) => Promise<CronStoredJob>;
     now: () => number;
     pass: (steps: number) => Promise<void>;
@@ -235,12 +237,13 @@ async function withAutomations(
       const time = createGatewaySchedulerClock(Date.now());
       const timed: string[] = [];
       const scheduler = createTestGatewayScheduler(time.clock);
+      const broadcast = vi.fn();
       const service = buildGatewayCronService({
         cfg,
         storePath: state.path("cron", "jobs.json"),
         scheduler,
         deps: createDefaultDeps(),
-        broadcast: vi.fn(),
+        broadcast,
         resolveGatewayContext: context.resolveGatewayContext,
       });
       const { cron } = service;
@@ -281,6 +284,9 @@ async function withAutomations(
             return id;
           },
           pause: (id) => cron.update(id, { enabled: false }),
+          resume: (id, saved) =>
+            cron.update(id, { enabled: true, ...(saved ? { state: saved } : {}) }),
+          broadcast,
           read: async (id) => expectDefined(await cron.readJob(id), "saved automation"),
           now: () => scheduler.now(),
           pass: async (steps) => {
@@ -380,6 +386,71 @@ it.each(kinds)(
     }, kind === "sandbox stream");
   },
 );
+
+const watched = ["watched command", "stream", "sandbox stream"] as const;
+
+it.each(watched)(
+  "a %s reports a second wait after it ran again",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, resume, read, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      allow("allowed");
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
+      expect((await read(id)).state.consecutiveErrors ?? 0).toBe(0);
+
+      await pause(id);
+      allow("role-denies");
+      await resume(id);
+      await until(async () => expect(waitingCause(await read(id))).toBe("role-denies"));
+      await until(() => expect(observed.alerts).toHaveLength(2));
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each(watched)("a %s tells open pages when it runs again", { timeout: 60_000 }, async (kind) => {
+  await withAutomations(async ({ marker, allow, add, read, until, broadcast }) => {
+    allow("role-denies");
+    const id = await add(definition(kind, marker));
+    await until(() => expect(observed.alerts).toHaveLength(1));
+    const checks = observed.checks;
+    await until(() => expect(observed.checks).toBeGreaterThan(checks));
+    broadcast.mockClear();
+    allow("allowed");
+    await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
+    expect(broadcast.mock.calls.map(([event]) => event)).toContain("cron.inventory.changed");
+  }, kind === "sandbox stream");
+});
+
+it.each(watched)(
+  "a %s keeps an earlier task failure when it starts",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, add, pause, resume, read, until }) => {
+      const id = await add(definition(kind, marker));
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await pause(id);
+      rmSync(marker);
+      const lastError = operatorRefusalText("role-denies");
+      await resume(id, { lastError, lastStatus: "error", lastRunStatus: "error" });
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(() => undefined);
+      expect((await read(id)).state).toMatchObject({ lastError, lastRunStatus: "error" });
+    }, kind === "sandbox stream");
+  },
+);
+
+it("a sandbox stream checks its owner once for each start", { timeout: 60_000 }, async () => {
+  await withAutomations(async ({ marker, add, until }) => {
+    await add(definition("sandbox stream", marker));
+    await until(() => expect(existsSync(marker)).toBe(true));
+    expect(sandbox.started).toHaveBeenCalledOnce();
+    expect(observed.checks).toBe(1);
+  }, true);
+});
 
 it.each(causes)(
   "a script stays on during %s and runs again afterwards",
