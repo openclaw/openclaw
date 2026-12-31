@@ -41,7 +41,7 @@ export const slackBatch = Symbol("slack.batch");
 
 export interface SlackMessageEvent extends SlackMessageBase {
   [slackBatch]?: (Pick<SlackMessageEvent, "text" | "attachments"> & {
-    isWithdrawn?: () => boolean;
+    renderedText?: string;
   })[];
   channel_type?: "im" | "mpim" | "channel" | "group";
   subtype?: string;

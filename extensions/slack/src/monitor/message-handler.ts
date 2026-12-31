@@ -4,7 +4,7 @@ import {
   shouldDebounceTextInbound,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -54,74 +54,44 @@ type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
 
 function isWithdrawnIngress(signal: AbortSignal | undefined): boolean {
-  return (
-    signal?.aborted === true &&
-    signal.reason instanceof Error &&
-    signal.reason.message === "ingress-superseded"
-  );
+  return signal?.aborted === true && extractErrorCode(signal.reason) === "superseded";
 }
 
 function createSlackBatchLifecycle(inputs: Parameters<typeof fanInChannelIngressLifecycles>[0]) {
   const sources = inputs.filter((source) => source !== undefined);
-  if (sources.length < 2) {
-    return fanInChannelIngressLifecycles(inputs).lifecycle;
+  const batch = fanInChannelIngressLifecycles(
+    sources.map((source) => ({
+      ...source,
+      onAdopted: () =>
+        isWithdrawnIngress(source.abortSignal)
+          ? (source.onCancelled ?? source.onAbandoned).call(source)
+          : source.onAdopted(),
+    })),
+  ).lifecycle;
+  if (!batch) {
+    return undefined;
   }
   const controller = new AbortController();
-  let queued = false;
   const abort = () => {
-    const aborted = sources.filter((source) => source.abortSignal.aborted);
-    if (
-      aborted.length > 0 &&
-      (!queued ||
-        aborted.some((source) => !isWithdrawnIngress(source.abortSignal)) ||
-        aborted.length === sources.length)
-    ) {
-      controller.abort(aborted[0]!.abortSignal.reason);
+    const failed = sources.find(
+      (source) => source.abortSignal.aborted && !isWithdrawnIngress(source.abortSignal),
+    );
+    if (failed || sources.every((source) => source.abortSignal.aborted)) {
+      controller.abort((failed ?? sources[0])?.abortSignal.reason);
     }
   };
   for (const source of sources) {
     source.abortSignal.addEventListener("abort", abort, { once: true });
   }
   abort();
-  const batch = fanInChannelIngressLifecycles(
-    sources.map((source) => ({
-      ...source,
-      onAdopted: () =>
-        isWithdrawnIngress(source.abortSignal)
-          ? source.onCancelled
-            ? source.onCancelled()
-            : source.onAbandoned()
-          : source.onAdopted(),
-    })),
-  ).lifecycle!;
-  const settle = async (run: () => void | Promise<void>) => {
-    try {
-      await run();
-    } finally {
-      for (const source of sources) {
-        source.abortSignal.removeEventListener("abort", abort);
-      }
-    }
-  };
   return {
     ...batch,
     abortSignal: controller.signal,
-    onDeferred: () => {
-      batch.onDeferred();
-      queued = true;
+    onSettled: () => {
+      for (const source of sources) {
+        source.abortSignal.removeEventListener("abort", abort);
+      }
     },
-    onAdopted: () => settle(() => batch.onAdopted()),
-    onAbandoned: () => settle(() => batch.onAbandoned()),
-    ...(batch.onCancelled ? { onCancelled: () => settle(() => batch.onCancelled!()) } : {}),
-    ...(batch.onFailed
-      ? { onFailed: (error: unknown) => settle(() => batch.onFailed!(error)) }
-      : {}),
-    ...(batch.onDropped
-      ? {
-          onDropped: (reason: Parameters<NonNullable<typeof batch.onDropped>>[0]) =>
-            settle(() => batch.onDropped!(reason)),
-        }
-      : {}),
   };
 }
 
@@ -176,7 +146,13 @@ export function createSlackMessageHandler(params: {
       !entry.opts.eventScope &&
       entry.opts.source !== "block_action" &&
       shouldDebounceSlackMessage(entry.message, ctx.cfg),
-    onFlush: (entries, createFlush) => {
+    onFlush: (pending, createFlush) => {
+      const entries = pending.filter(
+        (entry) => !isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
+      );
+      const withdrawn = pending.filter((entry) =>
+        isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
+      );
       const batch =
         entries.length > 1
           ? createSlackBatchLifecycle(entries.map((entry) => entry.buffered?.lifecycle))
@@ -193,13 +169,22 @@ export function createSlackMessageHandler(params: {
           ),
         },
         dispatch: async (admissionLifecycle) => {
-          const completions = entries
+          const completions = pending
             .map((entry) => entry.opts.dispatchCompletion)
             .filter((completion) => completion !== undefined);
           const retry = entries.find((entry) => entry.retry)?.retry;
           let admittedContext = retry?.runtimeContext;
           try {
-            if ((await entries[0]?.opts.turnAdoptionLifecycle?.debouncePredecessor) === false) {
+            await Promise.all(
+              withdrawn.map(async (entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
+            );
+            if (entries.length === 0) {
+              for (const completion of completions) {
+                completion.resolve(false);
+              }
+              return;
+            }
+            if ((await pending[0]?.opts.turnAdoptionLifecycle?.debouncePredecessor) === false) {
               await Promise.all(
                 entries.map(async (entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
               );
@@ -210,7 +195,7 @@ export function createSlackMessageHandler(params: {
             }
             const runtimeContext = (admittedContext ??= await ctx.readRuntimeContext());
             admissionLifecycle.abortSignal.throwIfAborted();
-            const refusedSilently = await (async (): Promise<boolean> => {
+            const refusedSilently = await (async function dispatchBatch(): Promise<boolean> {
               const flushedEntry = entries.at(-1);
               if (flushedEntry) {
                 const teamId = flushedEntry.opts.eventScope?.teamId;
@@ -244,6 +229,10 @@ export function createSlackMessageHandler(params: {
               const surviving: typeof entries = [];
               let latestSurviving: (typeof entries)[number] | undefined;
               for (const entry of entries) {
+                if (isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)) {
+                  await entry.opts.turnAdoptionLifecycle?.onCancelled?.();
+                  continue;
+                }
                 const replayKey = buildSlackMessageDispatchReplayKey({
                   accountId: ctx.accountId,
                   channelId: entry.message.channel,
@@ -307,7 +296,7 @@ export function createSlackMessageHandler(params: {
                 releaseClaims();
                 return false;
               }
-              const parts =
+              const parts: SlackMessageEvent[typeof slackBatch] =
                 surviving.length === 1
                   ? undefined
                   : surviving.map((entry) => ({
@@ -315,8 +304,6 @@ export function createSlackMessageHandler(params: {
                         preserveMessageTextWhitespace: true,
                       }),
                       attachments: entry.message.attachments,
-                      isWithdrawn: () =>
-                        isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
                     }));
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
@@ -382,13 +369,19 @@ export function createSlackMessageHandler(params: {
                   releaseClaims();
                   return true;
                 }
+                if (
+                  surviving.some((entry) =>
+                    isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
+                  )
+                ) {
+                  releaseClaims();
+                  return dispatchBatch();
+                }
                 if (batch) {
-                  await entries
-                    .at(-1)
-                    ?.opts.turnAdoptionLifecycle?.onSessionRouted?.(
-                      prepared.route.sessionKey,
-                      batch.onAdoptionFinalizing,
-                    );
+                  await lastLifecycle?.onSessionRouted?.(
+                    prepared.route.sessionKey,
+                    batch.onAdoptionFinalizing,
+                  );
                 } else {
                   await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
                 }
@@ -403,7 +396,23 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
-                  queuedMessage: prepared.queuedMessage,
+                  queuedMessage:
+                    parts && prepared.ctxPayload.BodyForAgent
+                      ? {
+                          original: prepared.ctxPayload.BodyForAgent.trim(),
+                          read: async (signal) => {
+                            signal.throwIfAborted();
+                            const text = surviving.flatMap((entry, index) =>
+                              isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)
+                                ? []
+                                : [parts[index]!.renderedText!],
+                            );
+                            return text.length === parts.length
+                              ? undefined
+                              : text.join("\n").trim();
+                          },
+                        }
+                      : undefined,
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
