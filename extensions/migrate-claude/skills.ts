@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
-import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  canonicalPathFromExistingAncestor,
+  isPathInside,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import {
   createMigrationItem,
   markMigrationItemConflict,
@@ -30,67 +33,96 @@ type PlannedSkill = {
   action: "copy" | "create";
   sourceLabel: string;
   linked?: boolean;
-  linkLimit?: string;
-  blockedReason?: string;
 };
-
-const MAX_LINKED_FOLDER_COPIES = 100;
-
-async function findSkillLinkProblem(
-  link: string,
-  target: string,
-  linkLimit?: string,
-): Promise<string | undefined> {
-  const root = await fs.realpath(link);
-  const realTarget = await resolveExistingPath(target);
-  if (isPathInside(root, realTarget) || isPathInside(realTarget, root)) {
-    return sanitizeTerminalText(
-      `The linked skill folder (${root}) and its destination (${realTarget}) overlap. Move the skill to another folder or use a different workspace, then rerun the migration.`,
-    );
-  }
-  if (linkLimit && !isPathInside(await fs.realpath(linkLimit), root)) {
-    return sanitizeTerminalText(
-      `This skill links to a folder outside ${linkLimit}. Replace the link with a copy of the folder, then rerun the migration.`,
-    );
-  }
-  return undefined;
-}
 
 async function collectSkillDirs(
   planned: PlannedSkill[],
   dir: string | undefined,
   targets: PlannedMigrationTargets,
   scope: string,
-  linkLimit?: string,
 ): Promise<void> {
   if (!dir) {
     return;
   }
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+    if (!entry.isDirectory()) {
       continue;
     }
-    const skillDir = path.join(dir, entry.name);
-    if (!(await isFile(path.join(skillDir, "SKILL.md")))) {
+    const source = path.join(dir, entry.name);
+    if (!(await isFile(path.join(source, "SKILL.md")))) {
       continue;
     }
     const name = sanitizeName(entry.name);
     if (!name || name === "." || name === "..") {
       continue;
     }
-    const target = path.join(targets.workspaceDir, "skills", name);
     planned.push({
       name,
-      source: skillDir,
-      target,
+      source,
+      target: path.join(targets.workspaceDir, "skills", name),
       action: "copy",
       sourceLabel: `${scope} Claude skill`,
-      linked: entry.isSymbolicLink(),
-      linkLimit,
-      blockedReason: entry.isSymbolicLink()
-        ? await findSkillLinkProblem(skillDir, target, linkLimit)
-        : undefined,
+    });
+  }
+}
+
+async function findOverlap(link: string, target: string): Promise<string | undefined> {
+  const root = await fs.realpath(link);
+  const realTarget = await canonicalPathFromExistingAncestor(target);
+  return isPathInside(root, realTarget) || isPathInside(realTarget, root)
+    ? `The linked skill folder (${root}) and its destination (${realTarget}) overlap. Move the skill to another folder or use a different workspace, then rerun the migration.`
+    : undefined;
+}
+
+async function collectSkillLinks(
+  planned: PlannedSkill[],
+  dir: string | undefined,
+  params: SkillPlanParams,
+): Promise<void> {
+  if (!dir) {
+    return;
+  }
+  const taken = new Set(
+    planned.flatMap((skill) => [skill.name, path.basename(skill.source).trim().toLowerCase()]),
+  );
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const source = path.join(dir, entry.name);
+    if (!entry.isSymbolicLink() || !(await isFile(path.join(source, "SKILL.md")))) {
+      continue;
+    }
+    const name = sanitizeName(entry.name);
+    const target = path.join(params.targets.workspaceDir, "skills", name);
+    let problem: string | undefined;
+    if (!params.source.isUserHome) {
+      problem =
+        "Links are followed only in your own Claude home. Replace the link with a copy of the folder, then rerun the migration.";
+    } else if (name !== entry.name.toLowerCase() || !name || name === "." || name === "..") {
+      problem =
+        "Rename the link using only letters, digits, dots, dashes and underscores, then rerun the migration.";
+    } else if (taken.has(name) || taken.has(`skill:${name}`)) {
+      problem =
+        "Another Claude skill or command uses the same name. Rename the link, then rerun the migration.";
+    } else {
+      problem = await findOverlap(source, target);
+      if (!problem && !params.overwrite && (await exists(target))) {
+        problem = "The workspace already has this skill. Rerun with --overwrite to replace it.";
+      }
+    }
+    if (problem) {
+      params.warnings.push(
+        sanitizeTerminalText(`Skipped linked Claude skill "${entry.name}". ${problem}`),
+      );
+      continue;
+    }
+    taken.add(name);
+    planned.push({
+      name,
+      source,
+      target,
+      action: "copy",
+      sourceLabel: "user Claude skill",
+      linked: true,
     });
   }
 }
@@ -127,61 +159,48 @@ async function collectCommandFiles(
   }
 }
 
-export async function buildSkillItems(params: {
+type SkillPlanParams = {
   source: ClaudeSource;
   targets: PlannedMigrationTargets;
   overwrite?: boolean;
-}): Promise<MigrationItem[]> {
+  warnings: string[];
+};
+
+export async function buildSkillItems(params: SkillPlanParams): Promise<MigrationItem[]> {
   const planned: PlannedSkill[] = [];
-  const { skillLinkLimit, userSkillsDir, projectSkillsDir } = params.source;
-  await collectSkillDirs(planned, userSkillsDir, params.targets, "user", skillLinkLimit);
-  await collectSkillDirs(planned, projectSkillsDir, params.targets, "project", skillLinkLimit);
+  await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user");
+  await collectSkillDirs(planned, params.source.projectSkillsDir, params.targets, "project");
   await collectCommandFiles(planned, params.source.userCommandsDir, params.targets, "user");
   await collectCommandFiles(planned, params.source.projectCommandsDir, params.targets, "project");
+  await collectSkillLinks(planned, params.source.userSkillsDir, params);
+  await collectSkillLinks(planned, params.source.projectSkillsDir, params);
 
-  const counts = new Map<string, { all: number; ordinary: number }>();
+  const counts = new Map<string, number>();
   for (const skill of planned) {
-    if (skill.blockedReason) {
-      continue;
-    }
-    const count = counts.get(skill.name) ?? { all: 0, ordinary: 0 };
-    count.all += 1;
-    count.ordinary += skill.linked ? 0 : 1;
-    counts.set(skill.name, count);
+    counts.set(skill.name, (counts.get(skill.name) ?? 0) + 1);
   }
 
   const items: MigrationItem[] = [];
   for (const skill of planned) {
-    const count = counts.get(skill.name);
-    const linkName = sanitizeTerminalText(path.basename(skill.source));
-    const collides = (count?.ordinary ?? 0) > 1;
+    const collides = (counts.get(skill.name) ?? 0) > 1;
     const targetExists = await exists(skill.target);
-    let blockedReason = skill.blockedReason;
-    if (skill.linked && !blockedReason) {
-      if ((count?.all ?? 0) > 1) {
-        blockedReason = `The link "${linkName}" and another Claude skill or command would both be imported as "${skill.name}". Rename the link, then rerun the migration.`;
-      } else if (targetExists && !params.overwrite) {
-        blockedReason = `The workspace already has a skill named "${skill.name}". Rerun with --overwrite to replace it.`;
-      }
-    }
-    const conflictReason = collides
-      ? `multiple Claude skills or commands normalize to "${skill.name}"`
-      : targetExists && !params.overwrite
-        ? MIGRATION_REASON_TARGET_EXISTS
-        : undefined;
     items.push(
       createMigrationItem({
-        id: blockedReason ? `skill-link:${linkName}` : `skill:${skill.name}`,
+        id: `skill:${skill.name}`,
         kind: "skill",
         action: skill.action,
         source: skill.source,
         target: skill.target,
-        status: blockedReason ? "warning" : conflictReason ? "conflict" : "planned",
-        reason: blockedReason ?? conflictReason,
+        status: collides ? "conflict" : targetExists && !params.overwrite ? "conflict" : "planned",
+        reason: collides
+          ? `multiple Claude skills or commands normalize to "${skill.name}"`
+          : targetExists && !params.overwrite
+            ? MIGRATION_REASON_TARGET_EXISTS
+            : undefined,
         details: {
           sourceLabel: skill.sourceLabel,
           skillName: skill.name,
-          ...(skill.linkLimit ? { linkLimit: skill.linkLimit } : {}),
+          ...(skill.linked ? { linked: true } : {}),
         },
       }),
     );
@@ -189,22 +208,11 @@ export async function buildSkillItems(params: {
   return items;
 }
 
-async function resolveExistingPath(filePath: string): Promise<string> {
-  if (await exists(filePath)) {
-    return await fs.realpath(filePath);
-  }
-  const parent = path.dirname(filePath);
-  return parent === filePath
-    ? filePath
-    : path.join(await resolveExistingPath(parent), path.basename(filePath));
-}
-
 async function stageLinkedSkill(
   root: string,
   dir: string,
   stagedDir: string,
   parents: readonly string[] = [root],
-  copies = new Map<string, number>(),
 ): Promise<void> {
   await fs.mkdir(stagedDir, { recursive: true });
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -217,14 +225,7 @@ async function stageLinkedSkill(
       );
     }
     if (await isDirectory(source)) {
-      const count = (copies.get(source) ?? 0) + 1;
-      if (count > MAX_LINKED_FOLDER_COPIES) {
-        throw new Error(
-          `${path.relative(root, source)} is linked more than ${MAX_LINKED_FOLDER_COPIES} times. Remove some of the links, then rerun the migration.`,
-        );
-      }
-      copies.set(source, count);
-      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source], copies);
+      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source]);
     } else if (await isFile(source)) {
       await fs.copyFile(source, stagedPath);
     } else {
@@ -255,14 +256,12 @@ export async function copySkillItem(
     if (!(await fs.lstat(item.source)).isSymbolicLink()) {
       return await copyMigrationFileItem(item, reportDir, opts);
     }
-    const linkLimit = item.details?.linkLimit;
-    const problem = await findSkillLinkProblem(
-      item.source,
-      item.target,
-      typeof linkLimit === "string" ? linkLimit : undefined,
-    );
-    if (problem) {
-      throw new Error(problem);
+    if (item.details?.linked !== true) {
+      throw new Error("This skill became a link after planning. Rerun the migration.");
+    }
+    const overlap = await findOverlap(item.source, item.target);
+    if (overlap) {
+      throw new Error(overlap);
     }
     const root = await fs.realpath(item.source);
     staging = await tempWorkspace({

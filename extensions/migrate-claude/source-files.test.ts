@@ -32,6 +32,7 @@ vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => {
 
 let workspace: Awaited<ReturnType<typeof tempWorkspace>>;
 let ctx: ReturnType<typeof makeContext>;
+let home: ReturnType<typeof makeContext>;
 const provider = buildClaudeMigrationProvider();
 const posixIt = it.skipIf(process.platform === "win32");
 const at = (...parts: string[]) => path.join(workspace.dir, ...parts);
@@ -47,6 +48,8 @@ beforeEach(async () => {
     stateDir: at("state"),
     reportDir: at("report"),
   });
+  home = { ...ctx, source: at("home/.claude") };
+  vi.stubEnv("CLAUDE_CONFIG_DIR", home.source);
 });
 
 afterEach(async () => {
@@ -127,266 +130,182 @@ posixIt("imports ordinary source files through symlinks", async () => {
   expect(await fs.readFile(instructions, "utf8")).toBe("# Linked instructions\n");
 });
 
-posixIt("imports skill folders through symlinks and skips links to anything else", async () => {
-  const content = "# Linked skill\n";
-  const linked = at("project/shared/review-v2/SKILL.md");
-  await writeFile(linked, content);
+const skillLink = async (name: string, target: string, dir = "home/.claude/skills") => {
+  await fs.mkdir(at(dir), { recursive: true });
+  await fs.symlink(target, at(dir, name));
+};
+const statuses = (items: readonly { id: string; kind: string; status: string }[]) =>
+  Object.fromEntries(
+    items.filter((item) => item.kind === "skill").map((item) => [item.id, item.status]),
+  );
+
+posixIt("imports linked skill folders and ignores links to anything else", async () => {
+  const shared = at("home/.agents/skills/review-v2");
+  await writeFile(path.join(shared, "SKILL.md"), "# Linked skill\n");
+  await writeFile(at("home/.claude/skills/review-v2/SKILL.md"), "# Own skill\n");
+  await fs.mkdir(at("no-skill-file/SKILL.md"), { recursive: true });
   const notes = await workspace.write("notes.md", "# Not a skill\n");
-  const skills = at("project", ".claude/skills");
-  await writeFile(path.join(skills, "review-v2/SKILL.md"), "# Own skill\n");
-  await fs.mkdir(at("project/shared/no-skill-file/SKILL.md"), { recursive: true });
-  await fs.symlink(at("project/shared/no-skill-file"), path.join(skills, "no-skill-file"));
-  await fs.symlink(path.dirname(linked), path.join(skills, "review"));
-  await fs.symlink(notes, path.join(skills, "notes"));
-  await fs.symlink(at("missing"), path.join(skills, "broken"));
+  await skillLink("review", shared);
+  await skillLink("no-skill-file", at("no-skill-file"));
+  await skillLink("notes", notes);
+  await skillLink("broken", at("missing"));
 
-  const result = await provider.apply(ctx);
+  const result = await provider.apply(home);
 
-  const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
-  expect(items.map((item) => [item.id, item.source, item.status])).toEqual([
-    ["skill:review", path.join(skills, "review"), "migrated"],
-    ["skill:review-v2", path.join(skills, "review-v2"), "migrated"],
-  ]);
-  const target = at("target", "skills/review");
-  expect((await fs.lstat(target)).isDirectory()).toBe(true);
-  expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(content);
-  expect(await fs.readFile(linked, "utf8")).toBe(content);
+  expect(statuses(result.items)).toEqual({
+    "skill:review": "migrated",
+    "skill:review-v2": "migrated",
+  });
+  expect(result.items.find((item) => item.id === "skill:review")?.source).toBe(
+    at("home/.claude/skills/review"),
+  );
+  expect(result.warnings?.join("\n")).not.toContain("Skipped linked");
+  expect((await fs.lstat(at("target/skills/review"))).isDirectory()).toBe(true);
+  expect(await fs.readFile(at("target/skills/review/SKILL.md"), "utf8")).toBe("# Linked skill\n");
 });
 
 posixIt(
   "copies links inside a read-only linked skill as files and can overwrite them",
   async () => {
-    const skills = at("project", ".claude/skills");
-    const shared = at("project/shared/review");
+    const shared = at("shared/review");
     await writeFile(path.join(shared, "docs/review.md"), "# First\n");
     await fs.symlink("docs/review.md", path.join(shared, "SKILL.md"));
     await writeFile(path.join(shared, "lib/check.sh"), "check\n");
     await fs.symlink("lib", path.join(shared, "scripts"));
-    await fs.mkdir(skills, { recursive: true });
-    await fs.symlink(shared, path.join(skills, "review"));
+    await skillLink("review", shared);
     await fs.chmod(shared, 0o555);
 
-    const first = await provider.apply(ctx);
+    const first = await provider.apply(home);
     await fs.writeFile(path.join(shared, "docs/review.md"), "# Second\n");
-    const second = await provider.apply({ ...ctx, overwrite: true });
+    const second = await provider.apply({ ...home, overwrite: true });
     await fs.chmod(shared, 0o755);
     await fs.rm(shared, { recursive: true });
 
-    expect([first.items[0]?.status, second.items[0]?.status]).toEqual(["migrated", "migrated"]);
-    const target = at("target", "skills/review");
+    expect([statuses(first.items), statuses(second.items)]).toEqual([
+      { "skill:review": "migrated" },
+      { "skill:review": "migrated" },
+    ]);
+    const target = at("target/skills/review");
     expect((await fs.lstat(path.join(target, "SKILL.md"))).isFile()).toBe(true);
     expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Second\n");
     expect(await fs.readFile(path.join(target, "scripts/check.sh"), "utf8")).toBe("check\n");
-    const backupPath = String(second.items[0]?.details?.backupPath);
+    const item = second.items.find((entry) => entry.id === "skill:review");
+    const backupPath = String(item?.details?.backupPath);
     expect(await fs.readFile(path.join(backupPath, "SKILL.md"), "utf8")).toBe("# First\n");
   },
 );
 
 posixIt("does not overwrite through a workspace skill that is itself a link", async () => {
-  const skills = at("project", ".claude/skills");
-  await writeFile(at("project/shared/review/SKILL.md"), "# Incoming\n");
-  await fs.mkdir(skills, { recursive: true });
-  await fs.symlink(at("project/shared/review"), path.join(skills, "review"));
-  const elsewhere = at("elsewhere/SKILL.md");
-  await writeFile(elsewhere, "# Keep\n");
-  await fs.mkdir(at("target", "skills"), { recursive: true });
-  await fs.symlink(path.dirname(elsewhere), at("target", "skills/review"));
+  await writeFile(at("shared/review/SKILL.md"), "# Incoming\n");
+  await skillLink("review", at("shared/review"));
+  await writeFile(at("elsewhere/SKILL.md"), "# Keep\n");
+  await skillLink("review", at("elsewhere"), "target/skills");
 
-  const result = await provider.apply({ ...ctx, overwrite: true });
+  const result = await provider.apply({ ...home, overwrite: true });
 
-  expect(result.items[0]?.status).not.toBe("migrated");
-  expect(await fs.readFile(elsewhere, "utf8")).toBe("# Keep\n");
+  expect(statuses(result.items)["skill:review"]).not.toBe("migrated");
+  expect(await fs.readFile(at("elsewhere/SKILL.md"), "utf8")).toBe("# Keep\n");
 });
 
 posixIt("writes nothing for a linked skill that cannot be copied whole", async () => {
-  const skills = at("project", ".claude/skills");
-  await fs.mkdir(skills, { recursive: true });
   const outside = await workspace.write("private.md", "private\n");
   for (const name of ["outside", "loop", "alias", "changed", "replaced"]) {
-    await writeFile(at("project/shared", name, "SKILL.md"), "# Skill\n");
-    await fs.symlink(at("project/shared", name), path.join(skills, name));
+    await writeFile(at("shared", name, "SKILL.md"), "# Skill\n");
+    await skillLink(name, at("shared", name));
   }
-  await fs.symlink(outside, at("project/shared/outside/notes.md"));
-  await fs.symlink("..", at("project/shared/loop/parent"));
-  await writeFile(at("project/shared/alias/one/notes.md"), "notes\n");
-  await writeFile(at("project/shared/alias/two/notes.md"), "notes\n");
-  await fs.symlink("../two", at("project/shared/alias/one/next"));
-  await fs.symlink("../one", at("project/shared/alias/two/next"));
-  const plan = await provider.plan(ctx);
-  await fs.rm(at("project/shared/changed/SKILL.md"));
-  await fs.mkdir(at("project/shared/changed/SKILL.md"));
-  await fs.rm(path.join(skills, "replaced"));
-  await fs.mkdir(path.join(skills, "replaced/SKILL.md"), { recursive: true });
+  await fs.symlink(outside, at("shared/outside/no\u001b[2Jtes.md"));
+  await fs.symlink("..", at("shared/loop/parent"));
+  await writeFile(at("shared/alias/one/notes.md"), "notes\n");
+  await writeFile(at("shared/alias/two/notes.md"), "notes\n");
+  await fs.symlink("../two", at("shared/alias/one/next"));
+  await fs.symlink("../one", at("shared/alias/two/next"));
+  const plan = await provider.plan(home);
+  await fs.rm(at("shared/changed/SKILL.md"));
+  await fs.mkdir(at("shared/changed/SKILL.md"));
+  await fs.rm(at("home/.claude/skills/replaced"));
+  await fs.mkdir(at("home/.claude/skills/replaced/SKILL.md"), { recursive: true });
 
-  const result = await provider.apply(ctx, plan);
+  const result = await provider.apply(home, plan);
 
-  expect(result.items.map((item) => item.status)).toEqual(Array(5).fill("error"));
+  expect(Object.values(statuses(result.items))).toEqual(Array(5).fill("error"));
   const reasons = new Map(result.items.map((item) => [item.id, item.reason]));
   expect(reasons.get("skill:outside")).toMatch(/^notes\.md links outside/u);
   expect(reasons.get("skill:loop")).toMatch(/^parent links outside/u);
   expect(reasons.get("skill:alias")).toMatch(/next links outside/u);
-  await expect(fs.lstat(at("target", "skills"))).rejects.toThrow("ENOENT");
-});
-
-posixIt("leaves a Claude skill alone when it links to the workspace copy", async () => {
-  const hosted = at("target", "skills/review");
-  await writeFile(path.join(hosted, "docs.md"), "# Hosted\n");
-  await fs.symlink("docs.md", path.join(hosted, "SKILL.md"));
-  const skills = at("home/.claude/skills");
-  await fs.mkdir(skills, { recursive: true });
-  await fs.symlink(hosted, path.join(skills, "review"));
-
-  const result = await provider.apply({
-    ...ctx,
-    source: at("home/.claude"),
-    overwrite: true,
-  });
-
-  expect(result.items[0]?.status).toBe("warning");
-  expect(result.items[0]?.reason).toMatch(/overlap\. Move the skill .* different workspace/u);
-  expect(await fs.readlink(path.join(hosted, "SKILL.md"))).toBe("docs.md");
-});
-
-posixIt("keeps skill copies inside the workspace skills folder", async () => {
-  const skills = at("project", ".claude/skills");
-  await writeFile(at("project/shared/review/SKILL.md"), "# Skill\n");
-  await fs.mkdir(skills, { recursive: true });
-  await fs.symlink(at("project/shared/review"), path.join(skills, "%.."));
-  await writeFile(path.join(skills, "%./SKILL.md"), "# Skill\n");
-  await fs.symlink(at("project/shared/review"), path.join(skills, "nested"));
-  await fs.mkdir(at("target"), { recursive: true });
-  await fs.symlink(at("project/shared/review"), at("target", "skills"));
-
-  const result = await provider.apply({ ...ctx, overwrite: true });
-
-  expect(result.items.map((item) => [item.id, item.status])).toEqual([
-    ["skill-link:nested", "warning"],
-  ]);
-  expect(await fs.readdir(at("project/shared/review"))).toEqual(["SKILL.md"]);
-});
-
-posixIt("follows skill links only inside the imported project or copied home", async () => {
-  await writeFile(at("home/.agents/skills/review/SKILL.md"), "# Shared\n");
-  await writeFile(at("project-copy/own/SKILL.md"), "# Neighbor\n");
-  for (const skills of [at("home/.claude/skills"), at("project/.claude/skills")]) {
-    await fs.mkdir(skills, { recursive: true });
-    await fs.symlink(at("home/.agents/skills/review"), path.join(skills, "review"));
-  }
-  await fs.symlink(at("project-copy/own"), at("project/.claude/skills/neighbor"));
-  await writeFile(at("project/skills/own/SKILL.md"), "# Own\n");
-  await fs.symlink("../../skills/own", at("project/.claude/skills/own"));
-  await fs.symlink(at("project"), at("project-link"));
-
-  const project = await provider.apply({ ...ctx, source: at("project-link") });
-
-  const items = project.items.toSorted((a, b) => a.id.localeCompare(b.id));
-  expect(items.map((item) => [item.id, item.status])).toEqual([
-    ["skill-link:neighbor", "warning"],
-    ["skill-link:review", "warning"],
-    ["skill:own", "migrated"],
-  ]);
-  expect(project.items.find((item) => item.id === "skill-link:review")?.reason).toContain(
-    `outside ${at("project-link")}`,
-  );
-  expect(await fs.readdir(at("target/skills"))).toEqual(["own"]);
-
-  const dotClaude = await provider.plan({ ...ctx, source: at("project/.claude") });
-
-  expect(dotClaude.items.find((item) => item.id === "skill-link:review")?.reason).toContain(
-    `outside ${at("project")}`,
-  );
-
-  const user = await provider.apply({ ...ctx, source: at("home/.claude") });
-
-  expect(user.items.find((item) => item.id === "skill:review")?.status).toBe("migrated");
-  expect(await fs.readFile(at("target/skills/review/SKILL.md"), "utf8")).toBe("# Shared\n");
-});
-
-posixIt("follows links to any folder from the default Claude home", async () => {
-  vi.stubEnv("CLAUDE_CONFIG_DIR", at("home/.claude"));
-  await writeFile(at("elsewhere/SKILL.md"), "# Shared\n");
-  await fs.mkdir(at("home/.claude/skills"), { recursive: true });
-  await fs.symlink(at("elsewhere"), at("home/.claude/skills/review"));
-
-  const result = await provider.apply({ ...ctx, source: at("home/.claude") });
-
-  expect(result.items.find((item) => item.id === "skill:review")?.status).toBe("migrated");
-});
-
-posixIt("does not let a linked skill that already exists stop the import", async () => {
-  const skills = at("project/.claude/skills");
-  await writeFile(path.join(skills, "ordinary/SKILL.md"), "# Ordinary\n");
-  await writeFile(at("project/shared/SKILL.md"), "# New\n");
-  await fs.symlink(at("project/shared"), path.join(skills, "review"));
-  await writeFile(at("target/skills/review/SKILL.md"), "# Old\n");
-
-  const result = await provider.apply(ctx);
-
-  const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
-  expect(items.map((item) => [item.id, item.status])).toEqual([
-    ["skill-link:review", "warning"],
-    ["skill:ordinary", "migrated"],
-  ]);
-  expect(items[0]?.reason).toContain("Rerun with --overwrite");
-  expect(result.summary.conflicts).toBe(0);
-  expect(await fs.readFile(at("target/skills/review/SKILL.md"), "utf8")).toBe("# Old\n");
-});
-
-posixIt("refuses a project link that leaves the project after planning", async () => {
-  await writeFile(at("project/shared/review/SKILL.md"), "# Own\n");
-  await writeFile(at("elsewhere/SKILL.md"), "# Elsewhere\n");
-  const link = at("project/.claude/skills/review");
-  await fs.mkdir(path.dirname(link), { recursive: true });
-  await fs.symlink(at("project/shared/review"), link);
-  const plan = await provider.plan(ctx);
-  await fs.unlink(link);
-  await fs.symlink(at("elsewhere"), link);
-
-  const result = await provider.apply(ctx, plan);
-
-  expect(result.items[0]).toMatchObject({
-    status: "error",
-    reason: expect.stringContaining(`outside ${at("project")}`),
-  });
   await expect(fs.lstat(at("target/skills"))).rejects.toThrow("ENOENT");
 });
 
-posixIt("keeps an ordinary skill importable when links clash with its name", async () => {
-  const skills = at("project/.claude/skills");
-  await writeFile(path.join(skills, "code-review/SKILL.md"), "# Ordinary\n");
-  await writeFile(at("project/shared/SKILL.md"), "# Linked\n");
-  for (const name of ["code+review", "lint+fix", "lint fix"]) {
-    await fs.symlink(at("project/shared"), path.join(skills, name));
+posixIt("warns about links it cannot import and still imports the rest", async () => {
+  await writeFile(at("home/.claude/skills/code-review/SKILL.md"), "# Ordinary\n");
+  await writeFile(at("home/.claude/skills/skill:lint/SKILL.md"), "# Ordinary\n");
+  await writeFile(at("home/.claude/skills/%./SKILL.md"), "# Dot\n");
+  await writeFile(at("target/skills/hosted/SKILL.md"), "# Hosted\n");
+  await writeFile(at("target/skills/existing/SKILL.md"), "# Existing\n");
+  await writeFile(at("shared/SKILL.md"), "# Linked\n");
+  for (const name of ["code+review", "skill:code-review", "%..", "lint", "existing"]) {
+    await skillLink(name, at("shared"));
   }
+  await skillLink("hosted", at("target/skills/hosted"));
 
-  const result = await provider.apply(ctx);
+  const plan = await provider.plan(home);
+  const result = await provider.apply(home, plan);
 
-  const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
-  expect(items.map((item) => [item.id, item.status])).toEqual([
-    ["skill-link:code+review", "warning"],
-    ["skill-link:lint fix", "warning"],
-    ["skill-link:lint+fix", "warning"],
-    ["skill:code-review", "migrated"],
-  ]);
-  expect(items[0]?.reason).toMatch(/"code\+review" .* as "code-review"\. Rename the link/u);
+  expect(statuses(result.items)).toEqual({
+    "skill:code-review": "migrated",
+    "skill:skill-lint": "migrated",
+  });
   expect(result.summary.conflicts).toBe(0);
-  expect(await fs.readFile(at("target/skills/code-review/SKILL.md"), "utf8")).toBe("# Ordinary\n");
+  const skipped = plan.warnings?.filter((warning) => warning.startsWith("Skipped linked"));
+  const reasonFor = (name: string) => skipped?.find((warning) => warning.includes(`"${name}"`));
+  expect(skipped).toHaveLength(6);
+  expect(reasonFor("code+review")).toContain("Rename the link using only");
+  expect(reasonFor("skill:code-review")).toContain("Rename the link using only");
+  expect(reasonFor("%..")).toContain("Rename the link using only");
+  expect(reasonFor("lint")).toContain("uses the same name");
+  expect(reasonFor("existing")).toContain("Rerun with --overwrite");
+  expect(reasonFor("hosted")).toMatch(/overlap\. Move the skill .* different workspace/u);
+  expect(result.warnings).toEqual(expect.arrayContaining(skipped ?? []));
+  expect(await fs.readFile(at("target/skills/hosted/SKILL.md"), "utf8")).toBe("# Hosted\n");
 });
+
+posixIt.each(["project", "project/.claude", "copied/.claude"])(
+  "does not follow skill links when importing %s",
+  async (source) => {
+    const skills = source.endsWith(".claude") ? `${source}/skills` : `${source}/.claude/skills`;
+    await writeFile(at("outside/SKILL.md"), "# Outside\n");
+    await writeFile(at(skills, "own/SKILL.md"), "# Own\n");
+    await skillLink("review", at("outside"), skills);
+
+    const plan = await provider.plan({ ...ctx, source: at(source) });
+
+    expect(statuses(plan.items)).toEqual({ "skill:own": "planned" });
+    expect(plan.items.some((item) => item.source?.includes("review"))).toBe(false);
+    expect(plan.warnings?.join("\n")).toContain('"review". Links are followed only in your own');
+
+    await fs.rename(at(skills, "own"), at("moved"));
+    await skillLink("own", at("outside"), skills);
+    const result = await provider.apply({ ...ctx, source: at(source) }, plan);
+
+    expect(result.items.find((item) => item.id === "skill:own")).toMatchObject({
+      status: "error",
+      reason: expect.stringContaining("became a link after planning"),
+    });
+    await expect(fs.lstat(at("target/skills"))).rejects.toThrow("ENOENT");
+  },
+);
 
 posixIt.each(["identity-mismatch", "indeterminate", new Error("busy")])(
   "warns about unconfirmed cleanup (%s) without changing the item",
   async (outcome) => {
     cleanupOutcome.current = outcome;
-    const skills = at("project/.claude/skills");
-    await fs.mkdir(skills, { recursive: true });
     for (const name of ["bad", "good"]) {
-      await writeFile(at("project/shared", name, "SKILL.md"), "# Skill\n");
+      await writeFile(at("shared", name, "SKILL.md"), "# Skill\n");
       await writeFile(at("target/skills", name, "SKILL.md"), "# Old\n");
-      await fs.symlink(at("project/shared", name), path.join(skills, name));
+      await skillLink(name, at("shared", name));
     }
-    await fs.symlink("..", at("project/shared/bad/parent"));
+    await fs.symlink("..", at("shared/bad/parent"));
 
-    const result = await provider.apply({ ...ctx, overwrite: true });
+    const result = await provider.apply({ ...home, overwrite: true });
 
     const bad = result.items.find((item) => item.id === "skill:bad");
     const good = result.items.find((item) => item.id === "skill:good");
@@ -401,38 +320,3 @@ posixIt.each(["identity-mismatch", "indeterminate", new Error("busy")])(
     expect(warnings?.[0]).toContain(String(outcome));
   },
 );
-
-posixIt("stops when folders that link to each other multiply the copy", async () => {
-  const shared = at("project/shared");
-  await writeFile(path.join(shared, "SKILL.md"), "# Skill\n");
-  for (let level = 0; level < 10; level += 1) {
-    const dir = path.join(shared, `level-${level}`);
-    await fs.mkdir(dir);
-    if (level > 0) {
-      await fs.symlink(`../level-${level - 1}`, path.join(dir, "a"));
-      await fs.symlink(`../level-${level - 1}`, path.join(dir, "b"));
-    }
-  }
-  await fs.mkdir(at("project/.claude/skills"), { recursive: true });
-  await fs.symlink(shared, at("project/.claude/skills/review"));
-
-  const result = await provider.apply(ctx);
-
-  expect(result.items[0]).toMatchObject({
-    status: "error",
-    reason: expect.stringContaining("linked more than 100 times"),
-  });
-  await expect(fs.lstat(at("target/skills"))).rejects.toThrow("ENOENT");
-});
-
-posixIt("removes terminal control characters from skill error messages", async () => {
-  const shared = at("project/shared");
-  await writeFile(path.join(shared, "SKILL.md"), "# Skill\n");
-  await fs.symlink("..", path.join(shared, "up\u001b[2Jward"));
-  await fs.mkdir(at("project/.claude/skills"), { recursive: true });
-  await fs.symlink(shared, at("project/.claude/skills/review"));
-
-  const result = await provider.apply(ctx);
-
-  expect(result.items[0]?.reason).toMatch(/^upward links outside/u);
-});
