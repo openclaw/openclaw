@@ -16,13 +16,17 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
     );
 }
 
+function isPhpFileOption(token: string | undefined): boolean {
+  return token === "-f" || token === "--file";
+}
+
 export function phpScriptOperandIndex(argv: string[], literal: boolean): number | undefined {
   let index = 1;
   if (literal) {
     while (argv[index] === "-n" || argv[index] === "--no-php-ini") {
       index++;
     }
-    if (argv[index] === "-f" || argv[index] === "--file") {
+    if (isPhpFileOption(argv[index])) {
       return index + 1;
     }
   }
@@ -32,10 +36,11 @@ export function phpScriptOperandIndex(argv: string[], literal: boolean): number 
 
 function hasPhpUnbindableOption(argv: string[], scriptIndex?: number): boolean {
   const separator = scriptIndex === undefined ? -1 : argv.indexOf("--", scriptIndex + 1);
+  const checkAttachedIni = scriptIndex === undefined || isPhpFileOption(argv[scriptIndex - 1]);
   return argv.slice(1, separator === -1 ? undefined : separator).some((token) => {
     const normalized = token.trim().toLowerCase();
     return (
-      token.startsWith("-c") ||
+      (checkAttachedIni && token.startsWith("-c")) ||
       normalized === "-c" ||
       normalized.startsWith("-c=") ||
       normalized === "--php-ini" ||
