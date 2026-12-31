@@ -125,6 +125,7 @@ private struct ChatMessageMenu: View {
     let dismiss: () -> Void
     let more: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @AccessibilityFocusState private var focused: Bool
 
     var body: some View {
@@ -164,7 +165,10 @@ private struct ChatMessageMenu: View {
         }
         .padding(12)
         .background {
+            let shade = self.colorScheme == .light
+                ? OpenClawChatTheme.assistantText : Color(uiColor: OpenClawChatTheme.canvasUIColor)
             Rectangle().fill(.thinMaterial)
+                .overlay(shade.opacity(0.18))
                 .ignoresSafeArea()
                 .onTapGesture(perform: self.dismiss)
                 .accessibilityHidden(true)
