@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -191,14 +192,14 @@ private fun PluginRow(
 ) {
   val source = pluginSourceLabel(plugin.source)
   val status = if (restartRequired) nativeString("Restart required") else pluginStatusLabel(plugin.status)
-  val failed = plugin.status == GatewayPluginStatus.Failed
+  val statusAside = plugin.status == GatewayPluginStatus.Failed && LocalDensity.current.fontScale < 1.6f
   ClawRow(
     title = plugin.name,
-    detail = if (failed) source else nativeString("\$source · \$status", source, status),
+    detail = if (statusAside) source else nativeString("\$source · \$status", source, status),
     icon = pluginIcon(plugin.category),
     emphasized = true,
     detailSpacing = 2.dp,
-    trailing = if (failed) ({ PluginIssue(status) }) else null,
+    trailing = if (statusAside) ({ PluginIssue(status) }) else null,
     onClick = onClick,
   )
 }
