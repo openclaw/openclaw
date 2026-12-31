@@ -389,6 +389,38 @@ it("checks a predecessor discovered beside a later pause without submitting eith
   expect(requests).toEqual([requests[0], { ...requests[0], ...pending }]);
 });
 
+it("distinguishes a refused Resume from an older check discovered after the refusal", async () => {
+  const current = { ...recoveryTarget, runId: "next", generation: 3, createdAt: 456 };
+  const selected = { ...waitingChild("selected"), lastRunId: current.runId };
+  const pending = { operation: "resume", target: recoveryTarget };
+  const recent = { operation: "resume", target: current };
+  const requests: Record<string, unknown>[] = [];
+  const f = mountRows(() => [selected], false, {
+    recovery: (request) => {
+      requests.push(request);
+      if (request.operation) {
+        return requests.length === 2
+          ? { status: "rejected", actions: [], ...recent, reason: "Resume did not start." }
+          : { status: "unconfirmed", actions: [], ...pending };
+      }
+      return requests.length === 1
+        ? { status: "unconfirmed", actions: [], ...recent }
+        : { status: "available", target: current, actions: ["takeover"], pending };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await f.waitForCount(recoveryButtons, 2);
+  expect(f.panel.textContent).toContain("Resume (run 3): Resume did not start.");
+  expect(f.panel.textContent).toContain("Resume (run 2): Couldn’t confirm recovery.");
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(requests).toHaveLength(4));
+  const read = requests[0];
+  expect(requests).toEqual([read, { ...read, ...recent }, read, { ...read, ...pending }]);
+});
+
 it("does not offer an action for a successor ahead of the selected roster", async () => {
   const selected = { ...finishedChild("selected", "failed"), lastRunId: "old-run" };
   const recovery = vi.fn(() => ({
@@ -736,11 +768,14 @@ it.each([
   "availability first",
   "in progress first",
   "in progress last",
+  "pending receipt first",
+  "pending receipt last",
   "ineligible first",
   "ineligible last",
 ])("keeps same-run eligibility accurate after the exact Resume rejection (%s)", async (order) => {
   let row = waitingChild("selected");
   const inProgress = order.startsWith("in progress");
+  const pendingReceipt = order.startsWith("pending receipt");
   const ineligible = order.startsWith("ineligible");
   const retry = { status: "available", target: recoveryTarget, actions: ["retry"] };
   const rejected = createDeferred<unknown>();
@@ -785,18 +820,26 @@ it.each([
       actions: [],
       reason: "Resume did not start.",
     });
-  const offer = () =>
-    availability.resolve(
-      ineligible
-        ? { status: "inspect-only", actions: [] }
-        : inProgress
-          ? {
-              status: "inspect-only",
-              actions: [],
-              reason: "A recovery request is unconfirmed. Inspect the task before continuing.",
-            }
-          : retry,
-    );
+  const offer = () => {
+    if (pendingReceipt) {
+      availability.resolve({
+        status: "unconfirmed",
+        operation: "resume",
+        target: recoveryTarget,
+        actions: [],
+      });
+    } else if (ineligible || inProgress) {
+      availability.resolve({
+        status: "inspect-only",
+        actions: [],
+        ...(inProgress
+          ? { reason: "A recovery request is unconfirmed. Inspect the task before continuing." }
+          : {}),
+      });
+    } else {
+      availability.resolve(retry);
+    }
+  };
   if (order !== "status first" && order.endsWith("first")) {
     offer();
     await nextFrame();
@@ -828,7 +871,7 @@ it.each([
     check,
     check,
     read,
-    ...(inProgress ? [read] : []),
+    ...(inProgress || pendingReceipt ? [read] : []),
     { ...read, action: "retry", target: recoveryTarget },
   ]);
 });

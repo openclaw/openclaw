@@ -120,6 +120,12 @@ type RecoveryCheck = RecoveryRead & {
   outcome?: SubagentRecoveryResult;
 };
 
+function needsRecoveryRecheck({ readError, result }: Recovery): boolean {
+  return Boolean(
+    readError || (result?.status === "unconfirmed" && (!result.target || !result.operation)),
+  );
+}
+
 function matchesRecoveryCheck(
   result: Pick<SubagentRecoveryResult, "operation" | "target">,
   check: RecoveryCheck,
@@ -614,7 +620,7 @@ export class SubagentsPanelData {
     const { owner, request, version } = recovery;
     const check = { owner, request, version, target, operation, pending };
     this.unresolved.add(check);
-    recovery.checks = this.checksFor(owner);
+    recovery.checks = pending ? this.checksFor(owner) : [...recovery.checks, check];
     return check;
   }
 
@@ -639,7 +645,7 @@ export class SubagentsPanelData {
     }
     const checks = recovery.checks.filter((check) => !check.pending && !check.outcome);
     const unavailable = recovery.unavailable || checks.some((check) => check.unavailable);
-    const retry = Boolean(recovery.readError || recovery.result?.status === "unconfirmed");
+    const retry = needsRecoveryRecheck(recovery);
     const messages = recovery.checks.flatMap(({ operation, target, outcome, pending }) => {
       if (pending || (!outcome && checks.length !== 1)) {
         return [];
@@ -703,16 +709,16 @@ export class SubagentsPanelData {
     check: RecoveryCheck,
     submitted?: Recovery,
   ): boolean {
+    if (!check.outcome || current.readError || current.unavailable) {
+      return false;
+    }
+    if (current.result?.status === "unconfirmed") {
+      return check.outcome.status === "rejected" && matchesRecoveryCheck(current.result, check);
+    }
     const displayedRun =
       current.request.lastRunId ??
       current.checks.findLast((entry) => entry.version === current.version)?.target.runId;
-    if (
-      !check.outcome ||
-      current.readError ||
-      current.unavailable ||
-      current.result?.target ||
-      (displayedRun && displayedRun !== check.target.runId)
-    ) {
+    if (current.result?.target || (displayedRun && displayedRun !== check.target.runId)) {
       return false;
     }
     if (current.result) {
@@ -772,7 +778,7 @@ export class SubagentsPanelData {
         this.trackRecovery(recovery, pending.target, pending.operation);
       }
       if (result.status === "unconfirmed" && result.target && result.operation) {
-        recovery.result = undefined;
+        recovery.result = result;
         recovery.reason = undefined;
       } else if (
         result.target &&
@@ -820,7 +826,6 @@ export class SubagentsPanelData {
         if (this.recovery?.owner === recovery.owner && this.current(this.generation)) {
           if (
             this.recovery === recovery &&
-            recovery.result?.status === "inspect-only" &&
             unsettled.some((entry) => this.needsAvailability(recovery, entry))
           ) {
             void this.readRecovery(recovery);
@@ -841,7 +846,7 @@ export class SubagentsPanelData {
         void this.readRecovery(current, check);
       }
     }
-    if (current.readError || current.result?.status === "unconfirmed") {
+    if (needsRecoveryRecheck(current)) {
       void this.readRecovery(current);
     }
     this.changed();
