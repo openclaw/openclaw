@@ -345,7 +345,7 @@ struct ChatProviderAccountActions: View {
     var body: some View {
         let offersKey = self.model.canSetAPIKey && self.account.supportsAPIKey
         let offersCheck = self.model.canCheckConnection && self.account.isSignedIn
-        if offersKey || offersCheck {
+        if offersKey || offersCheck || self.message != nil {
             Section {
                 if offersKey {
                     if self.editingKey {
