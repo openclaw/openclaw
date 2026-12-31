@@ -3,6 +3,7 @@ import { isRouteBinding, listConfiguredBindings } from "../config/bindings.js";
 import type { AgentRouteBinding } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  normalizePeerConstraint,
   normalizeRouteBindingChannelId,
   normalizeRouteBindingId,
   normalizeRouteBindingRoles,
@@ -18,19 +19,13 @@ function resolveNormalizedBoundAccountMatch(binding: AgentRouteBinding) {
   if (!baseMatch) {
     return null;
   }
-  let peerId: string | undefined;
-  let peerKind: ChatType | undefined;
-  if (match.peer) {
-    peerId = normalizeRouteBindingId(match.peer.id) || undefined;
-    peerKind = normalizeChatType(match.peer.kind);
-    if (!peerId || !peerKind) {
-      return null;
-    }
+  const peer = normalizePeerConstraint(match.peer);
+  if (peer.state === "invalid") {
+    return null;
   }
   return {
     ...baseMatch,
-    peerId,
-    peerKind,
+    peer,
     guildId: normalizeRouteBindingId(match.guildId) || null,
     teamId: normalizeRouteBindingId(match.teamId) || null,
     roles: normalizeRouteBindingRoles(match.roles),
@@ -86,24 +81,16 @@ export function resolveFirstBoundAccountId(params: {
     if (!hasPeerContext) {
       return resolved.accountId;
     }
-    if (resolved.peerId === "*") {
-      if (
-        !resolved.peerKind ||
-        !normalizedPeerKind ||
-        !peerKindMatches(resolved.peerKind, normalizedPeerKind)
-      ) {
+    if (resolved.peer.state === "wildcard-kind") {
+      if (!normalizedPeerKind || !peerKindMatches(resolved.peer.kind, normalizedPeerKind)) {
         continue;
       }
       wildcardPeerMatch ??= resolved.accountId;
-    } else if (resolved.peerId) {
-      if (
-        resolved.peerKind &&
-        normalizedPeerKind &&
-        !peerKindMatches(resolved.peerKind, normalizedPeerKind)
-      ) {
+    } else if (resolved.peer.state === "valid") {
+      if (normalizedPeerKind && !peerKindMatches(resolved.peer.kind, normalizedPeerKind)) {
         continue;
       }
-      if (exactPeerIds.has(resolved.peerId)) {
+      if (exactPeerIds.has(resolved.peer.id)) {
         return resolved.accountId;
       }
     } else {
