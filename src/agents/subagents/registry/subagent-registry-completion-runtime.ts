@@ -143,7 +143,6 @@ function ownsChildSession(runs: Map<string, SubagentRunRecord>, entry: SubagentR
       : runs.values();
   for (const candidate of candidates) {
     if (
-      candidate.runId !== current.runId &&
       matchesSubagentChildSessionOwner(candidate, current.childSessionKey, agentId) &&
       compareSubagentRunGeneration(candidate, current) > 0
     ) {
