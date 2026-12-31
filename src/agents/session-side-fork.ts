@@ -4,6 +4,7 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   assertOperatorModelAllowed,
@@ -30,6 +31,7 @@ import type {
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
+import { isCliProvider } from "./model-selection.js";
 import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.js";
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
@@ -86,9 +88,19 @@ export class SideQuestionUnavailableError extends Error {
   }
 }
 
-async function findUndeclaredCliBackend(
-  params: SessionSideForkParams & { agentId: string },
-): Promise<string | undefined> {
+async function resolveSideForkCliSelection(params: SessionSideForkParams & { agentId: string }) {
+  const runtime = resolveSessionRuntimeOverrideForProvider({
+    provider: params.provider,
+    entry: params.sessionEntry,
+    cfg: params.cfg,
+  });
+  if (
+    runtime &&
+    (runtime === resolveSessionPinnedHarnessId(params.sessionEntry) ||
+      !isCliProvider(runtime, params.cfg))
+  ) {
+    return undefined;
+  }
   const authSelection = await resolveSessionAuthSelection({
     cfg: params.cfg,
     provider: params.provider,
@@ -100,13 +112,13 @@ async function findUndeclaredCliBackend(
     isNewSession: params.isNewSession,
   });
   const backend = resolveCliBackendForDispatch({
-    provider: params.provider,
+    provider: runtime ?? params.provider,
     model: params.model,
     agentId: params.agentId,
     authProfileId: authSelection?.profileId,
     config: params.cfg,
   });
-  return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
+  return backend ? { backend, authSelection } : undefined;
 }
 
 const SIDE_QUESTION_NO_TASK =
@@ -165,10 +177,10 @@ export async function runSessionSideFork(
     overrideSeconds: params.opts?.timeoutOverrideSeconds,
     overrideMs: params.opts?.timeoutOverrideMs,
   });
-  const fork = async (auth?: {
-    profileId?: string;
-    source?: "auto" | "user";
-  }): Promise<SessionSideForkResult> => {
+  const fork = async (
+    auth?: { profileId?: string; source?: "auto" | "user" },
+    cliBackend?: string,
+  ): Promise<SessionSideForkResult> => {
     const { sessionKey, storePath } = params;
     if (!sessionKey || !storePath) {
       throw new Error("No active session transcript.");
@@ -197,7 +209,7 @@ export async function runSessionSideFork(
       ...(params.forkModel === "latest-turn"
         ? {}
         : {
-            currentModel: { provider: params.provider, model: params.model, auth },
+            currentModel: { provider: params.provider, model: params.model, auth, cliBackend },
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
@@ -289,10 +301,13 @@ export async function runSessionSideFork(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const undeclaredCliBackend =
+    const cliSelection =
       typeof params.prompt === "string"
         ? undefined
-        : await findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
+        : await resolveSideForkCliSelection({ ...params, agentId: sessionAgentId });
+    const undeclaredCliBackend = !cliSelection?.backend.subscriptionAuthDispatch
+      ? cliSelection?.backend.id
+      : undefined;
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
         "runtime-unsupported",
@@ -354,6 +369,15 @@ export async function runSessionSideFork(
       return harness;
     };
     const harness = await prepareHarness(params.provider, params.model);
+    if (cliSelection?.backend.subscriptionAuthDispatch && !harness.runSideQuestion) {
+      return await fork(
+        {
+          profileId: cliSelection.authSelection?.profileId,
+          source: cliSelection.authSelection?.source,
+        },
+        cliSelection.backend.provider,
+      );
+    }
     const runHarnessSideFork = async (
       selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,

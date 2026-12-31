@@ -128,6 +128,7 @@ type SessionForkTurnInput = Pick<
 type SessionForkModel = {
   provider: string;
   model: string;
+  cliBackend?: string;
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
 };
@@ -1080,6 +1081,7 @@ async function runSessionForkInner(
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
       ...(cacheRead ? {} : { cliBackendDispatch: "subscription-auth" as const }),
+      ...(params.model.cliBackend ? { selectedCliBackend: params.model.cliBackend } : {}),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
       ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
@@ -1188,6 +1190,7 @@ export async function forkSessionLatestTurn<T>(
     currentModel?: {
       provider: string;
       model: string;
+      cliBackend?: string;
       auth?: { profileId?: string; source?: "auto" | "user" };
     };
     /** Runs for this owner may proceed concurrently within the background budget. */
@@ -1261,6 +1264,7 @@ export async function forkSessionLatestTurn<T>(
       ? {
           provider: sessionForkModel.provider,
           model: sessionForkModel.model,
+          ...(input.currentModel.cliBackend ? { cliBackend: input.currentModel.cliBackend } : {}),
           ...(input.currentModel.auth.profileId
             ? {
                 authProfileId: input.currentModel.auth.profileId,

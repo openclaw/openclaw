@@ -170,7 +170,11 @@ it("forks on the caller's current model with the session's selected auth profile
       },
     });
     onTestFinished(() => spy.mockRestore());
-    const fork = (runId: string, auth?: { profileId?: string; source?: "auto" | "user" }) =>
+    const fork = (
+      runId: string,
+      auth?: { profileId?: string; source?: "auto" | "user" },
+      cliBackend?: string,
+    ) =>
       forkSessionLatestTurn({
         cfg: {},
         agentId: scope.agentId,
@@ -183,7 +187,12 @@ it("forks on the caller's current model with the session's selected auth profile
         },
         prompt: "what changed?",
         tools: [],
-        currentModel: { provider: "openai", model: "gpt-channel", ...(auth ? { auth } : {}) },
+        currentModel: {
+          provider: "openai",
+          model: "gpt-channel",
+          ...(auth ? { auth } : {}),
+          cliBackend,
+        },
         operatorAuthority: undefined,
         runId,
         timeoutMs: 30_000,
@@ -206,6 +215,8 @@ it("forks on the caller's current model with the session's selected auth profile
     });
     await fork("resolved-no-auth-fork-run", {});
     expect(spy.mock.calls[2]?.[0]?.authProfileId).toBeUndefined();
+    await fork("selected-cli-fork-run", {}, "fixture-cli");
+    expect(spy.mock.calls[3]?.[0]).toMatchObject({ selectedCliBackend: "fixture-cli" });
   });
 });
 
