@@ -348,7 +348,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
     onSettled(() => {
       const trigger = picker;
       if (!trigger || !focusTarget) {
-        return;
+        return undefined;
       }
       trigger.focus({ preventScroll: true });
       return () =>
