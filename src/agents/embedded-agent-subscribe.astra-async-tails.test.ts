@@ -1899,6 +1899,12 @@ it.each<{
     recover: false,
     delivered: sameItem ? [] : ["[[reply_to_\ncurrent]] NO_REPLY"],
   })),
+  {
+    text: 'Tool call: lookup\nArguments: {\n  "query":"internal output"\n}',
+    enforce: false,
+    recover: true,
+    delivered: [answer],
+  },
   { text: "Tool result: <final>Done.</final>", recover: true, delivered: [answer] },
   {
     text: "Tool result: <think>\nCounter B.",

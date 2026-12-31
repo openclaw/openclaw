@@ -1,9 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import {
-  consumeLineBreak,
-  skipHorizontalWhitespace,
-  skipWhitespace,
-} from "../../tool-call-repair/src/grammar.js";
+import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
 import { stripPlainTextToolCallBlocks } from "../../tool-call-repair/src/payload.js";
 import {
   INTERNAL_TRACE_LINE_RE,
@@ -410,26 +406,23 @@ function stripStructuredTracePayloads(
   let cursor = 0;
   let result = "";
   for (const match of text.matchAll(/^[^\n]+/gm)) {
-    if (match.index < cursor || !isTrace(match[0])) {
+    if (match.index < cursor) {
       continue;
     }
-    const opening = match[0].search(/[[{]/);
-    const prefix = opening < 0 ? match[0] : match[0].slice(0, opening);
-    const label = prefix.trim().replace(INTERNAL_TRACE_LINE_RE, "").trim();
-    if (
-      label &&
-      !/^(?:[\w.-]+|(?:[\w.-]+\s+)?(?:args|arguments|parameters|input)\s*[:=])$/i.test(label)
-    ) {
+    const line = match[0].trimStart();
+    const head = INTERNAL_TRACE_LINE_RE.exec(line);
+    if (!head) {
       continue;
     }
-    const from = match.index + prefix.length;
-    const start = skipWhitespace(text, from);
-    if (
-      text[start] !== "{" &&
-      !(text[start] === "[" && /^\[\s*(?:[[{"\d-]|true\b|false\b|null\b)/.test(text.slice(start)))
-    ) {
+    const from = match.index + match[0].length - line.length + head[0].length;
+    const prefix =
+      /^(?:[ \t]*[\w.-]+)?\s*(?:(?:args|arguments|parameters|input)\s*[:=]\s*)?(?=\{|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/i.exec(
+        text.slice(from),
+      );
+    if (!prefix) {
       continue;
     }
+    const start = from + prefix[0].length;
     if (isInsideCode(match.index, (regions ??= findCodeRegions(text)))) {
       continue;
     }

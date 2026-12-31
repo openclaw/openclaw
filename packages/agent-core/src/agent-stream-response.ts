@@ -261,42 +261,45 @@ export async function streamAgentResponse(
         };
       }),
     );
+    const updates = new Map<number, Extract<AgentMessage, { role: "user" }>[]>();
+    for (const message of messages) {
+      if (
+        message.role === "user" &&
+        message.operatorMessage?.turnScoped &&
+        message.runtimeContext
+      ) {
+        const group = updates.get(message.timestamp) ?? [];
+        group.push(message);
+        updates.set(message.timestamp, group);
+      }
+    }
+    if (!updates.size) {
+      return converted;
+    }
     let restored: Context["messages"] | undefined;
-    let index = 0;
-    for (const original of messages) {
-      if (original.role !== "user") {
+    for (const [index, row] of converted.entries()) {
+      if (row.role !== "user" || (row.operatorMessage && row.runtimeContext)) {
         continue;
       }
-      while (index < converted.length && converted[index]?.role !== "user") {
-        index++;
-      }
-      const row = converted[index++];
-      if (
-        !original.operatorMessage?.turnScoped ||
-        !original.runtimeContext ||
-        row?.role !== "user" ||
-        row.timestamp !== original.timestamp ||
-        (row.operatorMessage && row.runtimeContext)
-      ) {
+      const candidates = updates.get(row.timestamp);
+      if (!candidates) {
         continue;
       }
-      if (
-        row.content !== original.content &&
-        !(
-          typeof original.content === "string" &&
-          Array.isArray(row.content) &&
-          row.content.every((block) => block.type === "text") &&
-          row.content.map((block) => block.text).join("") === original.content
-        )
-      ) {
-        continue;
+      const content =
+        Array.isArray(row.content) && row.content.every((block) => block.type === "text")
+          ? row.content.map((block) => block.text).join("")
+          : row.content;
+      const original = candidates.find(
+        (candidate) => candidate.content === row.content || candidate.content === content,
+      );
+      if (original) {
+        restored ??= converted.slice();
+        restored[index] = {
+          ...row,
+          operatorMessage: original.operatorMessage,
+          runtimeContext: original.runtimeContext,
+        };
       }
-      restored ??= converted.slice();
-      restored[index - 1] = {
-        ...row,
-        operatorMessage: original.operatorMessage,
-        runtimeContext: original.runtimeContext,
-      };
     }
     return restored ?? converted;
   };

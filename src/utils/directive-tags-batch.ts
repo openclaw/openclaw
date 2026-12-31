@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   createInlineReplyTagReader,
   collectDeliveryDirectiveEdits,
+  stripDeliveryDirectives,
 } from "../../packages/markdown-core/src/inline-reply-tags.js";
 import {
   createTextPartCodeRegionResolver,
@@ -372,10 +373,16 @@ export function stripInlineDirectiveTagsForDelivery(
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
 ): StripInlineDirectiveTagsResult {
-  return expectDefined(
-    stripInlineDirectivePartsForDelivery([text], options)[0],
-    "single delivery directive part",
-  );
+  const stripped = stripDeliveryDirectives(text);
+  return stripped === text
+    ? { text, changed: false }
+    : {
+        text: trimTextPreservingCode(
+          stripped,
+          options?.preserveTrailingWhitespace ? "start" : "both",
+        ),
+        changed: true,
+      };
 }
 
 export function parseInlineDirectives(

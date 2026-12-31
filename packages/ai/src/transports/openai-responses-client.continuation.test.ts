@@ -1833,6 +1833,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "lost state",
       "lost with guidance",
       "lost with queued context",
+      "lost after abort",
       "new input",
     ].flatMap((change) =>
       [
@@ -2004,7 +2005,22 @@ describe("native OpenAI Responses SSE continuation", () => {
           return send(restoreSplitResponses(messages).map(standardFields));
         }
         const agent = new Agent({
-          initialState: { model: requestModel, messages },
+          initialState: {
+            model: requestModel,
+            messages:
+              change === "lost after abort"
+                ? [
+                    {
+                      role: "custom",
+                      customType: "openclaw:turn-aborted",
+                      display: false,
+                      content: "Stopped earlier.",
+                      timestamp: 0,
+                    },
+                    ...messages,
+                  ]
+                : messages,
+          },
           convertToLlm: (rows) =>
             rows
               .filter(

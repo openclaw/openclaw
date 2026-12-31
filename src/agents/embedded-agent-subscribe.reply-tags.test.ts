@@ -56,6 +56,28 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it.each([true, false])(
+    "checks provider identity for a pending final opener (same=%s)",
+    async (same) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const message = {
+        ...textAssistant(""),
+        content: ["<final", ">Done.</final>"].map((text, i) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: same ? "one" : "item-" + i,
+          }),
+        })),
+      };
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(same ? "Done." : "");
+    },
+  );
   it.each([
     ["<fin", "al>"],
     ["<final", ">"],
