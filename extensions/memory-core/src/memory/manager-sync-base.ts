@@ -604,7 +604,7 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
+      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
