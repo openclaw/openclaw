@@ -11,7 +11,6 @@ const imports = `
   import {contextParams, createRuntimeBuilder} from ${JSON.stringify(new URL("./registry-runtime.channel-ingress.test-support.js", import.meta.url).href)};
 `;
 
-/** Run a slot-history probe in a child with `--expose-gc` and read its single JSON line. */
 async function runRetentionProbe(body: string) {
   const fixture = spawn(
     process.execPath,
@@ -34,9 +33,6 @@ async function runRetentionProbe(body: string) {
   return JSON.parse(stdout) as Record<string, unknown>;
 }
 
-// Channel generations on one Gateway root displace each other. The slot history must retain only
-// the live owner: left owning its predecessors, it pins one whole retired plugin registry per
-// generation for the Gateway root's lifetime, and every supersession walk crosses all of them.
 describe("channel Gateway slot history retention", () => {
   it("releases failed replacement generations", async () => {
     const result = await runRetentionProbe(`
@@ -53,22 +49,20 @@ describe("channel Gateway slot history retention", () => {
       );
       const liveBeforeFailures = retained?.() === gatewayContext;
 
-      // Each candidate claims the slot on the same Gateway root, then retires without committing.
       const generations = [];
-      const failOneGeneration = (tracked) => {
+      const failOneGeneration = () => {
         const candidate = createRuntimeBuilder({
           origin: "bundled",
           id: first.record.id,
           gatewayContextResolver,
         });
         markPluginRegistryRetired(candidate.registryBuilder.registry);
-        if (tracked) generations.push(new WeakRef(candidate.registryBuilder.registry));
+        generations.push(new WeakRef(candidate.registryBuilder.registry));
       };
-      for (let index = 0; index < 6; index++) failOneGeneration(index < 5);
+      for (let index = 0; index < 6; index++) failOneGeneration();
 
-      // The live owner is still held, so nothing below collects by losing its own root.
-      const supersededAfterFailures = isChannelRecordSuperseded(first.record);
       await collectForRetentionCheck("channel-gateway-slot-failed");
+      const supersededAfterFailures = isChannelRecordSuperseded(first.record);
       console.log(JSON.stringify({
         liveBeforeFailures,
         supersededAfterFailures,
@@ -78,11 +72,10 @@ describe("channel Gateway slot history retention", () => {
       }));
     `);
     expect(result).toEqual({
-      // A retired candidate never superseded the predecessor, and never owned the slot.
       liveBeforeFailures: true,
       supersededAfterFailures: false,
       liveOwnerStillHeld: true,
-      trackedGenerations: 5,
+      trackedGenerations: 6,
       retainedGenerations: 0,
     });
   }, 120_000);
@@ -96,7 +89,6 @@ describe("channel Gateway slot history retention", () => {
         id: "committed-channel-owner",
         gatewayContextResolver,
       });
-      // The first generation stays held, exactly as a long-lived admitted binding holds it.
       const oldest = live;
       const ingress = await oldest.resolveIngress("person-a", {channelId: oldest.record.id});
       const retained = readChannelContextGatewayContextResolver(
@@ -104,7 +96,6 @@ describe("channel Gateway slot history retention", () => {
       );
       const liveBeforeReplacements = retained?.() === gatewayContext;
 
-      // Commit leaves the successor live and retires the predecessor's registry.
       const generations = [];
       const commitOneGeneration = (tracked) => {
         const successor = createRuntimeBuilder({
@@ -116,14 +107,12 @@ describe("channel Gateway slot history retention", () => {
         if (tracked) generations.push(new WeakRef(live.registryBuilder.registry));
         live = successor;
       };
-      // The oldest generation is held by this fixture, so only generations 1..5 are tracked.
       for (let index = 0; index < 7; index++) commitOneGeneration(index >= 1 && index <= 5);
 
+      await collectForRetentionCheck("channel-gateway-slot-committed");
       const supersededLive = isChannelRecordSuperseded(live.record);
-      // Redeeming the stale binding runs the production fence over the chain.
       const staleBindingRedeems = retained?.() === gatewayContext;
       const supersededOldest = isChannelRecordSuperseded(oldest.record);
-      await collectForRetentionCheck("channel-gateway-slot-committed");
       console.log(JSON.stringify({
         liveBeforeReplacements,
         staleBindingRedeems,
@@ -136,11 +125,8 @@ describe("channel Gateway slot history retention", () => {
     `);
     expect(result).toEqual({
       liveBeforeReplacements: true,
-      // Compacting the chain must not soften the fence: the oldest generation is still
-      // reported superseded and its binding still refuses to resolve.
       staleBindingRedeems: false,
       supersededOldest: true,
-      // The newest committed generation owns the slot and nothing supersedes it.
       supersededLive: false,
       liveOwnerStillHeld: true,
       trackedGenerations: 5,

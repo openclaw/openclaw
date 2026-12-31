@@ -5,10 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gateway.js";
-import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
-import { createHostChannelInboundEventContextBuilder } from "../../channels/inbound-event/host-context-builder.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
-import { createHostChannelIngressRuntime } from "../../channels/message-access/runtime.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -26,7 +23,12 @@ import {
   resetAgentRunRegistryForTest,
 } from "../../infra/agent-run-registry.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
-import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import { createRuntimeBuilder } from "../../plugins/registry-runtime.channel-ingress.test-support.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   createOpenClawTestState,
@@ -45,7 +47,12 @@ const SCOPE = "operator.read";
 type ChannelLifecycle = "live" | "unbound" | "retired" | "replaced";
 
 let state: OpenClawTestState | undefined;
+const registrations = new Set<ReturnType<typeof createRuntimeBuilder>>();
 afterEach(async () => {
+  for (const registration of registrations) {
+    markPluginRegistryRetired(registration.registryBuilder.registry);
+  }
+  registrations.clear();
   clearRuntimeConfigSnapshot();
   await state?.cleanup();
   state = undefined;
@@ -107,32 +114,35 @@ async function prepareChannelBoundResolver(params: {
   successorGateway: GatewayRequestContext;
 }) {
   let successorResolutions = 0;
-  const owner = {
-    channelId: "discord",
-    isLive: () => live,
-    // The Gateway never goes away; only the channel lifetime is revoked.
-    resolveGatewayContext: () => params.gatewayContext,
-  };
-  let live = true;
+  const gatewayRoot = () => params.gatewayContext;
+  const channel = createRuntimeBuilder({
+    origin: "bundled",
+    id: "discord",
+    gatewayContextResolver: gatewayRoot,
+  });
+  registrations.add(channel);
   const revoke = () => {
-    live = false;
     if (params.lifecycle === "replaced") {
-      createHostChannelIngressRuntime({
-        channelId: "discord",
-        isLive: () => true,
-        resolveGatewayContext: () => {
-          successorResolutions += 1;
-          return params.successorGateway;
-        },
-      });
+      const resolveSuccessor = () => {
+        successorResolutions += 1;
+        return params.successorGateway;
+      };
+      bindGatewayContextResolver(resolveSuccessor, gatewayRoot);
+      registrations.add(
+        createRuntimeBuilder({
+          origin: "bundled",
+          id: "discord",
+          gatewayContextResolver: resolveSuccessor,
+        }),
+      );
+      return;
     }
+    markPluginRegistryRetired(channel.registryBuilder.registry);
   };
 
   const sessionKey = "agent:main:discord:direct:person-42";
-  const ingress = await createHostChannelIngressRuntime(owner).resolveStable({
+  const ingress = await channel.resolveIngress("person-42", {
     channelId: "discord",
-    accountId: "primary",
-    subject: { stableId: "person-42" },
     conversation: { kind: "direct", id: "dm-1" },
     contextBinding: {
       agentId: "main",
@@ -140,16 +150,10 @@ async function prepareChannelBoundResolver(params: {
       messageId: "msg-1",
       inboundEventKind: "user_request",
     },
-    dmPolicy: "allowlist",
-    groupPolicy: "disabled",
-    allowFrom: ["person-42"],
   });
-  const context = await createHostChannelInboundEventContextBuilder(
-    buildChannelInboundEventContext,
-    owner,
-  )({
+  const context = channel.buildContext({
     channel: "discord",
-    accountId: "primary",
+    accountId: "default",
     messageId: "msg-1",
     from: "discord:user:person-42",
     sender: { id: "person-42" },

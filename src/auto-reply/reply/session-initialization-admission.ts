@@ -280,7 +280,6 @@ export async function resolveReplySessionPreprocessingState(
   };
 }
 
-/** Finalize the session payload without dropping its private channel admission carrier. */
 export function createReplySessionTemplateContext({
   source,
   bodyStripped,

@@ -3,6 +3,7 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
+import { releaseGatewayRootChannelSlot } from "./channel-gateway-root-slots.js";
 import { summarizePluginRetirementResults } from "./host-hook-cleanup-result.js";
 import { PluginLoaderCacheState } from "./loader-cache-state.js";
 import {
@@ -285,6 +286,7 @@ function closePluginRegistryAdmissions(
     for (const record of registry.plugins) {
       const owner = resolvePluginInstanceOwner(record, registry);
       if (owner.registry === registry) {
+        releaseGatewayRootChannelSlot(record);
         if (revokeRecords || !owner.instance) {
           owner.revoked = true;
         }
@@ -453,6 +455,7 @@ export function resolveReplacedBorrowedRegistry(registryView: PluginRegistry) {
 }
 
 export function revokePluginRecord(registry: PluginRegistry, record: PluginRecord): void {
+  releaseGatewayRootChannelSlot(record);
   resolvePluginInstanceOwner(record, registry).revoked = true;
 }
 

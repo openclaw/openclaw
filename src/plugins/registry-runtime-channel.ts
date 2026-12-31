@@ -63,7 +63,6 @@ export function createRegisteredChannelRuntimeResolver(
     registeredRuntimeRecordById.set(record.id, record);
     const scopedGatewayContext = claimChannelGatewayContext({
       resolveGatewayContext: getGatewayContextResolver(registryParams.runtime.subagent),
-      registry,
       record,
       ownsLiveRegistrySlot,
     });
