@@ -22,7 +22,10 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { suspendSession } from "../../agents/session-suspension.js";
-import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import {
+  captureAgentWorkspaceReadiness,
+  runWithAgentWorkspaceReadiness,
+} from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -736,15 +739,19 @@ async function executeAgentTurnOutcome(
       try {
         const execution = await prepareReplyTurnExecution(executionParams, runId);
         let workspaceLease: CronWorkspaceLease | undefined;
+        let pendingLease: Promise<void> | undefined;
         try {
           execution.preparedRunAdmission.assertSourceCurrent();
           const run = executionParams.followupRun.run;
+          const entry = executionParams.getActiveSessionEntry();
+          const sessionKey = executionParams.sessionKey ?? run.sessionKey;
+          const readiness = captureAgentWorkspaceReadiness(sessionKey);
           if (run.scheduledAutomation) {
             const { prepareCronSessionWorktree } = await import("../../cron/run-workspace.js");
             execution.preparedRunAdmission.assertSourceCurrent();
             const workspace = await prepareCronSessionWorktree({
-              sessionKey: executionParams.sessionKey ?? run.sessionKey ?? run.sessionId,
-              entry: executionParams.getActiveSessionEntry(),
+              sessionKey: sessionKey ?? run.sessionId,
+              entry,
               workspaceDir: run.workspaceDir,
               cwd: run.cwd,
               assertCurrent: () => {
@@ -762,23 +769,44 @@ async function executeAgentTurnOutcome(
                 [{ kind: "runtime-instruction", text: workspace.notice }],
               );
             }
+          } else if (entry?.worktree) {
+            const { id } = entry.worktree;
+            const retain = async () => {
+              const { acquireWorktreeRunLease } =
+                await import("../../agents/worktrees/run-lease.js");
+              execution.preparedRunAdmission.assertSourceCurrent();
+              execution.deferredLifecycle.signal?.throwIfAborted();
+              workspaceLease = await acquireWorktreeRunLease(id);
+            };
+            if (readiness?.isReady?.() === false) {
+              pendingLease = readiness.waitUntilReady().then(retain);
+              void pendingLease.catch(() => {});
+            } else {
+              await retain();
+            }
           }
           execution.preparedRunAdmission.assertSourceCurrent();
-          return await executeAgentTurnInternalLoop(
-            executionParams,
-            runId,
-            commitTerminalOutcome,
-            prepareMcpAppModelContext,
-            execution.preparedRunAdmission,
-            execution.admittedRunContext,
-            execution.deferredLifecycle,
-            compaction,
-            execution.scheduledMessageActionTurnCapability,
-          );
+          const execute = () =>
+            executeAgentTurnInternalLoop(
+              executionParams,
+              runId,
+              commitTerminalOutcome,
+              prepareMcpAppModelContext,
+              execution.preparedRunAdmission,
+              execution.admittedRunContext,
+              execution.deferredLifecycle,
+              compaction,
+              execution.scheduledMessageActionTurnCapability,
+            );
+          const ready = pendingLease;
+          return await (ready && readiness
+            ? runWithAgentWorkspaceReadiness({ ...readiness, waitUntilReady: () => ready }, execute)
+            : execute());
         } finally {
           try {
             await execution.close();
           } finally {
+            await pendingLease?.catch(() => {});
             await workspaceLease?.release();
           }
         }

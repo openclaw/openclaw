@@ -419,12 +419,21 @@ it(
         normal.key,
       );
       expect(initialPrefix).toBe(preparedPrefix);
-      finishText(prepared.response, "Prepared prompt matches.", "normal");
+      const remove = () => client.request("worktrees.remove", { id: normal.worktree.id });
+      try {
+        await expect(remove()).rejects.toThrow(/busy|in use/);
+        expect(
+          await fs.readFile(path.join(normal.worktree.path, "src/remaining.txt"), "utf8"),
+        ).toBe(fileContents);
+      } finally {
+        finishText(prepared.response, "Prepared prompt matches.", "normal");
+      }
       await expectRun(normalRun.runId);
       expect(
         (await readRegistryWorktrees(process.env)).find((row) => row.id === normal.worktree.id)
           ?.lastActiveAt,
       ).toBeGreaterThanOrEqual(resumedAt);
+      await expect(remove()).resolves.toMatchObject({ removed: true });
 
       for (const toolName of ["write", "message"] as const) {
         for (const revoked of [false, true]) {
