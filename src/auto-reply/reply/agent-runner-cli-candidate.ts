@@ -76,7 +76,7 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
-  const event = turn.followupRun.run.internalEventExecution;
+  const eventExecution = turn.followupRun.run.internalEventExecution;
   const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
@@ -473,8 +473,8 @@ export async function runCliFallbackCandidate(
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
             beforePrompt: scheduledNoticePrompt(params.runId),
-            execCompletion: event?.execCompletion,
-            privateExecWake: event?.privateExecWake,
+            execCompletion: eventExecution?.execCompletion,
+            privateExecWake: eventExecution?.privateExecWake,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
