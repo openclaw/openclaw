@@ -1,3 +1,4 @@
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   bindOwnedSessionTranscriptWrites,
   withOwnedSessionTranscriptWrites,
@@ -160,7 +161,18 @@ export async function runEmbeddedAttemptExecutionPhase(
     callback
       ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
       : undefined;
-  const onBlockReply = bindTranscriptCallback(attempt.onBlockReply);
+  const { onBlockReply: deliverBlockReply } = attempt;
+  const waitForSandboxWorkspace = input.setup.sandbox?.workspaceSync?.wait;
+  const onBlockReply = bindTranscriptCallback(
+    deliverBlockReply && waitForSandboxWorkspace
+      ? async (...args: Parameters<typeof deliverBlockReply>) => {
+          if (resolveSendableOutboundReplyParts(args[0]).hasMedia) {
+            await waitForSandboxWorkspace();
+          }
+          return await deliverBlockReply(...args);
+        }
+      : deliverBlockReply,
+  );
   const onBlockReplyFlush = bindTranscriptCallback(attempt.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,

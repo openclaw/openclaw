@@ -215,3 +215,32 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
       .map(({ data }) => [data.toolCallId, data.outcome]),
   ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
 });
+
+it("waits for sandbox changes only before tools that read the project folder", async () => {
+  const order: string[] = [];
+  const run = async (name: string) => {
+    const tool: AnyAgentTool = {
+      name,
+      label: name,
+      description: "Record when the tool runs",
+      parameters: Type.Object({}),
+      async execute() {
+        order.push(name);
+        return { content: [], details: {} };
+      },
+    };
+    await wrapToolWithBeforeToolCallHook(
+      tool,
+      {
+        settleSandboxWorkspace: async () => {
+          order.push("copied");
+        },
+      },
+      { emitDiagnostics: false },
+    ).execute(`call-${name}`, {});
+  };
+  await run("exec");
+  await run("edit");
+  await run("sessions_spawn");
+  expect(order).toEqual(["exec", "edit", "copied", "sessions_spawn"]);
+});

@@ -103,6 +103,16 @@ export function createStartingSandboxContext(
     ...planned,
     backend,
     fsBridge,
+    workspaceSync: {
+      defer: () =>
+        void start.then(
+          (sandbox) => sandbox.workspaceSync?.defer(),
+          () => undefined,
+        ),
+      wait: async () => await started?.workspaceSync?.wait(),
+      settle: async () => await started?.workspaceSync?.settle(),
+      finish: async () => await started?.workspaceSync?.finish(),
+    },
     [Symbol.dispose]: () =>
       void start.then(
         () => planned[Symbol.dispose]?.(),

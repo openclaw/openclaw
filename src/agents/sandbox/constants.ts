@@ -15,6 +15,24 @@ export const DEFAULT_SANDBOX_MAX_AGE_DAYS = 7;
 
 export const SANDBOX_COMMAND_MAX_BUFFER_BYTES = 100 * 1024 * 1024;
 
+export const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
+  "apply_patch",
+  "edit",
+  "exec",
+  "view_image",
+  "process",
+  "read",
+  "session_status",
+  "sessions_history",
+  "sessions_list",
+  "sessions_search",
+  "sessions_yield",
+  "progress_card",
+  "web_fetch",
+  "web_search",
+  "write",
+]);
+
 export const DEFAULT_TOOL_ALLOW = [
   "exec",
   "process",
