@@ -134,6 +134,37 @@ export function tryResolveResidentNoopSessionEntryPatch(params: {
   return { resolved: false, resident, retainedEntry };
 }
 
+export function decodeSessionEntryPatchDelta(
+  candidate: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+  publication: SessionEntryReplacementPublication | undefined,
+  retainedEntry: SessionEntry | undefined,
+): SessionEntry | undefined {
+  const delta = candidate.entryDelta;
+  if (!delta) {
+    return undefined;
+  }
+  if (!retainedEntry) {
+    throw new Error("Session patch delta omitted its retained preimage");
+  }
+  const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
+  for (const key of delta.removed) {
+    Reflect.deleteProperty(entry, key);
+  }
+  publication?.current.set(delta.sessionKey, attachSessionEntrySnapshots({ ...entry }, {}, "list"));
+  if (publication?.fullEntries) {
+    publication.fullEntries = new Map(publication.fullEntries).set(delta.sessionKey, entry);
+  }
+  const actor = publication?.actorPostimages?.get(delta.sessionKey);
+  if (actor) {
+    actor.entry = entry;
+  }
+  if (delta.returnEntry) {
+    candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
+  }
+  delete candidate.entryDelta;
+  return entry;
+}
+
 export async function patchSessionEntryInWorker(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
@@ -175,45 +206,20 @@ export async function patchSessionEntryInWorker(params: {
     releaseSource,
     candidateKind: "session-entry-patch",
     decodeCandidate(candidate) {
-      const delta = candidate.entryDelta;
-      if (!delta) {
-        const key = normalizeStoreSessionKey(
-          params.selection.kind === "entry"
-            ? params.selection.sessionKey
-            : params.selection.target.canonicalKey,
-        );
-        standaloneCensus = registerSessionPatchEntry(
-          candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
-          standaloneCensus,
-        );
+      const decoded = decodeSessionEntryPatchDelta(candidate, candidate.publication, retainedEntry);
+      if (decoded) {
+        standaloneCensus = registerSessionPatchEntry(decoded, standaloneCensus);
         return;
       }
-      if (!retainedEntry) {
-        throw new Error("Session patch delta omitted its retained preimage");
-      }
-      const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
-      standaloneCensus = registerSessionPatchEntry(entry, standaloneCensus);
-      for (const key of delta.removed) {
-        Reflect.deleteProperty(entry, key);
-      }
-      candidate.publication?.current.set(
-        delta.sessionKey,
-        attachSessionEntrySnapshots({ ...entry }, {}, "list"),
+      const key = normalizeStoreSessionKey(
+        params.selection.kind === "entry"
+          ? params.selection.sessionKey
+          : params.selection.target.canonicalKey,
       );
-      if (candidate.publication?.fullEntries) {
-        candidate.publication.fullEntries = new Map(candidate.publication.fullEntries).set(
-          delta.sessionKey,
-          entry,
-        );
-      }
-      const actor = candidate.publication?.actorPostimages?.get(delta.sessionKey);
-      if (actor) {
-        actor.entry = entry;
-      }
-      if (delta.returnEntry) {
-        candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
-      }
-      delete candidate.entryDelta;
+      standaloneCensus = registerSessionPatchEntry(
+        candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+        standaloneCensus,
+      );
     },
     assertPrepared: () => {
       params.guard?.assertCurrent?.();

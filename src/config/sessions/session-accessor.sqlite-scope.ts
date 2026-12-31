@@ -296,6 +296,7 @@ export async function runGroupedSqliteSessionWrite<Member, T>(
     caller: "session-entry.patch.group";
     diagnostics?: SqliteSessionWriteDiagnostics;
     reentrant?: boolean;
+    isSettled?: (member: Member) => boolean;
   },
 ): Promise<T> {
   const writer = options.reentrant ? "foreground-reentrant" : "foreground";
@@ -308,7 +309,8 @@ export async function runGroupedSqliteSessionWrite<Member, T>(
       runOpenClawAgentGroupedWrite(
         databaseOptions,
         member,
-        (following) => admitted(() => fn(following)),
+        (following) =>
+          options.isSettled?.(member) ? fn(following) : admitted(() => fn(following)),
         {
           groupKind: options.groupKind,
           caller: options.caller,

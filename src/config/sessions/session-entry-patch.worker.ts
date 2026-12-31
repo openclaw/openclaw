@@ -217,6 +217,40 @@ function executeSessionEntryPatchReduction(
   return { matched: true, mutation, lifecycleEffects };
 }
 
+function encodeSessionEntryPatchDelta(
+  result: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+  publication: SessionEntryReplacementPublication | undefined,
+  sessionKey: string,
+  base: SessionEntry | undefined,
+  returnEntry: false | undefined,
+): void {
+  const entry = publication?.fullEntries?.get(sessionKey);
+  if (!base || !entry || !publication) {
+    return;
+  }
+  result.entryDelta = {
+    sessionKey,
+    values: Object.entries(entry).filter(
+      ([key, value]) =>
+        !Object.hasOwn(base, key) || !isDeepStrictEqual(value, Reflect.get(base, key)),
+    ),
+    removed: Object.keys(base).filter((key) => !Object.hasOwn(entry, key)),
+    returnEntry: returnEntry !== false,
+  };
+  delete result.entry;
+  publication.current.delete(sessionKey);
+  const entries = new Map(publication.fullEntries);
+  entries.delete(sessionKey);
+  publication.fullEntries = entries;
+  const actor = publication.actorPostimages?.get(sessionKey);
+  if (actor) {
+    publication.actorPostimages = new Map(publication.actorPostimages).set(sessionKey, {
+      ...actor,
+      entry: undefined,
+    });
+  }
+}
+
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
@@ -346,31 +380,13 @@ export function commitSessionEntryPatch(
             ? predicate.transcriptPredicate
             : undefined,
       };
-      const entry = publication?.fullEntries?.get(input.sessionKey);
-      const base = previousEntry;
-      if (base && entry && publication) {
-        result.entryDelta = {
-          sessionKey: input.sessionKey,
-          values: Object.entries(entry).filter(
-            ([key, value]) =>
-              !Object.hasOwn(base, key) || !isDeepStrictEqual(value, Reflect.get(base, key)),
-          ),
-          removed: Object.keys(base).filter((key) => !Object.hasOwn(entry, key)),
-          returnEntry: input.returnEntry !== false,
-        };
-        delete result.entry;
-        publication.current.delete(input.sessionKey);
-        const entries = new Map(publication.fullEntries);
-        entries.delete(input.sessionKey);
-        publication.fullEntries = entries;
-        const actor = publication.actorPostimages?.get(input.sessionKey);
-        if (actor) {
-          publication.actorPostimages = new Map(publication.actorPostimages).set(input.sessionKey, {
-            ...actor,
-            entry: undefined,
-          });
-        }
-      }
+      encodeSessionEntryPatchDelta(
+        result,
+        publication,
+        input.sessionKey,
+        previousEntry,
+        input.returnEntry,
+      );
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
   });
@@ -392,13 +408,18 @@ export function commitSessionEntryPatchGroup(
         actorPatch: NonNullable<ReturnType<typeof prepareSessionActorEntryPatch>>;
         postimages: SessionEntryWritePostimages;
       }> = [];
+      const previousEntries = new Map<number, SessionEntry>();
       let validatedCanonicalKeys = false;
       const committedPatches = patches.map(
-        (input): SessionEntryPatchGroupCommitted["patches"][number] =>
+        (input, index): SessionEntryPatchGroupCommitted["patches"][number] =>
           withSqliteDatabaseWriteScope(
             database.db,
             collectSessionEntryLookupKeys(input.sessionKey),
             () => {
+              const reuseEntry =
+                input.retainedEntry &&
+                input.retainedEntry.writeToken ===
+                  readSqliteDatabaseScopedWriteToken(database.db, input.retainedEntry.writeScopes);
               const actorPatch = prepareSessionActorEntryPatch(database, input.sessionKey);
               const predicate = actorPatch
                 ? actorPatch.readPredicate(input.shouldCommitIf)
@@ -414,7 +435,14 @@ export function commitSessionEntryPatchGroup(
                   providerReviewMutation: input.providerReviewMutation,
                   workerGuard: { conversation: input.conversation },
                 },
-                { skipCanonicalKeyValidation: validatedCanonicalKeys },
+                {
+                  skipCanonicalKeyValidation: validatedCanonicalKeys,
+                  onFreshSnapshot(fresh) {
+                    if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey && fresh[0].entry) {
+                      previousEntries.set(index, fresh[0].entry);
+                    }
+                  },
+                },
               );
               if (input.validateCanonicalKeys) {
                 validatedCanonicalKeys = true;
@@ -467,6 +495,16 @@ export function commitSessionEntryPatchGroup(
       if (publication) {
         for (const { actorPatch, postimages: patchPostimages } of actorPublications) {
           actorPatch.publish(patchPostimages, publication);
+        }
+        for (const [index, patch] of committedPatches.entries()) {
+          const input = patches[index]!;
+          encodeSessionEntryPatchDelta(
+            patch,
+            publication,
+            input.sessionKey,
+            previousEntries.get(index),
+            input.returnEntry,
+          );
         }
       }
       const candidate: SessionEntryPatchGroupCommitted = {

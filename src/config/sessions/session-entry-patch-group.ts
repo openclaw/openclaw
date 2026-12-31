@@ -1,16 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sqliteSessionIdWriteScope } from "../../infra/sqlite-database-admission.js";
+import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { assertAgentSessionWriteAdmission } from "../../sessions/session-agent-work-admission.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import {
   runGroupedSqliteSessionWrite,
+  toDatabaseOptions,
   type ResolvedSqliteReadScope,
 } from "./session-accessor.sqlite-scope.js";
 import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-write-operation.js";
 import {
+  decodeSessionEntryPatchDelta,
   runSessionEntryWorkerOperation,
   tryResolveResidentNoopSessionEntryPatch,
 } from "./session-entry-patch.js";
@@ -56,6 +61,7 @@ type GroupMember = Omit<
   SessionEntryPatchGroupRequest,
   "scope" | "operationLabel" | "caller" | "reentrant" | "runAlone"
 > & {
+  assertAdmitted: () => void;
   alone?: true;
   settle?: () => SessionEntryPatchGroupOutcome;
 };
@@ -69,6 +75,7 @@ export function commitSessionEntryPatchInGroup({
   ...request
 }: SessionEntryPatchGroupRequest): Promise<SessionEntryPatchGroupOutcome> {
   const inCallerContext = AsyncLocalStorage.snapshot();
+  const databaseOptions = toDatabaseOptions(scope);
   const assertCommitAllowed = request.assertCommitAllowed;
   const shouldCommit = request.shouldCommit;
   const guard = request.guard;
@@ -78,6 +85,8 @@ export function commitSessionEntryPatchInGroup({
   const onCommittedSource = request.onCommittedSource;
   const member: GroupMember = {
     ...request,
+    assertAdmitted: () =>
+      inCallerContext(() => assertAgentSessionWriteAdmission(databaseOptions, scope.agentId)),
     assertCurrent: () => inCallerContext(request.assertCurrent),
     assertCommitAllowed: assertCommitAllowed
       ? () => inCallerContext(assertCommitAllowed)
@@ -118,6 +127,7 @@ export function commitSessionEntryPatchInGroup({
       caller: "session-entry.patch.group",
       diagnostics: { caller },
       reentrant,
+      isSettled: (queued) => queued.settle !== undefined,
     },
   );
 }
@@ -178,6 +188,7 @@ function takeIndependentPatches(
 
 function isCurrent(member: GroupMember): boolean {
   try {
+    member.assertAdmitted();
     member.assertCurrent();
     member.guard?.assertCurrent?.();
     member.assertCommitAllowed?.();
@@ -197,6 +208,9 @@ function refuse(member: GroupMember, error: unknown): void {
 async function commitGroup(members: GroupMember[]): Promise<void> {
   const leader = members[0]!;
   let admitted: GroupMember[] = [];
+  let retainedEntries = new Map<number, SessionEntry>();
+  let sourceErrors = new Map<GroupMember, unknown>();
+  let stagedOutcomes: Array<() => SessionEntryPatchGroupOutcome> = [];
   let acknowledged = false;
   try {
     await runSessionEntryWorkerOperation<SessionEntryPatchGroupCommitted, true>({
@@ -205,14 +219,21 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
       expectedCreationIdentity: leader.expectedCreationIdentity,
       agentId: leader.agentId,
       candidateKind: "session-entry-patch-group",
+      decodeCandidate(candidate) {
+        for (const [index, patch] of candidate.patches.entries()) {
+          decodeSessionEntryPatchDelta(patch, candidate.publication, retainedEntries.get(index));
+        }
+      },
       assertCurrent() {
         for (const member of admitted) {
+          member.assertAdmitted();
           member.assertCurrent();
           member.guard?.assertCurrent?.();
         }
       },
       assertPrepared() {
         for (const member of admitted) {
+          member.assertAdmitted();
           member.guard?.assertCurrent?.();
         }
       },
@@ -227,6 +248,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         }
         if (isRecord(value) && value.kind === "session-entry-patch-group-validated") {
           for (const member of admitted) {
+            member.assertAdmitted();
             member.assertCurrent();
             member.guard?.assertCurrent?.();
             member.assertCommitAllowed?.();
@@ -240,6 +262,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         for (const [index, member] of admitted.entries()) {
           const patch = candidate.patches[index]!;
           if (patch.entry !== null) {
+            member.assertAdmitted();
             member.assertCurrent();
             member.assertCommitAllowed?.();
             member.guard?.assertCurrent?.();
@@ -256,12 +279,19 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
           prefix.push(member);
         }
         admitted = [];
+        retainedEntries = new Map();
+        sourceErrors = new Map();
+        stagedOutcomes = [];
+        const reductions: SessionEntryPatchReduction[] = [];
         for (const member of prefix) {
           try {
             const fastPath = tryResolveResidentNoopSessionEntryPatch({
               identity,
               reduction: member.reduction,
-              assertCurrent: member.assertCurrent,
+              assertCurrent: () => {
+                member.assertAdmitted();
+                member.assertCurrent();
+              },
               assertCommitAllowed: member.assertCommitAllowed,
               shouldCommit: member.shouldCommit,
               guard: member.guard,
@@ -271,10 +301,26 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
               member.settle = () => ({ entry: fastPath.entry });
               continue;
             }
+            const index = admitted.length;
+            admitted.push(member);
+            if (fastPath.retainedEntry && fastPath.resident) {
+              retainedEntries.set(index, fastPath.retainedEntry);
+              reductions.push({
+                ...member.reduction,
+                retainedEntry: {
+                  writeToken: fastPath.resident.writeToken,
+                  writeScopes: [
+                    ...collectSessionEntryLookupKeys(member.reduction.sessionKey),
+                    ...fastPath.resident.dependencySessionIds.map(sqliteSessionIdWriteScope),
+                  ],
+                },
+              });
+            } else {
+              reductions.push(member.reduction);
+            }
           } catch {
             break;
           }
-          admitted.push(member);
         }
         if (admitted.length < 2) {
           admitted = [];
@@ -283,7 +329,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         return commit(() =>
           worker.execute({
             type: "session.entry.patch.commitGroup",
-            input: { patches: admitted.map((member) => member.reduction) },
+            input: { patches: reductions },
           }),
         );
       },
@@ -303,7 +349,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
                 patch.entry,
               );
             } catch (error) {
-              refuse(member, error);
+              sourceErrors.set(member, error);
             }
           }
         }
@@ -311,10 +357,11 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
       onCommitted(committed, published, identity, _context, fileIdentity) {
         try {
           for (const [index, member] of admitted.entries()) {
-            if (member.settle) {
-              continue;
-            }
             const patch = committed.patches[index]!;
+            const failures: unknown[] = [];
+            if (sourceErrors.has(member)) {
+              failures.push(sourceErrors.get(member));
+            }
             try {
               if (patch.applied && patch.entry) {
                 if (patch.lifecycleEffects) {
@@ -329,13 +376,19 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
                   member.onCommitted?.(patch.entry);
                 }
               }
-              member.settle = () => ({
-                entry: patch.entry ?? null,
-                writtenSource: patch.published ? fileIdentity : undefined,
-              });
             } catch (error) {
-              refuse(member, error);
+              failures.push(error);
             }
+            stagedOutcomes[index] =
+              failures.length > 0
+                ? () => {
+                    throwSqliteLifecycleErrors(failures, "Session commit publication failed");
+                    throw failures[0];
+                  }
+                : () => ({
+                    entry: patch.entry ?? null,
+                    writtenSource: patch.published ? fileIdentity : undefined,
+                  });
           }
         } finally {
           if (published) {
@@ -351,13 +404,15 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         return true;
       },
     });
+    for (const [index, member] of admitted.entries()) {
+      const outcome = stagedOutcomes[index];
+      if (outcome) {
+        member.settle = outcome;
+      }
+    }
   } catch (error) {
     if (acknowledged || hasSqliteWorkerOutcomeUnknown(error)) {
-      admitted.forEach((member) => {
-        if (!member.settle) {
-          refuse(member, error);
-        }
-      });
+      admitted.forEach((member) => refuse(member, error));
     }
   }
   for (const member of members) {

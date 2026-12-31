@@ -279,7 +279,10 @@ export function runOpenClawAgentGroupedWrite<Member, T>(
       observed.groupMember = member;
       return runAgentDatabasePathWriteAdmission(
         pathname,
-        ({ canonicalPath }) => run(readFollowingGroupMembers<Member>(canonicalPath, groupKind)),
+        ({ canonicalPath }) =>
+          run(
+            observed.reentrant ? [] : readFollowingGroupMembers<Member>(canonicalPath, groupKind),
+          ),
         request?.reentrant ?? false,
         observed,
         request?.signal,

@@ -224,7 +224,9 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
     await entered.promise;
 
     const controller = new AbortController();
+    const liveController = new AbortController();
     const sourceCalls: string[] = [];
+    const commitCalls: string[] = [];
     try {
       const a = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
@@ -235,6 +237,9 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
           onCommittedSource: () => {
             sourceCalls.push("a");
             throw new Error("source-observer-a");
+          },
+          onCommitted: () => {
+            commitCalls.push("a");
           },
         },
       );
@@ -260,27 +265,47 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
           },
         },
       );
-      const abortable = applySessionEntryOperation(
+      const liveSignal = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 605 } },
+        { preserveActivity: true, skipMaintenance: true, signal: liveController.signal },
+      );
+      const abortable = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
         { kind: "fields", patch: { totalTokens: 604 } },
         { preserveActivity: true, skipMaintenance: true, signal: controller.signal },
       );
-      await waitForQueued(4);
+      await waitForQueued(5);
       controller.abort(new Error("caller-aborted"));
       gate.resolve();
       await hold;
-      const [resA, resB, resC, resAbort] = await Promise.allSettled([a, b, c, abortable]);
+      const [resA, resB, resC, resLive, resAbort] = await Promise.allSettled([
+        a,
+        b,
+        c,
+        liveSignal,
+        abortable,
+      ]);
       expect(resA.status).toBe("rejected");
       expect(resA.status === "rejected" ? String(resA.reason) : "").toContain("source-observer-a");
+      expect(commitCalls).toEqual(["a"]);
       expect(resB.status).toBe("fulfilled");
       expect(resC.status).toBe("fulfilled");
+      expect(resLive.status).toBe("fulfilled");
       expect(resAbort.status).toBe("rejected");
       expect(sourceCalls).toEqual(["a", "c"]);
-      expect(delivery.commands).toEqual(["session.entry.patch.commitGroup"]);
+      expect(delivery.commands).toEqual([
+        "session.entry.patch.commitGroup",
+        "session.entry.patch.commit",
+      ]);
       expect(
         loadSessionEntry({ agentId: "main", sessionKey: keys[3]!, storePath, env: state.env })
           ?.totalTokens,
-      ).toBe(10);
+      ).toBe(605);
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[2]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(603);
     } finally {
       gate.resolve();
     }
