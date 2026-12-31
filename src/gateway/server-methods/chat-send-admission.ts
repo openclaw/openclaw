@@ -716,10 +716,17 @@ export async function admitChatSend(
       handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
+    const retryAdopted =
+      (await params.adoptConcurrentSession?.(err)) === true &&
+      !admittedRunAbort.controller.signal.aborted &&
+      isPendingReservationCurrent();
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
+    if (retryAdopted) {
+      throw err;
+    }
     respondChatSendWorkAdmissionFailure(
       params,
       err,
