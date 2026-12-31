@@ -137,7 +137,7 @@ jobs:
         with:
           retries: 0
           script: |
-            const parent = "039059ebb043c6d035b2662de4ed9c02a279f273", previous = "fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2", first = 52966920777;
+            const parent = "70240e01e588eb0e0e9516b86cac3c1cc3545954", firstHead = "039059ebb043c6d035b2662de4ed9c02a279f273", second = 52970772447, previous = "fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2", first = 52966920777;
             const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
             const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
             const prior = 52950893230, zip = "1e6a7acff6f38f50495aa16c29f94c2e8cf1deecc1e84b7c85ca39570464b8b0";
@@ -146,14 +146,14 @@ jobs:
             const ok = v => { if (!v) throw Error("hold"); };
             const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
             const get = async (label,path,prefix=false) => {
-              check=label; ok(++calls<=6);
+              check=label; ok(++calls<=8);
               const r=await fetch("https://api.github.com/repos/"+repo+path,{
                 redirect:"error", signal:timeout(),
                 headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-chat-state-012","X-GitHub-Api-Version":"2022-11-28"}});
               core.info(label+" HTTP="+r.status);
               ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
               const remaining=r.headers.get("x-ratelimit-remaining");
-              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=6-calls);
+              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
               const parts=[]; let size=0;
               for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
               return JSON.parse(Buffer.concat(parts).toString("utf8"));
@@ -171,13 +171,13 @@ jobs:
               const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
                 request:{retries:0,signal:timeout()}});
               ok(["write","maintain","admin"].includes(perm.data.permission));
-              // Coordinator precondition outside these six reads: after remote signature verification,
+              // Coordinator precondition outside these eight reads: after remote signature verification,
               // retain total_count=0 and zero rows for the all-date, all-branch repository-level
               // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=3&page=1",true);
-              const heads=[current,parent,previous], parents=[parent,previous,"109dabf575e35ccafb88da0552c873b6e500f926"];
-              ok(new Set(heads).size===3 && Array.isArray(commits) && commits.length===3);
-              for(let n=0;n<3;n++){const c=commits[n];
+              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
+              const heads=[current,parent,firstHead,previous], parents=[parent,firstHead,previous,"109dabf575e35ccafb88da0552c873b6e500f926"];
+              ok(new Set(heads).size===4 && Array.isArray(commits) && commits.length===4);
+              for(let n=0;n<4;n++){const c=commits[n];
                 ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
                    c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");
               }
@@ -196,8 +196,8 @@ jobs:
                 ok(Number.isFinite(ts) && new Date(ts).toISOString()===r.created_at.slice(0,-1)+".000Z" &&
                    ts>=Date.parse(cutoff) && ts<=Date.now());
               }
-              const runIds=[context.runId,first,prior], profiles=["chat-state-012","chat-state-012","child-result-while-followup-pending"];
-              for(let n=0;n<3;n++){const r=groups[n][0];
+              const runIds=[context.runId,second,first,prior], profiles=["chat-state-012","chat-state-012","chat-state-012","child-result-while-followup-pending"];
+              for(let n=0;n<4;n++){const r=groups[n][0];
                 ok(r.id===runIds[n] && r.run_attempt===1 && r.event==="workflow_dispatch" && r.repository?.full_name===repo &&
                    r.head_repository?.full_name===repo && r.head_sha===heads[n] && r.head_branch===branch && r.path===file &&
                    r.display_title==="QA Profile Evidence "+profiles[n]+" "+heads[n] &&
@@ -206,19 +206,24 @@ jobs:
                 else ok(r.status!=="completed" && r.conclusion===null);
               }
               const created=Date.parse(groups[0][0].created_at);
-              ok(Date.parse(groups[2][0].created_at)<=Date.parse(groups[1][0].created_at) &&
+              ok(Date.parse(groups[3][0].created_at)<=Date.parse(groups[2][0].created_at) &&
+                 Date.parse(groups[2][0].created_at)<=Date.parse(groups[1][0].created_at) &&
                  Date.parse(groups[1][0].created_at)<=created);
               const one=(list,number,name,status)=>{const hits=list.filter(x=>x.name===name);return hits.length===1 &&
                 hits[0].number===number && hits[0].status==="completed" && hits[0].conclusion===status;};
               for(const spec of [
-                {id:prior,head:previous,profile:profiles[2],total:20,auth:163940016703,trial:163940226876,
+                {id:prior,head:previous,profile:profiles[3],total:20,auth:163940016703,trial:163940226876,
                  authName:"Authorize workflow actor",authStep:"Require maintainer-level repository access",
                  trialName:"Verify child result while a follow-up remains pending",trialStep:"Observe one offline Gateway case",
                  artifact:18324233055,digest:zip},
-                {id:first,head:parent,profile:profiles[1],total:22,auth:163993198135,trial:163993253663,
+                {id:first,head:firstHead,profile:profiles[2],total:22,auth:163993198135,trial:163993253663,
                  authName:"Authorize chat-state-012",authStep:"Verify direct dispatch and parent evidence",
                  trialName:"Verify a rewind preserves the previous branch and restores the editor",trialStep:"Build and observe one offline browser case",
                  artifact:18329999418,digest:"ab0a69a637a1fe32b9462238d7a629a2cb9a9e97c79103c546cd29dd052501f7"},
+                {id:second,head:parent,profile:profiles[1],total:22,auth:164005929689,trial:164005985842,
+                 authName:"Authorize chat-state-012",authStep:"Verify direct dispatch and parent evidence",
+                 trialName:"Verify a rewind preserves the previous branch and restores the editor",trialStep:"Build and observe one offline browser case",
+                 artifact:18331284100,digest:"674020425282ff60541fc69663f97f4e6bd2a613f9f38b8dfd28dcff2a2d02bc"},
               ]){
                 const jobs=await get("jobs-"+spec.id,"/actions/runs/"+spec.id+"/attempts/1/jobs?per_page=100&page=1");
                 ok(jobs.total_count===spec.total && jobs.jobs?.length===spec.total && new Set(jobs.jobs.map(j=>j.id)).size===spec.total);
@@ -236,7 +241,7 @@ jobs:
                    z.name===spec.profile+"-"+spec.head+"-"+spec.id+"-1" && z.workflow_run?.id===spec.id &&
                    z.workflow_run.head_sha===spec.head && z.workflow_run.head_branch===branch);
               }
-              ok(calls===6 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+              ok(calls===8 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
               core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
             } catch {core.setFailed("chat-state-012 HOLD: "+check);}
 
@@ -4270,20 +4275,21 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: harness
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify signed child scope
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=039059ebb043c6d035b2662de4ed9c02a279f273
+          parent=70240e01e588eb0e0e9516b86cac3c1cc3545954
+          first=039059ebb043c6d035b2662de4ed9c02a279f273
           previous=fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           # Same public signer as the verified, immutable parent. Ephemeral trust file only.
           signer="$RUNNER_TEMP/rewind-allowed-signers"
           printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
-          [[ "$(git show -s --format=%P "$parent")" == "$previous" && "$(git show -s --format=%P "$previous")" == "109dabf575e35ccafb88da0552c873b6e500f926" ]]
-          for commit in "$previous" "$parent" "$GITHUB_SHA"; do
+          [[ "$(git show -s --format=%P "$parent")" == "$first" && "$(git show -s --format=%P "$first")" == "$previous" && "$(git show -s --format=%P "$previous")" == "109dabf575e35ccafb88da0552c873b6e500f926" ]]
+          for commit in "$previous" "$first" "$parent" "$GITHUB_SHA"; do
             git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
           done
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-012-run.sh scripts/qa/chaos-claw/chat-state-012-verify.py scripts/qa/chaos-claw/chat-state-012.test.ts.txt)
@@ -4293,9 +4299,9 @@ jobs:
             [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          1221c521bb03f447b0682a0accec5544fde63eac0dd0d86cbeeb1566008ea6ec  scripts/qa/chaos-claw/chat-state-012-run.sh
-          5cb0597c031d3e67179fa222e822bd4303a6a006e60d47b8d1730b2d17a8d575  scripts/qa/chaos-claw/chat-state-012-verify.py
-          54cdbcfcf463fe8693bf1e332ed59aaaa6e19f41a3be54fa5307e1661fa5106e  scripts/qa/chaos-claw/chat-state-012.test.ts.txt
+          0de85682c8f03a9b503f37bb98470abbf33ab53d502047368d0ec81db1b0060d  scripts/qa/chaos-claw/chat-state-012-run.sh
+          eac059b1790bc5668f3331b6f5eae9056d486cfe0a01a16d6f40b7f061f74762  scripts/qa/chaos-claw/chat-state-012-verify.py
+          942ff70065e5a543f1fb66e9b3a17c3da6429eec842dd940b1b64655eb0ed929  scripts/qa/chaos-claw/chat-state-012.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

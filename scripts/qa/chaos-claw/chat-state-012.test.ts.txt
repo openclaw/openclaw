@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { sha256StableValue } from "../../../packages/normalization-core/src/node-crypto.ts";
-import { writeFileSync, renameSync } from "node:fs";
+import { constants, writeFileSync, renameSync } from "node:fs";
+import { realpath, opendir, open } from "node:fs/promises";
+import path from "node:path";
+import { resolveDefaultAgentWorkspaceDir } from "../../../src/agents/workspace-default-path.ts";
+import { getMediaDir } from "../../../src/media/store-path.ts";
+import { stagedInputDirectory, stagedInputFileName } from "../../../src/media/staged-inputs.ts";
 import { chromium, type Page } from "playwright";
 import { it, inject, expect } from "vitest";
 import { expect as expectBrowser } from "playwright/test";
@@ -61,8 +66,8 @@ function contentProof(rows:Row[]) {
 }
 
 type Send = { id:string; key:string; source:string; ack:boolean; caption:string; png:boolean; fileName?:string };
-type Turn = { i:number; key:string; sent:()=>Send | undefined; read:()=>Promise<Row[]>; baseline:string[]; submitted:(source:string)=>Promise<Row|undefined>; diag:TurnDiag; track:Track; stop:(k:Field)=>void };
-const DIAG_FIELDS = ["send","png","ack","arrival","route","model","stream","predecessors","caption","mediaNote","imageCount","imageBytes","carrier","finish","settlement","history"] as const;
+type Turn = { i:number; key:string; sent:()=>Send | undefined; read:()=>Promise<Row[]>; baseline:string[]; submitted:(source:string)=>Promise<Row|undefined>; stageBase?:StageBase; diag:TurnDiag; track:Track; stop:(k:Field)=>void };
+const DIAG_FIELDS = ["send","png","ack","arrival","route","model","stream","predecessors","caption","mediaSourceRead","mediaSourceKey","mediaStoredCaption","mediaFact","mediaInlineSlot","mediaNameUri","stagedProjection","fullMediaNote","imageCount","imageBytes","carrier","finish","settlement","history"] as const;
 type Field = typeof DIAG_FIELDS[number];
 type Observed = boolean|null;
 type TurnDiag = { started:boolean; firstStop:Field|null; media:"unknown"|"absent"|"matched"|"mismatch"; runtime:"unknown"|"absent"|"matched"|"mismatch"; facts:Record<Field,Observed> };
@@ -71,24 +76,95 @@ const newDiag=():TurnDiag=>({started:false, firstStop:null, media:"unknown", run
 class Unobserved extends Error {}
 type Track = (field:Field,value:boolean)=>void;
 function checked(turn:Turn,k:Field,v:unknown):asserts v {turn.track(k,!!v);need(v);}
+// Only observe the clean test instance. Snapshot allocation names BEFORE selecting
+// the file. Never discover a staged path by parsing model text or a previous turn.
+type StageBase = { root:string; media:string; workspace:string; hosts:Set<string>; workDirs:Set<string>; inbound:Set<string> };
+const uuidDir=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+function below(root:string,p:string){return p.startsWith(root+path.sep);}
+async function names(root:string,dir:string) {
+  need(below(root,dir));
+  try {
+    need(await realpath(dir)===dir);
+    const found=new Map<string,boolean>(), handle=await opendir(dir);
+    for await (const ent of handle){need(found.size<128);found.set(ent.name,ent.isDirectory() && !ent.isSymbolicLink());}
+    return found;
+  } catch(err){if((err as NodeJS.ErrnoException)?.code==="ENOENT")return new Map<string,boolean>();throw new Unobserved();}
+}
+function allocation(names:Map<string,boolean>,prefix:string){
+  return [...names].filter(([n,d])=>d && n.startsWith(prefix) && uuidDir.test(n.slice(prefix.length))).map(([n])=>n);
+}
+async function beforeStaging(instance:{state:{root:string};stateDir:string;env:NodeJS.ProcessEnv}):Promise<StageBase>{
+  const root=await realpath(instance.state.root),media=getMediaDir(instance.env),workspace=resolveDefaultAgentWorkspaceDir(instance.env);
+  need(below(root,media) && below(root,workspace) && media===path.join(instance.stateDir,"media"));
+  return {root,media,workspace,hosts:new Set(allocation(await names(root,media),"turn-input-")),
+    workDirs:new Set(allocation(await names(root,path.join(workspace,"media","inbound")),"openclaw-staged-")),
+    inbound:new Set((await names(root,path.join(media,"inbound"))).keys())};
+}
+async function exactPng(root:string,file:string){
+  need(below(root,file));
+  let h;
+  try{
+    if(await realpath(file)!==file)throw new Unobserved();
+    h=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const st=await h.stat();if(!st.isFile())throw new Unobserved();if(st.size!==png.length)return false;
+    const b=Buffer.alloc(png.length+1);const {bytesRead}=await h.read(b,0,b.length,0);
+    return bytesRead===png.length && b.subarray(0,bytesRead).equals(png);
+  }catch{throw new Unobserved();}finally{await h?.close();}
+}
+async function observedStage(base:StageBase,uri:string) {
+  const {root,media,workspace}=base;
+  const id=uri.slice("media://inbound/".length);
+  need(!base.inbound.has(id) && await exactPng(root,path.join(media,"inbound",id)));
+  const candidates:string[]=[];
+  const collect=async(parent:string,old:Set<string>)=>{
+    const parentDir=path.join(parent,"media","inbound");
+    for(const d of allocation(await names(root,parentDir),"openclaw-staged-")){
+      if(!old.has(d))candidates.push(path.join(parent,stagedInputDirectory(d.slice("openclaw-staged-".length))));
+    }
+  };
+  for(const h of allocation(await names(root,media),"turn-input-")){
+    if(!base.hosts.has(h))await collect(path.join(media,h),new Set());
+  }
+  await collect(workspace,base.workDirs);
+  if(candidates.length!==1)throw new Unobserved();
+  const dir=candidates[0]!, filename=stagedInputFileName(id);
+  const entries=await names(root,dir);
+  // Single-source turn: no collision suffix, other asset, or prior allocation is eligible.
+  if(!entries.has(filename) || entries.size>2 || [...entries.keys()].some(n=>n!==filename && n!==".gitignore"))throw new Unobserved();
+  const staged=path.join(dir,filename);
+  need(await exactPng(root,staged));return staged;
+}
+class MediaStop extends Error {}
 async function mediaProjection(turn:Turn,send:Send) {
-  const m=await turn.submitted(send.source).catch(()=>{throw new Unobserved();});
-  if(!m)throw new Unobserved();
-  need(m.role==="user" && m.idempotencyKey===send.source+":user" && body(m)===questions[turn.i]);
-  const facts=readPersistedMediaFacts(m), layout=readPersistedMediaImageLayout(m);
-  need(facts?.length===1 && layout?.slots.length===1 && layout.slots[0]?.kind==="inline" &&
-    layout.slots[0].factIndex===0 && !layout.suppressedFactIndexes?.length);
-  const fact=facts[0]!;
-  need(fact.kind==="image" && fact.contentType==="image/png" && (fact.sizeBytes===undefined || fact.sizeBytes===png.length) &&
-    typeof fact.url==="string" && /^media:\/\/inbound\/[A-Za-z0-9._-]+$/u.test(fact.url) &&
-    (fact.fileName===undefined || fact.fileName===send.fileName));
-  // WebChat saves the inline upload's fact URL, but projects the managed inbound
-  // path + MIME + optional original file name into the model note (no second URL).
-  // Use the persisted URL as the already normalized path, never a path from model text.
-  const projection=buildInboundMediaNoteProjection({media:[{path:fact.url,contentType:fact.contentType,
-    fileName:fact.fileName,hydrationSuppressed:true}]});
-  need(eq(projection.mediaIndexes,[0]) && typeof projection.text==="string" && projection.text.length>0);
-  return projection.text;
+  let field:Field="mediaSourceRead";
+  try{
+    const m=await turn.submitted(send.source).catch(()=>{throw new Unobserved();});
+    if(!m)throw new Unobserved();turn.track(field,true);
+    field="mediaSourceKey";need(send.key===turn.key && m.role==="user" && m.idempotencyKey===send.source+":user");turn.track(field,true);
+    field="mediaStoredCaption";need(send.caption===questions[turn.i] && body(m)===send.caption);turn.track(field,true);
+    field="mediaFact";const facts=readPersistedMediaFacts(m);
+    if(!facts?.length)throw new Unobserved();need(facts.length===1);const fact=facts[0]!;
+    need(fact.kind==="image" && fact.contentType==="image/png" && (fact.sizeBytes===undefined || fact.sizeBytes===png.length));
+    turn.track(field,true);
+    field="mediaInlineSlot";const layout=readPersistedMediaImageLayout(m);if(!layout)throw new Unobserved();
+    need(layout.slots.length===1 && layout.slots[0]?.kind==="inline" && layout.slots[0].factIndex===0 &&
+      !layout.suppressedFactIndexes?.length);turn.track(field,true);
+    field="mediaNameUri";if(!fact.url || !fact.fileName || !send.fileName)throw new Unobserved();
+    need(send.fileName==="blue-sample.png" && fact.fileName===send.fileName &&
+      /^media:\/\/inbound\/[A-Za-z0-9._-]+\.png$/u.test(fact.url));
+    turn.track(field,true);
+    field="stagedProjection";if(!turn.stageBase)throw new Unobserved();
+    const staged=await observedStage(turn.stageBase,fact.url);
+    // stage-sandbox-media.ts publishes the actual staged path AND the canonical inbound URI.
+    const projection=buildInboundMediaNoteProjection({media:[{path:staged,url:fact.url,contentType:fact.contentType,
+      fileName:fact.fileName,staged:true,hydrationSuppressed:true}]});
+    need(eq(projection.mediaIndexes,[0]) && typeof projection.text==="string" && projection.text.length>0);
+    turn.track(field,true);return projection.text;
+  }catch(err){
+    if(err instanceof Unobserved)turn.stop(field);
+    else{turn.diag.media="mismatch";turn.track(field,false);}
+    throw new MediaStop();
+  }
 }
 
 // Exact authored content after documented stock framing only. No arbitrary line selection.
@@ -150,18 +226,13 @@ async function identify(b:Row, turn:Turn) {
       need(!got);phase="imageCount";checked(turn,phase,imgs.length===(i===1?1:0));
       phase="imageBytes";checked(turn,phase,i!==1 || (sent.png && imgs[0]!.image_url===expectedImage));
       const plain=authored(t);
-      if(!plain.startsWith("[media attached")){
-        diag.media="absent";turn.track("mediaNote",true);phase="caption";need(plain===sent.caption);
-      }
-      else {
-        phase="mediaNote";need(i===1 && imgs.length===1);
+      if(i!==1){
+        need(!plain.startsWith("[media attached"));diag.media="absent";phase="caption";need(plain===sent.caption);
+      }else{
         const note=await mediaProjection(turn,sent);
-        const prefix=note+"\n";need(plain.startsWith(prefix));
-        diag.media="matched";turn.track("mediaNote",true);phase="caption";
-        // Compare the entire projection. Framing can surround the stock note or the
-        // caption it prefixes; never strip an unverified line or normalize both twice.
-        const expected=prefix+sent.caption;
+        phase="fullMediaNote";const prefix=note+"\n", expected=prefix+sent.caption;
         need(plain===expected || (t.startsWith(prefix) && prefix+authored(t.slice(prefix.length))===expected));
+        diag.media="matched";turn.track(phase,true);
       }
       turn.track("caption",true);got=true;
     }
@@ -187,7 +258,7 @@ async function identify(b:Row, turn:Turn) {
       need(matches.length===1);diag.runtime="matched";
     }else diag.runtime="absent";
     turn.track("carrier",true);
-  }catch(err){if(err instanceof Unobserved){turn.stop(phase);throw err;}if(phase==="carrier")diag.runtime="mismatch";if(phase==="mediaNote")diag.media="mismatch";
+  }catch(err){if(err instanceof MediaStop)throw err;if(err instanceof Unobserved){turn.stop(phase);throw err;}if(phase==="carrier")diag.runtime="mismatch";if(phase==="fullMediaNote")diag.media="mismatch";
     turn.track(phase,false);throw Error("unidentified current provider input");}
 }
 
@@ -214,7 +285,7 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
     if(d.facts[k]===null || !v)d.facts[k]=v;if(!v)d.firstStop??=k;snapshot();};
   const freeze=()=>{if(frozen)return;
     for(const d of diagnostics)if(d.started && !d.firstStop){
-      d.firstStop=DIAG_FIELDS.find(k=>d.facts[k]!==true)??null;
+      d.firstStop=DIAG_FIELDS.find(k=>(d===diagnostics[1] || !(k.startsWith("media") || k==="stagedProjection" || k==="fullMediaNote")) && d.facts[k]!==true)??null;
     }
     frozen=true;snapshot();};
   const stage = (s: string) => { e.stage = s; write(); };
@@ -294,6 +365,7 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
       stage(["anchor","selected","later"][i]!);allowed=i;const d=diagnostics[i]!;d.started=true;snapshot();
       activeTurn={i,key,sent:()=>sends[i],read:disk,baseline:(await disk()).map(eventTag),
         submitted:source=>readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env},source+":user"),
+        stageBase:i===1 ? await beforeStaging(server.instance).catch(()=>undefined) : undefined,
         diag:d,track:(k,v)=>track(d,k,v),stop:k=>stopAt(d,k)};
       await composer.fill(questions[i]!);
       if(i===1){await pane.locator(".agent-chat__file-input").setInputFiles({name:"blue-sample.png",mimeType:"image/png",buffer:png});

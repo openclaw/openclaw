@@ -11,11 +11,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "chat-state-012"
-PARENT = "039059ebb043c6d035b2662de4ed9c02a279f273"
+PARENT = "70240e01e588eb0e0e9516b86cac3c1cc3545954"
 PRODUCT = "d25cacf29b56846ae6f2ace0c219b95ee680a00c"
 TREE = "7312360ddb3e597eca7e9738e9862b476c0dd0aa"
 PRIOR = {"head":"fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2","run":"52950893230","attempt":1,"auth":"163940016703","trial":"163940226876","artifact":"18324233055","zipSha256":"1e6a7acff6f38f50495aa16c29f94c2e8cf1deecc1e84b7c85ca39570464b8b0","outcome":"inconclusive"}
-FIRST_TRIAL = {"head":PARENT,"run":"52966920777","attempt":1,"auth":"163993198135","trial":"163993253663","artifact":"18329999418","zipSha256":"ab0a69a637a1fe32b9462238d7a629a2cb9a9e97c79103c546cd29dd052501f7","outcome":"inconclusive"}
+FIRST_TRIAL = {"head":"039059ebb043c6d035b2662de4ed9c02a279f273","run":"52966920777","attempt":1,"auth":"163993198135","trial":"163993253663","artifact":"18329999418","zipSha256":"ab0a69a637a1fe32b9462238d7a629a2cb9a9e97c79103c546cd29dd052501f7","outcome":"inconclusive"}
+SECOND_TRIAL = {"head":PARENT,"run":"52970772447","attempt":1,"auth":"164005929689","trial":"164005985842","artifact":"18331284100","zipSha256":"674020425282ff60541fc69663f97f4e6bd2a613f9f38b8dfd28dcff2a2d02bc","receiptSha256":"d8f982d846f8e593a92ab1f1c622b4f63689750f6d1f525bfbe68d723ed521b0","outcome":"inconclusive"}
 IMAGES = {
     "node": "docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d",
     "pw": "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe",
@@ -193,7 +194,7 @@ PNG_HASH="5613ea92b32f3f12ea1327cceaed6c311fd3b070f156c210920b5b828fc19c7b"
 SUITE="ui/src/e2e/chat-state-012.real-gateway.e2e.test.ts"
 TITLE="rewinds a selected attachment turn while preserving its previous branch"
 STAGES=("start","anchor","selected","later","rewind","versions","composer","closing","complete")
-TURN_FIELDS = "send png ack arrival route model stream predecessors caption mediaNote imageCount imageBytes carrier finish settlement history".split()
+TURN_FIELDS = "send png ack arrival route model stream predecessors caption mediaSourceRead mediaSourceKey mediaStoredCaption mediaFact mediaInlineSlot mediaNameUri stagedProjection fullMediaNote imageCount imageBytes carrier finish settlement history".split()
 def optional_turns(path,build):
     try:
         raw=obj(path,3072)
@@ -216,7 +217,7 @@ def trial(status):
          build["product"]==PRODUCT and build["tree"]==TREE and build["run"]==os.environ["GITHUB_RUN_ID"] and
          build["attempt"]==1 and build["networkAtQualification"]=="none","build binding")
     result=dict(profile=PROFILE, suite=SUITE, title=TITLE, validation=build["harness"], parent=PARENT, product=PRODUCT,
-                tree=TREE, run=build["run"], attempt=1, outcome="inconclusive", prior=PRIOR,firstTrial=FIRST_TRIAL,
+                tree=TREE, run=build["run"], attempt=1, outcome="inconclusive", prior=PRIOR,firstTrial=FIRST_TRIAL,secondTrial=SECOND_TRIAL,
                 buildReceiptSha256=digest(root/"build-receipt.json",8192))
     boundary="selection"
     tag=lambda x:matches(r"[a-f0-9]{64}",x)
