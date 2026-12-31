@@ -125,6 +125,7 @@ class GatewayRegistryStore(
       require(normalized == null || _entries.value.any { it.stableId == normalized }) {
         "Active gateway must exist in the registry"
       }
+      if (_activeStableId.value != normalized) prefs.setGatewayAccentArgb(null)
       _activeStableId.value = normalized
       persist()
     }
@@ -173,6 +174,7 @@ class GatewayRegistryStore(
       if (!prefs.putStringSynchronously(STORAGE_KEY, encodedRegistry(nextEntries, nextActiveStableId, nextConnectedStableIds))) return@synchronized false
 
       // Publish only after the durable commit.
+      if (_activeStableId.value != nextActiveStableId) prefs.setGatewayAccentArgb(null)
       _entries.value = nextEntries
       _activeStableId.value = nextActiveStableId
       _connectedStableIds.value = nextConnectedStableIds
