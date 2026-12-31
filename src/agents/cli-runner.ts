@@ -879,6 +879,7 @@ async function runPreparedCliAgentOwned(
       const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
+        imageScanPrompt: params.imageScanPrompt,
         workspaceDir: context.workspaceDir,
         agentId: params.agentId,
         config: params.config,
