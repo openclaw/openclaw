@@ -7,10 +7,9 @@ import {
 } from "../lib/nodes/index.ts";
 import { clearBootRecords } from "./boot-record.ts";
 import type { ApplicationGateway, ApplicationGatewayConnectOptions } from "./gateway.ts";
-import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
+import { clearSavedOutboxes, retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { persistSessionToken } from "./settings.ts";
-import { clearSavedOutboxes } from "./warm-boot-retirement.ts";
 
 export function createDeviceCredentialMethods(host: {
   gatewayUrl: () => string;
@@ -42,7 +41,7 @@ export function createDeviceCredentialMethods(host: {
       }
       const gatewayUrl = host.gatewayUrl();
       clearBootRecords(gatewayCredentialScope(gatewayUrl));
-      void clearSavedOutboxes(gatewayCredentialScope(gatewayUrl));
+      clearSavedOutboxes(gatewayUrl);
       host.retireOfflineAccess();
       clearDeviceAuthToken({
         deviceId,

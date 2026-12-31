@@ -18,6 +18,7 @@ import {
   GATEWAY_STORE_TEST_HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken } from "./settings.ts";
 
 const DEVICE_ID = "device-1";
@@ -75,10 +76,7 @@ describe("createApplicationGateway stored device credential", () => {
       seedIdentity();
       seedToken(gatewayUrl, "current-gateway-token");
       seedToken(otherUrl, "other-gateway-token");
-      const queues = [gatewayUrl, otherUrl].map(
-        (url) =>
-          `openclaw.control.chatOutbox.v1:tab:openclaw.control.chatComposer.v4:${encodeURIComponent(url)}:account:a`,
-      );
+      const queues = [gatewayUrl, otherUrl].map((url) => `${savedOutboxPrefix(url, "a")}tab`);
       queues.forEach((queue) => localStorage.setItem(queue, "{}"));
       if (alias) {
         const key = Array.from({ length: localStorage.length }, (_, index) =>

@@ -1,10 +1,17 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeLocalStorage, getSafeSessionStorage } from "../../local-storage.ts";
-import { listOutboxMirrors, outboxMirrorSaved } from "./outbox-mirror.ts";
+import { generateUUID } from "../uuid.ts";
 import {
+  openControlUiDatabase,
+  requestResult,
+  transactionComplete,
+} from "./control-ui-database.runtime.ts";
+import { listOutboxMirrors, mirrorOutboxes } from "./outbox-mirror.ts";
+import {
+  OUTBOX_PAYLOAD_STORE,
   outboxPayloadTab,
-  outboxTabLockName,
   removeOutboxPayloads,
-  transferOutboxPayloads,
+  type PayloadReference,
 } from "./outbox-payload-store.runtime.ts";
 import { normalizeStoredSession } from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
@@ -19,6 +26,29 @@ import {
 
 const adoptions = new Map<string, Promise<void>>();
 
+type PayloadMove = { from: PayloadReference; to: PayloadReference };
+
+async function moveOutboxPayloads(moves: readonly PayloadMove[]): Promise<void> {
+  if (!moves.length) {
+    return;
+  }
+  const database = await openControlUiDatabase();
+  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
+    durability: "strict",
+  });
+  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
+  await Promise.all([
+    transactionComplete(transaction),
+    ...moves.map(async ({ from, to }) => {
+      const row: unknown = await requestResult(store.get(from.key));
+      if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === from.tabId) {
+        store.delete(from.key);
+        store.put({ ...row, key: to.key, owner: { ...row.owner, tabId: to.tabId } });
+      }
+    }),
+  ]);
+}
+
 async function adoptMirror(
   local: Storage,
   session: Storage,
@@ -30,23 +60,19 @@ async function adoptMirror(
   if (!raw) {
     return;
   }
-  const closed = Object.entries(JSON.parse(raw) as Record<string, unknown>).flatMap(
-    ([key, value]) => {
-      const row = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
-      return row?.queue ? [{ key, row, queue: row.queue }] : [];
-    },
-  );
-  const payloads = new Map(
-    closed.flatMap(({ queue }) =>
-      queue.flatMap(({ attachmentPayload }) =>
-        attachmentPayload?.tabId === mirror.tabId
-          ? [[attachmentPayload.key, { ...attachmentPayload, tabId }] as const]
-          : [],
-      ),
-    ),
-  );
-  await transferOutboxPayloads([...payloads.keys()], mirror.tabId, tabId);
-  const unused = new Map(payloads);
+  const rows: unknown = JSON.parse(raw);
+  const closed = Object.entries(isRecord(rows) ? rows : {}).flatMap(([key, value]) => {
+    const row = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
+    return row?.queue ? [{ key, row, queue: row.queue }] : [];
+  });
+  const moves = new Map<string, PayloadMove>();
+  for (const { attachmentPayload: from } of closed.flatMap(({ queue }) => queue)) {
+    if (from?.tabId === mirror.tabId) {
+      moves.set(from.key, { from, to: { ...from, key: generateUUID(), tabId } });
+    }
+  }
+  await moveOutboxPayloads([...moves.values()]);
+  const unused = new Map(moves);
   try {
     if (local.getItem(mirror.key) !== raw) {
       throw new Error("Closed tab outbox changed");
@@ -59,27 +85,27 @@ async function adoptMirror(
       store.sessions[key] = {
         ...(current ?? row),
         queue: merged.map((item) => {
-          const payload = item.attachmentPayload && payloads.get(item.attachmentPayload.key);
-          if (!payload) {
+          const move = item.attachmentPayload && moves.get(item.attachmentPayload.key);
+          if (!move) {
             return item;
           }
-          unused.delete(payload.key);
-          return Object.assign({}, item, { attachmentPayload: payload });
+          unused.delete(move.from.key);
+          return Object.assign({}, item, { attachmentPayload: move.to });
         }),
       };
     }
     writeStoredOutboxStore(session, target, store);
   } catch (error) {
-    await transferOutboxPayloads([...payloads.keys()], tabId, mirror.tabId);
+    await moveOutboxPayloads([...moves.values()].map(({ from, to }) => ({ from: to, to: from })));
     throw error;
   }
   notifyStoredChatOutboxChanges();
-  const saved = await outboxMirrorSaved(target.key);
+  const saved = await mirrorOutboxes(target);
   local.removeItem(mirror.key);
   if (!saved) {
-    writeStoredOutboxStore(session, target, readStoredOutboxStore(session, target));
+    await mirrorOutboxes(target);
   }
-  await removeOutboxPayloads([...unused.values()]);
+  await removeOutboxPayloads([...unused.values()].map(({ to }) => to));
 }
 
 export function adoptClosedTabOutboxes(state: ChatComposerScope): Promise<void> | undefined {
@@ -90,7 +116,7 @@ export function adoptClosedTabOutboxes(state: ChatComposerScope): Promise<void> 
     return undefined;
   }
   const target = storageTargetForComposer(state);
-  if (target.unavailable || !listOutboxMirrors(local, target.key).length) {
+  if (target.unavailable || !listOutboxMirrors(local, target).length) {
     return undefined;
   }
   const pending = adoptions.get(target.key);
@@ -99,10 +125,10 @@ export function adoptClosedTabOutboxes(state: ChatComposerScope): Promise<void> 
   }
   const adoption = (async () => {
     const tabId = await outboxPayloadTab();
-    for (const mirror of listOutboxMirrors(local, target.key)) {
+    for (const mirror of listOutboxMirrors(local, target)) {
       if (mirror.tabId !== tabId) {
         await locks
-          .request(outboxTabLockName(mirror.tabId), { ifAvailable: true }, (lock) =>
+          .request(`openclaw-outbox:${mirror.tabId}`, { ifAvailable: true }, (lock) =>
             lock ? adoptMirror(local, session, target, mirror, tabId) : undefined,
           )
           .catch(() => {});

@@ -22,6 +22,7 @@ import {
   GATEWAY_STORE_TEST_HELLO as HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -534,8 +535,7 @@ describe("createApplicationGateway authentication diagnostics", () => {
     });
     await snapshots.flush();
     const queues = ["account-a", "account-b"].map(
-      (scope) =>
-        `openclaw.control.chatOutbox.v1:tab:openclaw.control.chatComposer.v4:${encodeURIComponent("ws://control.test")}:account:${scope}`,
+      (scope) => `${savedOutboxPrefix("ws://control.test", scope)}tab`,
     );
     const saved = () => queues.map((queue) => localStorage.getItem(queue));
     const confirmAccount = (scope: string) => {

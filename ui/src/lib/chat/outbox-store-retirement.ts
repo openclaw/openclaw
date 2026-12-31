@@ -61,7 +61,7 @@ export function retireStoredComposerDrafts(
       }
       const scope = { sessionKey: target.key, agentId: target.agentId };
       const storeSessionKey = storedChatOutboxScopeKey(scope);
-      retireMirroredSession(storageTarget.key, storeSessionKey, target.retireBeforeRevision);
+      retireMirroredSession(storageTarget, storeSessionKey, target.retireBeforeRevision);
       const session = store.sessions[storeSessionKey];
       const storedRevision = session?.draftRevision ?? 0;
       const currentRevision = readDraftRevisionState(

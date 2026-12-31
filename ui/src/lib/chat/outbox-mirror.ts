@@ -1,89 +1,76 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { getSafeLocalStorage } from "../../local-storage.ts";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import { savedOutboxPrefix } from "../../app/plugin-recovery-storage.ts";
+import { getSafeLocalStorage, getSafeSessionStorage } from "../../local-storage.ts";
 import { outboxPayloadTab } from "./outbox-payload-store.runtime.ts";
-import type { StoredComposerSession } from "./outbox-store-codec.ts";
+import type { StoredComposerState } from "./outbox-store-codec.ts";
+import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import { recordingTarget } from "./recording-target.ts";
-
-const MIRROR_KEY_PREFIX = "openclaw.control.chatOutbox.v1:";
-const mirrored = new Map<string, { payload: string; saved: Promise<boolean> }>();
-
-const listMirrorKeys = (storage: Storage) =>
-  Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "").filter((key) =>
-    key.startsWith(MIRROR_KEY_PREFIX),
-  );
 
 export function listOutboxMirrors(
   storage: Storage,
-  targetKey: string,
+  target: ComposerStorageTarget,
 ): Array<{ key: string; tabId: string }> {
-  const suffix = `:${targetKey}`;
-  return listMirrorKeys(storage)
-    .filter((key) => key.endsWith(suffix))
-    .map((key) => ({ key, tabId: key.slice(MIRROR_KEY_PREFIX.length, -suffix.length) }));
+  const prefix = savedOutboxPrefix(target.gatewayOwner, target.recoveryScope);
+  const suffix = `:${target.key}`;
+  return Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "")
+    .filter((key) => key.startsWith(prefix) && key.endsWith(suffix))
+    .map((key) => ({ key, tabId: key.slice(prefix.length, -suffix.length) }));
 }
 
-export function mirrorOutboxes(
-  targetKey: string,
-  outboxes: ReadonlyArray<[string, StoredComposerSession]>,
-): void {
+function sendableOutboxes(targetKey: string): string {
+  const stored = getSafeSessionStorage()?.getItem(targetKey);
+  // SAFETY: writeStoredOutboxStore serialized this tab's row under the current storage version.
+  const sessions = stored ? (JSON.parse(stored) as StoredComposerState).sessions : {};
+  const copied = Object.entries(sessions).flatMap(
+    ([key, { awaitingDefaults, queue, updatedAt }]) => {
+      const sendable = isIncognitoSessionKey(key.slice(0, key.lastIndexOf("\u0000agent:")))
+        ? undefined
+        : queue?.filter((item) => !recordingTarget(item.attachments));
+      return sendable?.length ? [[key, { awaitingDefaults, queue: sendable, updatedAt }]] : [];
+    },
+  );
+  return copied.length ? JSON.stringify(Object.fromEntries(copied)) : "";
+}
+
+export async function mirrorOutboxes(target: ComposerStorageTarget): Promise<boolean> {
   const storage = getSafeLocalStorage();
   if (!storage || !globalThis.navigator?.locks) {
-    return;
+    return false;
   }
-  const copied = outboxes.flatMap(([key, { awaitingDefaults, queue, updatedAt }]) => {
-    const sendable = queue?.filter((item) => !recordingTarget(item.attachments));
-    return sendable?.length ? [[key, { awaitingDefaults, queue: sendable, updatedAt }]] : [];
-  });
-  const payload = copied.length ? JSON.stringify(Object.fromEntries(copied)) : "";
-  const previous =
-    mirrored.get(targetKey)?.payload ??
-    (listOutboxMirrors(storage, targetKey).length ? undefined : "");
-  if (payload === previous) {
-    return;
-  }
-  const saved = outboxPayloadTab()
-    .then((tabId) => {
-      const key = `${MIRROR_KEY_PREFIX}${tabId}:${targetKey}`;
+  try {
+    if (!sendableOutboxes(target.key) && !listOutboxMirrors(storage, target).length) {
+      return true;
+    }
+    const prefix = savedOutboxPrefix(target.gatewayOwner, target.recoveryScope);
+    const key = `${prefix}${await outboxPayloadTab()}:${target.key}`;
+    const payload = sendableOutboxes(target.key);
+    if ((storage.getItem(key) ?? "") !== payload) {
       storage.removeItem(key);
       if (payload) {
         storage.setItem(key, payload);
       }
-      return true;
-    })
-    .catch(() => {
-      mirrored.delete(targetKey);
-      return false;
-    });
-  mirrored.set(targetKey, { payload, saved });
-}
-
-export async function outboxMirrorSaved(targetKey: string): Promise<boolean> {
-  return (await mirrored.get(targetKey)?.saved) ?? false;
-}
-
-export function retireMirroredSession(targetKey: string, sessionKey: string, before: number): void {
-  const storage = getSafeLocalStorage();
-  for (const { key } of storage ? listOutboxMirrors(storage, targetKey) : []) {
-    const { [sessionKey]: retired, ...kept } = JSON.parse(storage?.getItem(key) ?? "{}") as Record<
-      string,
-      StoredComposerSession
-    >;
-    if (retired && retired.updatedAt < before) {
-      storage?.setItem(key, JSON.stringify(kept));
     }
+    return true;
+  } catch {
+    return false;
   }
 }
 
-export function clearOutboxMirrors(gatewayScope: string, recoveryScope?: string): void {
+export function retireMirroredSession(
+  target: ComposerStorageTarget,
+  sessionKey: string,
+  before: number,
+): void {
   const storage = getSafeLocalStorage();
-  for (const key of storage ? listMirrorKeys(storage) : []) {
-    const [gatewayUrl = "", , account] = key.split(":").slice(3);
-    if (
-      gatewayCredentialScope(decodeURIComponent(gatewayUrl)) === gatewayScope &&
-      (recoveryScope === undefined || account === encodeURIComponent(recoveryScope))
-    ) {
-      storage?.removeItem(key);
+  for (const { key } of storage ? listOutboxMirrors(storage, target) : []) {
+    const rows: unknown = JSON.parse(storage?.getItem(key) ?? "{}");
+    if (!isRecord(rows)) {
+      continue;
+    }
+    const retired = rows[sessionKey];
+    if (isRecord(retired) && Number(retired.updatedAt) < before) {
+      storage?.setItem(key, JSON.stringify({ ...rows, [sessionKey]: undefined }));
     }
   }
-  mirrored.clear();
 }

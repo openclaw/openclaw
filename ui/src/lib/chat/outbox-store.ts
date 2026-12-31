@@ -15,7 +15,6 @@ import {
   resolveUiConversationIdentity,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
-import { mirrorOutboxes } from "./outbox-mirror.ts";
 import {
   hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
@@ -705,6 +704,7 @@ export function writeStoredOutboxStore(
   }
   // Invalidate before fallible reads or retirement so a failed commit cannot cache a move.
   projectedStoreByStorage.get(storage)?.delete(target.key);
+  void import("./outbox-mirror.ts").then((mirror) => mirror.mirrorOutboxes(target)).catch(() => {});
   retireStoredIncognitoDrafts(store);
   retireEmptyComposerRecovery(store);
   const previous = storage.getItem(target.key);
@@ -771,7 +771,6 @@ export function writeStoredOutboxStore(
   ) {
     options.beforeCommit?.();
     storage.removeItem(target.key);
-    mirrorOutboxes(target.key, []);
     options.afterCommit?.();
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
@@ -790,10 +789,6 @@ export function writeStoredOutboxStore(
   const payload = JSON.stringify(retainedStore);
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
-  mirrorOutboxes(
-    target.key,
-    outboxes.filter(([key]) => !isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey)),
-  );
   options.afterCommit?.();
   for (const source of pendingLegacyTransfers.get(store) ?? []) {
     if (storage.getItem(source.key) === source.raw) {

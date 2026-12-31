@@ -191,40 +191,11 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     const database = await openControlUiDatabase();
     const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
     const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    await Promise.all([
-      transactionComplete(transaction),
-      ...owned.map(async ({ key }) => {
-        const row: unknown = await requestResult(store.get(key));
-        if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === tabId) {
-          store.delete(key);
-        }
-      }),
-    ]);
+    for (const reference of owned) {
+      store.delete(reference.key);
+    }
+    await transactionComplete(transaction);
   } catch {}
-}
-
-export async function transferOutboxPayloads(
-  keys: readonly string[],
-  from: string,
-  to: string,
-): Promise<void> {
-  if (!keys.length) {
-    return;
-  }
-  const database = await openControlUiDatabase();
-  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
-    durability: "strict",
-  });
-  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-  await Promise.all([
-    transactionComplete(transaction),
-    ...keys.map(async (key) => {
-      const row: unknown = await requestResult(store.get(key));
-      if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === from) {
-        store.put({ ...row, owner: { ...row.owner, tabId: to } });
-      }
-    }),
-  ]);
 }
 
 function recordingPrefix(
@@ -283,7 +254,7 @@ export async function recoverClosedRecordings(
       value.owner.gatewayOwner !== owner.gatewayOwner ||
       value.owner.recoveryScope !== owner.recoveryScope ||
       typeof value.owner.tabId !== "string" ||
-      (value.owner.tabId !== tabId && active.has(outboxTabLockName(value.owner.tabId)))
+      (value.owner.tabId !== tabId && active.has(`openclaw-outbox:${value.owner.tabId}`))
     ) {
       continue;
     }
@@ -351,7 +322,6 @@ export async function persistRecordingOutcome(item: ChatQueueItem, next: string 
 }
 
 const TAB_STORAGE_KEY = "openclaw.control.outboxTab.v1";
-export const outboxTabLockName = (tabId: string) => `openclaw-outbox:${tabId}`;
 let tabPromise: Promise<string> | null = null;
 export function outboxPayloadTab(): Promise<string> {
   return (tabPromise ??= (async () => {
@@ -368,7 +338,7 @@ export function outboxPayloadTab(): Promise<string> {
     const claim = (id: string) =>
       new Promise<boolean>((resolve, reject) => {
         void locks
-          .request(outboxTabLockName(id), { ifAvailable: true }, (lock) => {
+          .request(`openclaw-outbox:${id}`, { ifAvailable: true }, (lock) => {
             resolve(Boolean(lock));
             return lock ? new Promise<void>(() => {}) : undefined;
           })
