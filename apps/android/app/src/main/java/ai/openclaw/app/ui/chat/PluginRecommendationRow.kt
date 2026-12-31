@@ -37,7 +37,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 
-/** What the transcript may read about recommended plugins. Rows never install anything themselves. */
 @Stable
 internal class ChatPluginAccess(
   val connected: Boolean,
@@ -51,7 +50,6 @@ internal class ChatPluginAccess(
   fun installed(recommendation: ChatPluginRecommendation): GatewayPlugin? = plugins.installed(recommendation.id, recommendation.pluginId)
 }
 
-/** Matches by identity only. Two plugins can share a name. */
 internal fun GatewayPluginsState.installed(
   catalogId: String,
   pluginId: String?,
@@ -62,7 +60,6 @@ internal fun GatewayPluginsState.installed(
 
 internal val LocalChatPluginAccess = compositionLocalOf<ChatPluginAccess?> { null }
 
-/** Opens plugin pages over the conversation, which stays composed at the same reading position. */
 @Composable
 internal fun ChatPluginHost(
   viewModel: MainViewModel,
@@ -133,7 +130,6 @@ private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
   )
 }
 
-/** The Gateway's state when it is known; otherwise only what the saved reply already said. */
 private fun recommendationDetail(
   recommendation: ChatPluginRecommendation,
   plugin: GatewayPlugin?,

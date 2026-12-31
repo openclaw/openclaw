@@ -20,7 +20,6 @@ import kotlinx.serialization.json.buildJsonObject
 
 private const val PLUGIN_CHANGE_TIMEOUT_MS = 120_000L
 
-/** The states the Gateway reports. An enabled provider that has not loaded yet is still enabled. */
 enum class GatewayPluginStatus {
   Enabled,
   Disabled,
@@ -47,7 +46,6 @@ data class GatewayPlugin(
   val status: GatewayPluginStatus,
   val problem: String?,
   val isChannel: Boolean,
-  /** The first category the plugin declares. */
   val category: String?,
 )
 
@@ -57,7 +55,6 @@ data class GatewayPluginInventory(
   val changesAllowed: Boolean,
 )
 
-/** Something a plugin adds for people. Plumbing contracts are left out. */
 data class GatewayPluginFeature(
   val title: NativeText,
   val names: List<String>,
@@ -70,11 +67,8 @@ data class GatewayPluginListing(
   val publisherHandle: String?,
   val official: Boolean,
   val installed: Boolean,
-  /** The plugin this listing installs, once the Gateway has it. */
   val pluginId: String?,
-  /** The release the Gateway selected for this listing. */
   val version: String?,
-  /** Null when this Gateway does not offer the listing for installation from a client. */
   val install: GatewayPluginInstallSource?,
   val summary: String?,
   val websiteUrl: String?,
@@ -99,12 +93,10 @@ sealed interface GatewayPluginListingState {
 
   data class Loaded(
     val listing: GatewayPluginListing,
-    /** The last refresh failed, so this is what the Gateway said before. */
     val stale: Boolean = false,
   ) : GatewayPluginListingState
 }
 
-/** A requested switch, from the write to the inventory that shows it. */
 data class GatewayPluginChange(
   val enabled: Boolean,
   val stage: Stage,
@@ -112,7 +104,6 @@ data class GatewayPluginChange(
   sealed interface Stage {
     data object Saving : Stage
 
-    /** Saved, but the inventory still shows the old state or could not be read. */
     data object Pending : Stage
 
     data object RestartRequired : Stage
@@ -124,7 +115,6 @@ data class GatewayPluginChange(
 }
 
 data class GatewayPluginsState(
-  /** Null until this Gateway answers; an empty list means it has no plugins. */
   val inventory: GatewayPluginInventory? = null,
   val refreshing: Boolean = false,
   val refreshFailed: Boolean = false,
@@ -132,7 +122,6 @@ data class GatewayPluginsState(
   val changes: Map<String, GatewayPluginChange> = emptyMap(),
 )
 
-/** One admitted Gateway connection. After it is replaced, it neither requests nor publishes. */
 internal interface GatewayConnectionLease {
   suspend fun request(
     method: String,
@@ -143,7 +132,6 @@ internal interface GatewayConnectionLease {
   fun publish(update: () -> Unit): Boolean
 }
 
-/** Owns the plugin inventory of the connected Gateway and the changes requested from this phone. */
 internal class GatewayPlugins(
   private val scope: () -> CoroutineScope,
   private val lease: () -> GatewayConnectionLease?,
@@ -354,7 +342,6 @@ internal fun parsePluginListing(
 ): GatewayPluginListing? {
   val root = json.parseToJsonElement(raw).asObjectOrNull()
   val entry = root?.get("plugin").asObjectOrNull()
-  // A reply for another listing must never describe this plugin.
   if (entry.nonBlankString("id") != catalogId) return null
   val catalog = entry?.get("catalog").asObjectOrNull()
   val detail = root?.get("detail").asObjectOrNull()
@@ -418,7 +405,6 @@ private fun pluginFeatures(
 ): List<GatewayPluginFeature> {
   val contracts = detail?.get("contracts").asObjectOrNull()
 
-  // A provider or channel named after its own plugin adds nothing to the title.
   fun distinct(values: List<String>) = values.filterNot { it == pluginId }
   return buildList {
     val providers = detail?.get("providers").names()

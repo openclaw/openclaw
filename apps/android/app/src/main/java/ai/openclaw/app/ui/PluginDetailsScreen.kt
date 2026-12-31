@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import java.util.Locale
 
-/** One installed plugin: what it offers, why it may not work, and the Gateway-wide switch. */
 @Composable
 internal fun PluginDetailsScreen(
   plugin: GatewayPlugin?,
@@ -60,7 +59,6 @@ internal fun PluginDetailsScreen(
   LaunchedEffect(catalogId, connection.isConnected) {
     if (catalogId != null && connection.isConnected) onLoadListing(catalogId)
   }
-  // The question stays until the Gateway settles it, so a failure can be retried where it happened.
   LaunchedEffect(plugin?.enabled, change?.stage) {
     if (confirmingDisable && (plugin?.enabled == false || change?.stage == GatewayPluginChange.Stage.Pending)) confirmingDisable = false
   }
@@ -288,7 +286,6 @@ private fun PluginChangeFailure(
   message?.let { CatalogProse(it) }
 }
 
-/** Names what every agent loses, from the features the Gateway reported for this plugin. */
 private fun pluginDisableImpact(
   plugin: GatewayPlugin,
   features: List<GatewayPluginFeature>,
@@ -299,13 +296,11 @@ private fun pluginDisableImpact(
   return nativeString("Agents on \$gateway will lose access to \$features.", gatewayName, ListFormatter.getInstance().format(names))
 }
 
-/** Titles start with a capital; inside a sentence only acronyms and German nouns keep it. */
 private fun String.asSentenceNoun(): String {
   val acronym = length > 1 && this[1].isUpperCase()
   return if (acronym || Locale.getDefault().language == "de") this else replaceFirstChar { it.lowercase(Locale.getDefault()) }
 }
 
-/** The exact plugin a reply recommended: its installed page, or the listing it would install. */
 @Composable
 internal fun ChatPluginScreen(
   viewModel: MainViewModel,
@@ -384,7 +379,6 @@ internal fun ChatPluginScreen(
 
 private fun GatewayPluginListingState?.isOutOfDate(): Boolean = this == GatewayPluginListingState.Failed || (this as? GatewayPluginListingState.Loaded)?.stale == true
 
-/** A catalog read failed. The plugin itself may be fine, and reading again never installs it. */
 @Composable
 private fun PluginDetailsUnavailable(onRefresh: () -> Unit) {
   CatalogStatus(
