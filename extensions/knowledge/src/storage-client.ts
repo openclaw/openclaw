@@ -8,6 +8,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { VaultAccess } from "./access.js";
+import { serveGit } from "./git-broker.js";
 import type { LiveState } from "./live-state.js";
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { StoreConfig } from "./real-vault.js";
@@ -64,6 +65,7 @@ export class StorageClient {
   private readonly signal = new Int32Array(new SharedArrayBuffer(8));
   private readonly calls = new Map<number, Call>();
   private nextId = 0;
+  private stopGit?: () => Promise<void>;
   liveState: LiveState["state"] = "stopped";
   constructor(
     readonly config: StoreConfig,
@@ -114,7 +116,9 @@ export class StorageClient {
         "Knowledge storage stopped; retry the original request.",
       ),
     );
-    await worker?.terminate();
+    const stopGit = this.stopGit;
+    this.stopGit = undefined;
+    await Promise.all([worker?.terminate(), stopGit?.()]);
   }
   private start(): Worker {
     if (this.worker) {
@@ -146,6 +150,12 @@ export class StorageClient {
     if (message.type === "changed") {
       if (this.worker === worker) {
         this.changed?.();
+      }
+      return;
+    }
+    if (message.type === "git") {
+      if (this.worker === worker) {
+        this.stopGit = serveGit(message, this.stopGit?.());
       }
       return;
     }

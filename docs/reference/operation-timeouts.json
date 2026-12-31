@@ -860,7 +860,7 @@
     {"surface":"operation","key":"plugin.kie.video-generation","unit":"ms","fallback":600000,"locations":["extensions/kie/video-generation-provider.ts:343"]},
     {"surface":"operation","key":"plugin.kilocode.model-discovery","unit":"ms","fallback":5000,"locations":["extensions/kilocode/provider-models.ts:133"]},
     {"surface":"operation","key":"plugin.knowledge.claim-search","unit":"ms","fallback":1000,"locations":["extensions/knowledge/src/memory-index-hook.ts:232"]},
-    {"surface":"operation","key":"plugin.knowledge.git-command","unit":"ms","fallback":"runtime-dependent","locations":["extensions/knowledge/src/git-history.ts:96"]},
+    {"surface":"operation","key":"plugin.knowledge.git-command","unit":"ms","fallback":"runtime-dependent","locations":["extensions/knowledge/src/git-history.ts:100"]},
     {"surface":"operation","key":"plugin.knowledge.recall-gate","unit":"ms","fallback":1500,"locations":["extensions/knowledge/src/recall-gate.ts:126"]},
     {"surface":"operation","key":"plugin.knowledge.standing-memory-index","unit":"ms","fallback":1000,"locations":["extensions/knowledge/src/memory-index-hook.ts:255"]},
     {"surface":"operation","key":"plugin.line.media-download","unit":"ms","fallback":15000,"locations":["extensions/line/src/download.ts:151"]},
