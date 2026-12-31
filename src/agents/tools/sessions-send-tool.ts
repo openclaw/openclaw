@@ -19,6 +19,7 @@ import {
   PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
+import { resolveSessionsSendRunId } from "./sessions-send-run-id.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
 import { readSessionsSendMode, readSessionsSendTimeout } from "./sessions-send-tool.input.js";
@@ -40,6 +41,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
+  const usedRunIds = new Set<string>();
   return {
     label: "Session Send",
     name: "sessions_send",
@@ -58,9 +60,19 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         ? WorkerSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
-      executeSessionsSendWithDeadline(opts, toolCallId, args, retain),
-    ),
+    execute: wrapGatewayPersonalToolExecution((toolCallId, args) => {
+      const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId);
+      if (!runId || opts?.idempotencyKey || usedRunIds.has(runId)) {
+        return executeSessionsSendWithDeadline(opts, toolCallId, args, retain);
+      }
+      usedRunIds.add(runId);
+      return executeSessionsSendWithDeadline(
+        { ...opts, idempotencyKey: runId },
+        toolCallId,
+        args,
+        retain,
+      );
+    }),
   };
 }
 

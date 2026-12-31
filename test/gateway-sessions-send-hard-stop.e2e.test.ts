@@ -180,7 +180,26 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
         idempotencyKey: randomUUID(),
         deliver: false,
       });
-      await within("the message to arrive", arrived.promise);
+      let hasArrived = false;
+      void arrived.promise.then(() => {
+        hasArrived = true;
+      });
+      await within(
+        "the message to arrive",
+        vi.waitUntil(
+          async () => {
+            if (hasArrived) {
+              return true;
+            }
+            const started = JSON.stringify(await history(sender).catch(() => []));
+            if (started.includes("run-failed-before-reply")) {
+              throw new Error(`The sender's own turn failed, nothing was sent: ${started}`);
+            }
+            return false;
+          },
+          { timeout: 120_000, interval: 500 },
+        ),
+      );
       await stop();
       stopped = true;
       for (const when of ["after the start", "after another start"]) {
