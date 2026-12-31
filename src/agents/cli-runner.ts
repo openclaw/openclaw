@@ -878,7 +878,7 @@ async function runPreparedCliAgentOwned(
         (!params.onSuccessfulAuthBinding && shouldWaitForCliSlot(params))) &&
       isBundledClaudeCliBackend(context.backendResolved)
     ) {
-      assertCliLiveSessionCapacity(context);
+      await assertCliLiveSessionCapacity(context);
     }
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
       const loaded = await loadCliPromptImagesOrDegrade({

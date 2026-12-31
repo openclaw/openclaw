@@ -108,6 +108,13 @@ function resolveThreadBusyRetryDelayMs(
   );
   if (slotDeadlineMs !== undefined) {
     const remaining = slotDeadlineMs - nowMs;
+    if (
+      remaining > 0 &&
+      remaining <= delayMs &&
+      (state.attempts === 0 || remaining > THREAD_BUSY_RETRY_BASE_DELAY_MS)
+    ) {
+      return Math.ceil(remaining / 2);
+    }
     return remaining > 0 ? Math.min(remaining, delayMs) : undefined;
   }
   return nowMs + delayMs - firstRefusedAtMs <= THREAD_BUSY_RETRY_BUDGET_MS ? delayMs : undefined;

@@ -10,6 +10,7 @@ import { runWithModelFallback } from "../model-fallback-runner.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import * as sessionSuspension from "../session-suspension.js";
 import {
+  assertCliLiveSessionCapacity,
   createCliLiveSessionCapability,
   ensureCliLiveSessionMemory,
 } from "./cli-live-session-registry.js";
@@ -147,6 +148,25 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
         notice: HOST_MEMORY_COPY,
       });
     }
+  });
+
+  it("reports low memory without waiting when a user hits both limits", async () => {
+    expect(registerBusyLiveSession("busy")).toBeUndefined();
+    const context = buildPreparedCliRunContext({
+      sessionId: "starved",
+      backend: { liveSession: "claude-stdio" },
+      config: { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionWait: true } } },
+    });
+    context.params.trigger = "user";
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        yield { type: "result" };
+      },
+    };
+    await expect(assertCliLiveSessionCapacity(context)).rejects.toMatchObject({
+      code: "cli_live_session_host_memory",
+    });
   });
 
   function refuseAtCapacity() {

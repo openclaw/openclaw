@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
 import {
   assertCliLiveSessionCapacity,
@@ -199,56 +199,66 @@ describe("user turns waiting for a Claude slot", () => {
     });
   });
 
-  it("answers once when a busy live session releases its slot", async ({ onTestFinished }) => {
-    const { params, failMock } = userTurn(true);
-    const busy = createCliLiveSessionCapability({
-      context: buildPreparedCliRunContext({ sessionId: "busy" }),
-      argv: [],
-      env: {},
-      beginCapture: () => {},
-      abortSignal: new AbortController().signal,
-    });
-    const handle = {
-      generation: "busy",
-      fingerprint: busy.fingerprint,
-      isIdle: () => false,
-      close: () => busy.remove(handle),
-      waitForExit: async () => {},
-    };
-    busy.register(handle);
-    onTestFinished(handle.close);
-    const waiting = buildPreparedCliRunContext({
-      sessionId: "waiting",
-      backend: { liveSession: "claude-stdio" },
-    });
-    waiting.params.config = { agents: { defaults: { cliLiveSessionMax: 1 } } };
-    waiting.executionTarget = {
-      kind: "plugin",
-      async *execute() {
-        yield { type: "result" };
-      },
-    };
-    const calls: number[] = [];
-    state.runWithModelFallbackMock.mockImplementation(async (candidate: FallbackRunnerParams) => {
-      calls.push(Date.now());
-      assertCliLiveSessionCapacity(waiting);
-      return await runFallbackCandidate(candidate, "anthropic", "claude");
-    });
-    state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "answer" }], meta: {} });
-    const execute = await getExecuteAgentTurnForTest();
-    const pending = execute(params);
-    await vi.waitUntil(() => calls.length > 0);
-    await vi.advanceTimersByTimeAsync(100);
-    handle.close();
-    const result = await runWithTimers(pending);
-    expect(result).toMatchObject({
-      kind: "success",
-      runResult: { payloads: [{ text: "answer" }] },
-    });
-    expect(calls).toEqual([calls[0], calls[0]! + 2_000]);
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
-    expect(failMock).not.toHaveBeenCalled();
-  });
+  it.each([undefined, 1_000])(
+    "answers once after a slot opens with budget %s",
+    async (budgetMs) => {
+      const { params, failMock } = userTurn(true, budgetMs);
+      const busy = createCliLiveSessionCapability({
+        context: buildPreparedCliRunContext({ sessionId: "busy" }),
+        argv: [],
+        env: {},
+        beginCapture: () => {},
+        abortSignal: new AbortController().signal,
+      });
+      const handle = {
+        generation: "busy",
+        fingerprint: busy.fingerprint,
+        isIdle: () => false,
+        close: () => busy.remove(handle),
+        waitForExit: async () => {},
+      };
+      busy.register(handle);
+      onTestFinished(handle.close);
+      const waiting = buildPreparedCliRunContext({
+        sessionId: "waiting",
+        backend: { liveSession: "claude-stdio" },
+      });
+      waiting.params.config = {
+        agents: {
+          defaults: { cliLiveSessionMax: 1, cliLiveSessionWait: true, cliLiveSessionMinFreeMiB: 0 },
+        },
+      };
+      waiting.params.trigger = "user";
+      waiting.executionTarget = {
+        kind: "plugin",
+        async *execute() {
+          yield { type: "result" };
+        },
+      };
+      const calls: number[] = [];
+      state.runWithModelFallbackMock.mockImplementation(async (candidate: FallbackRunnerParams) => {
+        calls.push(Date.now());
+        await assertCliLiveSessionCapacity(waiting);
+        return await runFallbackCandidate(candidate, "anthropic", "claude");
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "answer" }], meta: {} });
+      const execute = await getExecuteAgentTurnForTest();
+      const pending = execute(params);
+      await vi.waitUntil(() => calls.length > 0);
+      await vi.advanceTimersByTimeAsync(100);
+      handle.close();
+      const result = await runWithTimers(pending);
+      expect(result).toMatchObject({
+        kind: "success",
+        runResult: { payloads: [{ text: "answer" }] },
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(100);
+      expect(calls[1]! - calls[0]!).toBeLessThan(budgetMs ?? 120_000);
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(failMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([undefined, 3500, 135_000])(
     "uses one total slot wait budget (%s ms)",

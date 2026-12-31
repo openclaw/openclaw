@@ -12,6 +12,7 @@ import {
   FailoverError,
 } from "../failover/error.js";
 import { runCliCleanup } from "./cleanup.js";
+import { shouldWaitForCliSlot } from "./cli-live-session-policy.js";
 import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -167,7 +168,9 @@ function assertCliSlotDeadline(context: PreparedCliRunContext): void {
   }
 }
 
-function findCliLiveSessionsToEvict(context: PreparedCliRunContext): CliBackendLiveSessionHandle[] {
+function findCliLiveSessionsToEvict(
+  context: PreparedCliRunContext,
+): CliBackendLiveSessionHandle[] | undefined {
   const limit =
     context.params.config?.agents?.defaults?.cliLiveSessionMax ?? DEFAULT_MAX_LIVE_SESSIONS;
   if (liveSessions.size < limit) {
@@ -182,17 +185,24 @@ function findCliLiveSessionsToEvict(context: PreparedCliRunContext): CliBackendL
       }
     }
   }
-  throw cliSlotLimitError(context);
+  return undefined;
 }
 
-export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+export async function assertCliLiveSessionCapacity(context: PreparedCliRunContext): Promise<void> {
   if (!acceptsCliLiveSession(context)) {
     return;
   }
   assertCliSlotDeadline(context);
-  if (!liveSessions.has(buildCliLiveSessionKey(context))) {
-    findCliLiveSessionsToEvict(context);
+  if (liveSessions.has(buildCliLiveSessionKey(context)) || findCliLiveSessionsToEvict(context)) {
+    return;
   }
+  if (shouldWaitForCliSlot(context.params)) {
+    await ensureCliLiveSessionMemory(
+      context,
+      context.params.abortSignal ?? new AbortController().signal,
+    );
+  }
+  throw cliSlotLimitError(context);
 }
 
 export async function ensureCliLiveSessionMemory(
@@ -422,7 +432,11 @@ export function createCliLiveSessionCapability(params: {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
       assertCliSlotDeadline(context);
-      for (const idle of findCliLiveSessionsToEvict(context)) {
+      const evictions = findCliLiveSessionsToEvict(context);
+      if (!evictions) {
+        throw cliSlotLimitError(context);
+      }
+      for (const idle of evictions) {
         idle.close("idle");
       }
       const cleanup = params.claimResources?.();
