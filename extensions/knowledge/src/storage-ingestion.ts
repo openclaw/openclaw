@@ -38,7 +38,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
-  type CitedLines,
+  type GroupedPassages,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -265,23 +265,20 @@ export class StorageIngestion extends StorageLifecycle {
     return rows;
   }
 
-  private resumeAcceptedRemember(access: VaultAccess) {
+  private resumeReplaced(access: VaultAccess, requests: readonly string[]) {
     const accepted = this.store.withDatabase((db) =>
       executeSqliteQueryTakeFirstSync(
         db,
         getNodeSqliteKysely<StorageTables>(db)
           .selectFrom("mutations")
-          .select(["request", "plan"])
+          .select("request")
           .where("scope", "=", scopeKey(access.scope))
+          .where("request", "in", requests)
           .where("state", "=", "accepted")
           .limit(1),
       ),
     );
-    if (!accepted) {
-      return;
-    }
-    const plan: Plan = JSON.parse(accepted.plan);
-    if (plan.rememberPlan && plan.actor === "agent" && plan.agentId === access.agentId) {
+    if (accepted) {
       this.resume(access, accepted.request);
     }
   }
@@ -650,7 +647,7 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
-    lines?: readonly CitedLines[],
+    grouped?: GroupedPassages,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -743,8 +740,8 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    if (lines) {
-      this.resumeAcceptedRemember(access);
+    if (grouped) {
+      this.resumeReplaced(access, grouped.replaces);
     }
     if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
@@ -768,10 +765,12 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     const sourceLines = sourceExcerpt.split(/\r?\n/);
-    const items = lines
+    const items = grouped
       ? input.items.map((item, n) => ({
           ...item,
-          excerpt: sourceLines.slice(lines[n]!.start_line - 1, lines[n]!.end_line).join("\n"),
+          excerpt: sourceLines
+            .slice(grouped.lines[n]!.start_line - 1, grouped.lines[n]!.end_line)
+            .join("\n"),
         }))
       : input.items;
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
@@ -883,7 +882,7 @@ export class StorageIngestion extends StorageLifecycle {
             input: claimPayload(
               input.items[n]!,
               plan[n]!,
-              { ...evidence, ...lines?.[n] },
+              { ...evidence, ...grouped?.lines[n] },
               attribution,
             ),
           })),

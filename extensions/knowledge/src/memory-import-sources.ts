@@ -28,7 +28,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   REMEMBER_ITEMS_MAX,
   RememberItem,
-  type CitedLines,
+  type GroupedPassages,
   type RememberResult,
 } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -269,7 +269,7 @@ export function importPassages({ excerpt, items }: MemoryImportLearning): Memory
 
 export function citedPublication(passages: readonly MemoryImportLearning[]) {
   const items: RememberItem[] = [];
-  const lines: CitedLines[] = [];
+  const lines: GroupedPassages["lines"][number][] = [];
   let start = 1;
   for (const passage of passages) {
     const end = start + passage.excerpt.split(/\r?\n/u).length - 1;

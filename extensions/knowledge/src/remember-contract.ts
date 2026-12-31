@@ -101,7 +101,10 @@ export const RememberInput = Type.Object(
   { additionalProperties: false },
 );
 export type RememberInput = Static<typeof RememberInput>;
-export type CitedLines = { start_line: number; end_line: number };
+export type GroupedPassages = {
+  lines: ReadonlyArray<{ start_line: number; end_line: number }>;
+  replaces: readonly string[];
+};
 
 export const ConversationPlanInput = Type.Object(
   {

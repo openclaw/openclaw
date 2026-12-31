@@ -544,15 +544,23 @@ export function createKnowledgeService(
                   let results: RememberResult[] = [];
                   if (cited.length) {
                     const { lines, ...publication } = citedPublication(cited);
-                    const requestId = publicationRequestId(
-                      canonical([
-                        "memory-import",
-                        sourceKey,
-                        sha256,
-                        publication,
-                        ...(cited.length > 1 ? [lines] : []),
-                      ]),
-                    );
+                    const importRequestId = (...request: unknown[]) =>
+                      publicationRequestId(
+                        canonical(["memory-import", sourceKey, sha256, ...request]),
+                      );
+                    const grouped =
+                      cited.length > 1
+                        ? {
+                            lines,
+                            replaces: cited.map((passage) => {
+                              const { excerpt, items } = citedPublication([passage]);
+                              return importRequestId({ excerpt, items });
+                            }),
+                          }
+                        : undefined;
+                    const requestId = grouped
+                      ? importRequestId(publication, lines)
+                      : importRequestId(publication);
                     const saved = await runtime.client.call("remember", access, {
                       value: {
                         ...publication,
@@ -561,7 +569,7 @@ export function createKnowledgeService(
                           : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
                         requestId,
                       },
-                      lines,
+                      grouped,
                     });
                     if (
                       saved.items.length !== publication.items.length ||
