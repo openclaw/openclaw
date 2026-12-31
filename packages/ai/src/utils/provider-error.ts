@@ -20,6 +20,7 @@ import {
 const MAX_ERROR_BODY_LENGTH = 4000;
 
 export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
+export const LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE = "local_loopback_connection_refused";
 
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
@@ -403,6 +404,16 @@ export function projectProviderError(
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
       projection.errorCode = "provider_error";
+    }
+    if (projection.errorType !== LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+      for (let cause = asOptionalRecord(error); cause; cause = asOptionalRecord(cause.cause)) {
+        const type =
+          readProviderErrorField(cause, "errorType") ?? readProviderErrorField(cause, "type");
+        if (type === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+          projection.errorType = type;
+          break;
+        }
+      }
     }
     if (retryAfterSeconds !== undefined) {
       const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);

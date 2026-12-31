@@ -1,9 +1,14 @@
+import { isIP } from "node:net";
+import { LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE } from "@openclaw/ai/diagnostics";
 import {
   isCloudMetadataIpAddress,
   isLinkLocalIpAddress,
+  isLoopbackIpAddress,
   isRfc8215LocalUseNat64Ipv6Address,
   parseCanonicalIpAddress,
 } from "@openclaw/net-policy/ip";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   mergeSsrFPolicies,
   ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist,
@@ -24,6 +29,92 @@ function resolveHttpOrigin(value: unknown): string | undefined {
   }
   parsed.hostname = parsed.hostname.replace(/\.+$/, "");
   return parsed.origin.toLowerCase();
+}
+
+function normalizeLoopbackHostname(hostname: string): string {
+  return hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "")
+    .replace(/\.+$/u, "");
+}
+
+function isLoopbackProviderHostname(hostname: string): boolean {
+  const host = normalizeLoopbackHostname(hostname);
+  return host === "localhost" || isLoopbackIpAddress(host);
+}
+
+function readConfiguredLoopbackEndpoint(
+  baseUrl: string | undefined,
+  url: string,
+): { hostname: string; port: number } | undefined {
+  const baseOrigin = resolveHttpOrigin(baseUrl);
+  const requestOrigin = resolveHttpOrigin(url);
+  if (!baseUrl || !baseOrigin || requestOrigin !== baseOrigin) {
+    return undefined;
+  }
+  const parsed = URL.parse(baseUrl);
+  if (!parsed || !isLoopbackProviderHostname(parsed.hostname)) {
+    return undefined;
+  }
+  const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  return Number.isInteger(port) && port > 0
+    ? { hostname: normalizeLoopbackHostname(parsed.hostname), port }
+    : undefined;
+}
+
+function refusedSocketMatchesConfiguredLoopback(
+  socket: unknown,
+  endpoint: { hostname: string; port: number },
+): boolean {
+  const record = asOptionalRecord(socket);
+  if (
+    !record ||
+    record.code !== "ECONNREFUSED" ||
+    record.syscall !== "connect" ||
+    record.port !== endpoint.port ||
+    typeof record.address !== "string"
+  ) {
+    return false;
+  }
+  return isIP(endpoint.hostname)
+    ? record.address === endpoint.hostname
+    : isLoopbackProviderHostname(record.address);
+}
+
+function isConfirmedConfiguredLoopbackRefusal(
+  error: unknown,
+  endpoint: { hostname: string; port: number },
+): boolean {
+  const sockets = collectNestedErrorCandidates(error).filter((candidate) => {
+    const record = asOptionalRecord(candidate);
+    return record?.code === "ECONNREFUSED" && record.syscall === "connect";
+  });
+  return (
+    sockets.length > 0 &&
+    sockets.every((socket) => refusedSocketMatchesConfiguredLoopback(socket, endpoint))
+  );
+}
+
+export function withConfirmedLoopbackRefusal(
+  error: unknown,
+  params: {
+    baseUrl?: string;
+    url: string;
+    proxied: boolean;
+  },
+): unknown {
+  const endpoint = params.proxied
+    ? undefined
+    : readConfiguredLoopbackEndpoint(params.baseUrl, params.url);
+  if (
+    !endpoint ||
+    !isConfirmedConfiguredLoopbackRefusal(error, endpoint) ||
+    !(error instanceof Error)
+  ) {
+    return error;
+  }
+  return Object.assign(error, { type: LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE });
 }
 
 function normalizeProviderOriginHostname(value: unknown): string | undefined {

@@ -1,3 +1,4 @@
+import { LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE } from "@openclaw/ai/diagnostics";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
@@ -443,7 +444,8 @@ export async function handleEmbeddedAssistantFailure(input: {
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
         : errorCopy &&
             (errorCopy.modelLoadFailure ||
-              isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
+              isRefusedProviderRoute(assistantFailoverReason, assistantSignal) ||
+              failedAssistant?.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE)
           ? { userMessage: errorCopy.text }
           : {}),
     });

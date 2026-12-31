@@ -1,4 +1,7 @@
-import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE,
+  LOCAL_SERVICE_ERROR_CODE,
+} from "@openclaw/ai/diagnostics";
 import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
@@ -23,6 +26,7 @@ import {
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
   parseApiErrorInfo,
@@ -289,6 +293,10 @@ export function formatAssistantErrorText(
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
+  if (msg.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+    return LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE;
+  }
+
   const transportCopy =
     classifiedFacts.signal.messageVerdict?.transportCopy ??
     formatTransportErrorCopy(
@@ -404,6 +412,9 @@ export function formatUserFacingAssistantError(
     if (refused) {
       return { text: formatRunFailurePresentationText(refused) };
     }
+  }
+  if (!facts.storageFailure && msg.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+    return { text: LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE };
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };

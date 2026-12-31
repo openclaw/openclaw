@@ -5,6 +5,7 @@ export { projectDiagnosticValue, type DiagnosticProjectionPolicy } from "./crede
 export {
   configureProviderErrorRedactor,
   configureProviderMessageClassifier,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE,
   LOCAL_SERVICE_ERROR_CODE,
   type ProviderErrorRedactor,
 } from "./provider-error.js";

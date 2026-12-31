@@ -49,6 +49,7 @@ import type { ProviderLocalServiceLease } from "./provider-local-service-target.
 import { ensureModelProviderLocalService } from "./provider-local-service.js";
 import {
   resolveProviderTransportSsrFPolicy,
+  withConfirmedLoopbackRefusal,
   withModelProviderNetworkRemediation,
 } from "./provider-network-policy.js";
 import {
@@ -425,10 +426,17 @@ export function buildGuardedModelFetch(
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
-        await attachLocalServiceDiagnostics(
-          error,
-          localServiceLease,
-          headersController.signal.aborted ? headersController.signal : localServiceSignal,
+        withConfirmedLoopbackRefusal(
+          await attachLocalServiceDiagnostics(
+            error,
+            localServiceLease,
+            headersController.signal.aborted ? headersController.signal : localServiceSignal,
+          ),
+          {
+            baseUrl: model.baseUrl,
+            url,
+            proxied: Boolean(dispatcherPolicy && dispatcherPolicy.mode !== "direct") || useEnvProxy,
+          },
         ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
