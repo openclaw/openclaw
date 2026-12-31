@@ -79,6 +79,7 @@ enum ExecInlineCommandParser {
     static func posixLoginStartup(_ argv: [String], flags: Set<String>) -> (applies: Bool, script: String?) {
         let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
         var login = false
+        var noProfile = false
         var interactive = false
         var scriptIndex: Int?
         let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, index in
@@ -86,6 +87,7 @@ enum ExecInlineCommandParser {
                 scriptIndex = index + (token == "--" || token == "-" ? 1 : 0)
                 return
             }
+            if shell == "bash", token == "--noprofile" { noProfile = true }
             var switches = token
             var named = token
             if shell == "zsh" || shell == "ksh",
@@ -105,7 +107,8 @@ enum ExecInlineCommandParser {
             interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
         }
         let script = scriptIndex.flatMap { argv.indices.contains($0) ? argv[$0] : nil }
-        return ((scriptIndex != nil || match != nil) && login && !interactive, match == nil ? script : nil)
+        let startup = login && !interactive && (!noProfile || scriptIndex != nil || match != nil)
+        return (startup, match == nil ? script : nil)
     }
 
     static func hasPosixInteractiveStartupBeforeInlineCommand(

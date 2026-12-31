@@ -3,7 +3,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { matchBoundLoginRule } from "../infra/exec-approvals-allow-always.js";
-import type { ExecApprovalsFile, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type { ExecApprovalsResolved, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -221,7 +221,7 @@ export async function buildSystemRunApprovalPlan(
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
   nodeId?: string,
-  approvalsFile?: ExecApprovalsFile,
+  loginApprovals?: Pick<ExecApprovalsResolved, "allowlist" | "file">,
 ): Promise<
   | {
       ok: true;
@@ -292,7 +292,7 @@ export async function buildSystemRunApprovalPlan(
         env: preparedEnv.env,
         overrides: preparedEnv.overrides,
         nodeId,
-        approvalsFile,
+        approvalsFile: loginApprovals?.file,
       })
     : undefined;
   if (login && !login.ok) {
@@ -354,7 +354,13 @@ export async function buildSystemRunApprovalPlan(
   return {
     ok: true,
     env: preparedEnv.env,
-    ...(login && matchBoundLoginRule(allowlist, hardening.argv, login.execution, hardening.cwd)
+    ...(login &&
+    matchBoundLoginRule(
+      loginApprovals?.allowlist ?? allowlist,
+      hardening.argv,
+      login.execution,
+      hardening.cwd,
+    )
       ? { wholeLoginAllowed: true as const }
       : {}),
     ...(login?.rule ? { loginRule: login.rule.preview } : {}),

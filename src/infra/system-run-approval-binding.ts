@@ -29,6 +29,7 @@ import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixLoginStartup,
+  hasSegmentLoginStartup,
   hasPosixShellStartupBeforeInlineCommand,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
@@ -262,7 +263,7 @@ export async function prepareLoginOperation(params: {
       return undefined;
     }
     const segments = await inspectShellPayload(command, argv, cwd, env);
-    if (!segmentsForInspection(segments).some((segment) => hasPosixLoginStartup(segment.argv))) {
+    if (!segmentsForInspection(segments).some(hasSegmentLoginStartup)) {
       return undefined;
     }
     payload = { kind: "segments", segments };
@@ -908,8 +909,8 @@ async function prepareMutableFileBindingsForSegments(params: {
       }
     } else if (
       !params.liveLogin ||
-      !hasPosixLoginStartup(segment.argv) ||
-      extractShellWrapperInlineCommand(segment.argv) === null
+      !hasPosixLoginStartup(effectiveArgv) ||
+      extractShellWrapperInlineCommand(effectiveArgv) === null
     ) {
       ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
     }

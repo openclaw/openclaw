@@ -824,6 +824,8 @@ describe("node host invoke", () => {
         save(true);
         const { result } = await invokeCommand("system.run.prepare", params);
         expect.soft(JSON.parse(result.payloadJSON ?? "{}").wholeLoginAllowed).toBe(true);
+        const timeout = await invokeCommand("system.run.prepare", { ...params, ask: "always" });
+        expect.soft(JSON.parse(timeout.result.payloadJSON ?? "{}").wholeLoginAllowed).toBe(true);
         await invokeCommand("system.run", params);
         expect.soft(run).toHaveBeenCalledTimes(1);
         await invokeCommand("system.run", { ...params, cwd: path.dirname(cwd) });
@@ -914,6 +916,23 @@ describe("node host invoke", () => {
         save(consent, rule.argPattern, "^two words$");
         const overlap = await invoke("system.run.prepare", "two words");
         expect(JSON.parse(overlap.result.payloadJSON ?? "{}").loginRule).toMatchObject({
+          id: rule.id,
+          active: true,
+        });
+        const timeout = await invokeCommand(
+          "system.run.prepare",
+          {
+            command: ["/bin/sh", "-lc", "/bin/echo three"],
+            rawCommand: "/bin/echo three",
+            security: "allowlist",
+            cwd,
+            agentId: "main",
+            ask: "always",
+          },
+          { nodeId: "node-1" },
+        );
+        expect(timeout.result.ok).toBe(true);
+        expect.soft(JSON.parse(timeout.result.payloadJSON ?? "{}").loginRule).toMatchObject({
           id: rule.id,
           active: true,
         });

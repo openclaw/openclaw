@@ -21,6 +21,11 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `login approval matches the Node operation including argv and initial context`() {
         let command = ["/bin/sh", "-lc", "/bin/echo ok"]
         #expect(ExecLoginApproval.applies(to: command))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l"]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-l"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il"]))
         let script = "/private/tmp/report.sh"
         #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script]))
         #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login", "--", script]))
@@ -48,6 +53,11 @@ struct ExecHostRequestEvaluatorTests {
             "5a940df569b324d926e2dbb8bef19a1eb12473994ded2f3214ea14923aa9aba5")
         #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
             "579ca9626c05b8c60d490468d85d8894eb9b2566f601a2229791ec11099c5e87")
+        for prefix in ["command", "command -p --", "exec --"] {
+            #expect(operation(["/bin/sh", "-c", "\(prefix) /bin/bash -lc true"]) != nil)
+        }
+        #expect(operation(["/bin/sh", "-c", "command -v /bin/bash -lc true"]) == nil)
+        #expect(operation(["command", "/bin/bash", "-lc", "true"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "ee21dd74fc86bd20ad09036e3acb3687dca1c0e806ed21f239352708fa1931bc")

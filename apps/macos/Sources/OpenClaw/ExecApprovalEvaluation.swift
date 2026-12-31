@@ -229,7 +229,17 @@ enum ExecLoginApproval {
 
     static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution]? {
         if !self.applies(to: command) {
-            let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
+            let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil).map { step in
+                guard step != command else { return step }
+                var words = step[...]
+                while let name = words.first, name == "command" || name == "exec" {
+                    words = words.dropFirst()
+                    if name == "command" { words = words.drop(while: { $0 == "-p" }) }
+                    if words.first == "--" { words = words.dropFirst() }
+                    if name == "exec" { break }
+                }
+                return Array(words)
+            }
             guard nested.contains(where: self.applies) else { return nil }
             guard nested.count == 1, let inner = nested.first else { return [] }
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)

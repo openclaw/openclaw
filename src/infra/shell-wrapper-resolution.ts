@@ -4,6 +4,7 @@ import {
   hasDispatchEnvManipulation,
   unwrapKnownDispatchWrapperInvocation,
 } from "./dispatch-wrapper-resolution.js";
+import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import {
   hasFishAttachedCommandOption,
@@ -175,6 +176,10 @@ export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean
     (hasPosixLoginStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS) ||
       hasPosixInteractiveStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS)),
   );
+}
+
+export function hasSegmentLoginStartup(segment: ExecCommandSegment): boolean {
+  return hasPosixLoginStartup(segment.resolution?.effectiveArgv ?? segment.argv);
 }
 
 export function hasPosixLoginStartup(argv: string[]): boolean {

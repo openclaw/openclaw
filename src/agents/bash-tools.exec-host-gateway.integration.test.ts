@@ -96,6 +96,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     [
       { command: "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'" },
       { command: "/bin/bash -l ./direct.sh" },
+      { command: "node -p 17 && command /bin/bash -l ./direct.sh", strict: true },
       { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
     ].flatMap(({ command, strict = false }) =>
       [true, false].map((changed) => ({ command, strict, changed })),
@@ -143,6 +144,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           text: expect.stringContaining("script operand changed"),
         });
       }
+    },
+  );
+
+  it.each(["/bin/bash -l", "/bin/bash --login", "/bin/sh -c '/bin/bash -lc true'"])(
+    "shows login startup before running %s",
+    async (command) => {
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+      await makeTool("ask").execute("login-startup", { command });
+      expect(callGatewayTool).toHaveBeenCalledWith(
+        "exec.approval.request",
+        expect.anything(),
+        expect.objectContaining({
+          command,
+          loginOperation: expect.any(String),
+          warningText: expect.stringContaining("agent can edit"),
+        }),
+        { expectFinal: false },
+      );
+      expect(spawn).not.toHaveBeenCalled();
     },
   );
 

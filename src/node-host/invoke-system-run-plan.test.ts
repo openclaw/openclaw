@@ -608,7 +608,7 @@ describe("hardenApprovedExecutionPaths", () => {
           true,
           allowlist,
           "node-1",
-          { version: 1, agents: { main: { allowlist } } },
+          { allowlist, file: { version: 1, agents: { main: { allowlist } } } },
         );
         requireSuccess(prepared);
         expect(prepared.plan.loginOperation).toBeDefined();

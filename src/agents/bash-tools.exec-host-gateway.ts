@@ -39,7 +39,7 @@ import {
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
 import {
   extractShellWrapperInlineCommand,
-  hasPosixLoginStartup,
+  hasSegmentLoginStartup,
 } from "../infra/shell-wrapper-resolution.js";
 import {
   LOGIN_APPROVAL_WARNING,
@@ -145,7 +145,7 @@ export async function processGatewayAllowlist(
   });
   const requiresInlineEvalApproval = inlineEvalFact(params, allowlistEval) !== null;
   const inspectionSegments = segmentsForInspection(allowlistEval.segments);
-  const startup = inspectionSegments.filter((segment) => hasPosixLoginStartup(segment.argv));
+  const startup = inspectionSegments.filter(hasSegmentLoginStartup);
   const login =
     shell &&
     startup.length &&
@@ -570,9 +570,9 @@ export async function processGatewayAllowlist(
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
     ? undefined
     : plannedCommand;
-  const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const autoReviewBlockedByShellStartup =
+    Boolean(login) ||
+    inspectionSegments.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
   const plan = allowlistEval.authorizationPlan;
   const reviewPlan = plan?.ok ? plan : plan?.reviewPlan;
   const dispatchEligibility = resolveUnpinnedAutoApprovalEligibility({

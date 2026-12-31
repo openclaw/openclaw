@@ -41,6 +41,7 @@ import {
 } from "./shell-inline-command.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
+  hasSegmentLoginStartup,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
@@ -820,6 +821,7 @@ async function planFromExplanation(params: {
     if (wrapper) {
       const { root, parent } = wrapper;
       const inspectSegment =
+        hasSegmentLoginStartup(segment) ||
         segment.shellBinding === "changed-path" ||
         (!loginPayload &&
           !step.functionInvoked &&

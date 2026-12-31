@@ -614,25 +614,22 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
+        const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
+        const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) !== "full" ||
-          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "off" ||
+          security !== "full" ||
+          ask !== "off" ||
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const eligibleApprovals =
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
-          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
-            ? execPolicy.approvals
-            : undefined;
         const prepared = await buildSystemRunApprovalPlan(
           params,
           bindApproval,
-          eligibleApprovals?.allowlist,
+          security === "allowlist" && ask !== "always" ? execPolicy.approvals.allowlist : undefined,
           frame.nodeId,
-          eligibleApprovals?.file,
+          security === "deny" ? undefined : execPolicy.approvals,
         );
         if (!prepared.ok) {
           await response.error(

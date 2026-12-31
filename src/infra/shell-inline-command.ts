@@ -514,13 +514,17 @@ function hasPosixStartupMode(
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const scan = createShellOptionScanner(argv);
   let sawStartupMode = false;
+  let noProfile = false;
   for (let i = 1; i < argv.length;) {
     const { token, terminator, enabledOption } = scan(i);
     if (!token.startsWith("-") && !token.startsWith("+")) {
       return sawStartupMode;
     }
-    if (flags === null && token === "--noprofile" && shell === "bash") {
-      return false;
+    if (token === "--noprofile" && shell === "bash" && longOption === "--login") {
+      if (flags === null) {
+        return false;
+      }
+      noProfile = true;
     }
     const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
     const named = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell) ? short.indexOf("o") : -1;
@@ -541,7 +545,7 @@ function hasPosixStartupMode(
     }
     i += advancePosixInlineOptionScan(token, shell);
   }
-  return false;
+  return sawStartupMode && !noProfile;
 }
 
 function hasFishOption(argv: string[], matches: (token: string) => boolean): boolean {

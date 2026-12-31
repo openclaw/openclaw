@@ -48,7 +48,7 @@ import {
 } from "../infra/exec-wrapper-resolution.js";
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
-import { hasPosixLoginStartup } from "../infra/shell-wrapper-resolution.js";
+import { hasPosixLoginStartup, hasSegmentLoginStartup } from "../infra/shell-wrapper-resolution.js";
 import {
   parsePreparedSystemRunPayload,
   type NodeAllowAlwaysCoverage,
@@ -564,7 +564,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     !params.request.placementDispatch &&
     (params.prepared.plan.loginOperation !== undefined ||
       hasPosixLoginStartup(params.prepared.argv) ||
-      inspection.some((segment) => hasPosixLoginStartup(segment.argv)));
+      inspection.some(hasSegmentLoginStartup));
   const loginOperation = login ? params.prepared.plan.loginOperation : undefined;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
