@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveGlobalLane } from "../agents/embedded-agent-runner/lanes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import {
@@ -22,13 +23,19 @@ afterEach(async () => {
   resetCommandQueueStateForTest();
 });
 
-it("allows Talk in unrelated chats up to the configured agent limit", async () => {
+it("runs speech from unrelated chats and calls up to the configured agent limit", async () => {
   applyConfig({ agents: { defaults: { maxConcurrent: 2 } } }, true);
   const release = createDeferred();
   const started: string[] = [];
-  const runs = ["first", "second", "third"].map((chat) =>
+  const runs = (
+    [
+      ["first", "voice"],
+      ["second", "voice"],
+      ["third", "talk"],
+    ] as const
+  ).map(([chat, lane]) =>
     enqueueCommandInLane(`session:${chat}`, () =>
-      enqueueCommandInLane("talk", async () => {
+      enqueueCommandInLane(resolveGlobalLane(lane), async () => {
         started.push(chat);
         await release.promise;
       }),
