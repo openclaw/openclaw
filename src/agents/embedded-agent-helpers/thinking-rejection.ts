@@ -66,8 +66,6 @@ function explicitlyRejectsEffort(text: string) {
   );
 }
 
-// llama-server lists the efforts its chat template accepts. A quoted value or
-// a later diagnostic with the same words is not an offer.
 const CHAT_TEMPLATE_REJECTION =
   /^reasoning_effort "[^"\r\n]*" is not supported by the chat template, supported levels: ([\w.-]+(?:, [\w.-]+)*)(?=;|$)/;
 
@@ -77,8 +75,6 @@ function matchChatTemplateRejection(message: string) {
   return match && { text, offer: match[0], levels: match[1]?.split(", ") };
 }
 
-// A managed server's log repeats its rejection as JSON. That copy is not a
-// second failure. Any other trailing diagnostic can still veto the retry.
 function withoutServerLog(message: string): string {
   const match = matchChatTemplateRejection(message);
   return match && /^; (?:recent )?stderr: /.test(match.text.slice(match.offer.length))
@@ -328,7 +324,6 @@ export function selectProviderRejection(
       message: source.rejection?.codePrefixed ? source.rejection.message : (source.message ?? ""),
       param: rejection?.param,
       type: rejection?.type,
-      // The server log was only left out of the retry decision.
       explanation:
         rejection && (message === failure.rejection?.message ? source.rejection?.message : message),
       thinking,
