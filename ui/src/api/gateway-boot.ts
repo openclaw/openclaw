@@ -202,19 +202,28 @@ export class EarlyGateway {
 
   bindPane(key: string, drop: Release) {
     if (this.paneBound || key !== this.sessionKey) {
-      return;
+      return undefined;
     }
     this.paneBound = true;
     this.drop = drop;
-    return () => {
-      if (this.subscription === null || !boots.has(this.client)) {
-        return;
-      }
-      const pending = this.subscription;
-      this.subscription = undefined;
-      this.drain();
-      void pending?.then((handle) => this.release(handle)).catch(() => {});
-    };
+    return () => this.releaseUnclaimed();
+  }
+
+  reconcileLayout(owns: (key: string) => boolean, drop: Release) {
+    if (!this.paneBound && !owns(this.sessionKey)) {
+      this.drop = drop;
+      this.releaseUnclaimed();
+    }
+  }
+
+  private releaseUnclaimed() {
+    if (this.subscription === null || !boots.has(this.client)) {
+      return;
+    }
+    const pending = this.subscription;
+    this.subscription = undefined;
+    this.drain();
+    void pending?.then((handle) => this.release(handle)).catch(() => {});
   }
 
   private release(subscription: GatewaySessionMessageSubscription) {

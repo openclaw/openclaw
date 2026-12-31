@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-page.test/"} */
 
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 // mock-isolation: Observe page publications without mounting panes that start session requests.
 vi.mock("./chat-pane.tsx", async () => {
@@ -15,11 +15,24 @@ vi.mock("./chat-page-pane-render.tsx", async (importOriginal) => {
   return { ...actual, createChatPageSnapshot: vi.fn(actual.createChatPageSnapshot) };
 });
 
+import { EarlyGateway, takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import {
+  getLatestWebSocket,
+  MockWebSocket,
+  useNodeFakeTimers,
+  wsInstances,
+} from "../../api/gateway-socket.test-support.ts";
 import { patchSettings } from "../../app/settings.ts";
+import {
+  createGatewayHarness,
+  createTestSessionCapability,
+} from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createChatPageFixture, useChatPageFixture } from "./chat-page-lifecycle.test-support.ts";
 import { createChatPageSnapshot } from "./chat-page-pane-render.tsx";
 import { createSessionTitleSource, createSplitLayout } from "./chat-page.test-support.ts";
+import { insertPane, singlePaneLayout } from "./split-layout.ts";
 
 useChatPageFixture(true);
 
@@ -83,3 +96,84 @@ it("refreshes route defaults on hello changes while leaving profile updates with
   await publish({ hello: gatewayHelloForMethods([]) });
   expect(render).toHaveBeenCalledTimes(1);
 });
+
+it.each([false, true])(
+  "reconciles unmounted opening history with the first chat layout (split: %s)",
+  async (split) => {
+    useNodeFakeTimers();
+    const href = location.href;
+    const key = "agent:main:opening";
+    const other = "agent:main:other";
+    const options = { url: "ws://example.test" };
+    const initialHistory = { limit: 80 };
+    wsInstances.length = 0;
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    history.replaceState(null, "", "/chat/main/opening");
+    const boot = new EarlyGateway(options, key, initialHistory, location.href);
+    onTestFinished(() => {
+      boot.client.stop();
+      history.replaceState(null, "", href);
+      wsInstances.length = 0;
+      vi.useRealTimers();
+    });
+    const socket = getLatestWebSocket();
+    const frames = (method: string) =>
+      socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.method === method);
+    socket.emitOpen();
+    socket.emitConnectChallenge({ nonce: "opening", ts: Date.now() });
+    await boot.client.connectSent;
+    socket.emitMessage(
+      gatewaySuccessFrame(
+        frames("connect")[0].id,
+        gatewayHelloForMethods(["sessions.messages.subscribe"]),
+      ),
+    );
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    const opening = frames("sessions.messages.subscribe")[0];
+    expect(opening.params).toMatchObject({ key, initialHistory });
+    expect(boot.adopt(options)).toBe(boot.client);
+    history.replaceState(null, "", "/chat/main/other");
+    if (split) {
+      patchSettings({
+        chatSplitLayout: insertPane(singlePaneLayout("c1", "p1", key), "p1", other, "right"),
+      });
+    }
+    const { navigation, mount, page } = createChatPageFixture(other);
+    const { gateway } = createGatewayHarness(boot.client);
+    const sessions = createTestSessionCapability(gateway);
+    Object.assign(navigation.context, { sessions });
+    Object.assign(navigation.context.gateway.snapshot, { client: boot.client, sessionKey: other });
+    await mount();
+    expect(page.querySelectorAll("openclaw-chat-pane")).toHaveLength(split ? 2 : 1);
+    const peer = sessions.subscribeMessages(other, { initialHistory });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    const next = frames("sessions.messages.subscribe")[1];
+    expect(next.params.key).toBe(other);
+    socket.emitMessage(gatewaySuccessFrame(next.id, { key: other }));
+    await expect(peer).resolves.toMatchObject({ key: other });
+    const snapshot = { ok: true, payload: { messages: ["opening"] } };
+    socket.emitMessage(gatewaySuccessFrame(opening.id, { key, initialHistory: snapshot }));
+    await vi.advanceTimersByTimeAsync(0);
+    const releases = frames("sessions.messages.unsubscribe");
+    if (split) {
+      expect(releases).toHaveLength(0);
+      expect((await sessions.subscribeMessages(key, { initialHistory })).initialHistory).toEqual(
+        snapshot,
+      );
+    } else {
+      expect(releases).toMatchObject([
+        { params: { key, subscriptionId: opening.params.subscriptionId } },
+      ]);
+      socket.emitMessage(gatewaySuccessFrame(releases[0].id, {}));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        takeEarlyGatewaySubscription(boot.client, key, { initialHistory }, () => true),
+      ).toBeUndefined();
+    }
+    expect(frames("sessions.messages.subscribe")).toHaveLength(2);
+    expect(socket.lastClose).toBeNull();
+    expect(wsInstances).toHaveLength(1);
+  },
+);

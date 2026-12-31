@@ -92,6 +92,13 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     return drop;
   };
 
+  const openingRelease = (client: GatewayBrowserClient) => {
+    const dispatch = client.connectSent;
+    return releaseWithRecovery(
+      () => !disposed && host.gateway.snapshot.client === client && client.connectSent === dispatch,
+    );
+  };
+
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
     const scope = host.connection.capture();
     if (!scope) {
@@ -239,17 +246,12 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     setFile,
     statFiles,
     bindOpeningPane(key: string) {
-      const client = host.gateway.snapshot.client;
-      const dispatch = client?.connectSent;
-      return getEarlyGateway(client)?.bindPane(
-        key,
-        releaseWithRecovery(
-          () =>
-            !disposed &&
-            host.gateway.snapshot.client === client &&
-            client?.connectSent === dispatch,
-        ),
-      );
+      const early = getEarlyGateway(host.gateway.snapshot.client);
+      return early?.bindPane(key, openingRelease(early.client));
+    },
+    reconcileOpeningLayout(owns: (key: string) => boolean) {
+      const early = getEarlyGateway(host.gateway.snapshot.client);
+      early?.reconcileLayout(owns, openingRelease(early.client));
     },
     async subscribeMessages(
       key: string,
