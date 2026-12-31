@@ -69,6 +69,33 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
+function takeLinePiece(rest: string, budget: number): { text: string; chars: number } {
+  const window = truncateUtf16Safe(rest, budget);
+  const windowChars = estimateStringChars(window);
+  if (window.length === rest.length && windowChars <= budget) {
+    return { text: rest, chars: windowChars };
+  }
+  let end = 0;
+  let chars = 0;
+  let breakEnd = 0;
+  let breakChars = 0;
+  for (const character of window) {
+    const size = estimateStringChars(character);
+    if (end > 0 && chars + size > budget) {
+      break;
+    }
+    end += character.length;
+    chars += size;
+    if (/\s/u.test(character)) {
+      breakEnd = end;
+      breakChars = chars;
+    }
+  }
+  return breakEnd > 0 && !/\s/u.test(rest[end] ?? "")
+    ? { text: rest.slice(0, breakEnd), chars: breakChars }
+    : { text: rest.slice(0, end), chars };
+}
+
 export function createMarkdownChunker(
   chunking: { tokens: number; overlap: number },
   onChunk: (chunk: MemoryChunk) => void,
@@ -105,7 +132,7 @@ export function createMarkdownChunker(
     });
   };
 
-  const carryOverlap = (window: number) => {
+  const carryOverlap = (window: number, lineNo: number) => {
     if (window <= 0 || current.length === 0) {
       current = [];
       currentChars = 0;
@@ -121,10 +148,16 @@ export function createMarkdownChunker(
       const entrySize = estimateStringChars(entry.line) + 1;
       const remaining = window - acc;
       if (entrySize > remaining) {
-        const tail =
+        let tail =
           kept.length === 0 || kept[0]?.lineNo === entry.lineNo
             ? takeTailByEstimatedChars(entry.line, remaining - 1)
             : "";
+        if (entry.lineNo === lineNo) {
+          const boundary = tail.search(/\s/u);
+          if (boundary >= 0 && !/\s/u.test(entry.line.at(-tail.length - 1) ?? " ")) {
+            tail = tail.slice(boundary + 1);
+          }
+        }
         if (tail.length > 0) {
           kept.unshift({ line: tail, lineNo: entry.lineNo });
           acc += estimateStringChars(tail) + 1;
@@ -145,7 +178,7 @@ export function createMarkdownChunker(
     const lineSize = chars + 1;
     if (currentChars + lineSize > maxChars && current.length > 0) {
       flush();
-      carryOverlap(Math.min(overlapChars, Math.max(0, maxChars - lineSize)));
+      carryOverlap(Math.min(overlapChars, Math.max(0, maxChars - lineSize)), lineNo);
     }
     current.push({ line: segment, lineNo });
     currentChars += lineSize;
@@ -163,29 +196,12 @@ export function createMarkdownChunker(
             pendingLine = line.slice(start);
             break;
           }
-          let budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
-          const coarse = truncateUtf16Safe(line.slice(start), budget);
-          const coarseChars = estimateStringChars(coarse);
-          if (coarseChars > budget) {
-            let partStart = 0;
-            let partEnd = 0;
-            let partChars = 0;
-            for (const character of coarse) {
-              const chars = estimateStringChars(character);
-              if (partChars + chars > budget) {
-                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
-                partStart = partEnd;
-                partChars = 0;
-                budget = continuationChars;
-              }
-              partEnd += character.length;
-              partChars += chars;
-            }
-            appendSegment(coarse.slice(partStart), lineNo, partChars);
-          } else {
-            appendSegment(coarse, lineNo, coarseChars);
-          }
-          start += coarse.length;
+          const piece = takeLinePiece(
+            line.slice(start),
+            current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars,
+          );
+          appendSegment(piece.text, lineNo, piece.chars);
+          start += piece.text.length;
         }
       }
     },

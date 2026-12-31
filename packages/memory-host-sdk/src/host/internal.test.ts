@@ -777,14 +777,23 @@ describe("memory host SDK package internals", () => {
   it.each([
     `${"note ".repeat(319)}Silverbrook was chosen for the next workshop.${" more".repeat(350)}`,
     `${"note ".repeat(320)}中 ${"note ".repeat(254)}ok Silverbrook${" more".repeat(260)}`,
-  ])("keeps the overlap when the rest of a long line fills a whole chunk (case %#)", (line) => {
+    `${"note ".repeat(573)}yes Silverbrookz${" more".repeat(100)}`,
+    `${"note ".repeat(511)}project${"x".repeat(323)}${" more".repeat(100)}`,
+  ])("keeps every word whole where a long line is cut into chunks (case %#)", (line) => {
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
+    const words = new Set(line.split(" "));
+    const chunkWords = chunks.map((chunk) => chunk.text.split(" ").filter(Boolean));
 
     for (const chunk of chunks) {
       expect(chunk.text.length).toBeLessThanOrEqual(1600);
       expect(line).toContain(chunk.text);
     }
-    expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+    for (const word of chunkWords.flat()) {
+      expect(words).toContain(word);
+    }
+    for (const word of words) {
+      expect(chunkWords.some((list) => list.includes(word))).toBe(true);
+    }
   });
 
   it("keeps chunks within budget for mixed short and long lines", () => {
