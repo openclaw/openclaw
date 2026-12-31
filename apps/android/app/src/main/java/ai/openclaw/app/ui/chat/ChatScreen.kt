@@ -1385,27 +1385,11 @@ internal fun ChatScreen(
           } else {
             scope.launch {
               val ownerSnapshot = composerOwner
-              val mediaAuthorizationId = composerState.beginMediaAcquisition(ownerSnapshot) ?: return@launch
-              if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-                composerState.cancelMediaAcquisition(mediaAuthorizationId)
-                return@launch
-              }
-              dictationController.cancel()
-              val started =
-                voiceNoteRecorder.start(mediaAuthorizationId) {
-                  voiceNoteCommitCheckpoint.consume(mediaAuthorizationId)
-                  composerState.cancelMediaAcquisition(mediaAuthorizationId)
-                }
-              if (started) {
-                if (
-                  viewModel.isCurrentChatComposerOwner(ownerSnapshot) &&
-                  composerState.isMediaAcquisitionActive(mediaAuthorizationId)
-                ) {
-                  voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
-                  detailsExpanded = false
-                } else {
-                  voiceNoteRecorder.cancel()
-                }
+              val transcript = dictationController.start()
+              // Recognition can finish after navigation. Only the composer that started
+              // dictation may receive its transcript; otherwise a late result crosses drafts.
+              if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
+                inputDrafts[ownerSnapshot] = appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
               }
               // Send waits for the last words. A recognition failure keeps the draft for another try.
               val send = sendAfterDictation && dictationController.state.value !is ChatDictationState.Failure
