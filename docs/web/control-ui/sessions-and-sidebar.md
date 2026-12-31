@@ -57,15 +57,14 @@ session removes its pins and shortcuts for everyone.
 
 ### Session owner filter
 
-In Sessions, the header title is the owner-filter chip: **My sessions**,
+The Sessions header filters by owner: **My sessions**,
 **Involving me**, **All owners**, or a person's name. **Involving me** includes
 sessions you own, prompted, or were mentioned in. **Hide from Involving me**
 removes a row until you are mentioned again; **Advanced → Show in Involving me**
 reverses it. See [Multi-user mode](/concepts/multi-user#finding-sessions-by-owner).
 
-- The filter covers the selected agent. Choose **Show all** to browse across agents.
-- It also hides pinned sessions that do not match.
-- You see only owners of sessions you can read.
+- The filter includes pins and covers the selected agent. Choose **Show all** for all agents.
+- Only owners of readable sessions appear.
 - The default is **All owners**. Guests ([Visitor Access](/start/multiplayer#invite-guests))
   start with **Involving me**.
 - A Gateway with one user has no filter.
@@ -156,8 +155,10 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Filter & sort** has two parts. **Reset** restores all defaults below and keeps
-the owner choice.
+Select **Running sessions** (pulse icon) beside **Filter & sort** to see loaded
+chats running now, including subagents but not queued chats. Select again to restore groups.
+
+**Reset** in **Filter & sort** restores these defaults without changing the owner:
 
 | Setting                  | Choices                               | Default        |
 | ------------------------ | ------------------------------------- | -------------- |
@@ -170,11 +171,10 @@ the owner choice.
 | **Hide empty groups**    | When filtering, Always, Never         | When filtering |
 | **Show message preview** | On, off                               | Off            |
 
-- **Last updated** follows conversation activity. Renaming, pinning, or archiving does
-  not move a row.
-- **Owners** appears when there are several owners.
+- **Last updated** follows conversation activity, not renames, pins, or archiving.
+- **Owners** requires multiple owners.
 - **System sessions** shows internal GitHub publication records.
-- The filter button shows a dot when **Status** is not Active.
+- A filter dot marks non-Active status.
 
 **Zones.** With **Custom groups**, unassigned chats, including coding chats,
 appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
@@ -183,14 +183,14 @@ shows a flat list. **Home** opens the main session.
 
 Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
-**Custom groups.** The **+** in a group header starts a session in that group. The group
-menu offers **New session defaults** (working directory and Local or Worktree),
+**Custom groups.** Select **+** to start a session in a group. Its menu offers
+**New session defaults** (working directory and Local or Worktree),
 **Rename group**, **New group**, and **Delete group**. Deleting a group moves its
 sessions to Other. A Worktree needs a repository with at least one commit.
 
-**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
+**Nested sessions.** Drag a chat onto another of the same agent to nest it without changing
+the chat. Drag to **Move to top level** or choose that action to undo.
+Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**

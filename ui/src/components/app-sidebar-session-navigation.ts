@@ -331,6 +331,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.invalidate();
   }
   sessionsStatusFilter: SidebarSessionStatusFilter = loadStoredSidebarSessionStatusFilter();
+  sessionsRunningOnly = false;
+
+  toggleRunningSessions() {
+    this.sessionsRunningOnly = !this.sessionsRunningOnly;
+    this.clearSessionSelection();
+    this.invalidate();
+  }
+
   hiddenSessionCatalogIds: ReadonlySet<string> = loadStoredHiddenSessionCatalogIds();
 
   visibleSessionCatalogs = () => visibleSidebarSessionCatalogs(this);
@@ -613,6 +621,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     const { visibleRows } = this.zonedVisibleSections(rows);
+    if (this.sessionsRunningOnly) {
+      return visibleRows.slice();
+    }
     const zone = this.sessionPinZone(rows);
     return zone ? sidebarVisibleRowsInOrder(zone, visibleRows, this) : visibleRows.slice();
   };

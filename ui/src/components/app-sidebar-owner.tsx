@@ -206,6 +206,9 @@ export class AppSidebarOwner
   }
 
   captureSidebarSnapshot(): SidebarSnapshotModel | null {
+    if (this.sessionsRunningOnly) {
+      return null;
+    }
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     return captureSidebarSnapshotModel(
       this,
@@ -531,7 +534,10 @@ export class AppSidebarOwner
         >
           <LoadCatalogRenderer />
         </Show>
-        <Show when={host().sidebarAgentsMode === "roster"} fallback={<NativeList />}>
+        <Show
+          when={host().sidebarAgentsMode === "roster" && !host().sessionsRunningOnly}
+          fallback={<NativeList />}
+        >
           <SidebarViewBoundary>
             <SidebarReady />
             <SidebarAgentRoster

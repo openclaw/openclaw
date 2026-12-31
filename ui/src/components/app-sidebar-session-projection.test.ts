@@ -119,6 +119,38 @@ function projectionInput(
   };
 }
 
+it("finds working chats across collapsed groups, page limits and pins without changing the list", () => {
+  const idle = Array.from({ length: 20 }, (_, i) => sessionRow("idle-" + i));
+  const nested = sessionRow("nested", { hasActiveRun: true, isChild: true });
+  const pin = sessionRow("pin", { hasActiveRun: true });
+  const work = runningRow();
+  const rows = [
+    ...idle,
+    sessionRow("queued", { hasActiveRun: true, status: "queued" }),
+    work,
+    pin,
+    sessionRow("parent", { children: [nested], childSessionKeys: [nested.key] }),
+    sessionRow("delegated", { category: "Work", runningChildCount: 1 }),
+    sessionRow("waiting", { runningChildCount: 1, queuedChildCount: 1 }),
+  ];
+  const options = {
+    collapsedSections: new Set(["category:Work", "pinned"]),
+    knownGroups: ["Work"],
+    referencedRows: [pin],
+    pinnedKeys: new Set([pin.key]),
+  };
+  const original = project(rows, options).visibleRows;
+  expect(original).not.toContain(work);
+  const filtered = project(rows, { ...options, runningOnly: true });
+  expect(filtered.visibleRows.map((row) => row.key).toSorted()).toEqual([
+    "delegated",
+    "nested",
+    "pin",
+    "running",
+  ]);
+  expect(project(rows, options).visibleRows).toEqual(original);
+});
+
 it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
   const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
   const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;

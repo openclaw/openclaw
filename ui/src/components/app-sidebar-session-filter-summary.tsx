@@ -174,6 +174,17 @@ export function renderSessionListToolbar(
   return (
     <>
       <SidebarOwnerPicker host={host} />
+      <button
+        type="button"
+        class="sidebar-session-toolbar__button sidebar-session-running"
+        title={t("presence.filters.running")}
+        aria-label={t("presence.filters.running")}
+        aria-pressed={host.sessionsRunningOnly ? "true" : "false"}
+        disabled={Boolean(host.sidebarSnapshot)}
+        onClick={() => host.toggleRunningSessions()}
+      >
+        <Icon name="activity" />
+      </button>
       <SidebarPanelFilter
         menus={host.sidebarMenus}
         menu="sessionSort"
@@ -204,18 +215,24 @@ export function renderSessionListError(host: Pick<SessionListHost, "sessionData"
   ) : undefined;
 }
 
-export function renderPersonalSessionEmpty(
+export function renderSessionFilterEmpty(
   host: Pick<
     SessionListHost,
-    "sessionsStatusFilter" | "sessionOwnerFilterActive" | "sessionInvolvingMeFilterActive"
+    | "sessionsRunningOnly"
+    | "sessionsStatusFilter"
+    | "sessionOwnerFilterActive"
+    | "sessionInvolvingMeFilterActive"
   >,
   empty: boolean,
   settled: boolean,
 ) {
   return empty &&
     settled &&
-    host.sessionsStatusFilter === "active" &&
-    (host.sessionOwnerFilterActive || host.sessionInvolvingMeFilterActive) ? (
-    <span class="sidebar-session-empty-hint">{t("chat.sidebar.noActiveSessionsForFilter")}</span>
+    (host.sessionsRunningOnly ||
+      (host.sessionsStatusFilter === "active" &&
+        (host.sessionOwnerFilterActive || host.sessionInvolvingMeFilterActive))) ? (
+    <span class="sidebar-session-empty-hint" role="status">
+      {t("chat.sidebar.noActiveSessionsForFilter")}
+    </span>
   ) : undefined;
 }

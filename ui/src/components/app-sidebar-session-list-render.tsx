@@ -13,7 +13,7 @@ import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import {
-  renderPersonalSessionEmpty,
+  renderSessionFilterEmpty,
   renderSessionListError,
 } from "./app-sidebar-session-filter-summary.tsx";
 import type {
@@ -170,18 +170,19 @@ export function renderSessionList(params: {
         loading={params.nativeSessionsLoading}
         focusList={() => list.focus({ preventScroll: true })}
       />
-      {renderPersonalSessionEmpty(
+      {renderSessionFilterEmpty(
         host(),
-        params.empty && params.sections.every((section) => section.totalRowCount === 0),
+        (params.empty || host().sessionsRunningOnly) &&
+          params.sections.every((section) => section.totalRowCount === 0),
         host().connected &&
           host().sessionData.sessionsResult !== null &&
           !host().sessionData.sessionsLoading &&
           !host().sessionData.sessionListError &&
           !params.nativeSessionsHaveMore &&
-          params.catalogs.catalogs.length === 0 &&
+          (host().sessionsRunningOnly || params.catalogs.catalogs.length === 0) &&
           areSessionCatalogsSettled(host().sessionData),
       )}
-      {host().sessionsStatusFilter === "archived" && params.empty ? (
+      {!host().sessionsRunningOnly && host().sessionsStatusFilter === "archived" && params.empty ? (
         <span class="sidebar-session-empty-hint">{t("sessionsView.noArchivedSessions")}</span>
       ) : undefined}
     </div>,
@@ -296,7 +297,9 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      <PinnedSessionSection host={host()} />
+      <Show when={!host().sessionsRunningOnly}>
+        <PinnedSessionSection host={host()} />
+      </Show>
       {body}
     </section>
   );

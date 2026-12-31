@@ -71,6 +71,7 @@ type SidebarProjectionInput = {
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
   personalPins?: readonly SidebarRecentSession[];
+  runningOnly?: boolean;
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
   nestProjectGroups?: boolean;
@@ -618,12 +619,26 @@ export class SidebarSessionProjection {
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
+    const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
       if (observed.has(session.key)) {
         continue;
       }
       observed.add(session.key);
+      if (running) {
+        const delegated = session.subagentSummary ?? session;
+        if (
+          ((session.isRunVisuallyActive ?? session.hasActiveRun) && session.status !== "queued") ||
+          delegated.runningChildCount > (delegated.queuedChildCount ?? 0)
+        ) {
+          running.push(
+            session.childSessionKeys.length || session.children.length
+              ? { ...session, childSessionKeys: [], children: [] }
+              : session,
+          );
+        }
+      }
       if (session.hasActiveRun && input.subtitle.showPreview) {
         const held = this.#heldSubtitles.get(session.key) ?? { session, until: 0, pending: false };
         held.session = session;
@@ -652,6 +667,23 @@ export class SidebarSessionProjection {
     }
 
     const { grouping, roster } = input;
+    if (running) {
+      return {
+        sections: [
+          {
+            id: "ungrouped",
+            rows: running,
+            renderHeader: false,
+            totalRowCount: running.length,
+            visibleRowCount: running.length,
+            visibleLimit: running.length,
+            collapsedVisibleRowCount: running.length,
+          },
+        ],
+        visibleRows: running,
+        needsListButton: roster?.hasMore === true,
+      };
+    }
     const grouped = !input.sections && grouping !== "none";
     const hideEmptyGroups =
       input.listLoaded &&

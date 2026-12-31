@@ -132,6 +132,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionsRunningOnly: boolean;
+  toggleRunningSessions(): void;
   readonly sessionOwnerFilterPending: boolean;
   readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;

@@ -94,6 +94,9 @@ function SessionSection(params: {
       : undefined;
   });
   const label = createMemo(() => {
+    if (host().sessionsRunningOnly) {
+      return t("presence.filters.running");
+    }
     const personOwnerValue = personOwner();
     const personIdentityValue = personIdentity();
     const sectionValue = section();

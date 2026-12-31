@@ -68,6 +68,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly activeRouteId?: RouteId;
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionsRunningOnly: boolean;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
   readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
@@ -329,6 +330,7 @@ export function memoizedSidebarSections(
       scopeAgentId,
       roster,
       host.collapsedSessionSections,
+      host.sessionsRunningOnly,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
       host.sessionsNestProjectGroups,
@@ -389,6 +391,7 @@ export function memoizedSidebarSections(
         route,
         referencedRows: [...catalogRows.values(), ...personalPins],
         personalPins,
+        runningOnly: host.sessionsRunningOnly,
         sections,
         pinnedKeys,
         pinTime,
