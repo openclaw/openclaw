@@ -86,15 +86,9 @@ export function persistAppliedIdleSummary(idle: PromptCacheIdleCompaction): Prom
 }
 
 /** The history an applied summary replaced, while its notes are still due. */
-export function readOwedNotesSource(
-  entry: Pick<SessionEntry, "sessionId" | "idleSummary"> | undefined,
-) {
+export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined) {
   const stored = entry?.idleSummary;
-  return isStoredIdleSummary(stored) &&
-    stored.applied &&
-    stored.source.sessionId === entry?.sessionId
-    ? stored.source
-    : undefined;
+  return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
 }
 
 export async function owesIdleSummaryNotes(row: SessionRow): Promise<boolean> {
