@@ -6,6 +6,7 @@ export const OVERRIDE_CODES = [
   "free_tier_client_restricted",
   "gateway_credential_missing",
   "gateway_provider_not_in_session",
+  "invalid_provider_content_type",
   "item_conflict",
   "persistent_chain_lost",
 ] as const;
@@ -30,7 +31,8 @@ export const REQUEST_REASONS = [
 export type RequestFailureId =
   | (typeof REQUEST_REASONS)[number]
   | (typeof OVERRIDE_CODES)[number]
-  | "connection";
+  | "connection"
+  | "interrupted";
 
 export const FREE_TIER_INLINE_TITLE =
   "You can use this model’s free tier only in the model provider’s own app.";

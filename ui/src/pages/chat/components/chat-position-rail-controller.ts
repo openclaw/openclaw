@@ -289,7 +289,6 @@ export function createPositionRail(props: PositionRailParams) {
           reader.followingResize = false;
           reader.resizeTarget = undefined;
         } else if (observation.type === "resize" && layoutVisible && viewportHeight) {
-          reader.followActive ||= observation.resumeFollow === true;
           syncReaderViewport(observation.viewport);
           requestObservation();
         }
@@ -324,22 +323,15 @@ export function createPositionRail(props: PositionRailParams) {
           const top = box.top + root.clientTop;
           const right = box.right - (root.offsetWidth - root.clientWidth - root.clientLeft);
           const bottom = box.bottom - (root.offsetHeight - root.clientHeight - root.clientTop);
-          const offset = root.scrollTop;
-          const messages = [...observedMessages].map(
-            ([element, message]) => [message, element.getBoundingClientRect()] as const,
-          );
-          return () => {
-            const delta = root.scrollTop - offset;
-            for (const [message, rect] of messages) {
-              const width = Math.min(rect.right, right) - Math.max(rect.left, left);
-              const height =
-                Math.min(rect.bottom - delta, bottom) - Math.max(rect.top - delta, top);
-              message.visible =
-                width >= 0 && height >= 0 && (rect.width * rect.height === 0 || width * height > 0);
-            }
-            observeLayout();
-            syncLayout();
-          };
+          for (const [element, message] of observedMessages) {
+            const rect = element.getBoundingClientRect();
+            const width = Math.min(rect.right, right) - Math.max(rect.left, left);
+            const height = Math.min(rect.bottom, bottom) - Math.max(rect.top, top);
+            message.visible =
+              width >= 0 && height >= 0 && (rect.width * rect.height === 0 || width * height > 0);
+          }
+          observeLayout();
+          syncLayout();
         },
       );
       targetsChanged = true;
@@ -514,7 +506,10 @@ export function createPositionRail(props: PositionRailParams) {
       observationPending = true;
       resizeObserver = new ResizeObserver(observeLayout);
       resizeObserver.observe(scrollElement);
-      onSettled(syncVisibilityTargets);
+      onSettled(() => {
+        syncVisibilityTargets();
+        session?.messageElements.applyMissedLayout();
+      });
       scheduleLayout();
     }
   };

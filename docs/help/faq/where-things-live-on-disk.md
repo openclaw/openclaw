@@ -34,20 +34,25 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Set it with `agents.defaults.workspace` (default: `~/.openclaw/workspace`).
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`.
 
   </Accordion>
 
   <Accordion title="Where should AGENTS.md / SOUL.md / USER.md / MEMORY.md live?">
     In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. If you have an old lowercase `memory.md`, `openclaw doctor --fix` can merge it into `MEMORY.md`.
 
-    The default workspace is `~/.openclaw/workspace`. To change it:
+    On a standard install, the default workspace is `~/.openclaw/workspace`. Onboarding can save that same path in `agents.entries.main.workspace`. When it does, changing `agents.defaults.workspace` leaves `main` in the old folder, even if it's your only agent.
 
-    ```json5
-    {
-      agents: { defaults: { workspace: "~/.openclaw/workspace" } },
-    }
+    To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, match the Gateway's `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings if customized. Replace `work` with the Gateway's profile name in every command. Use `--profile default` to select the default profile explicitly.
+
+    First, run `openclaw --profile work config file`. If the printed path differs from the Gateway's config file, correct the profile or environment before writing.
+
+    ```bash
+    openclaw --profile work config set agents.entries.main.workspace ~/my-workspace
+    openclaw --profile work agents list
     ```
+
+    The listing shows the saved path. If `config set` asks you to restart the Gateway, restart it before using the new workspace. With automatic reload disabled, the running Gateway keeps the old path until restart.
 
     If the bot "forgets" after a restart, check that the Gateway uses the same workspace each time. In remote mode, that is the workspace on the **Gateway host**.
 
@@ -85,16 +90,14 @@ read_when:
   </Accordion>
 
   <Accordion title="Can agents work outside the workspace?">
-    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing). To work in a repo by default, set it as the workspace:
+    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing).
 
-    ```json5
-    {
-      agents: {
-        defaults: {
-          workspace: "~/path/to/my-repo",
-        },
-      },
-    }
+    To use a repo as the workspace for `main`, match the Gateway's `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings on the Gateway host. Replace `work` with the Gateway's profile name in both commands, using `--profile default` for the default profile.
+
+    Check that `openclaw --profile work config file` prints the Gateway's config path before you write. Follow any restart instructions from `config set`.
+
+    ```bash
+    openclaw --profile work config set agents.entries.main.workspace ~/path/to/my-repo
     ```
 
   </Accordion>

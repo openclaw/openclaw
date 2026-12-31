@@ -12,7 +12,12 @@ export function startGatewayPageActivation(
     > & {
       readonly client: Pick<
         GatewayBrowserClient,
-        "needsWakeReconnect" | "needsReachabilityReconnect" | "checkInboundSilence" | "gatewayUrl"
+        | "needsWakeReconnect"
+        | "gatewayRetryPending"
+        | "needsReachabilityReconnect"
+        | "awaitingControlUiUpgrade"
+        | "checkInboundSilence"
+        | "gatewayUrl"
       > | null;
     };
     connect: () => void;
@@ -46,6 +51,10 @@ export function startGatewayPageActivation(
     }
     if (phase !== "connecting" && phase !== "reconnecting") {
       return !poll && phase === "connected";
+    }
+    // A restored page can force a new client without passing the wake checks.
+    if (gateway.snapshot.client?.gatewayRetryPending) {
+      return false;
     }
     return (
       !poll ||
@@ -100,6 +109,9 @@ export function startGatewayPageActivation(
         client.needsReachabilityReconnect
       ) {
         if (reachable && (failedProbes > 0 || reconnectAt === undefined)) {
+          if (client.awaitingControlUiUpgrade && failedProbes === 0) {
+            return syncProbe(30_000);
+          }
           gateway.connect();
           openingProtected = true;
         } else if (!reachable) {
@@ -155,6 +167,8 @@ export function startGatewayPageActivation(
     wasVisible = visible();
     if (!previous && wasVisible) {
       schedule(false);
+    } else if (previous && !wasVisible) {
+      gateway.snapshot.client?.checkInboundSilence();
     }
   };
   const onPageShow = (event: PageTransitionEvent) => {
@@ -165,6 +179,14 @@ export function startGatewayPageActivation(
   const stops = [
     listen(documentTarget, "visibilitychange", onVisibilityChange),
     listen(windowTarget, "pageshow", onPageShow),
+    listen(windowTarget, "offline", () => {
+      if (owner?.awaitingControlUiUpgrade) {
+        clearProbe();
+        openingProtected = false;
+        failedProbes = 1;
+        syncProbe();
+      }
+    }),
     listen(windowTarget, "online", () => schedule(false)),
     listen(windowTarget, "focus", () => schedule(false, false)),
     gateway.subscribe(() => syncProbe()),

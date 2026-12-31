@@ -355,6 +355,11 @@ test("sessions.resolve preserves presentation facts on unique and ambiguous wire
     );
   };
   await seed(0);
+  await expectInvalidRead(
+    "sessions.resolve",
+    { label: "Deploy monitor", agentId: "Ops中文" },
+    'Unknown agent id "Ops中文"',
+  );
 
   const unique = await directSessionReq("sessions.resolve", {
     shortId: "12345678",

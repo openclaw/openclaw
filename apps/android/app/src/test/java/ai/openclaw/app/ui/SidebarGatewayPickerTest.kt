@@ -22,6 +22,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.parseSessionCatalogs
+import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -1147,6 +1148,7 @@ class SidebarGatewayPickerTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides (composerLifecycleOwner ?: LocalLifecycleOwner.current)) {
                       ChatScreen(
                         viewModel = model,
+                        offlineNotice = ChatOfflineNoticeKind.None,
                         talkActive = false,
                         showSidebarButton = false,
                         onOpenSidebar = {},

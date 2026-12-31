@@ -2689,7 +2689,7 @@ validate_worker_cell() {
   local baseline_supported=0
   if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.4" ]; } ||
     { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; } ||
-    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ]; }; }; then
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.21" ]; }; }; then
     baseline_supported=1
   fi
   if [ "$baseline_supported" != "1" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
@@ -2839,7 +2839,7 @@ if [ "$SCENARIO" = "cron-requester-admission" ]; then
   openclaw_e2e_stop_process "$cron_requester_pid"
   cron_requester_pid=""
   run_completed="1"
-  echo "Published $baseline_version automation survived update, denied its unsaved requester, and resumed through authenticated Control UI enable."
+  echo "Published $baseline_version automation survived update and kept its access across an authenticated Control UI pause and enable."
   exit 0
 fi
 if [ "$SCENARIO" = "cron-owner-doctor" ]; then

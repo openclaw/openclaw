@@ -10,6 +10,13 @@ export const ExecMachineNameSchema = z
   .regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
   .refine((name) => name === name.trim() && !isBlockedObjectKey(name));
 
+export const ExecMachineAccessSchema = z
+  .string()
+  .min(1)
+  .max(48)
+  .regex(/^(?:\*|[\p{L}\p{N}][\p{L}\p{N} _-]*)$/u)
+  .refine((name) => name === name.trim() && !isBlockedObjectKey(name));
+
 export const NODE_HOST_FIELD_LABELS: Record<string, string> = {
   nodeHost: "Node Host",
   "nodeHost.autoUpdate": "Node Automatic Updates",

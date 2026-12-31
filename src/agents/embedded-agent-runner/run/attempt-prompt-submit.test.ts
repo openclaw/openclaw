@@ -193,10 +193,11 @@ describe("submitEmbeddedAttemptPrompt", () => {
     },
   );
 
-  it("refreshes review source authority before continuing a model request and refuses revocation", async () => {
+  it("refreshes source authority after request observation and refuses revocation", async () => {
     const { activeSession } = createSession();
     let revision = 0;
     let validatedRevision = 0;
+    let prepareCalls = 0;
     let active = true;
     const assertReceipt = (expected: number) => {
       if (!active) {
@@ -209,6 +210,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
     const source = composeSessionSourceAssertion([
       Object.assign(() => assertReceipt(validatedRevision), {
         prepareSessionSourceScope: async () => {
+          prepareCalls += 1;
           validatedRevision = revision;
           const expected = revision;
           return { assertCurrent: () => assertReceipt(expected), checks: [] };
@@ -229,26 +231,38 @@ describe("submitEmbeddedAttemptPrompt", () => {
       requests.push(context.messages);
       return createAssistantResultStream(createAssistant(model, "review continues"));
     };
+    let revokeDuringObserve = false;
     try {
       await submitEmbeddedAttemptPrompt({
         ...createBaseInput(),
         activeSession,
         assertHostActive,
+        onModelRequest: () => {
+          revision += 1;
+          if (revokeDuringObserve) {
+            active = false;
+          }
+          return undefined;
+        },
         promptActiveSession: async (_prompt, options) => {
           options?.preflightResult?.(true);
           const request = async () => {
             const messages = await activeSession.agent.transformContext(activeSession.messages);
+            prepareCalls = 0;
             return activeSession.agent.streamFn(testModel, {
               messages: messages as Context["messages"],
             });
           };
           await request();
+          expect(prepareCalls).toBe(1);
           revision += 1;
           await request();
-          active = false;
+          expect(prepareCalls).toBe(1);
+          revokeDuringObserve = true;
           await expect(request()).rejects.toThrow(
             "This agent run is no longer active. Start a new turn to retry.",
           );
+          expect(prepareCalls).toBe(1);
         },
       });
       expect(requests).toHaveLength(2);

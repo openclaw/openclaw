@@ -24,13 +24,38 @@ import type { SessionRecoveryDiagnosticEvent } from "./service-types.js";
 // Fixed floor so trivial SQLite worker round trips do not each become a span.
 const SQLITE_WORKER_REQUEST_SPAN_MIN_MS = 1;
 
+const CALLER_ONLY_RPC_METHODS = new Set(["node.event", "health", "connect", "system-event"]);
+
+function rpcSpanParent(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+  evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc" }>,
+  metadata: DiagnosticEventMetadata,
+): Context | undefined {
+  if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+    return undefined;
+  }
+  const caller = runtime.internalOrTrustedExplicitParentContext(evt, metadata);
+  if (caller || CALLER_ONLY_RPC_METHODS.has(evt.method)) {
+    return caller;
+  }
+  if (evt.phase === "handler" || evt.phase === "response") {
+    return (
+      dispatchSpans.parentContext(runtime.internalOrTrustedTraceContext(evt, metadata)) ??
+      ROOT_CONTEXT
+    );
+  }
+  return ROOT_CONTEXT;
+}
+
 export function prepareRpcDispatch(
   runtime: DiagnosticsRecorderRuntime,
   dispatchSpans: RpcDispatchSpans,
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc"; phase: "received" }>,
   metadata: DiagnosticEventMetadata,
 ) {
-  if (!metadata.trusted || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+  const parentContext = metadata.trusted && rpcSpanParent(runtime, dispatchSpans, evt, metadata);
+  if (!parentContext) {
     return;
   }
   const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
@@ -43,8 +68,7 @@ export function prepareRpcDispatch(
         undefined,
         {
           startTimeMs: evt.ts,
-          parentContext:
-            runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+          parentContext,
         },
       ),
       evt.ts,
@@ -58,44 +82,55 @@ export function recordDatabaseRequest(
   durationMs: number,
   endTimeMs: number,
   postgres: OtelDiagnosticEventPrivateData["postgres"],
-  sqliteParent?: Context,
+  workerParent?: Context,
+  workerDatabase?: OtelDiagnosticEventPrivateData["workerDatabase"],
 ) {
   const parentContext = postgres
     ? contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent), "local")
-    : sqliteParent;
+    : workerParent;
   if (!parentContext) {
     return;
   }
-  attrs["db.system.name"] = postgres ? "postgresql" : "sqlite";
+  const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
+  const system = engine === "postgres" ? "postgresql" : "sqlite";
+  attrs["db.system.name"] = system;
+  const store = postgres?.statements[0]?.store;
+  if (
+    engine === "postgres" &&
+    store &&
+    postgres?.statements.every((item) => item.store === store)
+  ) {
+    attrs["openclaw.postgresql.store"] = store;
+  }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
   }
-  const request = runtime.spanWithDuration(
-    postgres ? "openclaw.postgresql.request" : "openclaw.sqlite.request",
-    attrs,
-    durationMs,
-    {
-      endTimeMs,
-      parentContext,
-      kind: SpanKind.CLIENT,
-    },
-  );
+  const request = runtime.spanWithDuration(`openclaw.${system}.request`, attrs, durationMs, {
+    endTimeMs,
+    parentContext,
+    kind: SpanKind.CLIENT,
+  });
   const parent =
     postgres && request.isRecording()
       ? trace.setSpanContext(parentContext, request.spanContext())
       : undefined;
-  if (postgres?.failed) {
+  if (workerDatabase?.failed || postgres?.failed) {
     request.setStatus({ code: SpanStatusCode.ERROR });
   }
   request.end(endTimeMs);
   if (postgres && parent) {
     for (const statement of postgres.statements) {
-      const summary = `${statement.operation} ${statement.store}`;
+      const summary = statement.collection
+        ? `${statement.operation} ${statement.collection}`
+        : statement.operation;
       const span = runtime.spanWithDuration(
         summary,
         {
           "db.system.name": "postgresql",
+          "openclaw.postgresql.store": statement.store,
+          ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
+          ...(statement.collection ? { "db.collection.name": statement.collection } : {}),
           "db.query.summary": summary,
         },
         undefined,
@@ -205,7 +240,7 @@ export function createOperationsRecorders(
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
-    "worker.request"(evt, metadata, { postgres, retainPostgres }) {
+    "worker.request"(evt, metadata, { postgres, retainPostgres, workerDatabase }) {
       if (
         !runtime.tracesEnabled ||
         !metadata.trusted ||
@@ -217,7 +252,7 @@ export function createOperationsRecorders(
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const sqliteParent = postgres
+      const workerParent = postgres
         ? undefined
         : (dispatchSpans.liveContext(traceContext) ??
           runtime.exportedInternalOrTrustedContext(evt, metadata) ??
@@ -253,10 +288,26 @@ export function createOperationsRecorders(
       const { durationMs, ts } = evt;
       if (postgres) {
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch),
+          recordDatabaseRequest(
+            runtime,
+            attrs,
+            durationMs,
+            ts,
+            batch,
+            workerParent,
+            workerDatabase,
+          ),
         );
       } else {
-        recordDatabaseRequest(runtime, attrs, durationMs, ts, undefined, sqliteParent);
+        recordDatabaseRequest(
+          runtime,
+          attrs,
+          durationMs,
+          ts,
+          undefined,
+          workerParent,
+          workerDatabase,
+        );
       }
     },
     "gateway.rpc"(evt, metadata) {
@@ -264,11 +315,9 @@ export function createOperationsRecorders(
         return;
       }
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
-      // Relayed browser telemetry keeps its metrics but adds no Gateway spans for exported batches.
-      const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
-        if (traced && !preparesDispatch) {
+        if (!preparesDispatch) {
           prepareRpcDispatch(runtime, dispatchSpans, evt, metadata);
         }
         return;
@@ -299,7 +348,8 @@ export function createOperationsRecorders(
           }
           break;
       }
-      if (!traced) {
+      const parentContext = rpcSpanParent(runtime, dispatchSpans, evt, metadata);
+      if (!parentContext) {
         return;
       }
       const spanAttrs = {
@@ -327,8 +377,7 @@ export function createOperationsRecorders(
         liveDispatch?.span ??
         runtime.spanWithDuration(`openclaw.gateway.rpc.${evt.phase}`, spanAttrs, evt.durationMs, {
           endTimeMs: evt.ts,
-          parentContext:
-            runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+          parentContext,
         });
       if (evt.outcome === "error" || evt.outcome === "threw") {
         span.setStatus({ code: SpanStatusCode.ERROR });
@@ -568,7 +617,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts);
     },
   } satisfies DiagnosticHandlers;
 }

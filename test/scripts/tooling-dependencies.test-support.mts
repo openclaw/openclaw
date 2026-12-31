@@ -2,11 +2,33 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+export function mockDependencyInstallCapacity(root: string, available = 16 * 1024 ** 3) {
+  const source = `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { relative, isAbsolute } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const root = fs.realpathSync(${JSON.stringify(root)});
+fs.statfsSync = (target) => {
+  const path = relative(root, fs.realpathSync(target));
+  assert.ok(!isAbsolute(path) && path !== ".." && !path.startsWith("../"));
+  return { bsize: 1n, bavail: BigInt(${available}) };
+};
+syncBuiltinESMExports();
+`;
+  return `--import=${JSON.stringify("data:text/javascript," + encodeURIComponent(source))}`;
+}
+
 export function createToolingDependencyFixture(root: string, staleAncestor = false) {
   const checkout = join(root, "checkout");
   const tooling = join(root, "tooling #root");
   const lib = join(checkout, "scripts", "lib");
   mkdirSync(lib, { recursive: true });
+  mkdirSync(join(checkout, "scripts/pr-lib"));
+  copyFileSync(
+    resolve("scripts/pr-lib/materialize-dependencies.mjs"),
+    join(checkout, "scripts/pr-lib/materialize-dependencies.mjs"),
+  );
   for (const directory of [checkout, tooling]) {
     for (const args of [
       ["init", "--quiet", directory],

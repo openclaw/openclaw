@@ -51,6 +51,7 @@ function hasInlineMessageMedia(params: Record<string, unknown>): boolean {
 
 export function isGatewayUploadRequest(method: string, params: unknown): boolean {
   switch (method) {
+    case "chat.imageUpload":
     case "chat.videoUpload":
     case "terminal.upload":
     case "users.setAvatar":

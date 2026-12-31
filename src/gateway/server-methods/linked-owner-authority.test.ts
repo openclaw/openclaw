@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { saveSkillLibrary } from "../../skills/library/service.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   cleanupSessionStateForTest,
@@ -15,6 +15,8 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
+import { isRemoteApprovalRequester } from "../operator-approval-requester-access.js";
+import { acceptRemoteApprovalRequester } from "../operator-approval-requester.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -22,6 +24,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { dispatchProfile } from "../server/client-fixtures.test-support.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
+import { bindApprovalRequesterMetadata } from "./approval-shared.js";
 
 const temps = useSessionStoreTempDirs(afterAll, "linked-owner-library-");
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: `iroh:${"3c".repeat(32)}` };
@@ -145,3 +148,85 @@ it("keeps a linked owner's accepted work when the person's stored role changes",
     owner.release();
     personal.release();
   }));
+
+it.each(["linked", "shared"] as const)(
+  "lets a %s owner's other v2 device answer for a run that an admitted v2 browser started",
+  (owner) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const profileId =
+        owner === "linked"
+          ? ensureProfileForEmail("linked-owner-approval@example.test").id
+          : ensureGatewayOwnerProfile(null).id;
+      const authority = { v: 2 as const, clawId: "claw", generation: "1", grantId: "grant" };
+      const device = (
+        id: string,
+        byte: string,
+        scope = "operator.approvals",
+        grantId = "grant",
+      ) => {
+        const principal = {
+          kind: "owner" as const,
+          peerKey: `iroh:${byte.repeat(32)}`,
+          authority: { ...authority, grantId },
+        };
+        return {
+          principal,
+          client: {
+            connId: id,
+            connectionSignal: new AbortController().signal,
+            connect: {
+              minProtocol: 1,
+              maxProtocol: 1,
+              client: {
+                id: "openclaw-control-ui",
+                version: "dev",
+                platform: "test",
+                mode: "webchat",
+              },
+              device: { id },
+              role: "operator",
+              scopes: [scope],
+            },
+            authenticatedUserProfile: dispatchProfile(profileId),
+            internal: {
+              authenticatedOperator: true,
+              operatorRoleActor: { kind: "system" },
+              openclawIdPrincipal: principal,
+            },
+          } as unknown as GatewayWsClient,
+        };
+      };
+      const laptop = device("laptop", "4a", "operator.admin");
+      const phone = device("phone", "4b");
+      const otherOwner = device("other-owner", "4c", "operator.approvals", "other-grant");
+      const listed = [laptop.principal, phone.principal, otherOwner.principal];
+      setOpenClawIdTunnelPrincipalLookup((peerKey) => listed.find((p) => p.peerKey === peerKey));
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => ({}),
+        getCommittedRuntimeConfig: () => ({}),
+      });
+      const run = expectDefined(
+        await prepareGatewayOperatorRunAuthority({ client: laptop.client, context }),
+        "captured run authority",
+      );
+      const raise = (id: string, reviewer: string) => {
+        const record = {
+          id,
+          request: { command: "ok" },
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          approvalReviewerDeviceIds: [reviewer],
+        };
+        bindApprovalRequesterMetadata({
+          record,
+          client: { ...laptop.client, internal: { operatorRunAuthority: run.authority } },
+        });
+        acceptRemoteApprovalRequester(record);
+        expect(isRemoteApprovalRequester(id, otherOwner.client)).toBe(false);
+        return isRemoteApprovalRequester(id, phone.client);
+      };
+      expect(raise("to-the-starting-device", "laptop")).toBe(true);
+      expect(raise("to-another-device", "tablet")).toBe(false);
+      run.release();
+    }),
+);
