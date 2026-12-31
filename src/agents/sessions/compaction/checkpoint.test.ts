@@ -214,7 +214,7 @@ describe("checkpoint compaction", () => {
     ).toBeLessThanOrEqual(summaryTokenBudget);
   });
 
-  it("names removed images no model saw, without carrying the note into the next summary", async () => {
+  it("names removed images without a completed reply, without carrying the note into the next summary", async () => {
     const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
     const ids = Array.from({ length: 12 }, (_, index) => `photo-${index}`);
 

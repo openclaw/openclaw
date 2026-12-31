@@ -28,7 +28,10 @@ export function withoutImages(message: AgentMessage, id?: string): AgentMessage 
     : message;
 }
 
-/** Messages before `firstKeptEntryId` whose images leave the history before a model saw them. */
+/**
+ * Messages whose images leave the history before a completed reply. An unknown `firstKeptEntryId`
+ * is the new checkpoint itself, which keeps no messages.
+ */
 export function findUnseenImageMessages(
   entries: readonly SessionEntry[],
   firstKeptEntryId: string,
@@ -37,7 +40,7 @@ export function findUnseenImageMessages(
     (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
   );
   const keptStart = entries.findIndex((entry) => entry.id === firstKeptEntryId);
-  return entries.slice(seenEnd + 1, Math.max(0, keptStart)).flatMap((entry) =>
+  return entries.slice(seenEnd + 1, keptStart < 0 ? undefined : keptStart).flatMap((entry) =>
     entry.type === "message" &&
     omitMessageImages(entry.message, {
       mediaFactIndexes: readImageFactIndexes(entry.message),

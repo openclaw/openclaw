@@ -1193,7 +1193,7 @@ function renderUnseenImages(ids: readonly string[]): string {
   const listed = ids.slice(-MAX_UNSEEN_IMAGE_MESSAGES);
   const more = ids.length - listed.length;
   return [
-    "Images in these messages were removed from the history before any model saw them. Say so if the request depends on them:",
+    "The images in these messages left the history before a reply to them was completed. Do not guess what they show; say so if the request depends on them:",
     ...(more > 0 ? [`[images omitted, ${more} earlier messages]`] : []),
     ...listed.map((id) => `[image omitted, message ${id}]`),
   ].join("\n");

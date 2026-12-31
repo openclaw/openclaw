@@ -40,8 +40,9 @@ it.each([
   ["a cancelled reply", "aborted", "kept", ["latest"]],
   ["a reply that stays in the history", "stop", "last", []],
   ["a failed request, when the image stays", "error", "latest", []],
+  ["a failed request, when no message stays", "error", "new checkpoint", ["latest"]],
 ] as const)(
-  "finds removed images no model saw after %s",
+  "finds removed images without a completed reply after %s",
   (_name, stopReason, firstKept, expected) => {
     const entries = [
       photo("seen"),
@@ -53,6 +54,27 @@ it.each([
     expect(findUnseenImageMessages(entries, firstKept)).toEqual(expected);
   },
 );
+
+it("finds the removed images again at a second compaction without a completed reply", () => {
+  const failed = makeAssistantMessageFixture({ provider: "anthropic", stopReason: "error" });
+  const entries = [
+    photo("latest"),
+    entry("failed", failed),
+    {
+      type: "compaction",
+      id: "checkpoint",
+      parentId: null,
+      timestamp: "",
+      summary: "",
+      firstKeptEntryId: "retry",
+      tokensBefore: 1,
+    } satisfies SessionEntry,
+    entry("retry", { role: "user", content: "again", timestamp: 2 }),
+    entry("failed again", failed),
+    entry("kept", { role: "user", content: "next", timestamp: 3 }),
+  ];
+  expect(findUnseenImageMessages(entries, "kept")).toEqual(["latest"]);
+});
 
 it.each([
   ["photo", [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }]],
