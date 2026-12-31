@@ -337,6 +337,41 @@ describe("truncateToolResultMessage", () => {
 
 describe("perResultLimit", () => {
   it.each([
+    { model: { contextWindow: 8_000, maxTokens: 2_000 }, budget: undefined, expected: 8_000 },
+    { model: { contextWindow: 8_000 }, budget: 20_000, expected: 20_000 },
+    { model: { maxTokens: 4_000 }, budget: undefined, expected: 4_000 },
+    { model: undefined, budget: undefined, expected: 200_000 },
+  ])("prepares tool history for a $expected-token budget", async ({ model, budget, expected }) => {
+    const history = toolResult("x".repeat(36_000));
+    const prompt = await prepareEmbeddedAttemptPromptContext({
+      attempt: {
+        config: {},
+        sessionId: "model-window",
+        model,
+        contextTokenBudget: budget,
+      },
+      capabilityToolNames: new Set(),
+      includeBoundaryTimestamp: false,
+      isRawModelRun: false,
+      messages: [history],
+      prompt: { effectivePrompt: "continue", effectiveTranscriptPrompt: "continue" },
+      replaceSessionMessages: () => {},
+      sessionAgentId: "main",
+      systemPromptText: "",
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+    });
+    expect(prompt.contextTokenBudget).toBe(expected);
+    expect(prompt.promptToolResultMaxChars).toBe(perResultLimit(expected));
+    expect(prompt.promptToolResultAggregateMaxChars).toBe(
+      aggregateLimit({ contextWindowTokens: expected }),
+    );
+    const projected = findTool(prompt.hookMessagesForCurrentPrompt, history.toolCallId);
+    expect(projected).toBeDefined();
+    expect(textLength(projected!)).toBe(Math.min(36_000, perResultLimit(expected)));
+    expect(textLength(history)).toBe(36_000);
+  });
+
+  it.each([
     [8_000, 9_600, 38_400],
     [20_000, 16_000, 64_000],
     [128_000, 32_000, 256_000],

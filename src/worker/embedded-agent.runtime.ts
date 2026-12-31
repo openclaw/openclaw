@@ -13,7 +13,7 @@ import { projectMemoryFlushTools } from "../agents/agent-tools.memory-flush.js";
 import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { readCodeModeSkill } from "../agents/code-mode-skills.js";
 import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
-import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
+import { createNativeModelOwnedRuntimeModel, DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 import {
   hasCompletedMessagingToolDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
@@ -35,6 +35,7 @@ import {
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
 import { isTruncatedPartialReply } from "../agents/embedded-agent-runner/run/terminal-notices.js";
+import { truncateOversizedToolResultsInMessages } from "../agents/embedded-agent-runner/tool-result-truncation.js";
 import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
 import { recordModelFallbackStop } from "../agents/failover-error.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
@@ -278,8 +279,16 @@ export async function runWorkerEmbeddedTurn(
       agentDir: params.stateDir,
     });
     const baseSessionManager = SessionManager.inMemory(params.cwd);
-    for (const message of params.initialMessages ?? []) {
-      await baseSessionManager.appendMessageAsync(structuredClone(message));
+    const initialMessages = params.initialMessages ?? [];
+    const replay = truncateOversizedToolResultsInMessages(
+      initialMessages,
+      model.contextWindow ?? model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    );
+    for (const [index, message] of initialMessages.entries()) {
+      const projected = replay.messages[index];
+      await baseSessionManager.appendMessageAsync(
+        structuredClone(projected?.role === "toolResult" ? projected : message),
+      );
     }
 
     const transcriptRuntime = createWorkerTranscriptRuntime(params.transcript, params.signal);

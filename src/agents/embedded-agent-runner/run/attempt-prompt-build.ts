@@ -406,7 +406,10 @@ type PromptContextAttempt = Pick<
   | "skipPreparedUserTurnMessage"
   | "userTurnTranscriptRecorder"
   | "operation"
-> & { runId?: string };
+> & {
+  runId?: string;
+  model?: Partial<Pick<EmbeddedRunAttemptParams["model"], "contextWindow" | "maxTokens">>;
+};
 
 type PromptAssemblyContext = {
   promptBuildPrependContext?: string;
@@ -464,7 +467,11 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     );
   }
   const prePromptMessageCount = sessionMessages.length;
-  const contextTokenBudget = attempt.contextTokenBudget ?? DEFAULT_CONTEXT_TOKENS;
+  const contextTokenBudget =
+    attempt.contextTokenBudget ??
+    attempt.model?.contextWindow ??
+    attempt.model?.maxTokens ??
+    DEFAULT_CONTEXT_TOKENS;
   const promptToolResultMaxChars = resolveLiveToolResultMaxChars({
     contextWindowTokens: contextTokenBudget,
   });

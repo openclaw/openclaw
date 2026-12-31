@@ -296,7 +296,10 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
 
   async start(): Promise<void> {
     this.rootDir = await mkdtemp(path.join(tmpdir(), "oc-wg-"));
-    this.socketPath = path.join(this.rootDir, "gateway.sock");
+    this.socketPath =
+      process.platform === "win32"
+        ? path.join("\\\\.\\pipe", path.basename(this.rootDir))
+        : path.join(this.rootDir, "gateway.sock");
     const listening = once(this.webSocketServer, "listening");
     this.httpServer.listen(this.socketPath);
     await listening;
@@ -932,6 +935,50 @@ it.each([32_000, 200_000])("bounds a worker read for a %i-token context", async 
     expect(part.text.length).toBeLessThanOrEqual(16_000);
   }
 });
+
+it.each([16_384, 200_000])(
+  "bounds replayed tool results for a %i-token context",
+  async (tokens) => {
+    const { gateway, launch } = await setup({ inferencePlans: ["text"] });
+    const surface = gateway.toolSurface();
+    surface.policy.modelContextWindowTokens = tokens;
+    gateway.toolSurface = () => surface;
+    const data = "sample text\n".repeat(3_000);
+    launch.assignment.initialMessages = [
+      assistantMessage(
+        [{ type: "toolCall", id: "prior-read", name: "read", arguments: { path: "notes.txt" } }],
+        "toolUse",
+      ),
+      {
+        role: "toolResult",
+        toolCallId: "prior-read",
+        toolName: "read",
+        content: [{ type: "text", text: data }],
+        isError: false,
+        timestamp: Date.now(),
+      },
+    ];
+    const parsedLaunch = parseWorkerLaunchDescriptor(launch);
+    await expect(runWorkerDescriptor(parsedLaunch)).resolves.toMatchObject({ status: "completed" });
+    const replay = gateway.inferenceRequests[0]?.context.messages.find(
+      (m) => m.role === "toolResult",
+    );
+    expect(replay?.toolCallId).toBe("prior-read");
+    const part = replay?.content[0];
+    if (part?.type !== "text") {
+      throw new Error("Expected replayed read text");
+    }
+    if (tokens === 200_000) {
+      expect(part.text).toBe(data);
+    } else {
+      expect(part.text).toContain("sample text");
+      expect(part.text.length).toBeLessThanOrEqual(16_000);
+    }
+    expect(parsedLaunch.assignment.initialMessages[1]?.content).toEqual([
+      { type: "text", text: data },
+    ]);
+  },
+);
 
 it("settles a real image above 64 KiB through input and a tool result", async () => {
   const { gateway, workspaceDir, launch } = await setup({
