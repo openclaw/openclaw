@@ -68,7 +68,7 @@ describe("chat pane history submission reconciliation", () => {
 it.each(["incoming", "switch", "cursor"])(
   "rechecks the active transcript after yielding an older page: %s",
   async (event) => {
-    const messages = Array.from({ length: 1000 }, (_, i) => nativeHistoryMessage(i + 1));
+    const messages = Array.from({ length: 70 }, (_, i) => nativeHistoryMessage(i + 931));
     const { pane, state } = createNativeShowEarlierPane(
       vi.fn(async () => ({
         messages,
