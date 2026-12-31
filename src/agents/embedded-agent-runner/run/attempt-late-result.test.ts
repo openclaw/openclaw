@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { keepSqliteWorkersWarm } from "../../../../test/setup-removed-databases.js";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
@@ -20,6 +21,7 @@ import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-
 import { canContinueFromMessage } from "./compaction-timeout.js";
 
 type Caller = "recovery" | "yield";
+keepSqliteWorkersWarm();
 
 const callers = ["recovery", "yield"] as const;
 const window = { maxBytes: 64_000, maxEvents: 20 };

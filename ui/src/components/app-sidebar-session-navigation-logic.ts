@@ -265,7 +265,7 @@ export function buildSidebarSessionNavigationState(input: {
           boardFace: row.boardFace,
           channel: channelInfo.channel,
           channelSession: channelInfo.channelSession,
-          channelPresentation: resolveSessionChannelPresentation(row),
+          channelPresentation: resolveSessionChannelPresentation(row, channelInfo.channel),
           workSession,
           worktreeId: row.worktree?.id,
           workspaceKind: row.worktree ? "worktree" : row.repository ? "checkout" : undefined,

@@ -163,6 +163,7 @@ export function prepareCompactedInput(
   context: Context,
   options: OpenAIResponsesOptions,
   timingIds: ReadonlySet<string>,
+  newInput?: boolean,
 ) {
   const conversion = responsesInputOptions(model, options);
   const host = getAiTransportHost();
@@ -208,7 +209,7 @@ export function prepareCompactedInput(
   return {
     input,
     take,
-    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds),
+    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds, newInput),
   };
 }
 

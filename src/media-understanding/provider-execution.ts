@@ -1,5 +1,6 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   collectProviderApiKeysForExecution,
   executeWithApiKeyRotation,
@@ -23,6 +24,7 @@ import {
   providerOperationRetryConfig,
   resolveTransientProviderRetryOptions,
 } from "../provider-runtime/operation-retry.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -134,6 +136,30 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
     resolveApiKeyForProviderCore: modelAuth.resolveApiKeyForProviderCore,
   };
 });
+
+export async function resolvePinnedAudioAuthDir(
+  cfg: OpenClawConfig,
+  entry: MediaUnderstandingModelConfig,
+  sessionKey: string | undefined,
+): Promise<string | undefined> {
+  const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+  const { profile, provider } = entry;
+  if (!profile || !provider || !agentId) {
+    return undefined;
+  }
+  const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
+  const hasLogin = async (agentDir: string) =>
+    Boolean(
+      (await resolveScopedAuthProfileStoreAsync({ agentDir, cfg, provider, profileId: profile }))
+        .profiles[profile],
+    );
+  const defaultAgentId = tryResolveAmbientOwnerAgentId(cfg);
+  if (defaultAgentId && (await hasLogin(resolveAgentDir(cfg, defaultAgentId)))) {
+    return undefined;
+  }
+  const agentDir = resolveAgentDir(cfg, agentId);
+  return (await hasLogin(agentDir)) ? agentDir : undefined;
+}
 
 export async function hasProviderAuthAvailable(params: {
   capability: MediaUnderstandingCapability;

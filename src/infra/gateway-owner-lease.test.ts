@@ -365,7 +365,7 @@ describe("Gateway owner lease", () => {
       const env = await seedClosedOwner({ host: "previous-container" }, (stateEnv) => {
         if (condition === "newer") {
           withOpenClawStateStartupMigrationCheckpointDatabase(
-            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`),
+            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`),
             { env: stateEnv },
           );
         }

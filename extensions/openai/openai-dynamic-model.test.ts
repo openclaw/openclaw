@@ -134,6 +134,22 @@ describe("OpenAI dynamic model capabilities", () => {
       cacheRead: 0.00001,
       cacheWrite: 0.000125,
     },
+    {
+      id: "gpt-5.6-sol",
+      promptTokens: 272_000,
+      inputRate: 5,
+      output: 0.03,
+      cacheRead: 0.00025,
+      cacheWrite: 0.003125,
+    },
+    {
+      id: "gpt-5.6-sol",
+      promptTokens: 272_001,
+      inputRate: 10,
+      output: 0.045,
+      cacheRead: 0.0005,
+      cacheWrite: 0.00625,
+    },
   ])(
     "prices $id's full request at $promptTokens input tokens",
     ({ id, promptTokens, inputRate, ...expected }) => {

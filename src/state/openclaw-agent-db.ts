@@ -33,6 +33,7 @@ import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamatio
 import {
   configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
+  setSqliteScratchStorage,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
@@ -127,6 +128,7 @@ import {
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import { prepareTranscriptV2Storage } from "./openclaw-agent-transcript-v2-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -323,7 +325,7 @@ function* openOpenClawAgentDatabaseSteps(
     db.enableLoadExtension(false);
     enableNodeSqliteKyselyStatementCache(db);
     if (preparedLease) {
-      db.exec("PRAGMA temp_store = FILE");
+      setSqliteScratchStorage(db, "FILE");
     }
     finishPhase("open");
     const validationDatabase = { db, path: pathname, agentId };
@@ -351,6 +353,7 @@ function* openOpenClawAgentDatabaseSteps(
           throw error;
         });
         openedDb = selected;
+        prepareTranscriptV2Storage(selected);
         walMaintenance = {
           checkpoint: () => false,
           stop: async () => {},
@@ -467,6 +470,12 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (prepareTranscriptV2Storage(db)) {
+          reusedSchema = false;
+        }
+        if (preparedLease) {
+          setSqliteScratchStorage(db, "MEMORY");
         }
         finishPhase("schema");
         selected = openAgentEngineStore(db, agentId, pathname);

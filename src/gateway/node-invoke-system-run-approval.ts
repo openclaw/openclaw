@@ -1,3 +1,4 @@
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -429,6 +430,12 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     } else {
       next.approved = true;
       next.approvalDecision = approvalDecision;
+      if (approvalDecision === "allow-always" && p.timeoutMs === 0) {
+        const reserve = asPositiveSafeInteger(p.companionInvokeReserveMs);
+        if (reserve !== undefined) {
+          next.companionInvokeReserveMs = reserve;
+        }
+      }
     }
     return {
       ok: true,
