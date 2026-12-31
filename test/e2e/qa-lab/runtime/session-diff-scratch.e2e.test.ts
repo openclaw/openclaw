@@ -94,23 +94,27 @@ async function createCheckout(
 
 async function settleBaseline(checkout: Checkout, storePath: string): Promise<Baseline> {
   const session = { storePath, sessionKey: checkout.sessionKey };
+  const entry = loadSessionEntry(session);
+  expect.assert(entry);
   await ensureSessionDiffBaseline({
     cfg: getRuntimeConfigSnapshot() ?? {},
     agentId: AGENT_ID,
     cwd: checkout.root,
-    entry: loadSessionEntry(session),
+    entry,
     isNewSession: true,
     sessionKey: checkout.sessionKey,
     storePath,
   });
   const stored = loadSessionEntry(session);
-  const files = stored?.sessionDiffBaseline?.files ?? [];
+  expect.assert(stored?.sessionDiffBaseline);
+  expect(stored.sessionDiffBaseline.sessionId).toBe(entry.sessionId);
+  const { files } = stored.sessionDiffBaseline;
   return {
     fileCount: files.length,
     scratchFiles: files.filter((file) => file.path.startsWith(".openclaw/tmp/")).length,
     paths: files.map((file) => file.path),
-    truncated: stored?.sessionDiffBaseline?.truncated ?? false,
-    captureClaim: stored?.sessionDiffBaselineCapture?.status ?? null,
+    truncated: stored.sessionDiffBaseline.truncated ?? false,
+    captureClaim: stored.sessionDiffBaselineCapture?.status ?? null,
   };
 }
 

@@ -1232,6 +1232,7 @@ src/infra/git-release-paths.ts
 src/infra/git-repository-repair.ts
 src/infra/git-root.ts
 src/infra/git-transport-policy.ts
+src/infra/git-untracked-listing.ts
 src/infra/git-worker-context.ts
 src/infra/git-worker-contract.ts
 src/infra/git-worker.ts

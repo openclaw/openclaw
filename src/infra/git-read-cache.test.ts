@@ -10,6 +10,7 @@ import {
 } from "./diagnostic-events.js";
 import { runGitReadOperation } from "./git-read-cache.js";
 import type { GitReadOperations } from "./git-read-operations.js";
+import type { GitWorkerOperations } from "./git-worker-contract.js";
 import { runGitWorkerOperation } from "./git-worker.js";
 
 vi.mock("./git-worker.js", () => ({ runGitWorkerOperation: vi.fn() }));
@@ -71,7 +72,7 @@ function contextRead(root: string) {
   return { type: "checkout.context" as const, input: { root } };
 }
 
-function workerCalls(type: keyof GitReadOperations) {
+function workerCalls(type: keyof GitWorkerOperations) {
   return vi.mocked(runGitWorkerOperation).mock.calls.filter(([command]) => command.type === type);
 }
 
