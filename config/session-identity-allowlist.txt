@@ -1492,7 +1492,7 @@ src/tui/tui-run-lifecycle.ts	22
 src/tui/tui-session-actions.ts	13
 src/tui/tui-session-events.ts	3
 src/tui/tui-session-projection.ts	4
-src/tui/tui-session-run-coordinator.ts	30
+src/tui/tui-session-run-coordinator.ts	27
 src/tui/tui-submit-state.ts	6
 src/tui/tui.ts	4
 src/wizard/session.ts	1

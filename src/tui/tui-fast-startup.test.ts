@@ -4,7 +4,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
 import * as toolsManager from "../agents/utils/tools-manager.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
@@ -450,6 +453,87 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
   });
+
+  it.each([
+    { retryAfterMs: 0, remaining: 0, callsBeforeDeadline: 4 },
+    { retryAfterMs: 1_000, remaining: 500, callsBeforeDeadline: 3 },
+    { retryAfterMs: 120_000, remaining: 119_500, callsBeforeDeadline: 3 },
+  ])(
+    "drops local backoff on replacement but keeps the $retryAfterMs ms Gateway retry floor",
+    async ({ retryAfterMs, remaining, callsBeforeDeadline }) => {
+      const session = "agent:main:replaceable";
+      const offline = createDeferredCore<unknown>();
+      const timeout = new GatewayClientRequestTimeoutError({
+        method: "chat.history",
+        timeoutMs: 30_000,
+        requestSent: true,
+      });
+      const loadHistory = vi
+        .fn<TuiBackend["loadHistory"]>()
+        .mockResolvedValueOnce({ sessionInfo: { key: session, sessionId: "prior" }, messages: [] })
+        .mockImplementationOnce(() => offline.promise)
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "history unavailable",
+            retryable: true,
+            retryAfterMs,
+          }),
+        )
+        .mockRejectedValueOnce(timeout)
+        .mockResolvedValue({
+          sessionInfo: { key: session, sessionId: "next" },
+          messages: [{ role: "assistant", content: "replacement history" }],
+        });
+      const ctrl = createControlledBackend({ loadHistory });
+      connectGateway.mockResolvedValueOnce(ctrl.backend);
+      const run = runTui({ config: {}, session });
+      await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+      const term = terminalRef.current!;
+      try {
+        ctrl.resolveAgents();
+        ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+        ctrl.backend.onDisconnected?.("lost connection");
+        ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
+        vi.useFakeTimers();
+        offline.reject(timeout);
+        await vi.advanceTimersByTimeAsync(2_500);
+        expect(loadHistory).toHaveBeenCalledTimes(3);
+        const changed = (details: Record<string, string>) =>
+          ctrl.backend.onEvent?.({
+            event: "sessions.changed",
+            payload: { sessionKey: session, agentId: "main", ...details },
+          });
+        changed({ phase: "message", sessionId: "prior" });
+        changed({ reason: "delete", sessionId: "prior" });
+        changed({ reason: "reset", sessionId: "next" });
+        changed({ phase: "message", sessionId: "next" });
+        await vi.advanceTimersByTimeAsync(Math.max(0, remaining - 1));
+        expect(loadHistory).toHaveBeenCalledTimes(callsBeforeDeadline);
+        await vi.advanceTimersByTimeAsync(Math.min(1, remaining));
+        expect(loadHistory).toHaveBeenCalledTimes(4);
+        expect(loadHistory.mock.calls[3]?.[0]).toMatchObject({
+          sessionKey: session,
+          recovery: true,
+        });
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(loadHistory).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(loadHistory).toHaveBeenCalledTimes(5);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(loadHistory).toHaveBeenCalledTimes(5);
+        expect(term.renderedText()).toContain("replacement history");
+        expect(ctrl.sendChat).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        term.emitInput("\u0003");
+        term.emitInput("\u0003");
+        await run;
+      }
+    },
+  );
 
   it.each(["event", "snapshot"])(
     "adopts a replacement chat from a reconnect %s without waiting for stale history",

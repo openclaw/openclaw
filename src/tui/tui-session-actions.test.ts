@@ -701,7 +701,7 @@ describe("tui session actions", () => {
 
     await refreshSessionInfo();
 
-    expect(describeSession).toHaveBeenCalledWith({
+    expect(describeSession).toHaveBeenCalledExactlyOnceWith({
       sessionKey: key,
       signal: expect.any(AbortSignal),
     });

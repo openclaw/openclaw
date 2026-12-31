@@ -527,15 +527,31 @@ export function createSessionActions(context: SessionActionContext) {
       ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
     const canRecover = () => !context.localMode && !state.historyLoaded && ownsSelection();
     const scheduleRecovery = (retryAfterMs: number) => {
-      const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, { minMs: historyRetryDelayMs });
-      historyRetryDelayMs = Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs);
+      const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, {
+        minMs: isCurrentLoad() ? historyRetryDelayMs : initialHistoryRetryMs,
+      });
+      const gatewayRetryAt = performance.now() + Math.min(retryAfterMs, delayMs);
+      const backoffSignal = historyReadSignal();
       const cancelled = { loaded: false, superseded: true } as const;
-      const attempt: Promise<TuiHistoryLoadResult> = sleepWithAbort(delayMs, signal, { ref: false })
+      const attempt: Promise<TuiHistoryLoadResult> = sleepWithAbort(delayMs, backoffSignal, {
+        ref: false,
+      })
+        .catch((err: unknown) => {
+          if (signal.aborted || !backoffSignal.aborted) {
+            throw err;
+          }
+          return sleepWithAbort(Math.ceil(gatewayRetryAt - performance.now()), signal, {
+            ref: false,
+          });
+        })
         .then(
           () => {
             if (!canRecover()) {
               return cancelled;
             }
+            historyRetryDelayMs = isCurrentLoad()
+              ? Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs)
+              : initialHistoryRetryMs;
             return retry ? retry() : loadHistory({ preserveBtw, recovery: true });
           },
           () => cancelled,

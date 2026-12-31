@@ -835,10 +835,7 @@ describe("GatewayChatClient session description lifetime", () => {
     });
     controller.abort();
     await expect(read).rejects.toMatchObject({ name: "AbortError" });
-    expect(request.mock.calls.map((call) => call[2]?.signal?.aborted)).toEqual([
-      true,
-      true,
-    ]);
+    expect(request.mock.calls.map((call) => call[2]?.signal?.aborted)).toEqual([true, true]);
   });
 
   it.each([

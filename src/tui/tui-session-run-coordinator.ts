@@ -179,6 +179,10 @@ export class TuiSessionRunCoordinator {
     return completedConfirmedRun;
   }
 
+  private isCurrentHistoryReload(generation: number): boolean {
+    return generation === this.historyReloadGeneration;
+  }
+
   captureHistoryRunMembership(): (activeRunIds?: readonly string[]) => void {
     const generation = this.historyReloadGeneration;
     const observations = Array.from(this.sessionRuns, ([runId, observation]) => ({
@@ -187,7 +191,7 @@ export class TuiSessionRunCoordinator {
       deferredEvent: this.historyReloadRuns.get(runId)?.deferredEvent,
     }));
     return (activeRunIds) => {
-      if (!activeRunIds || generation !== this.historyReloadGeneration) {
+      if (!activeRunIds || !this.isCurrentHistoryReload(generation)) {
         return;
       }
       const active = new Set(activeRunIds);
@@ -301,16 +305,15 @@ export class TuiSessionRunCoordinator {
     recovery?: TuiHistoryRecovery,
   ): Promise<TuiHistoryLoadResult> {
     const generation = this.historyReloadGeneration;
-    const isCurrent = () => generation === this.historyReloadGeneration;
     const pending = recovery ?? this.context.pendingHistoryRecovery?.();
     let result = await (pending?.result ?? this.context.loadHistory());
-    if (result.loaded && pending?.readSignal && isCurrent()) {
+    if (result.loaded && pending?.readSignal && this.isCurrentHistoryReload(generation)) {
       if (!pending.followUp && !pending.readSignal.aborted) {
         pending.followUp = this.context.loadHistory();
       }
       result = pending.followUp ? await pending.followUp : { loaded: false, superseded: true };
     }
-    if (!result.loaded || !isCurrent()) {
+    if (!result.loaded || !this.isCurrentHistoryReload(generation)) {
       return result;
     }
 
@@ -354,7 +357,7 @@ export class TuiSessionRunCoordinator {
     this.queuedHistoryReload = undefined;
 
     const finishReload = (result: TuiHistoryLoadResult) => {
-      if (generation !== this.historyReloadGeneration) {
+      if (!this.isCurrentHistoryReload(generation)) {
         return;
       }
       for (const { runId, flags, deferredEvent, observation } of reloads) {
@@ -402,7 +405,7 @@ export class TuiSessionRunCoordinator {
     displayedRunIds: Iterable<string> = [],
   ): Promise<boolean> {
     const generation = this.historyReloadGeneration;
-    const isCurrent = () => generation === this.historyReloadGeneration;
+    const isCurrent = () => this.isCurrentHistoryReload(generation);
     const historyOwned = new Set(historyOwnedRunIds);
     const displayed = new Set(displayedRunIds);
     const queuedRunIds = runIds ?? [];
