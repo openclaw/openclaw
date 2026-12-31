@@ -571,8 +571,8 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
-it.each([false, true])(
-  "recovers merged model identities without replacing a deleted session's spend (archive: %s)",
+it.each([false, true, "append"] as const)(
+  "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
       await state.writeConfig({ plugins: { enabled: false } });
@@ -621,6 +621,34 @@ it.each([false, true])(
             { key: '["unknown"]', tokens },
           ]);
         }
+      }
+      if (archive === "append") {
+        const appended = usageMessage(10, now + 20);
+        Reflect.deleteProperty(appended, "model");
+        await persistSessionTranscriptTurn(target, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: appended, now: now + 20 }],
+        });
+        const boundary = db
+          .prepare(
+            "SELECT applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq') AS advanced FROM session_usage_sources WHERE session_id = 'legacy-pair'",
+          )
+          .get();
+        expect(boundary).toMatchObject({ advanced: 1 });
+        for (const query of [undefined, "provider:fixture"]) {
+          for (const [model, tokens] of [
+            ["unknown", 80],
+            [null, 30],
+          ] as const) {
+            const result = await read({ provider: "fixture", model }, query);
+            expect(result.totals.totalTokens).toBe(110);
+            expect(result.overview?.creatorModelUsage?.rows).toEqual([
+              { key: '["unknown"]', tokens },
+            ]);
+          }
+        }
+        return;
       }
       await deleteSessionEntryLifecycle({
         agentId: "main",

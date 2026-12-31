@@ -695,6 +695,8 @@ export function readSessionUsageSourceMissingCostInDatabase(
 export type SessionUsageSourceRowsEntry = {
   rollupKey: string;
   updatedAt: number;
+  appliedSeq: number | null;
+  checkpointGeneration: string | null;
   facts: UsageCostRollupFacts;
   rows: SessionUsageRows;
 };
@@ -703,6 +705,7 @@ export function readSessionUsageSourceRowsInDatabase(
   db: EngineConnection,
   params: {
     rollupKeys: readonly string[];
+    includeAppliedSequence?: boolean;
     pricingFingerprint: string;
     startMs?: number;
     endMs?: number;
@@ -748,6 +751,10 @@ export function readSessionUsageSourceRowsInDatabase(
   };
   const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
+  const includeAppliedSequence =
+    params.includeAppliedSequence === true &&
+    tableHasColumn(db, "session_usage_sources", "applied_seq") &&
+    tableHasColumn(db, "session_usage_sources", "checkpoint_generation");
   for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
     throwIfCancelled?.();
     const sources = executeSqliteQuerySync(
@@ -755,6 +762,9 @@ export function readSessionUsageSourceRowsInDatabase(
       kysely
         .selectFrom("session_usage_sources")
         .select(["source_id", "rollup_key", "rollup_updated_at", "rollup_facts"])
+        .$if(includeAppliedSequence, (query) =>
+          query.select(["applied_seq", "checkpoint_generation"]),
+        )
         .where("rollup_key", "in", keys)
         .where("pricing_fingerprint", "in", [
           params.pricingFingerprint,
@@ -781,6 +791,8 @@ export function readSessionUsageSourceRowsInDatabase(
       const entry: SessionUsageSourceRowsEntry = {
         rollupKey: source.rollup_key,
         updatedAt: source.rollup_updated_at,
+        appliedSeq: source.applied_seq ?? null,
+        checkpointGeneration: source.checkpoint_generation ?? null,
         facts,
         rows: { quarters: [], models: [], tools: [] },
       };

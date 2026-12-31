@@ -32,6 +32,7 @@ import {
 import {
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
+  type UsageCostSqliteCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan, type UsageCostTail } from "./session-cost-usage-rollup-scan.js";
 import {
@@ -482,6 +483,7 @@ async function scanJsonlRange(params: {
 
 type RollupScanInput = {
   file: UsageCostTranscriptFile;
+  verifyPrefix?: UsageCostSqliteCheckpoint;
   previous?: UsageCostRollupEntry;
   tail?: UsageCostTail;
   pricingFingerprint: string;
@@ -581,6 +583,10 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   const maxSeq = params.file.maxSeq ?? 0;
   const eventCount = params.file.eventCount ?? 0;
   const generation = await params.readGeneration(scope);
+  const prefix = params.verifyPrefix;
+  if (prefix && (generation ?? null) !== (prefix.generation ?? null)) {
+    throw new Error("SQLite usage checkpoint generation changed");
+  }
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "sqlite" ? params.previous.checkpoint : undefined;
   const appendCandidate = Boolean(
@@ -614,7 +620,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
             selection.append(seq, event, usage);
             scannedEvents += 1;
             scannedRawBytes += size ?? 0;
-            if (seq === maxSeq) {
+            if (seq === maxSeq || seq === prefix?.maxSeq) {
               anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
             }
           },
@@ -627,7 +633,13 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
         after = lastSeq;
       }
     };
-    await readRange(afterSeq, maxSeq);
+    if (prefix) {
+      await readRange(afterSeq, prefix.maxSeq);
+      if (anchorHash !== prefix.anchorHash) {
+        throw new Error("SQLite usage checkpoint changed");
+      }
+    }
+    await readRange(prefix?.maxSeq ?? afterSeq, maxSeq);
     const continuation = appendCandidate
       ? selection.continuation(previousCheckpoint?.visibleLeafId)
       : undefined;

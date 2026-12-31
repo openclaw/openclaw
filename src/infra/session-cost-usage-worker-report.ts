@@ -40,6 +40,7 @@ import { sessionUsageRollupFromRows } from "./session-cost-usage-rows.js";
 import {
   scanUsageCostRollupInWorker,
   USAGE_REPLAY_BYTES,
+  UsageReplayBudgetDeferredError,
 } from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
@@ -53,8 +54,10 @@ import { WorkerTaskError } from "./worker-task-pool.js";
 
 type RollupScan = Omit<
   Parameters<typeof scanUsageCostRollupInWorker>[0],
-  "file" | "previous" | "sqliteRollup"
+  "file" | "previous" | "sqliteRollup" | "verifyPrefix"
 >;
+
+type TableEntry = UsageCostRollupEntry & { appliedSeq?: number };
 
 export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
@@ -118,7 +121,7 @@ function areRollupBucketsAlignedToRange(params: {
 }
 
 export async function replayUsageCostReportEntry(params: {
-  cached: UsageCostRollupEntry;
+  cached: TableEntry;
   file: UsageCostTranscriptFile | undefined;
   startMs?: number;
   endMs?: number;
@@ -133,8 +136,15 @@ export async function replayUsageCostReportEntry(params: {
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
   const checkpoint = cached.checkpoint;
-  const snapshotFile =
-    checkpoint.kind === "sqlite"
+  const prefix =
+    checkpoint.kind === "sqlite" &&
+    cached.appliedSeq !== undefined &&
+    cached.appliedSeq > checkpoint.maxSeq
+      ? checkpoint
+      : undefined;
+  const snapshotFile = prefix
+    ? { ...file, maxSeq: cached.appliedSeq }
+    : checkpoint.kind === "sqlite"
       ? {
           ...file,
           maxSeq: checkpoint.maxSeq,
@@ -157,6 +167,9 @@ export async function replayUsageCostReportEntry(params: {
   };
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
+    ...(prefix
+      ? { verifyPrefix: prefix, maxReplayBytes: budget.remainingBytes + snapshotFile.size }
+      : {}),
     file: snapshotFile,
     sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
@@ -168,7 +181,10 @@ export async function replayUsageCostReportEntry(params: {
     },
   }).catch((error: unknown) => {
     params.throwIfCancelled();
-    if (error === exhausted) {
+    if (error === exhausted || error instanceof UsageReplayBudgetDeferredError) {
+      if (prefix) {
+        budget.remainingBytes = 0;
+      }
       return null;
     }
     if (error instanceof WorkerTaskError) {
@@ -180,7 +196,22 @@ export async function replayUsageCostReportEntry(params: {
   if (canonical === null) {
     return null;
   }
-  if (!canonical || canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
+  if (!canonical) {
+    return undefined;
+  }
+  if (prefix) {
+    const verified = canonical.checkpoint;
+    if (verified.kind !== "sqlite" || verified.maxSeq !== cached.appliedSeq) {
+      return undefined;
+    }
+    budget.remainingBytes -= Math.max(0, verified.size - snapshotFile.size);
+    if (budget.remainingBytes < 0) {
+      return null;
+    }
+    file.maxSeq = verified.maxSeq;
+    file.eventCount = verified.eventCount;
+    file.size = verified.size;
+  } else if (canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
     return undefined;
   }
   return { ...canonical, scannedAt: cached.scannedAt };
@@ -321,7 +352,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const project = async (
     rows: SessionCostUsageRollupRow[],
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
-    tableEntries: Map<string, UsageCostRollupEntry> = new Map(),
+    tableEntries: Map<string, TableEntry> = new Map(),
   ): Promise<UsageCostWorkerResult> => {
     const byPath = new Map(rows.map((row) => [row.key, row]));
     const selected = operation.sessions.flatMap((session, index) =>
@@ -343,6 +374,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           session,
           marker,
           filePath,
+          appliedSeq: tableEntry?.appliedSeq,
           checkpoint,
           generation:
             tableEntry?.checkpoint.kind === "sqlite"
@@ -378,7 +410,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         filePath,
         sourcePath: session.sessionFile,
         sessionId: session.sessionId,
-        mtimeMs: checkpoint.mtimeMs,
+        mtimeMs: snapshot.appliedSeq !== undefined ? mutation.mtimeMs : checkpoint.mtimeMs,
         size: checkpoint.size,
         maxSeq: checkpoint.maxSeq,
         eventCount: checkpoint.eventCount,
@@ -410,6 +442,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         const fromTables = tableEntries.get(row.key);
         if (fromTables) {
           if (
+            fromTables.appliedSeq === undefined &&
             !needsModelReplay(fromTables.rollup, operation) &&
             areRollupBucketsAlignedToRange({
               buckets: fromTables.rollup.buckets,
@@ -475,7 +508,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const empty = (): {
     rows: SessionCostUsageRollupRow[];
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>;
-    tableEntries: Map<string, UsageCostRollupEntry>;
+    tableEntries: Map<string, TableEntry>;
   } => ({ rows: [], entries: new Map(), tableEntries: new Map() });
   try {
     const snapshot = await params.readCache(
@@ -484,6 +517,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           if (hasSessionUsageTables(db)) {
             const loaded = readSessionUsageSourceRowsInDatabase(db, {
               rollupKeys: selectedPaths,
+              includeAppliedSequence: Boolean(operation.verifyCreatorModel),
               pricingFingerprint: operation.pricingFingerprint,
               startMs: operation.startMs,
               endMs: operation.endMs,
@@ -492,10 +526,26 @@ export async function projectUsageCostSessionsInWorker(params: {
               throwIfCancelled,
             });
             const rows: SessionCostUsageRollupRow[] = [];
-            const tableEntries = new Map<string, UsageCostRollupEntry>();
+            const tableEntries = new Map<string, TableEntry>();
             for (const [key, sourceEntry] of loaded) {
+              const { checkpoint } = sourceEntry.facts;
+              const appliedSeq =
+                operation.verifyCreatorModel &&
+                checkpoint.kind === "sqlite" &&
+                sourceEntry.appliedSeq !== null &&
+                sourceEntry.appliedSeq > checkpoint.maxSeq
+                  ? sourceEntry.appliedSeq
+                  : undefined;
+              if (
+                appliedSeq !== undefined &&
+                checkpoint.kind === "sqlite" &&
+                sourceEntry.checkpointGeneration !== (checkpoint.generation ?? null)
+              ) {
+                continue;
+              }
               rows.push({ key, updatedAt: sourceEntry.updatedAt, valueJson: "" });
               tableEntries.set(key, {
+                appliedSeq,
                 version: USAGE_COST_ROLLUP_VERSION,
                 pricingFingerprint: sourceEntry.facts.pricingFingerprint,
                 scannedAt: sourceEntry.facts.scannedAt,
