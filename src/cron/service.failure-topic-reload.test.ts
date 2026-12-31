@@ -386,8 +386,34 @@ const cases: TopicCase[] = [
       },
     },
     patch: { agentId: "next" },
-    expected: { to: b, threadId: 55 },
+    expected: { to: b },
     destination: { accountId: undefined },
+  },
+  {
+    name: "clear the old webhook account on a prefixed-recipient nested switch",
+    initial: {
+      agentId: "old",
+      delivery: { ...primary, failureDestination: { to: notify, accountId: "webhook-account" } },
+    },
+    config: failureRoutes,
+    patch: { delivery: { failureDestination: { to: "telegram:-1003333333333" } } },
+    expected: { to: "telegram:-1003333333333" },
+    destination: { to: "telegram:-1003333333333" },
+  },
+  {
+    name: "keep a replacement account on a prefixed-recipient nested switch",
+    initial: {
+      agentId: "old",
+      delivery: { ...primary, failureDestination: { to: notify, accountId: "webhook-account" } },
+    },
+    config: failureRoutes,
+    patch: {
+      delivery: {
+        failureDestination: { to: "telegram:-1003333333333", accountId: "chat-account" },
+      },
+    },
+    expected: { to: "telegram:-1003333333333", accountId: "chat-account" },
+    destination: { to: "telegram:-1003333333333", accountId: "chat-account" },
   },
   {
     name: "preserve a saved nested account clear when explicitly leaving webhook mode",

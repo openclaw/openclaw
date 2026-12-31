@@ -556,13 +556,7 @@ export function retargetFailureDelivery(
   const nestedMode = (job: CronStoredJob) =>
     resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
-  if (
-    ((nested && ("mode" in nested || "channel" in nested)) ||
-      "agentId" in requested ||
-      "sessionKey" in requested) &&
-    prior &&
-    destination
-  ) {
+  if ((nested || "agentId" in requested || "sessionKey" in requested) && prior && destination) {
     const before = prior.mode ?? nestedMode(previous);
     const after = destination.mode ?? nestedMode(next);
     if (before !== after) {
