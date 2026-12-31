@@ -307,7 +307,7 @@ async function forward(
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
-  let allowRedirect = req.method === "GET";
+  let allowRedirect = req.method === "GET" || req.method === "DELETE";
   const session = req.headers["mcp-session-id"];
   let toolSession: string | undefined;
   let call: { controller: AbortController; dispatched: boolean } | undefined;

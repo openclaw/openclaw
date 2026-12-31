@@ -117,6 +117,12 @@ describe("MCP OAuth provider", () => {
             expect(req.headers.origin).toBe("https://app.example.test");
             expect(req.headers.host).toBe("virtual.example.test");
             if (req.method === "DELETE") {
+              if (req.url === "/resource") {
+                res.writeHead(307, { location: "/cleanup" }).end();
+                return;
+              }
+              expect(req.url).toBe("/cleanup");
+              expect(req.headers["mcp-session-id"]).toBe("redirect");
               res.writeHead(405).end();
               return;
             }
