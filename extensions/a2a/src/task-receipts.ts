@@ -3,16 +3,19 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
+type TaskOwner = { readonly agentId: string };
+
 type TaskReceipt = {
   peerScope: string;
   taskId: string;
   contextId: string;
-  owner: string;
+  owner: TaskOwner;
   createdAt: number;
 };
 
 const receipts = new Map<string, TaskReceipt>();
-const sendOwners = new Map<string, string>();
+const owners = new Map<string, TaskOwner>();
+const sendOwners = new Map<string, TaskOwner>();
 const pendingReports = new Map<string, Set<Promise<void>>>();
 const MAX_ENTRIES = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -46,12 +49,14 @@ export function a2aPeerScope(parts: {
 
 export function startTaskReceipts(): void {
   receipts.clear();
+  owners.clear();
   sendOwners.clear();
   generation = Symbol("a2a-task-receipts");
 }
 
 export function stopTaskReceipts(): void {
   receipts.clear();
+  owners.clear();
   sendOwners.clear();
   generation = undefined;
 }
@@ -69,24 +74,33 @@ function dropOldest(entries: Map<string, unknown>): void {
   }
 }
 
-export function resolveTaskOwner({
-  agentId,
-  sessionId,
-}: Pick<ChannelMessageActionContext, "agentId" | "sessionId">): string | undefined {
-  return agentId && sessionId ? JSON.stringify([normalizeAgentId(agentId), sessionId]) : undefined;
+type SessionIdentity = Pick<ChannelMessageActionContext, "agentId" | "sessionId">;
+
+export function findTaskOwner({ agentId, sessionId }: SessionIdentity): TaskOwner | undefined {
+  const owner = sessionId ? owners.get(sessionId) : undefined;
+  return agentId && owner?.agentId === normalizeAgentId(agentId) ? owner : undefined;
 }
 
-export function registerSendOwner(owner: string | undefined): string | undefined {
-  if (!generation || !owner) {
+export function endTaskOwner(sessionId: string): void {
+  owners.delete(sessionId);
+}
+
+export function registerSendOwner(session: SessionIdentity): string | undefined {
+  const { agentId, sessionId } = session;
+  if (!generation || !agentId || !sessionId) {
     return undefined;
   }
+  const owner = findTaskOwner(session) ?? { agentId: normalizeAgentId(agentId) };
+  owners.delete(sessionId);
+  owners.set(sessionId, owner);
+  dropOldest(owners);
   const sendId = randomUUID();
   sendOwners.set(sendId, owner);
   dropOldest(sendOwners);
   return sendId;
 }
 
-export function takeSendOwner(sendId: unknown): string | undefined {
+export function takeSendOwner(sendId: unknown): TaskOwner | undefined {
   if (typeof sendId !== "string") {
     return undefined;
   }
@@ -138,7 +152,7 @@ export function issueTaskReadId(input: {
   peerScope: string;
   taskId: string;
   contextId: string;
-  owner: string | undefined;
+  owner: TaskOwner | undefined;
   generation: symbol | undefined;
 }): string | undefined {
   const { peerScope, taskId, contextId, owner } = input;

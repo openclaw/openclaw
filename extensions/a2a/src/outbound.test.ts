@@ -186,7 +186,7 @@ describe("A2A outbound channel delivery", () => {
     const readId = issueTaskReadId({
       peerScope,
       taskId: "shared",
-      owner: "prior",
+      owner: { agentId: "main" },
       contextId: "ctx",
       generation: currentReceiptGeneration(),
     })!;
@@ -203,7 +203,7 @@ describe("A2A outbound channel delivery", () => {
       cfg: createA2aOutboundConfig(),
       to: "hermes",
       text: "hello",
-      sendId: registerSendOwner("prior"),
+      sendId: registerSendOwner({ agentId: "main", sessionId: "prior" }),
     });
     expect(sent.messageId).toBe("shared");
     expect(sent.readId).toBeUndefined();
@@ -227,7 +227,7 @@ describe("A2A outbound channel delivery", () => {
       issueTaskReadId({
         peerScope,
         taskId,
-        owner: "prior",
+        owner: { agentId: "main" },
         contextId: "ctx",
         generation: currentReceiptGeneration(),
       }),

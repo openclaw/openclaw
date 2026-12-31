@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
 import { a2aMessageActions, describeMessageTool } from "./message-actions.js";
 import { handleA2aTaskAction as handleRead } from "./task-actions.js";
-import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
+import { endTaskOwner, startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import type { A2aCoreConfig } from "./types.js";
 
 const readIds = new Map<string, string>();
@@ -321,20 +321,16 @@ describe("A2A task reads", () => {
   it.each([
     { agentId: "tech-docs" },
     { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-2" },
-    { sessionId: "incarnation-after-reset" },
     { sessionId: undefined },
     { params: { to: "beta" } },
     { accountId: "other" },
-  ])(
-    "denies a read ID to another agent, session, incarnation, peer or account: %j",
-    async (overrides) => {
-      const f = fixture();
-      await handleA2aTaskAction(f.context);
-      f.fetchMock.mockClear();
-      await expect(f.read("task-1", overrides)).rejects.toThrow();
-      expect(f.fetchMock).not.toHaveBeenCalled();
-    },
-  );
+  ])("denies a read ID to another agent, session, peer or account: %j", async (overrides) => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockClear();
+    await expect(f.read("task-1", overrides)).rejects.toThrow();
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["main", "agent:main:main"],
@@ -349,6 +345,27 @@ describe("A2A task reads", () => {
       expect((await f.read("task-1", { sessionKey: readKey })).details).toMatchObject({
         taskId: "task-1",
       });
+    },
+  );
+
+  it.each(["before", "during"])(
+    "ends the read IDs of tasks sent %s a reset that keeps the session ID",
+    async (order) => {
+      const f = fixture();
+      if (order === "during") {
+        const answer = f.fetchMock.getMockImplementation()!;
+        f.fetchMock.mockImplementationOnce(async (...request) => {
+          endTaskOwner("incarnation-1");
+          return await answer(...request);
+        });
+      }
+      await handleA2aTaskAction(f.context);
+      endTaskOwner("incarnation-1");
+      f.fetchMock.mockClear();
+      await expect(f.read()).rejects.toThrow("requires the readId");
+      await handleA2aTaskAction(f.context);
+      expect((await f.read("task-2")).details).toMatchObject({ taskId: "task-2" });
+      await expect(f.read()).rejects.toThrow("requires the readId");
     },
   );
 

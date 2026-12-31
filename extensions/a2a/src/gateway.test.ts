@@ -62,7 +62,7 @@ describe("A2A gateway account lifecycle", () => {
     const readId = issueTaskReadId({
       peerScope: "fixture-scope",
       taskId: "task-1",
-      owner: "main",
+      owner: { agentId: "main" },
       contextId: "fixture-context",
       generation: currentReceiptGeneration(),
     })!;

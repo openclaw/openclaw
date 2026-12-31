@@ -1,4 +1,7 @@
-import { defineBundledChannelEntry } from "openclaw/plugin-sdk/channel-entry-contract";
+import {
+  defineBundledChannelEntry,
+  loadBundledEntryExportSync,
+} from "openclaw/plugin-sdk/channel-entry-contract";
 
 export default defineBundledChannelEntry({
   id: "a2a",
@@ -12,5 +15,12 @@ export default defineBundledChannelEntry({
   runtime: {
     specifier: "./api.js",
     exportName: "setA2aChannelRuntime",
+  },
+  registerFull(api) {
+    const endTaskOwner = loadBundledEntryExportSync<(sessionId: string) => void>(import.meta.url, {
+      specifier: "./channel-plugin-api.js",
+      exportName: "endTaskOwner",
+    });
+    api.on("session_end", ({ sessionId }) => endTaskOwner(sessionId));
   },
 });
