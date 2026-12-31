@@ -397,6 +397,7 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   );
 
   .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
+    --toolbar-inset: var(--rail-header-height);
     margin-top: var(--rail-header-height);
     padding-top: max(
       0px,
