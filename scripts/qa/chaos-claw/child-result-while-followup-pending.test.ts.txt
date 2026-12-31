@@ -10,7 +10,8 @@ import { isRuntimeContextMessage, labelRuntimeContextContent } from "../../packa
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { projectPersistedSenderMessage } from "../agents/embedded-agent-runner/run/attempt-history.js";
-import { buildSubagentPrivateCompletionInstruction } from "../agents/subagents/completion/subagent-completion-instructions.js";
+import { escapeInternalRuntimeContextDelimiters } from "../agents/internal-runtime-context.js";
+import { buildRequesterSettleWakeMessage } from "../agents/subagents/announce/subagent-announce.requester-settle-message.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { getSubagentRunByRunId, resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { buildSubagentSpawnEnvelope } from "../agents/subagents/spawn/subagent-system-prompt.js";
@@ -102,7 +103,7 @@ it("consumes the yielded helper's current result before answering the admitted f
 
   // Sidecar only: null means unobserved. Neither observations nor the grader depend on these fields.
   const diagnostic: Row = Object.fromEntries(("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch " +
-    "rootTextForm followupTextForm rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
+    "rootTextForm followupTextForm childTextForm rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
   let frozen = false;
   const flush = () => {
     try {
@@ -146,7 +147,7 @@ it("consumes the yielded helper's current result before answering the admitted f
   const question = "What happens next?", answer = "File the folio.";
   const receipt = createDeferred<SpawnReceipt | null>(), childReply = createDeferred<string>(), parentReply = createDeferred<string>();
   let key = "", sid = "", parentModel = "", childRef = "", spawned = false, held = false, closing = false, consumed = false, early = false;
-  let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string } | undefined, offer: { run: string; current: () => string } | undefined;
+  let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string; yieldedLead: string } | undefined, offer: { run: string; current: () => string } | undefined;
   let problem: Error | undefined;
   const active = (k: string, session?: string, observeParent = false) => {
     const op = getSessionControllerOperation(k), sameSession = !session || op?.sessionId === session;
@@ -182,8 +183,14 @@ it("consumes the yielded helper's current result before answering the admitted f
     return check("childRegistryMatch", row?.requesterSessionKey === key);
   };
   const capture = () => { const r = child && getSubagentRunByRunId(child.runId), d = r?.delivery?.requesterDelivery, p = r?.requesterSettleWake?.privateInput;
-    if (r && r.childSessionKey === child!.childSessionKey && r.requesterSessionKey === key && d?.state === "waiting" && p && id(p.runId) && d.runId === p.runId)
-      wake ??= { runId: p.runId, message: p.message }; };
+    const w = r?.requesterSettleWake;
+    if (!wake && r && r.childSessionKey === child!.childSessionKey && r.requesterSessionKey === key &&
+        w?.requesterYieldBatch === true && w.yieldedFinalDeliverable === true && w.requesterRunId === root &&
+        w.batchRunIds?.length === 1 && w.batchRunIds[0] === child!.runId &&
+        d?.state === "waiting" && p && p.privateOnly === false && id(p.runId) && d.runId === p.runId)
+      wake = { runId: p.runId, message: p.message, yieldedLead: buildRequesterSettleWakeMessage({
+        children: [r], requesterOrigin: undefined, requireVisibleReply: false, yieldedFinalDeliverable: true, findings: "",
+      }).trimEnd() }; };
   async function until<T>(read: () => T | undefined | Promise<T | undefined>, onExpiry?: () => void): Promise<T> {
     const end = Date.now() + 25_000;
     do { expect(early, "identified follow-up answered before marker extraction").toBe(false); if (problem) throw problem;
@@ -218,11 +225,32 @@ it("consumes the yielded helper's current result before answering the admitted f
             site = "child-prompt-probe";
             const msgs = authored(b, 0, [key, "sessions_spawn"], count("childBuilder")), sp = vi.mocked(buildSubagentSpawnEnvelope).mock;
             const envelopes = sp.calls.flatMap(([x], i) => x.task === task && x.requesterSessionKey === key && x.childSessionKey === c.childSessionKey &&
+              x.completionTarget === "parent" && x.spawnMode === "run" && x.label === name &&
               sp.results[i]?.type === "return" ? [sp.results[i]!.value?.message] : []);
-            known(check("childTaskMatch", msgs.length === 1 && (msgs[0] === task || (envelopes.length === 1 && msgs[0] === envelopes[0]))), "unverified complete child task");
-            site = "child-session-probe";
             childSid = getSessionControllerOperation(c.childSessionKey)?.sessionId ?? "";
             known(id(childSid), "missing child session");
+            const identify = async () => {
+              if (msgs.length !== 1 || envelopes.length !== 1 || !id(envelopes[0])) return "producer-unbound";
+              const events = await loadTranscriptEvents({ agentId: "main", sessionId: childSid, sessionKey: c.childSessionKey, readConsistency: "latest" }) as Row[];
+              const headers = events.filter(e => e?.type === "session");
+              if (headers.length !== 1 || headers[0]?.id !== childSid || headers[0]?.version !== 4) return "header-unbound";
+              const inputKey = buildRunUserTurnIdempotencyKey(c.runId);
+              const rows = events.filter(e => e?.type === "message" && e.message?.idempotencyKey === inputKey);
+              const row = rows.length === 1 ? rows[0] : undefined, m: unknown = row?.message;
+              if (!id(row?.id) || !isUserMessage(m) || m.operatorMessage || isRuntimeContextMessage(m) ||
+                  m.content !== envelopes[0] || active(c.childSessionKey, childSid) !== c.runId) return "row-unbound";
+              if (m.provenance?.kind === "inter_session" &&
+                  (m.provenance.sourceSessionKey !== key || m.provenance.sourceTool !== "sessions_spawn")) return "row-unbound";
+              const projected = projectPersistedSenderMessage(m);
+              if (projected.role !== "user" || typeof projected.content !== "string") return "row-unbound";
+              // v4 escapes delimiters on the model side, after persisted-sender projection.
+              const expected = escapeInternalRuntimeContextDelimiters(projected.content);
+              if (expected === projected.content || msgs[0] !== expected) return "wire-different";
+              return projected.content === m.content ? "v4-envelope" : "v4-sender";
+            };
+            const form = await identify().catch(() => "read-unavailable");
+            record("childTextForm", form);
+            known(check("childTaskMatch", form === "v4-envelope" || form === "v4-sender"), "unverified complete child task");
             held = true; note("helper", { parent: tag(key), child: tag(c.childSessionKey), sid: tag(childSid), run: tag(c.runId), spawn: tag(spawn), task: hash(task) });
             return await withinTest(childReply.promise, ctx.signal);
           }
@@ -316,15 +344,10 @@ it("consumes the yielded helper's current result before answering the admitted f
         const idx=prepared.indexOf("\n"+heading);
         // Recognize the task/status skeleton without assuming the prepared result is nonempty.
         const skeleton=/^Child completion results:\n{2,4}1\. Child task:\n<prompt-data>\nfolio_helper\n<\/prompt-data>\nstatus: ok/u;
-        const privateLeads=[undefined,{channel:"webchat"}].map(origin=>[
-          "[Subagent Context] Every subagent in this batch has now settled, including its descendants.",
-          "[Subagent Context] Do not keep waiting or call sessions_yield again for this batch; no further completion events will arrive for it. Other batches may still be running.",
-          "[Subagent Context] "+buildSubagentPrivateCompletionInstruction(origin),
-        ].join("\n"));
         let pre:string;
         if(idx>=0){known(prepared.indexOf(heading)===prepared.lastIndexOf(heading) && skeleton.test(prepared.slice(idx+1)),"unknown prepared task frame");pre=prepared.slice(0,idx).trimEnd();}
         else {pre=prepared.trimEnd();
-          known(privateLeads.includes(pre),"unknown prepared omission framing");}
+          known(pre===wake!.yieldedLead,"unknown prepared omission framing");}
         known(pre.startsWith("[Subagent Context]") && !pre.includes("Already delivered child results"),"unsupported wake prefix");
         let form:"bytes"|"no-output"|"omitted",got="";
         if(current===pre)form="omitted";

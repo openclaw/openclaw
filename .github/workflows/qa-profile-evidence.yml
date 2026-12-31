@@ -456,7 +456,8 @@ jobs:
             }
             if (["queue-105-ui","responses-phases-235877","child-result-while-followup-pending"].includes(process.env.CHECK_PROFILE)) {
               const childCase = process.env.CHECK_PROFILE === "child-result-while-followup-pending";
-              const childParent = "a1af21ea17389f3d7299279938aca4393d392d9a";
+              const childParent = "daf2ae7ce1b68005c4469129de3fa0aa0410945e";
+              const secondChildTrialHead = "a1af21ea17389f3d7299279938aca4393d392d9a";
               const firstChildTrialHead = "dacff68c1c0d0f92e6458ad8cff81a6de2e68349";
               const childStopHead = "152514b633469257ef49a486894b3bc9da9b5c42";
               const childWitness = "9519c1fa3916219df6ce3f7a153c958a7a61f161";
@@ -464,7 +465,7 @@ jobs:
               const phaseParent = "b53fd3e4469e066bcb3c2e776ed5520eff006731";
               const phaseFirstStop = "a40f3da1c2407fb49c6d8508f2d4555026164656";
               const phaseSecond = "079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb";
-              const phaseNotBeforeMs = childCase ? Date.parse("2026-12-31T06:16:14Z") : 1798693442 * 1000;
+              const phaseNotBeforeMs = childCase ? 1798708917 * 1000 : 1798693442 * 1000;
               const phaseFirst = "3b0bba0426c698305b7ee068877cbf45b0a087a8";
               const phaseBase = "5f697d58e84cd51f9404982b767559fb34997d87";
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
@@ -480,7 +481,7 @@ jobs:
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
               const signedParent = childCase ? childParent : phaseCase ? phaseParent : parent;
-              const phaseChain = [context.sha, ...(childCase ? [childParent, firstChildTrialHead, childStopHead, childWitness] : []), phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
+              const phaseChain = [context.sha, ...(childCase ? [childParent, secondChildTrialHead, firstChildTrialHead, childStopHead, childWitness] : []), phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
                 parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead,
                 oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead];
               const chainPath = "/commits?" + new URLSearchParams({ sha: context.sha, per_page: String(phaseChain.length), page: "1" });
@@ -502,7 +503,7 @@ jobs:
               let check = "child identity", retryLeft = 1, bytesLeft = 2 * 1024 * 1024;
               // Signed prefix (1); preparation (4); twelve other historical runs (3 each),
               // two auth stops (3 each); current unique dispatch (1). No quota probe.
-              // Child: 50 prior reads + 3 for trial 2 - 3 singletons checked by signed job 163820283798 = 50.
+              // Child: 50 prior reads + 3 for the new historical run - 3 singleton checks witnessed by signed job 163875602903 = 50.
               // Count physical attempts before fetch, including failed transport. No anonymous retry for this case.
               let phaseReadsLeft = childCase ? 50 : 48, childCalls = 0;
               if (childCase) retryLeft = 0;
@@ -575,7 +576,7 @@ jobs:
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
                 if (phaseCase) {
-                  insist(phaseChain.length === (childCase ? 20 : 16) && new Set(phaseChain).size === phaseChain.length);
+                  insist(phaseChain.length === (childCase ? 21 : 16) && new Set(phaseChain).size === phaseChain.length);
                   const rows = await read("signed-chain", chainPath);
                   insist(Array.isArray(rows) && rows.length === phaseChain.length);
                   for (const [i, expectedSha] of phaseChain.entries()) {
@@ -638,9 +639,10 @@ jobs:
                 const earlierHeads = [phaseBase, phaseFirst, phaseSecond, phaseFirstStop, phaseParent,
                   recoverySecondHead, recoveryThirdHead, managerFirstHead];
                 const additionalHeads = new Set([parent, childWitness, childStopHead]);
-                const windowHeads = new Set([...earlierHeads, ...additionalHeads]);
+                const latestHeads = new Set([firstChildTrialHead, secondChildTrialHead, childParent]);
+                const windowHeads = new Set([...earlierHeads, ...additionalHeads, ...latestHeads]);
                 const windowUsed = new Set();
-                let windowRows, windowStarted, witnessCompleted, additionalWitnessCompleted;
+                let windowRows, windowStarted, witnessCompleted, additionalWitnessCompleted, latestWitnessCompleted;
                 const utc = s => {
                   const ms = Date.parse(s);
                   insist(typeof s === "string" && Number.isFinite(ms) && new Date(ms).toISOString().replace(".000Z", "Z") === s);
@@ -808,10 +810,12 @@ jobs:
                   for (const [tag, head, runId, auth, test, zipId, digest] of [
                     ["first-child-trial", firstChildTrialHead, 52914704147, 163820283798, 163823184084, 18308794163,
                       "01b80b5e04b4f30f72c16d53e16cccfc14026828f24ed0e35862741104ed7624"],
-                    ["second-child-trial", childParent, 52923528262, 163849093702, 163849270223, 18312733314,
+                    ["second-child-trial", secondChildTrialHead, 52923528262, 163849093702, 163849270223, 18312733314,
                       "6c7c889dbaa0fc408f9aa1cb353154e8091a5b0f1080508942e206e00c92a2dc"],
+                    ["third-child-trial", childParent, 52931607340, 163875602903, 163875793860, 18315139699,
+                      "f202b5393dce5da4c1816d9541b81b4697574737a72e9c9c29d02533406535d8"],
                   ]) {
-                    const trial = await onlyDispatch("unique-" + tag, head);
+                    const trial = await recentOrUnique("unique-" + tag, head);
                     verifyRun(trial, runId, head, "child-result-while-followup-pending", "failure");
                     insist(trial.workflow_id === prior.workflow_id);
                     const jobs = await attemptJobs(tag + "-jobs", trial);
@@ -821,15 +825,16 @@ jobs:
                       const hits = jobs.filter(j => j.id === id || j.name === name);
                       insist(hits.length === 1 && hits[0].id === id && hits[0].name === name);
                     }
-                    if (runId === 52914704147) {
-                      const job = jobs.find(j => j.id === 163820283798);
+                    if (runId === 52914704147 || runId === 52931607340) {
+                      const job = jobs.find(j => j.id === auth);
                       insist(job?.status === "completed" && job.conclusion === "success" && Array.isArray(job.steps));
                       const gates = job.steps.filter(s => s.name === "Require maintainer-level repository access");
                       insist(gates.length === 1 && gates[0].number === 2 && gates[0].status === "completed" && gates[0].conclusion === "success");
                       const start = utc(gates[0].started_at), end = utc(gates[0].completed_at);
                       insist(cutoffMs <= utc(trial.created_at) && utc(trial.created_at) <= start && start <= end &&
                         end <= utc(job.completed_at) && utc(job.completed_at) <= windowStarted);
-                      additionalWitnessCompleted = end;
+                      if (runId === 52914704147) additionalWitnessCompleted = end;
+                      else latestWitnessCompleted = end;
                     }
                     const list = await read(tag + "-artifact", "/actions/runs/" + runId + "/artifacts?per_page=100&page=1");
                     insist(list.total_count === 1 && Array.isArray(list.artifacts) && list.artifacts.length === 1);
@@ -843,9 +848,11 @@ jobs:
                 verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor && (!phaseCase || phaseReadsLeft === 0));
                 if (childCase) {
-                  insist(childCalls === 50 && windowUsed.size === 11 && Number.isFinite(witnessCompleted) && Number.isFinite(additionalWitnessCompleted) &&
+                  insist(childCalls === 50 && windowUsed.size === 14 && Number.isFinite(witnessCompleted) &&
+                    Number.isFinite(additionalWitnessCompleted) && Number.isFinite(latestWitnessCompleted) &&
                     windowRows.every(r => !windowHeads.has(r.head_sha) ||
-                      utc(r.created_at) <= (additionalHeads.has(r.head_sha) ? additionalWitnessCompleted : witnessCompleted)) &&
+                      utc(r.created_at) <= (latestHeads.has(r.head_sha) ? latestWitnessCompleted :
+                        additionalHeads.has(r.head_sha) ? additionalWitnessCompleted : witnessCompleted)) &&
                     windowRows.some(r => r.id === current.id && r.head_sha === context.sha && r.created_at === current.created_at));
                 }
                 const created = Date.parse(current.created_at), now = Date.now();
@@ -4050,7 +4057,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=a1af21ea17389f3d7299279938aca4393d392d9a
+          parent=daf2ae7ce1b68005c4469129de3fa0aa0410945e
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -4058,9 +4065,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          7b77cfe9e0c9a9236944b9eaa60810430204383024ee8c3a764f3297c013ab77  scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
-          fc82af7073cdc1f152d27c523a945d1549781a59142e9818c7b079ec25a15efa  scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py
-          2ebc7abe3b8e522f381c1df0690213bb9ae68ed9c2e9aaec699ccf4b3947bdfa  scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt
+          1ec62e5ed7d8ed78eae68785fcffbb58031578ba620b9c2104160dd593e6172d  scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
+          c8c1f62b6191897c1e3172a83913b557483215dde0499aaaace3b4af0baec12a  scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py
+          93fe3607028db73469420a6a5898157c11c0ed11a54b8ecbc291cf6500558897  scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
