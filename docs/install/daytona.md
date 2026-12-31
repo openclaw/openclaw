@@ -16,7 +16,7 @@ This page is for Daytona CLI 2.20 or later. If you created your sandbox with CLI
 
 - [Daytona account](https://app.daytona.com)
 - Daytona API key from the [Daytona dashboard](https://app.daytona.com/dashboard/keys), with
-  read, write, and delete permissions for sandboxes and secrets
+  read, write, and delete permissions for sandboxes, and read and write permissions for secrets
 - API key for your model provider (Anthropic, OpenAI, etc.)
 
 ## Install the Daytona CLI
@@ -34,14 +34,15 @@ This page is for Daytona CLI 2.20 or later. If you created your sandbox with CLI
   </Tab>
 </Tabs>
 
-Verify the installation:
+Verify the installation. On Windows, open a new terminal first:
 
 ```bash
 daytona --version
 ```
 
 You need version 2.20 or later. Update an older CLI with `brew upgrade daytonaio/cli/daytona`,
-or run the Windows command again. Without Homebrew, use Daytona's
+or run the Windows command again. If Windows still shows the old version, delete the old copy in
+`%APPDATA%\bin\daytona`. Without Homebrew, use Daytona's
 [install script](https://www.daytona.com/docs/cli#install-the-daytona-cli).
 
 ## Authenticate
@@ -318,25 +319,11 @@ daytona sandbox start openclaw
 ```
 
 Your data and the preview URL are kept, but the Gateway does not start by itself. After a start,
-[connect via SSH](#connect-via-ssh) and [start the Gateway](#start-the-gateway) again. Daytona
-bills CPU and memory only while the sandbox runs.
+[connect via SSH](#connect-via-ssh) and [start the Gateway](#start-the-gateway) again. While the
+sandbox is stopped, Daytona bills only its disk storage.
 
 Avoid `daytona sandbox pause`. After a resume, model requests can fail with
 `SELF_SIGNED_CERT_IN_CHAIN` until you restart the Gateway.
-
-Deleting the sandbox removes all its data, including backups stored in it. To keep your data, first
-[create a new backup](/install/backups) and copy it to your computer with `daytona sandbox cp`.
-
-```bash
-daytona sandbox delete openclaw
-```
-
-If you created the secret only for this sandbox, delete it too. If Daytona reports that it is
-still referenced, try again after a minute:
-
-```bash
-daytona secret delete ANTHROPIC_API_KEY
-```
 
 ## Troubleshooting
 
@@ -372,9 +359,18 @@ to it. A self-hosted Daytona also needs the 0.x CLI.
 | Connect via SSH       | `daytona-v0 ssh openclaw`                                      |
 | Get a new preview URL | `daytona-v0 preview-url openclaw --port 18789 --expires 86400` |
 
-After a start, connect via SSH and [start the Gateway](#start-the-gateway). Preview URLs expire
-after an hour by default, and each one has a different host. Set `gateway.controlUi.allowedOrigins`
-to the new URL and restart the Gateway, or the Control UI cannot connect.
+After a start, connect via SSH and [start the Gateway](#start-the-gateway).
+
+Preview URLs expire after an hour by default, and each one has a different host. Keep them private,
+because they open without a Daytona sign-in. Copy the new URL from the terminal, not the browser,
+and allow it in the sandbox SSH session:
+
+```bash
+openclaw config set gateway.controlUi.allowedOrigins '["PASTE_YOUR_PREVIEW_URL"]'
+```
+
+A trailing slash or a path makes the Gateway reject the connection. Then
+[restart the Gateway](#start-the-gateway).
 
 In these sandboxes, `openclaw update` fails because root owns the npm directory. Stop the Gateway
 and update from the sandbox SSH session instead. On npm 11.15 and earlier, omit
