@@ -42,11 +42,6 @@ export async function commitBackgroundResultToSession(params: {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
-  /**
-   * This row repeats a message the inbound turn already counts as activity (a transcript echo).
-   * Record it, but leave `lastInteractionAt` alone so an idle reset still fires on the message
-   * that triggered the echo.
-   */
   preserveIdleDeadline?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;

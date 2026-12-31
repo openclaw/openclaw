@@ -41,7 +41,7 @@ const log = createSubsystemLogger("channels/message/send");
 
 export type DurableMessageBatchSendParams = Omit<
   DeliverOutboundPayloadsParams,
-  "abortSignal" | "onDeliveryIntent" | "payloads" | "queuePolicy"
+  "abortSignal" | "onDeliveryIntent" | "payloads" | "preserveIdleDeadline" | "queuePolicy"
 > & {
   payloads: ReplyPayload[];
   attempt?: number;

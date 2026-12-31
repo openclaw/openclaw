@@ -238,10 +238,7 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   transcriptProvenance?: BackgroundSessionResultProvenance;
   /** @internal */
   transcriptDisplayOnly?: true;
-  /**
-   * @internal The confirmed transcript repeats the inbound message; recording it must not move
-   * the idle-reset deadline.
-   */
+  /** @internal */
   preserveIdleDeadline?: true;
   onTranscriptDiagnostic?: (message: string) => void;
   assertTranscriptCurrent?: () => void;

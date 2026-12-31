@@ -264,26 +264,35 @@ export const deliverStructuredInboundReplyWithMessageSendContext: ChannelDurable
     return await mod.deliverStructuredInboundReplyWithMessageSendContextCore(...args);
   };
 
-function omitDeprecatedMirror(
+type CoreOnlyDeliveryFields = {
+  preserveIdleDeadline?: true;
+};
+
+function toPublicDurableSendParams(
   params: DurableMessageSendContextParams,
 ): DurableMessageSendContextParams {
-  if (params.mirror === undefined) {
-    return params;
+  const {
+    preserveIdleDeadline: _preserveIdleDeadline,
+    ...delivery
+  }: DurableMessageSendContextParams & CoreOnlyDeliveryFields =
+    params as DurableMessageSendContextParams & CoreOnlyDeliveryFields;
+  if (delivery.mirror === undefined) {
+    return delivery;
   }
   warnPluginSdkDeprecation({
     family: "outbound-mirror",
     method: "durable-send mirror",
     replacement: "automatic destination transcript recording",
   });
-  const { mirror: _mirror, ...delivery } = params;
-  return delivery;
+  const { mirror: _mirror, ...withoutMirror } = delivery;
+  return withoutMirror;
 }
 
 export async function sendDurableMessageBatch(
   params: DurableMessageSendContextParams,
 ): Promise<DurableMessageBatchSendResult> {
   const mod = await loadChannelMessageRuntimeModule();
-  return await mod.sendDurableMessageBatchCore(omitDeprecatedMirror(params));
+  return await mod.sendDurableMessageBatchCore(toPublicDurableSendParams(params));
 }
 
 export async function withDurableMessageSendContext<T>(
@@ -291,7 +300,7 @@ export async function withDurableMessageSendContext<T>(
   run: (ctx: DurableMessageSendContext) => Promise<T>,
 ): Promise<T> {
   const mod = await loadChannelMessageRuntimeModule();
-  return await mod.withDurableMessageSendContextCore(omitDeprecatedMirror(params), run);
+  return await mod.withDurableMessageSendContextCore(toPublicDurableSendParams(params), run);
 }
 
 export {
