@@ -3730,7 +3730,6 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.3fb7b139f79fb551","source":"Saved sessions"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.6ab1f6f34783d95b","source":"Search"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.09f52861cf88d4f2","source":"Settings"},
-    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.201e06a2b70c140e","source":"Talk"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.a246e2e6ecd3f556","source":"Talk settings"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.fa39bdd8e835eafa","source":"Try again"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/OverviewScreen.kt","kind":"ui-call","surface":"android","id":"native.android.a7563fca20d2df98","source":"View all"},

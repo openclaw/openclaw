@@ -175,7 +175,7 @@ internal fun OverviewScreen(
             viewModel.startNewChat(worktree = false)
             onOpenTab(Tab.Chat)
           },
-          modifier = Modifier.floatingShadow(RoundedCornerShape(ClawTheme.radii.card)),
+          modifier = Modifier.floatingShadow(RoundedCornerShape(ClawTheme.radii.card)).background(ClawTheme.colors.canvas, RoundedCornerShape(ClawTheme.radii.card)),
           horizontalPadding = 18.dp,
           minHeight = 56.dp,
         )
