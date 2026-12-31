@@ -454,6 +454,17 @@ describe("memory index", () => {
     expect(results.some((entry) => entry.snippet.includes(sentence))).toBe(true);
   });
 
+  it("still finds a split word after the long line grows past another chunk", async () => {
+    const manager = await keywordManager();
+    const sentence = "Silverbrook was chosen for the next workshop. ";
+    await writeFiles({ "plan.md": `${"note ".repeat(319)}${sentence}${"agenda ".repeat(240)}\n` });
+    await manager.sync({ reason: "test" });
+
+    const results = await manager.search("Silverbrook", { minScore: 0 });
+
+    expect(results.map((entry) => entry.path)).toContain("memory/plan.md");
+  });
+
   it("bounds the relaxed keyword candidate set", async () => {
     const manager = await keywordManager();
     const terms = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
