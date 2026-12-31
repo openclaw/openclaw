@@ -250,7 +250,6 @@ describe("openclaw attach (action)", () => {
       requiredStoredDeviceAuthScopes: ["operator.admin"],
       params: { sessionKey: "global", agentId: "ops" },
     });
-    expect(logs).toEqual([]);
     const [dir] = configDirectories;
     const configPath = join(dir!, ".mcp.json");
     const expiresAt = new Date(grant().expiresAtMs).toISOString();
@@ -261,9 +260,10 @@ describe("openclaw attach (action)", () => {
       configPath,
       launch: ["claude", "--strict-mcp-config", "--mcp-config", configPath],
     });
-    expect(defaultRuntime.writeStdout).toHaveBeenCalledExactlyOnceWith(
-      `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${configPath} when done.`,
-    );
+    expect(defaultRuntime.writeStdout).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      `ERR:Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${configPath} when done.`,
+    ]);
     expect(existsSync(configPath)).toBe(true);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
   });

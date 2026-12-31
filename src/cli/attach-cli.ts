@@ -154,7 +154,7 @@ export async function registerAttachCli(program: Command) {
               configPath: config.path,
               launch: [opts.bin, ...claudeArgs],
             });
-            defaultRuntime.writeStdout(
+            defaultRuntime.error(
               `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
             );
             keepGrant = true;
