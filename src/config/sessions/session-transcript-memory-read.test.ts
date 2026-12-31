@@ -350,17 +350,17 @@ describe("memory transcript read adapters", () => {
         : message(id, index === 0 ? null : parent, "toolResult", "x".repeat(6_000));
     });
     const { scope, append } = await fixture("files", "main", events);
+    const other = await fixture("files-other", "main", [
+      message("o-0", null, "toolResult", "y".repeat(6_000)),
+      control("message", "o-1", "o-0", {
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", name: "edit", arguments: { path: "o-1.ts" } }],
+        },
+      }),
+    ]);
     const build = vi.spyOn(historyNavigation, "createSessionActorMemoryHistoryNavigation");
     try {
-      const other = await fixture("files-other", "main", [
-        message("o-0", null, "toolResult", "y".repeat(6_000)),
-        control("message", "o-1", "o-0", {
-          message: {
-            role: "assistant",
-            content: [{ type: "toolCall", name: "edit", arguments: { path: "o-1.ts" } }],
-          },
-        }),
-      ]);
       await withSessionTranscriptDeltaReader(scope, async (reader) => {
         await withSessionTranscriptDeltaReader(other.scope, async (otherReader) => {
           const limits = { projection: "touched-files", maxBytes: 8_192, maxMessages: 16 } as const;
@@ -399,9 +399,11 @@ describe("memory transcript read adapters", () => {
           );
           expect(build).toHaveBeenCalledTimes(2);
           await append(message("next", "row-31", "user", "New turn"));
+          build.mockClear();
           expect(await reader.visible({ cursor: second.cursor })).toMatchObject({
             events: [{ seq: 33 }],
           });
+          expect(build).toHaveBeenCalledTimes(1);
           expect(await otherReader.visible({ ...limits, cursor: otherFirst.cursor })).toMatchObject(
             {
               events: [],
@@ -409,7 +411,7 @@ describe("memory transcript read adapters", () => {
               hasMore: false,
             },
           );
-          expect(build).toHaveBeenCalledTimes(3);
+          expect(build).toHaveBeenCalledTimes(1);
         });
       });
     } finally {

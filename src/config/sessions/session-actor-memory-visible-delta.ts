@@ -25,8 +25,6 @@ type VisibleDeltaResetReason = Extract<
 >["reason"];
 
 type VisibleNavigation = {
-  version: SessionActorMemoryWindow["hot"]["transcript"]["version"];
-  beforeRawSeq: number | undefined;
   active: SessionActorMemoryHistoryRow[];
   messages: SessionActorMemoryHistoryRow[];
   resetMessages: SessionActorMemoryHistoryRow[];
@@ -34,15 +32,20 @@ type VisibleNavigation = {
   latestResetId: string | undefined;
 };
 
-const readerNavigation = new WeakMap<object, VisibleNavigation>();
+const versionNavigation = new WeakMap<
+  SessionActorMemoryWindow["hot"]["transcript"]["version"],
+  Map<number | undefined, VisibleNavigation>
+>();
 
 function visibleNavigation(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
 ) {
+  const version = window.hot.transcript.version;
   const beforeRawSeq = scope.readFence?.beforeRawSeq;
-  const cached = scope.readIdentity && readerNavigation.get(scope.readIdentity);
-  if (cached?.version === window.hot.transcript.version && cached.beforeRawSeq === beforeRawSeq) {
+  let byFence = versionNavigation.get(version);
+  const cached = byFence?.get(beforeRawSeq);
+  if (cached) {
     return cached;
   }
   const { active, retainedMessages, boundaryActivePosition, latestResetRawSeq, latestResetId } =
@@ -55,18 +58,18 @@ function visibleNavigation(
           ...retainedMessages,
           ...messages.filter((row) => row.activePosition > boundaryActivePosition),
         ];
-  const navigation = {
-    version: window.hot.transcript.version,
-    beforeRawSeq,
+  const navigation: VisibleNavigation = {
     active,
     messages,
     resetMessages,
     latestResetRawSeq,
     latestResetId,
   };
-  if (scope.readIdentity) {
-    readerNavigation.set(scope.readIdentity, navigation);
+  if (!byFence) {
+    byFence = new Map();
+    versionNavigation.set(version, byFence);
   }
+  byFence.set(beforeRawSeq, navigation);
   return navigation;
 }
 

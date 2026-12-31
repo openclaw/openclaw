@@ -144,7 +144,6 @@ export function createSessionActorMemoryStorage(options: {
     const context: SessionActorMemoryStorageContext = {
       ...options,
       state,
-      readIdentity: authority,
       get conversations() {
         return conversations ?? options.conversations();
       },
