@@ -6,6 +6,9 @@ import {
   isAbortError,
   racePromiseWithAbortSignal,
 } from "../../infra/abort-signal.js";
+import type { GatewayScheduledJob } from "../../infra/gateway-scheduler.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { setSafeTimeout } from "../../utils/timer-delay.js";
@@ -24,29 +27,68 @@ import type { CronRunMode, CronRunResult, CronServiceState } from "./state.js";
 import { captureCronServiceMutationSource } from "./store.js";
 import { wake } from "./wake.js";
 
-// Scheduler ticks follow due slots, so nothing else may drain a committed manual request
-// soon. Retry while a database lock clears; after these the next wake or restart recovery
-// runs it.
-const COMMITTED_DRAIN_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
-
-function retryCommittedRunDrain(state: CronServiceState, jobId: string, attempt = 0): void {
-  const delayMs = COMMITTED_DRAIN_RETRY_DELAYS_MS[attempt];
-  if (delayMs === undefined) {
-    return;
+const drainRetries = new WeakMap<
+  CronServiceState["schedulerScope"],
+  {
+    pending: Set<(error: unknown) => void>;
+    timer: GatewayScheduledJob;
   }
-  const generation = state.lifecycleGeneration;
-  setSafeTimeout(() => {
-    if (state.stopped || generation !== state.lifecycleGeneration) {
-      return;
+>();
+
+function isDrainContention(error: unknown): boolean {
+  if (hasSqliteWorkerOutcomeUnknown(error)) {
+    return false;
+  }
+  const failure = classifyGatewayStorageFailure(error);
+  return failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED";
+}
+
+function retryCommittedRunDrain(
+  state: CronServiceState,
+  requested: RequestedCronRun,
+): RequestedCronRun {
+  const scope = state.schedulerScope;
+  let retry = drainRetries.get(scope);
+  if (!retry) {
+    const pending = new Set<(error: unknown) => void>();
+    const id = `cron:drain:${randomUUID()}`;
+    const schedule = (delayMs: number): GatewayScheduledJob =>
+      scope.schedule({
+        id,
+        delayMs,
+        run: async () => {
+          try {
+            await drainCronRunQueue(state);
+          } catch (error) {
+            if (!isDrainContention(error)) {
+              for (const reject of pending) {
+                reject(error);
+              }
+              return;
+            }
+            state.deps.log.warn({ err: String(error) }, "cron: queue drain delayed");
+          }
+          if (pending.size && !scope.signal.aborted) {
+            group.timer = schedule(Math.min(delayMs * 2, 60_000));
+          }
+        },
+      });
+    const group = { pending, timer: schedule(5_000) };
+    drainRetries.set(scope, group);
+    retry = group;
+  }
+  const waiting = createDeferredCore<void>();
+  retry.pending.add(waiting.reject);
+  void requested.activation.then(waiting.resolve);
+  void requested.completion.then(() => waiting.resolve(), waiting.reject);
+  const activation = waiting.promise.finally(() => {
+    retry.pending.delete(waiting.reject);
+    if (!retry.pending.size) {
+      retry.timer.cancel();
+      drainRetries.delete(scope);
     }
-    void drainCronRunQueue(state).catch((error: unknown) => {
-      state.deps.log.warn(
-        { jobId, err: String(error), retry: attempt + 1 },
-        "cron: queue drain delayed",
-      );
-      retryCommittedRunDrain(state, jobId, attempt + 1);
-    });
-  }, delayMs).unref();
+  });
+  return { ...requested, activation, completion: activation.then(() => requested.completion) };
 }
 
 async function requestManualCronRun(
@@ -55,6 +97,7 @@ async function requestManualCronRun(
   mode?: CronRunMode,
   options: ManualRunOptions = {},
 ): Promise<{ requested: RequestedCronRun } | CronRunResult> {
+  const scope = state.schedulerScope;
   const tracking = { ...options, terminalTracker: options.terminalTracker ?? { emitted: false } };
   const result = await locked(state, async () => {
     const source = captureCronServiceMutationSource(state);
@@ -75,16 +118,18 @@ async function requestManualCronRun(
           reason: tracking.terminalTracker.emitted ? "ownerless" : "already-running",
         } as const);
   });
-  if ("requested" in result) {
-    // A committed request stays queued when this drain fails. Rejecting here would
-    // read as "not accepted" and invite a replay, so retry the drain instead.
-    await drainCronRunQueue(state).catch((error: unknown) => {
+  try {
+    await drainCronRunQueue(state);
+  } catch (error) {
+    const requested = "requested" in result ? result.requested : undefined;
+    if (!requested || options.event || !isDrainContention(error)) {
+      throw error;
+    }
+    if (!scope.signal.aborted && scope === state.schedulerScope) {
       state.deps.log.warn({ jobId: id, err: String(error) }, "cron: queue drain delayed");
-      retryCommittedRunDrain(state, id);
-    });
-    return result;
+      return { requested: retryCommittedRunDrain(state, requested) };
+    }
   }
-  await drainCronRunQueue(state);
   return result;
 }
 
