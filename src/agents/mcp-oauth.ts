@@ -89,6 +89,7 @@ async function withMcpOAuthLease<T>(
 
 type ResolveMcpOAuthAccessTokenParams = {
   identity: McpOAuthIdentity;
+  expectedAuthorizationId?: string;
   config?: McpOAuthConfig;
   fetchFn?: FetchLike;
   acceptUnknownExpiry?: boolean;
@@ -112,10 +113,19 @@ export async function resolveMcpOAuthAccessToken(
 ): Promise<string | undefined> {
   const storeKey = params.identity.storeKey;
   const caller = params.signal;
+  const checkGrant = (store: McpOAuthStore) => {
+    if (
+      params.expectedAuthorizationId !== undefined &&
+      store.authorizationId !== params.expectedAuthorizationId
+    ) {
+      throw new McpOAuthDiagnosticError(params.identity, "OAuth authorization changed.");
+    }
+  };
   caller?.throwIfAborted();
   if (params.authorizationChallenge !== true) {
     const store = await readMcpOAuthStoreReadOnly(storeKey);
     caller?.throwIfAborted();
+    checkGrant(store);
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
       !store.refreshClaim &&
@@ -134,6 +144,7 @@ export async function resolveMcpOAuthAccessToken(
     async (lease, context) => {
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
+      checkGrant(store);
       await lease.assertOwned();
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;

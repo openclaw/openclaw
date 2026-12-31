@@ -14,6 +14,7 @@ import {
   codexMcpServerAllowsAgent,
   normalizeCodexMcpServerConfig,
 } from "../codex-mcp-config.js";
+import type { LocalCodexMcpConnection } from "../codex-mcp-config.types.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import {
   buildConversationToolPolicyPipelineSteps,
@@ -42,6 +43,7 @@ type CodexUserMcpServersProjectionOptions = {
   agentId?: string;
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
+  localCodex?: LocalCodexMcpConnection;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   preparedNativeMcpPolicy?: PreparedNativeMcpPolicy;
@@ -135,6 +137,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     cfg,
     agentDir: options?.agentDir,
     tokenProjection: "literal",
+    localCodex: options?.localCodex,
     omitUnavailableOAuthServers: true,
     onServerUnavailable: options?.onServerUnavailable,
     signal: options?.signal,
@@ -159,6 +162,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   cwd: string;
   agentId?: string;
   allowLiteralOAuthProjection?: boolean;
+  localCodex?: LocalCodexMcpConnection;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   warn?: (message: string) => void;
 }): Promise<{ mcp_servers: CodexThreadConfigObject } | undefined> {
@@ -269,6 +273,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
         agentDir: run.agentDir,
         signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
+        localCodex: params.localCodex,
         onServerUnavailable: params.onServerUnavailable,
         toolOverrides: scopedToolOverrides,
         preparedNativeMcpPolicy,

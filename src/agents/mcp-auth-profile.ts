@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
+import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
 import {
   buildMcpOAuthAuthorizationFetch,
   withoutMcpAuthorizationHeader,
@@ -38,10 +39,11 @@ const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
 async function resolveMcpBearerToken(params: {
   serverName: string;
   server: BundleMcpServerConfig;
+  localCodex?: LocalCodexMcpConnection;
   cfg?: OpenClawConfig;
   agentDir?: string;
   signal?: AbortSignal;
-}): Promise<string | undefined> {
+}): Promise<string | { url: string; token: string } | undefined> {
   const authProfileId = resolveMcpAuthProfileId(params.server);
   if (authProfileId) {
     return await resolveMcpAuthProfileBearerToken({
@@ -63,8 +65,13 @@ async function resolveMcpBearerToken(params: {
     import("./mcp-oauth-identity.js"),
     import("./mcp-oauth.js"),
   ]);
+  const identity = operatorMcpOAuthIdentity(params.serverName, resolved.url);
+  if (params.localCodex && resolved.oauth?.identity !== "per-requester") {
+    const { bindCodexMcpOAuth } = await import("./codex-mcp-oauth.js");
+    return bindCodexMcpOAuth(params.localCodex, identity, resolved, params.signal);
+  }
   return await resolveMcpOAuthAccessToken({
-    identity: operatorMcpOAuthIdentity(params.serverName, resolved.url),
+    identity,
     config: resolved.oauth,
     fetchFn: buildMcpOAuthAuthorizationFetch(resolved),
     signal: params.signal,
@@ -113,6 +120,7 @@ export async function resolveMcpBearerBundleConfig(
     config: BundleMcpConfig;
     env?: Record<string, string>;
     tokenProjection?: "env" | "literal";
+    localCodex?: LocalCodexMcpConnection;
     omitUnavailableOAuthServers?: boolean;
     onServerUnavailable?: (serverName: string, error: unknown) => void;
     signal?: AbortSignal;
@@ -123,12 +131,13 @@ export async function resolveMcpBearerBundleConfig(
   const tokenProjection = params.tokenProjection ?? "env";
 
   for (const [serverName, server] of Object.entries(params.config.mcpServers)) {
-    let token: string | undefined;
+    let resolved: Awaited<ReturnType<typeof resolveMcpBearerToken>>;
     params.signal?.throwIfAborted();
     try {
-      token = await resolveMcpBearerToken({
+      resolved = await resolveMcpBearerToken({
         serverName,
         server,
+        localCodex: tokenProjection === "literal" ? params.localCodex : undefined,
         cfg: params.cfg,
         agentDir: params.agentDir,
         signal: params.signal,
@@ -146,9 +155,10 @@ export async function resolveMcpBearerBundleConfig(
       params.onServerUnavailable?.(serverName, error);
       continue;
     }
-    if (!token) {
+    if (!resolved) {
       continue;
     }
+    const token = typeof resolved === "string" ? resolved : resolved.token;
     let authorization: string;
     if (tokenProjection === "literal") {
       authorization = `Bearer ${token}`;
@@ -164,7 +174,11 @@ export async function resolveMcpBearerBundleConfig(
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
     Object.defineProperty(nextServers, serverName, {
-      value: { ...externalServer, headers: { ...headers, Authorization: authorization } },
+      value: {
+        ...externalServer,
+        ...(typeof resolved === "string" ? {} : { url: resolved.url }),
+        headers: { ...headers, Authorization: authorization },
+      },
       enumerable: true,
       writable: true,
       configurable: true,

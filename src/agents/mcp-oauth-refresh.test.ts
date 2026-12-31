@@ -1,7 +1,11 @@
+import assert from "node:assert/strict";
+import http from "node:http";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./cli-runner/bundle-mcp-codex.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -33,6 +37,122 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
 
 describe("MCP OAuth provider", () => {
   beforeEach(() => authMock.mockReset());
+
+  it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
+    await withTempHome(async () => {
+      const calls: Array<[string | undefined, string | undefined, string | undefined]> = [];
+      let status = 200;
+      const listener = await reserveTestPortListener({
+        offsets: [0],
+        createListener: () =>
+          http.createServer((req, res) => {
+            calls.push([req.url, req.headers.authorization, req.headers.cookie]);
+            req.resume();
+            res
+              .writeHead(status, {
+                "Content-Type": "application/json",
+                "Mcp-Session-Id": "fixture",
+                ...(status === 307 ? { location: "/other" } : {}),
+              })
+              .end("{}");
+          }),
+      });
+      const client = new AbortController();
+      try {
+        const url = "http://127.0.0.1:" + listener.claim.port + "/resource";
+        const identity = operatorMcpOAuthIdentity("docs", url);
+        const project = async (sessionId = "fixture") => {
+          const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            { mcp: { servers: { docs: { url, auth: "oauth" } } } },
+            { localCodex: { signal: client.signal, sessionId } },
+          );
+          const entry = patch?.mcp_servers.docs;
+          assert(entry && typeof entry === "object" && !Array.isArray(entry));
+          const headers = entry.http_headers;
+          assert(headers && typeof headers === "object" && !Array.isArray(headers));
+          assert(typeof entry.url === "string" && typeof headers.Authorization === "string");
+          return { endpoint: entry.url, authorization: headers.Authorization };
+        };
+        await saveMcpOAuthAccessTokenForTest(identity, "first");
+        const { endpoint, authorization } = await project();
+        expect(endpoint).not.toBe(url);
+        expect(authorization).not.toBe("Bearer first");
+        const send = (target = endpoint, credential = authorization) =>
+          fetch(target, {
+            method: "POST",
+            headers: {
+              authorization: credential,
+              "content-type": "application/json",
+              cookie: "not-upstream",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "read" },
+            }),
+          });
+        expect((await send()).headers.get("mcp-session-id")).toBe("fixture");
+        const otherSession = await project("other-session");
+        expect(otherSession.endpoint).not.toBe(endpoint);
+        expect((await send(otherSession.endpoint, authorization)).status).toBe(403);
+        await saveMcpOAuthAccessTokenForTest(identity, "second");
+        expect((await send()).status).toBe(200);
+        expect(await project()).toEqual({ endpoint, authorization });
+        await saveMcpOAuthAccessTokenForTest(identity, "expired", -1);
+        authMock.mockImplementationOnce(async (provider) => {
+          await provider.saveTokens(ROTATED_TOKENS);
+          return "AUTHORIZED";
+        });
+        expect((await send()).status).toBe(200);
+        expect(authMock).toHaveBeenCalledTimes(1);
+        status = 401;
+        expect((await send()).status).toBe(401);
+        status = 307;
+        expect((await send()).status).toBe(502);
+        expect(calls).toEqual(
+          ["first", "second", ROTATED_ACCESS, ROTATED_ACCESS, ROTATED_ACCESS].map((token) => [
+            "/resource",
+            "Bearer " + token,
+            undefined,
+          ]),
+        );
+        expect((await send(endpoint + "/other")).ok).toBe(false);
+        expect(
+          (await fetch(endpoint, { headers: { authorization, origin: "https://example.test" } }))
+            .status,
+        ).toBe(403);
+        expect((await fetch(endpoint, { method: "PUT", headers: { authorization } })).status).toBe(
+          405,
+        );
+        expect((await send(endpoint, "Bearer wrong")).ok).toBe(false);
+        await clearMcpOAuthCredentials(identity);
+        expect((await send()).ok).toBe(false);
+        await saveMcpOAuthAccessTokenForTest(identity, "replacement");
+        expect((await send()).ok).toBe(false);
+        const next = await project();
+        expect(next.authorization).not.toBe(authorization);
+        expect((await send(next.endpoint, authorization)).ok).toBe(false);
+        expect(calls).toHaveLength(5);
+        status = 200;
+        expect((await send(next.endpoint, next.authorization)).status).toBe(200);
+        expect(calls.at(-1)?.[1]).toBe("Bearer replacement");
+        client.abort();
+        expect(
+          await send(next.endpoint, next.authorization).then(
+            (response) => response.ok,
+            () => false,
+          ),
+        ).toBe(false);
+        expect(calls).toHaveLength(6);
+      } finally {
+        client.abort();
+        listener.listener.closeAllConnections();
+        await listener.releaseListener();
+        await listener.claim.release();
+      }
+    }, "codex-mcp-oauth-");
+  });
 
   it("does not send a bearer when the caller cancels during the stored token read", async () => {
     await withTempHome(async () => {

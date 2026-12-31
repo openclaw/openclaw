@@ -235,6 +235,14 @@ authorization code. `openclaw mcp login` and separate accounts do not use the re
 For servers that Codex connects to, `connectionTimeoutMs` limits startup and
 `requestTimeoutMs` limits tool calls. Without them, Codex uses its own defaults.
 
+For a local Codex app-server using OpenClaw operator OAuth, you can keep the same
+thread when the access token renews. Codex keeps the HTTP headers it received
+when the thread started, even after an MCP reload. Until Codex supports resolving
+credentials before each request, OpenClaw uses an authenticated loopback adapter
+for that server and sign-in only. It does not follow redirects or retry rejected
+tool calls. Configure the final MCP URL directly. Signing out, replacing the
+grant, or disconnecting the app-server invalidates the old connection.
+
 ## Related
 
 - [Connect MCP servers](/tools/mcp)

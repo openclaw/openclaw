@@ -16,6 +16,7 @@ import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
 type McpHttpFetchParams = {
+  maxRedirects?: number;
   sslVerify?: boolean;
   clientCert?: string;
   clientKey?: string;
@@ -147,7 +148,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
         (() => {
           progress.receivedResponse = true;
         }),
-      maxRedirects: MCP_HTTP_MAX_REDIRECTS,
+      maxRedirects: params.maxRedirects ?? MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),

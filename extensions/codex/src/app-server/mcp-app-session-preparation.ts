@@ -205,6 +205,10 @@ export async function prepareCodexMcpAppSession(params: {
         const oauthProjection = {
           agentDir: input.agentDir,
           allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
+          localCodex:
+            appServer.connectionClass === "local-loopback"
+              ? { signal: client.disconnectSignal, sessionId: input.sessionId }
+              : undefined,
           signal: input.abortSignal,
           onServerUnavailable: (serverName: string, error: unknown) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
