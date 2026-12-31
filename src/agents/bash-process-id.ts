@@ -13,5 +13,5 @@ export function missingProcessMessage(id: string): string {
   if (previousBoot && previousBoot !== bootId) {
     return `Process ${id} was started before the Gateway restarted and is no longer tracked; rerun it if still needed. Check saved output and side effects before repeating work.`;
   }
-  return `Process ${id} is no longer tracked or is outside this session's scope. Handles are lost when the Gateway restarts; rerun it if still needed after checking saved output and side effects.`;
+  return `Process ${id} is no longer tracked or is outside this session's scope. Finished results can expire or be discarded to stay within retention limits. Check saved output and side effects before repeating work.`;
 }

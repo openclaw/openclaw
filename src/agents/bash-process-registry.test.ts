@@ -66,10 +66,12 @@ function makeSession(
   return session;
 }
 
-function finishOutput(id: string, size: number, output: string) {
+function finishOutput(id: string, size: number, output: string, scopeKey?: string) {
   const session = makeSession({ id, maxOutputChars: size, pendingMaxOutputChars: size });
+  session.scopeKey = scopeKey;
   appendOutput(session, "stdout", output);
   markExited(session, 0, null, "completed");
+  return session;
 }
 
 afterEach(() => {
@@ -311,12 +313,18 @@ it("only persists finished sessions when backgrounded", () => {
   expect(listFinishedSessions()).toHaveLength(0);
 });
 
-it("evicts the oldest finished sessions when their count exceeds the retention limit", () => {
+it("evicts delivered results and older results from busy sessions before unread ones", () => {
+  finishOutput("quiet", 100, "unread", "quiet");
   for (let index = 0; index < 53; index += 1) {
-    finishOutput(`finished-${index}`, 100, `output-${index}`);
+    const session = finishOutput(`finished-${index}`, 100, `output-${index}`, "busy");
+    if (index === 10) {
+      acknowledgeNotifyOnExitFrom(session, undefined);
+    }
   }
 
   expect(listFinishedSessions()).toHaveLength(50);
+  expect(getFinishedSession("quiet")?.aggregated).toBe("unread");
+  expect(getFinishedSession("finished-10")).toBeUndefined();
   expect(getFinishedSession("finished-0")).toBeUndefined();
   expect(getFinishedSession("finished-2")).toBeUndefined();
   expect(getFinishedSession("finished-3")?.aggregated).toBe("output-3");
