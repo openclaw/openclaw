@@ -201,6 +201,8 @@ final class RootSidebarCardMotion {
     nonisolated static let openingDampingRatio: CGFloat = 0.86
     /// A critically damped close lands where the drawer spring first reaches the leading edge.
     nonisolated static let closingResponse: CGFloat = 0.27
+    /// The longest opening slide that may start at the full release speed.
+    nonisolated static let fullSpeedDistance: CGFloat = 500
     private static let slideKey = "RootSidebarCardMotion.slide"
     private static let cornersKey = "RootSidebarCardMotion.corners"
 
@@ -217,17 +219,19 @@ final class RootSidebarCardMotion {
     }
 
     /// Opening keeps the drawer spring's bounce, and closing is critically damped. The release velocity is
-    /// capped at the rate the spring decays. An opening card then passes its resting place by less than the
-    /// overlap it keeps with the iPhone Duo's vertical bar. A closing one never crosses the edge it rests on:
-    /// past it, the sidebar shows on the other side and iOS drops the vertical bar.
+    /// capped at the rate the spring decays, and lower for a long opening slide, whose bounce grows with its
+    /// distance. An opening card then passes its resting place by less than the overlap it keeps with the
+    /// iPhone Duo's vertical bar. A closing one never crosses the edge it rests on: past it, the sidebar shows
+    /// on the other side and iOS drops the vertical bar.
     nonisolated static func spring(presenting: Bool, distance: CGFloat, releaseVelocity: CGFloat) -> Spring {
         let frequency = 2 * .pi / (presenting ? self.response : self.closingResponse)
         let dampingRatio = presenting ? self.openingDampingRatio : 1
         let initialVelocity = abs(distance) >= 1 ? releaseVelocity / distance : 0
+        let speedLimit = presenting ? min(1, self.fullSpeedDistance / max(1, abs(distance))) : 1
         return Spring(
             stiffness: frequency * frequency,
             damping: 2 * dampingRatio * frequency,
-            initialVelocity: min(initialVelocity, dampingRatio * frequency))
+            initialVelocity: min(initialVelocity, dampingRatio * frequency * speedLimit))
     }
 
     var onMove: (() -> Void)?
@@ -249,6 +253,7 @@ final class RootSidebarCardMotion {
     private var isPresented = false
     private var isTracking = false
     private var grabbedOffset: CGFloat = 0
+    private var grabbedCornerRadius: CGFloat = 0
     private var slideGeneration = 0
     private var barSlide: BarSlide?
     private var pinnedViews: [UIView] = []
@@ -283,13 +288,14 @@ final class RootSidebarCardMotion {
         let isGrab = !self.isTracking
         if isGrab {
             self.grabbedOffset = self.visibleOffset()
+            self.grabbedCornerRadius = self.visibleCornerRadius()
             self.endSlide()
             self.isTracking = true
             self.presentation?.isTracking = true
         }
         let style = self.style(offset: min(max(0, self.grabbedOffset + dragOffset), layout.openOffset))
         self.apply(style)
-        self.setCornerRadius(Self.cornerRadius * min(1, style.progress * 3))
+        self.setCornerRadius(self.trackedCornerRadius(progress: style.progress))
         if isGrab, layout.hasVerticalToolbar {
             self.layoutBars()
         }
@@ -339,7 +345,7 @@ final class RootSidebarCardMotion {
     private func slide(to isPresented: Bool, releaseVelocity: CGFloat) {
         let from = self.style(offset: self.visibleOffset())
         let to = self.style(offset: self.restingOffset(isPresented))
-        let cornerRadius = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
+        let cornerRadius = self.visibleCornerRadius()
         self.endSlide()
         self.isPresented = isPresented
         let generation = self.slideGeneration
@@ -501,6 +507,29 @@ final class RootSidebarCardMotion {
         animation.duration = slide.duration
         self.clipView.layer.add(animation, forKey: Self.cornersKey)
         self.strokeView.layer.add(animation, forKey: Self.cornersKey)
+    }
+
+    /// The corners round over the first third of the travel.
+    private static func cornerRadius(progress: CGFloat) -> CGFloat {
+        self.cornerRadius * min(1, progress * 3)
+    }
+
+    /// A pan that grabs a sliding card starts from the corners it shows, and both ends of the travel keep
+    /// their usual radius.
+    private func trackedCornerRadius(progress: CGFloat) -> CGFloat {
+        let grabbed = self.style(offset: self.grabbedOffset).progress
+        let usual = Self.cornerRadius(progress: progress)
+        if progress < grabbed {
+            return self.grabbedCornerRadius * usual / Self.cornerRadius(progress: grabbed)
+        }
+        let difference = self.grabbedCornerRadius - Self.cornerRadius(progress: grabbed)
+        let remaining = grabbed < 1 ? (1 - progress) / (1 - grabbed) : 1
+        return min(Self.cornerRadius, usual + difference * remaining)
+    }
+
+    private func visibleCornerRadius() -> CGFloat {
+        let layer = self.clipView.layer
+        return (layer.presentation() ?? layer).cornerRadius
     }
 
     private func visibleOffset() -> CGFloat {

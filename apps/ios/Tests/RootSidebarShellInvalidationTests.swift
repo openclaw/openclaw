@@ -245,8 +245,9 @@ struct RootSidebarShellInvalidationTests {
         #expect(abs(displacement) < 0.5)
     }
 
-    /// A card that opens past this uncovers the iPhone Duo's side column.
-    @Test(arguments: [2, 150, 308] as [CGFloat], [0, 1800, 12000] as [CGFloat])
+    /// A card that opens past this uncovers the iPhone Duo's side column. With accessibility text sizes the
+    /// drawer is as wide as the open phone.
+    @Test(arguments: [2, 150, 308, 943] as [CGFloat], [0, 1800, 12000] as [CGFloat])
     func `the opening slide stays within the overlap beside the side rail`(
         distance: CGFloat,
         releaseVelocity: CGFloat)
@@ -385,13 +386,17 @@ struct RootSidebarShellInvalidationTests {
         motion.update(presentation: presentation, isPresented: true, layout: layout, animated: true)
         #expect(motion.translation * sign == 316)
         try await Task.sleep(for: .milliseconds(600))
+        let clip = try #require(motion.containerView.subviews.last?.subviews.first(where: \.clipsToBounds)?.layer)
+        let corner = try #require(clip.presentation()).cornerRadius
         motion.track(dragOffset: 0)
+        #expect(abs(clip.cornerRadius - corner) < 1, "\(clip.cornerRadius) \(corner)")
         let grabbed = motion.translation * sign
         #expect(grabbed > 0 && grabbed < 300, "\(grabbed)")
         #expect(motion.action(for: .close, translation: -70, velocity: 0) == .close)
         for drag: CGFloat in [10, -10] {
             motion.track(dragOffset: drag)
             #expect(abs(motion.translation * sign - max(0, grabbed + drag)) < 0.01)
+            #expect(abs(clip.cornerRadius - corner) < 8, "\(clip.cornerRadius) \(corner)")
         }
         window.layer.speed = 1
 
