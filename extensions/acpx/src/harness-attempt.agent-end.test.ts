@@ -28,6 +28,7 @@ import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import type { NativeSessionBindings } from "./native-session-binding.js";
 import {
   ownerAgentScript,
   promptJson,
@@ -255,6 +256,7 @@ async function runAttempt(
   agent = "fixture",
   promptTextLimitBytes?: number,
   allowThinkLevelClamp?: boolean,
+  bindings?: NativeSessionBindings,
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
@@ -262,6 +264,7 @@ async function runAttempt(
       runtime,
       agent,
       harnessId: `acp-${agent}`,
+      bindings,
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
@@ -982,6 +985,52 @@ it("opens a fresh Antigravity session with the skills list and workspace files o
   const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
   expect(append + promptText).not.toContain("## Execution Bias");
   expect(promptText).not.toContain("## OpenClaw Skills");
+});
+
+it("opens a refreshed Antigravity session with skills and holds tool calls until it is published", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = Object.assign(toolsRuntime(), {
+    advertisesSystemPromptAppend: vi.fn(async () => true),
+    findSession: vi.fn(async () => undefined),
+  });
+  const callsAllowed = () => toolsMock.open.mock.calls[0]?.[0]?.toolCallsAllowed?.();
+  const publish = vi.fn<NativeSessionBindings["publish"]>(async () => {
+    expect(runtime.ensureSession).toHaveBeenCalledOnce();
+    expect(callsAllowed()).toBe(false);
+  });
+  const pending = {
+    expectedRevision: "initial",
+    operationId: "request-1",
+    candidateRevision: "candidate-1",
+  };
+  const result = await runAttempt(
+    withSkills(),
+    runtime,
+    ["agy", "acp"],
+    "antigravity",
+    undefined,
+    undefined,
+    {
+      read: async () => ({ revision: "initial", pending }),
+      reserve: vi.fn(),
+      abandon: vi.fn(),
+      publish,
+    },
+  );
+  expect(result.terminal.kind).toBe("ok");
+  expect(publish).toHaveBeenCalledOnce();
+  expect(callsAllowed()).toBe(true);
+  expect(runtime.ensureSession).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      sessionKey: expect.stringContaining("candidate-1"),
+      bridgeSession: expect.objectContaining({
+        mcpServers: [expect.objectContaining({ name: "openclaw" })],
+      }),
+      sessionOptions: {
+        systemPrompt: { append: expect.stringContaining("/skills/harbor/SKILL.md") },
+      },
+    }),
+  );
 });
 
 it("gives other ACP agents the shared rules, skills and workspace files in the first message", async () => {
