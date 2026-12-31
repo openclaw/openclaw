@@ -4,6 +4,7 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
@@ -320,6 +321,36 @@ export function createRequestBoundaryCompaction(params: {
       promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
     }
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
+    const continueFromChangedHistory: (active: boolean) => never = (active) => {
+      if (params.runId && active) {
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
+          context.messages,
+        );
+      }
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    };
+    const imageOmissions =
+      historyGuard.shouldCompact &&
+      conservativeInputTokens < softTriggerTokens &&
+      params.session.agent.state.pendingToolCalls.size === 0 &&
+      params.isToolBoundarySafe?.() === true
+        ? params.session.sessionManager.planHistoryGuardImageOmissions(historyLimits)
+        : undefined;
+    if (imageOmissions) {
+      await params.withTranscriptWrite(() =>
+        params.session.sessionManager.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, {
+          omissions: imageOmissions,
+        }),
+      );
+      assertActive();
+      log.info("Left earlier images out of the model history instead of compacting", {
+        ...(sessionKey ? { sessionKeyHash: redactIdentifier(sessionKey) } : {}),
+        messages: imageOmissions.length,
+        savedBytes: imageOmissions.reduce((total, { savedBytes }) => total + savedBytes, 0),
+      });
+      continueFromChangedHistory(true);
+    }
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
@@ -360,13 +391,7 @@ export function createRequestBoundaryCompaction(params: {
           sessionFile: params.session.sessionFile ?? "",
         });
       }
-      if (params.runId && active) {
-        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
-          context.messages,
-        );
-      }
-      params.onCompacted();
-      throw new RequestBoundaryCompactedSignal();
+      continueFromChangedHistory(active);
     };
     const readLastReplyAnchor = async () => {
       const target = params.session.sessionManager.getSessionTarget();
