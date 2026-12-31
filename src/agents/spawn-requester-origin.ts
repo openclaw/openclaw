@@ -80,7 +80,7 @@ export function resolveRequesterOriginForChild(params: {
   requesterAccountId?: string;
   requesterTo?: string;
   requesterThreadId?: string | number;
-  requesterChatType?: ChatType;
+  requesterAccountOwnsThread?: boolean;
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
@@ -89,15 +89,10 @@ export function resolveRequesterOriginForChild(params: {
     params.requesterTo,
   );
   const rawPeerIdAlias = params.requesterTo?.trim();
-  const requesterBotOwnsTelegramPrivateTopic =
-    params.requesterChannel?.trim().toLowerCase() === "telegram" &&
-    params.requesterChatType === "direct" &&
-    normalizeOptionalThreadValue(params.requesterThreadId) !== undefined &&
-    normalizeOptionalString(params.requesterAccountId) !== undefined;
   const boundAccountId =
     params.requesterChannel &&
     params.targetAgentId !== params.requesterAgentId &&
-    !requesterBotOwnsTelegramPrivateTopic
+    !params.requesterAccountOwnsThread
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,
