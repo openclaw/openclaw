@@ -774,9 +774,10 @@ describe("memory host SDK package internals", () => {
     expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
   });
 
-  it("keeps the overlap when the rest of a long line fills a whole chunk", () => {
-    const line = `${"note ".repeat(319)}Silverbrook was chosen for the next workshop.${" more".repeat(350)}`;
-
+  it.each([
+    `${"note ".repeat(319)}Silverbrook was chosen for the next workshop.${" more".repeat(350)}`,
+    `${"note ".repeat(320)}中 ${"note ".repeat(254)}ok Silverbrook${" more".repeat(260)}`,
+  ])("keeps the overlap when the rest of a long line fills a whole chunk (case %#)", (line) => {
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
 
     for (const chunk of chunks) {

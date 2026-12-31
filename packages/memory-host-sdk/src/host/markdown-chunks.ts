@@ -75,7 +75,7 @@ export function createMarkdownChunker(
 ) {
   const maxChars = Math.max(32, chunking.tokens * CHARS_PER_TOKEN_ESTIMATE);
   const overlapChars = Math.max(0, chunking.overlap * CHARS_PER_TOKEN_ESTIMATE);
-  const continuationChars = Math.max(1, maxChars - overlapChars);
+  const continuationChars = Math.max(Math.ceil(maxChars / 2), maxChars - overlapChars);
 
   let current: Array<{ line: string; lineNo: number }> = [];
   let currentChars = 0;
@@ -160,29 +160,24 @@ export function createMarkdownChunker(
             pendingLine = line.slice(start);
             break;
           }
-          let budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
-          const coarse = truncateUtf16Safe(line.slice(start), budget);
-          const coarseChars = estimateStringChars(coarse);
-          if (coarseChars > budget) {
-            let partStart = 0;
-            let partEnd = 0;
-            let partChars = 0;
-            for (const character of coarse) {
+          const budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
+          let piece = truncateUtf16Safe(line.slice(start), budget);
+          let pieceChars = estimateStringChars(piece);
+          if (pieceChars > budget) {
+            let end = 0;
+            pieceChars = 0;
+            for (const character of piece) {
               const chars = estimateStringChars(character);
-              if (partChars + chars > budget) {
-                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
-                partStart = partEnd;
-                partChars = 0;
-                budget = continuationChars;
+              if (end > 0 && pieceChars + chars > budget) {
+                break;
               }
-              partEnd += character.length;
-              partChars += chars;
+              end += character.length;
+              pieceChars += chars;
             }
-            appendSegment(coarse.slice(partStart), lineNo, partChars);
-          } else {
-            appendSegment(coarse, lineNo, coarseChars);
+            piece = piece.slice(0, end);
           }
-          start += coarse.length;
+          appendSegment(piece, lineNo, pieceChars);
+          start += piece.length;
         }
       }
     },
