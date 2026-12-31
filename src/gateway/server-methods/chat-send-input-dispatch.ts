@@ -31,6 +31,7 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
@@ -572,6 +573,9 @@ export async function handleChatSendWithStorage(
       diagnostics,
       finishDecision,
       operatorAuthority: admission.operatorAuthority,
+      ownerRequesterOrigin: readGatewayRequestAdmission(client).grant.owner
+        ? userTurn.baseInput.requesterOrigin
+        : undefined,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
       abortSignal: activeRunAbort.controller.signal,

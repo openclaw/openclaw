@@ -163,6 +163,7 @@ struct ChatProTab: View {
         }
     }
 
+    @State private var transcriptLinks = TranscriptLinkOpener()
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
@@ -512,10 +513,10 @@ struct ChatProTab: View {
         self.isMainChat && !self.usesNativeToolbar
     }
 
-    private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
+    private var sessionLinkAvailability: OpenClawChatSessionLinkAvailability? {
         guard self.selectLinkedSession != nil else { return nil }
-        return { url in
-            self.appModel.transcriptSessionLink(url).map { !self.unavailableSessionLinks.contains($0) }
+        return .init(unavailable: self.unavailableSessionLinks) { [unavailable = self.unavailableSessionLinks] url in
+            self.appModel.transcriptSessionLink(url).map { !unavailable.contains($0) }
         }
     }
 
@@ -601,17 +602,10 @@ struct ChatProTab: View {
                 \.openClawForwardedSession,
                 self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })
             .environment(\.openClawChatSessionLinkAvailable, self.sessionLinkAvailability)
-            .environment(\.openURL, OpenURLAction { url in
-                if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
-                    self.linkedSession = link
-                    return .handled
-                }
-                guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
-                self.linkedAutomation = AutomationLinkTarget(
-                    id: job,
-                    gatewayID: self.appModel.chatTranscriptCacheGatewayID)
-                return .handled
-            })
+            .environment(\.openURL, self.transcriptLinks.action(
+                app: self.appModel,
+                session: self.selectLinkedSession == nil ? nil : self.$linkedSession,
+                automation: self.$linkedAutomation))
             .task(id: self.linkedSession) { await self.openLinkedSession() }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
@@ -684,9 +678,11 @@ struct ChatProTab: View {
                     assistantName: self.agentDisplayName,
                     userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
-                    .environment(\.openClawChatSessionLinkAvailable) { url in
-                        self.sessionLinkAvailability?(url) == false ? false : nil
-                    }
+                    .environment(
+                        \.openClawChatSessionLinkAvailable,
+                        .init(unavailable: self.unavailableSessionLinks) { url in
+                            self.sessionLinkAvailability?(url) == false ? false : nil
+                        })
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
@@ -878,7 +874,7 @@ struct ChatProTab: View {
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
-                isAttachmentInputEnabled: self.gatewayConnected || self.canQueueOffline,
+                allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -908,9 +904,9 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
-                .environment(\.openClawChatPluginTile) { id, name in
+                .environment(\.openClawChatPluginTile, OpenClawChatPluginTile { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
-                }
+                })
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :
