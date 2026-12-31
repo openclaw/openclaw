@@ -99,6 +99,8 @@ class ShellScreenLogicTest {
     nav.openSettingsRoute(SettingsRoute.Home)
     nav.openNestedSettingsRoute(SettingsRoute.Advanced)
     nav.openNestedSettingsRoute(SettingsRoute.Channels)
+    nav.openNestedSettingsRoute(SettingsRoute.Health)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
 
     val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
     val restored = ShellNavigation.Saver.restore(saved)!!
