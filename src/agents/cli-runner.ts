@@ -80,6 +80,7 @@ import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnosti
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import {
   prepareCliRunTerminalReply,
+  resolveCliSourceReplyMirror,
   shouldSuppressCliAutomaticFinal,
 } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
@@ -537,31 +538,28 @@ async function runPreparedCliAgentOwned(
     } catch (error) {
       if (
         !turnSideEffectsDisabled &&
+        !output.yielded &&
         output.terminalInterruption &&
         !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
-        const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
-        const rows = resolveCliAssistantRows({
-          output,
-          nativeReplies: nativeReplies.replies.values(),
-          sourceReplyWasDelivered: sourceReplyMirror.delivered,
+        const { delivered } = resolveCliSourceReplyMirror({
+          evidence: output,
+          runParams: params,
+          modelId: context.modelId,
         });
-        const tail = output.pendingNativeText;
-        if (
-          sourceReplyMirror.delivered &&
-          tail &&
-          !output.yielded &&
-          !shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered) &&
-          !output.messagingToolSourceReplyPayloads?.some(
-            (reply) => reply.text?.trim() === tail.trim(),
-          )
-        ) {
-          rows.text = tail;
-        }
+        const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
+        const mirrored = output.messagingToolSourceReplyPayloads?.some(
+          (reply) => reply.text?.trim() === tail.trim(),
+        );
         await persistCliAssistantTranscript({
           runParams: params,
-          ...rows,
+          ...resolveCliAssistantRows({
+            output: { ...output, text: tail },
+            nativeReplies: nativeReplies.replies.values(),
+            sourceReplyWasDelivered:
+              mirrored || shouldSuppressCliAutomaticFinal(output, params, delivered),
+          }),
           modelId: context.modelId,
           stopReason: "aborted",
           tainted: turnTaint.observed,

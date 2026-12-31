@@ -43,52 +43,51 @@ beforeEach(() => {
 describe("runPreparedCliAgent interrupted partial output", () => {
   const recorded = "Streamed before restart.";
   const tail = " More text";
+  const restart = createAgentRunRestartAbortError();
   it.each([
-    { name: "a complete block", reason: createAgentRunRestartAbortError(), expected: [recorded] },
+    { name: "a complete block", expected: [recorded] },
+    { name: "a block with a tail", streamed: tail, expected: [recorded, tail] },
+    { name: "only streamed text", streamed: tail, noRecord: true, expected: [tail] },
+    { name: "a tail after a tool reply", streamed: tail, delivered: true, expected: [tail] },
     {
-      name: "a block followed by a streamed tail",
-      reason: createAgentRunRestartAbortError(),
-      pendingNativeText: tail,
-      expected: [recorded, tail],
-    },
-    {
-      name: "only streamed text",
-      reason: createAgentRunRestartAbortError(),
-      pendingNativeText: tail,
+      name: "only streamed text after a tool reply",
+      streamed: tail,
+      delivered: true,
       noRecord: true,
       expected: [tail],
     },
-    {
-      name: "a streamed tail after an already delivered reply",
-      reason: createAgentRunRestartAbortError(),
-      pendingNativeText: tail,
-      delivered: true,
-      expected: [tail],
-    },
-    {
-      name: "a tail already delivered by the message tool",
-      reason: createAgentRunRestartAbortError(),
-      pendingNativeText: recorded,
-      delivered: true,
-      expected: [],
-    },
+    { name: "a tail after a progress reply", streamed: tail, progress: true, expected: [tail] },
+    { name: "a mirrored tail", streamed: recorded, delivered: true, expected: [] },
     {
       name: "a message-tool-only turn",
-      reason: createAgentRunRestartAbortError(),
-      pendingNativeText: tail,
+      streamed: tail,
       delivered: true,
       messageOnly: true,
       expected: [],
     },
-    ...(["rpc", "restart"] as const).map((cause) => ({
-      name: `a direct ${cause} abort handled by the Gateway buffer`,
-      reason: createAgentRunDirectAbortError(cause),
-      pendingNativeText: tail,
+    {
+      name: "a direct Stop handled by the Gateway buffer",
+      reason: createAgentRunDirectAbortError("rpc"),
+      streamed: tail,
       expected: [],
-    })),
+    },
+    {
+      name: "a direct restart abort handled by the Gateway buffer",
+      reason: createAgentRunDirectAbortError("restart"),
+      streamed: tail,
+      expected: [],
+    },
   ])(
     "saves only restart output for $name",
-    async ({ reason, pendingNativeText, noRecord, delivered, messageOnly, expected }) => {
+    async ({
+      reason = restart,
+      streamed,
+      noRecord,
+      delivered,
+      messageOnly,
+      progress,
+      expected,
+    }) => {
       const target = {
         agentId: "main",
         sessionKey: "agent:main:restart",
@@ -100,6 +99,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       context.params.persistAssistantTranscript = true;
       if (messageOnly) {
         context.params.sourceReplyDeliveryMode = "message_tool_only";
+      }
+      if (progress) {
+        context.params.terminalReplyExpectation = "result-required";
       }
       context.params.abortSignal = stop.signal;
       context.params.assertCurrent = () => stop.signal.throwIfAborted();
@@ -116,14 +118,14 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           });
         }
         stop.abort(reason);
-        const text = (noRecord ? "" : recorded) + (pendingNativeText ?? "");
+        const text = (noRecord ? "" : recorded) + (streamed ?? "");
         return {
           ...partialOutput("aborted", text),
-          pendingNativeText: noRecord ? undefined : pendingNativeText,
-          ...(delivered && {
+          pendingNativeText: noRecord ? undefined : streamed,
+          ...((delivered || progress) && {
             didSendViaMessagingTool: true,
             didDeliverSourceReplyViaMessageTool: true,
-            messagingToolSourceReplyPayloads: [{ text: recorded, sourceReplyFinal: true }],
+            messagingToolSourceReplyPayloads: [{ text: recorded, sourceReplyFinal: !progress }],
           }),
         };
       });
