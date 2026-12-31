@@ -459,30 +459,30 @@ describe("MCP HTTP keepalive", () => {
   );
 
   it.each(["success", "serialization-error", "oversize"])(
-    "finishes a slow Antigravity POST with a single SSE event: %s",
+    "delivers a slow Antigravity POST as JSON without an SSE size limit: %s",
     async (outcome) => {
       const client = await streamClient();
       const acknowledged = vi.fn();
+      const block = {
+        type: "text",
+        text: outcome === "oversize" ? "x".repeat(17 * 1024 * 1024) : "completed once",
+        ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
+      };
       execute.mockImplementation(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
-        const block = {
-          type: "text",
-          text: outcome === "oversize" ? "é".repeat(8 * 1024 * 1024) : "completed once",
-          ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
-        };
         return attachInternalToolResultAcknowledgement({ content: [block] }, acknowledged);
       });
       const response = await mcp.request(mcp.runtime(), toolCall, client);
-      expect(response.headers.get("content-type")).toBe("text/event-stream");
-      const event = /^:\n\ndata: ([^\n]+)\n\n$/u.exec(await response.text());
-      const body = JSON.parse(expectDefined(event?.[1], "SSE data"));
+      expect(response.headers.get("content-type")).toBe("application/json");
+      const body = await response.json();
       expect(body).toMatchObject({ jsonrpc: "2.0", id: 1 });
-      if (outcome === "success") {
-        expect(body.result).toEqual({ ...heartbeatResult, isError: false });
-        expect(acknowledged).toHaveBeenCalledOnce();
-      } else {
-        expect(body.error.code).toBe(outcome === "oversize" ? -32000 : -32603);
+      if (outcome === "serialization-error") {
+        expect(body.error.code).toBe(-32603);
         expect(acknowledged).not.toHaveBeenCalled();
+      } else {
+        expect(response.status).toBe(200);
+        expect(body.result).toEqual({ content: [block], isError: false });
+        expect(acknowledged).toHaveBeenCalledOnce();
       }
       expect(execute).toHaveBeenCalledOnce();
     },
@@ -506,10 +506,12 @@ describe("MCP HTTP keepalive", () => {
     });
     expect(response.headers.get("content-type")).toBe("application/json");
     const result = { jsonrpc: "2.0", id: 1, result: { ...heartbeatResult, isError: false } };
-    expect(await response.json()).toEqual(batch ? [result] : result);
+    const body = await response.text();
+    expect(body.startsWith("\n")).toBe(true);
+    expect(JSON.parse(body)).toEqual(batch ? [result] : result);
   });
 
-  it("cancels a disconnected SSE call and serves the next distinct call as fast JSON", async () => {
+  it("defers Antigravity headers past the heartbeat and serves a distinct call after cancellation", async () => {
     const client = await streamClient();
     const cancelled = createDeferred();
     const gate = createEnteredGate();
@@ -522,13 +524,13 @@ describe("MCP HTTP keepalive", () => {
       })
       .mockResolvedValue(heartbeatResult);
     const timers = vi.getTimerCount();
-    const pending = mcp.request(mcp.runtime(), toolCall, client);
+    const controller = new AbortController();
+    const pending = mcp.request(mcp.runtime(), toolCall, { ...client, signal: controller.signal });
     try {
       await within(gate.entered);
       await vi.advanceTimersByTimeAsync(15_000);
-      const response = await within(pending);
-      expect(response.headers.get("content-type")).toBe("text/event-stream");
-      await response.body?.cancel();
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await within(cancelled.promise);
       expect(vi.getTimerCount()).toBe(timers);
     } finally {
