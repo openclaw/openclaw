@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -189,7 +190,7 @@ internal fun ChatAttachmentActions(
     }
     if (active != null) AttachmentProgressBar(active, name)
     if (showButtons) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (saved != null) {
           val openDescription = nativeString("Open \${name}", name)
           TextButton(onClick = { ui.openSaved(saved) }, modifier = Modifier.semantics { contentDescription = openDescription }) {
