@@ -139,6 +139,16 @@ it.each([
   expect(quotes.map(({ start, end }) => text.slice(start, end))).toEqual([quoted, quoted]);
 });
 
+it.each(["> Note\n>\n> >\n\nAfter", "> Note\n>\n> ***\n\nAfter"])(
+  "keeps the paragraph separator outside a quote with an empty last block: %s",
+  (source) => {
+    const { text, styles } = markdownToIR(source, { horizontalRuleText: "" });
+    const quote = styles.find((span) => span.style === "blockquote" && span.start === 0);
+
+    expect(text.slice(0, quote?.end)).toBe("Note");
+  },
+);
+
 it("retains zero-length blockquote ownership", () => {
   const ir = markdownToIR("> ***", { horizontalRuleText: "" });
 

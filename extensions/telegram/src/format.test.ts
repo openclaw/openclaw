@@ -97,6 +97,7 @@ describe("Telegram formatting", () => {
       "> Run:\n>\n> ```\n> npm i\n> ```\n\nRestart",
       "<blockquote>Run:\n\n<pre><code>npm i\n</code></pre></blockquote>\nRestart",
     ],
+    ["> Note\n>\n> >\n\nAfter", "<blockquote>Note</blockquote>\n\nAfter"],
     [
       "> ```sh\n> npm i\n> ```",
       '<blockquote><pre><code class="language-sh">npm i\n</code></pre></blockquote>',
