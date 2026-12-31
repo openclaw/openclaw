@@ -581,25 +581,29 @@ export function createChatPageState(
     if (!pane || !areUiSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
       return false;
     }
-    if (options?.splitRight) {
+    const openPane = options?.takeOver ?? options?.splitRight;
+    if (openPane) {
       if (resolvedLayout.activePaneId !== paneId) {
         return false;
       }
       const parentLayout =
         state.splitLayout ??
         classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
-      return options.splitRight({
+      return openPane({
         context,
         paneId,
         sourceSessionKey,
         sessionKey: trimmed,
-        next: insertPane(parentLayout, paneId, trimmed, "right"),
+        next: options?.takeOver
+          ? setPaneSession(parentLayout, paneId, trimmed)
+          : insertPane(parentLayout, paneId, trimmed, "right"),
         sources: draftSources,
         layout: () => state.splitLayout,
         narrow: () => state.narrow,
         navigable: () => props.presented && window.location.href === routeHref,
         routeSessionKey: () => paneData()?.sessionKey ?? "",
         persist: persistLayout,
+        forget: (id, key) => retainedSessions.forgetSession(id, key),
         navigate: (key) => updateRoute(key, true),
         close: closeSplitPane,
       });
@@ -758,6 +762,10 @@ export function createChatPageState(
           onSplitDown: splitMode ? handleSplitDown : undefined,
           onSplitRight: splitMode ? handleSplitRight : undefined,
           splitMode,
+          shownSessionKeys:
+            splitMode && !state.narrow
+              ? panesOf(snapshotLayout).map((pane) => pane.sessionKey)
+              : [],
         },
         onResizePanes: (columnId, paneIndex, ratio) => {
           state.splitLayout = state.splitLayout

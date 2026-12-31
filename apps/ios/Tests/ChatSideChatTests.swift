@@ -153,7 +153,7 @@ struct ChatSideChatTests {
         visit.model.opensSessionOnFirstSend { turn in
             OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
         }
-        let draft = ChatSideChatDraft(
+        var draft = ChatSideChatDraft(
             visit: visit, opening: ChatSideChatOpening(key: visit.model.sessionKey), parent: parent, owner: owner)
 
         #expect(draft.resumes(parent: parent, owner: owner))
@@ -162,6 +162,45 @@ struct ChatSideChatTests {
         #expect(!draft.resumes(parent: parent, owner: nil))
         #expect(!draft.resumes(
             parent: OpenClawChatSessionTarget(sessionKey: "agent:main:other", agentID: "main"), owner: owner))
+
+        #expect(draft.opensBeforeLatest(parent: parent, owner: owner))
+        draft.isSetAside = true
+        #expect(!draft.opensBeforeLatest(parent: parent, owner: owner))
+        #expect(draft.resumes(parent: parent, owner: owner))
+    }
+
+    @Test func `side chats list the most recently used first and only for their own chat`() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [{"key":"old","createdSurface":"side-chat","parentSessionKey":"main","createdAt":1,"lastInteractionAt":5},
+         {"key":"new","createdSurface":"side-chat","parentSessionKey":"main","createdAt":2,"lastInteractionAt":9},
+         {"key":"unused","createdSurface":"side-chat","parentSessionKey":"main","createdAt":7},
+         {"key":"archived","createdSurface":"side-chat","parentSessionKey":"main","createdAt":20,"archived":true},
+         {"key":"elsewhere","createdSurface":"side-chat","parentSessionKey":"other","createdAt":20},
+         {"key":"child","parentSessionKey":"main","createdAt":20}]
+        """#.utf8))
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main").map(\.key) == ["new", "unused", "old"])
+        let request = ChatSideChat.existingRequest(parentKey: "main")
+        #expect(request.method == "sessions.list")
+        #expect(request.params["spawnedBy"]?.value as? String == "main")
+        let found = ChatSideChatLookup(owner: ChatSideChatOwner(gateway: "a", profileID: "ana"), chats: rows)
+        #expect(found.rows(for: ChatSideChatOwner(gateway: "a", profileID: "ana")).count == rows.count)
+        #expect(found.rows(for: ChatSideChatOwner(gateway: "b", profileID: "ana")).isEmpty)
+        #expect(found.rows(for: nil).isEmpty)
+    }
+
+    @Test func `a side chat is behind only once the main chat was used after it`() throws {
+        func row(_ json: String) throws -> OpenClawChatSessionEntry {
+            try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8))
+        }
+        let side = try row(#"{"key":"side","createdSurface":"side-chat","lastInteractionAt":5}"#)
+        let running = try row(
+            #"{"key":"side","createdSurface":"side-chat","lastInteractionAt":5,"hasActiveRun":true}"#)
+        let earlier = try row(#"{"key":"main","lastInteractionAt":4}"#)
+        let later = try row(#"{"key":"main","lastInteractionAt":6}"#)
+        #expect(!ChatSideChat.isBehind(side, parent: earlier))
+        #expect(ChatSideChat.isBehind(side, parent: later))
+        #expect(!ChatSideChat.isBehind(running, parent: later))
+        #expect(!ChatSideChat.isBehind(later, parent: later))
     }
 
     @Test @MainActor func `the model chip waits for the side chat to exist`() {

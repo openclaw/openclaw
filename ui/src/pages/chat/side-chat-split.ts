@@ -5,7 +5,7 @@ import {
   type SplitPanePage,
   type SplitPaneRestore,
 } from "./chat-pane-shared.ts";
-import { findPane, panesOf, setActivePane } from "./split-layout.ts";
+import { findPane, panesOf, setActivePane, setPaneSession } from "./split-layout.ts";
 
 export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   return (page: SplitPanePage): boolean => {
@@ -22,6 +22,26 @@ export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   };
 }
 
+/** Shows an existing side chat: the pane that already has one of `keys`, or a new pane for the requested key. */
+export function reopenSplitPane(keys: readonly string[]) {
+  return (page: SplitPanePage): boolean => {
+    const layout = page.layout();
+    const shown =
+      layout &&
+      panesOf(layout).find((pane) =>
+        keys.some((key) => areUiSessionKeysEquivalent(key, pane.sessionKey)),
+      );
+    if (layout && shown) {
+      page.persist(setActivePane(layout, shown.id));
+      page.navigate(shown.sessionKey);
+      return true;
+    }
+    page.persist(page.next);
+    page.navigate(page.sessionKey);
+    return true;
+  };
+}
+
 export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) {
   return (page: SplitPanePage): boolean => {
     const { next, paneId, sessionKey } = page;
@@ -31,10 +51,12 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
       const located = layout && findPane(layout, newPaneId)?.pane;
       return layout && located?.sessionKey === sessionKey ? layout : undefined;
     };
-    page.sources.set(newPaneId, {
-      paneId,
-      columnId: findPane(next, paneId)?.column.id ?? "",
-    });
+    if (newPaneId !== paneId) {
+      page.sources.set(newPaneId, {
+        paneId,
+        columnId: findPane(next, paneId)?.column.id ?? "",
+      });
+    }
     page.persist(setActivePane(next, paneId));
     pending({
       visible: () => !page.narrow() || page.layout()?.activePaneId === newPaneId,
@@ -82,6 +104,14 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
           page.persist(routed ? setActivePane(layout, routed.id) : layout);
         } else {
           page.persist(layout);
+        }
+      },
+      select: (key) => {
+        const layout = ownsPane();
+        if (layout) {
+          page.forget(newPaneId, sessionKey);
+          page.persist(setActivePane(setPaneSession(layout, newPaneId, key), newPaneId));
+          page.navigate(key);
         }
       },
       close: () => {

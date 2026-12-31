@@ -5,14 +5,19 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { ChatRunError } from "../../lib/chat/chat-types.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import "../../styles/chat/side-chat-switcher.css";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ParticipantApprovalNotice } from "./session-approval-projection.ts";
 import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 import "../../styles/chat/conversation-notices.css";
+
+registerEnglishCatalog(registerChatSessionEnglish);
 
 const loadNotices = () => import("./chat-view-notices-content.tsx");
 const ChatTopbarNoticesContent = lazy(loadNotices, {
@@ -33,6 +38,7 @@ export type ChatPlacementStartupNoticeProps = {
   onRetrySessionPlacementStartup?: () => void;
   onDiscardSessionPlacementStartup?: () => void;
   guestWelcome?: GuestWelcomeHandle;
+  onNewSideChat?: () => void;
 };
 
 export type ChatViewNoticesProps = {
@@ -134,6 +140,14 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
       </Show>
       <Show when={props.guestWelcome} keyed>
         {(owner) => renderGuestWelcomeStatus(owner)}
+      </Show>
+      <Show when={props.onNewSideChat}>
+        <div class="side-chat-behind" role="note">
+          <span>{t("chat.sessionHeader.sideChatBehind")}</span>
+          <button type="button" onClick={() => props.onNewSideChat?.()}>
+            {t("chat.sessionHeader.sideChatStartNew")}
+          </button>
+        </div>
       </Show>
     </>
   );

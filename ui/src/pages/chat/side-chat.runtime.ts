@@ -1,4 +1,5 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { PendingChatCreateDraft } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
@@ -24,7 +25,8 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
-import { openPendingSplitPane, openSplitPane } from "./side-chat-split.ts";
+import { openPendingSplitPane, openSplitPane, reopenSplitPane } from "./side-chat-split.ts";
+import { rememberSideChats, sideChatsOf } from "./side-chats.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 type SideChatInput = Omit<CreationComposer["inputs"][number], "id">;
@@ -51,6 +53,8 @@ export type SideChatHost = {
   current: () => boolean;
   focused: { element: Element | null; value: string | null };
   split: (sessionKey: string, options: PaneSessionChangeOptions) => boolean | void;
+  /** The draft takes over the pane that asked for it, e.g. New in a side chat. */
+  takeOver?: { current: () => boolean };
 };
 
 type DraftOptions = {
@@ -64,6 +68,26 @@ const openDrafts = new WeakMap<
   { key: string; reopen: () => void; isOpen: () => boolean; close: () => void }
 >();
 const forking = new WeakSet<object>();
+const latestOpen = new WeakMap<object, symbol>();
+const setAsideDrafts = new WeakMap<
+  ApplicationContext["chatSubmissions"],
+  { scope: ReturnType<typeof gatewayPresentationScope>; inputs: Map<string, SideChatInput> }
+>();
+
+/** Unsent new-chat input per parent, kept while the person looks at another side chat. */
+function draftsSetAside(context: ApplicationContext): Map<string, SideChatInput> {
+  const scope = gatewayPresentationScope(context.gateway);
+  const kept = setAsideDrafts.get(context.chatSubmissions);
+  if (kept?.scope === scope) {
+    return kept.inputs;
+  }
+  for (const input of kept?.inputs.values() ?? []) {
+    releaseChatAttachmentPayloads(input.attachments);
+  }
+  const inputs = new Map<string, SideChatInput>();
+  setAsideDrafts.set(context.chatSubmissions, { scope, inputs });
+  return inputs;
+}
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
   const body = foldPastedTextAttachments(input.text, input.attachments);
@@ -171,6 +195,28 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   composer.mentionDirectory = () =>
     resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
   const draft: PendingChatCreateDraft = {
+    sideChat: {
+      parentSessionKey: host.parentSessionKey,
+      select: (sessionKey) => {
+        if (!drafting) {
+          return;
+        }
+        composer.flushInput?.();
+        const { attachments } = composer.attachmentDraft;
+        if (composer.message.trim() || attachments.length) {
+          draftsSetAside(context).set(host.parentSessionKey, {
+            text: composer.message,
+            attachments: cloneChatAttachmentsForIndependentOwner(attachments),
+            createdAt: Date.now(),
+            ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+          });
+        }
+        setDrafting(false);
+        pane?.select(sessionKey);
+        handle.clear();
+        composer.dispose();
+      },
+    },
     focus: { mount: () => owns() && pane?.selected() !== false },
     close: () => {
       if (!drafting) {
@@ -272,7 +318,11 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     });
     options.create(pending, input.text, turn);
   }
-  if (!host.split(key, { splitRight: openPendingSplitPane((next) => (pane = next)) }) || !pane) {
+  const openPane = openPendingSplitPane((next) => (pane = next));
+  if (
+    !host.split(key, host.takeOver ? { takeOver: openPane } : { splitRight: openPane }) ||
+    !pane
+  ) {
     handle.clear();
     composer.dispose();
     return false;
@@ -299,6 +349,12 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       undefined,
     );
     return true;
+  }
+  const setAside = draftsSetAside(context);
+  const kept = setAside.get(host.parentSessionKey);
+  if (kept) {
+    setAside.delete(host.parentSessionKey);
+    restoreInput(composer, kept);
   }
   setDrafting(true);
   openDrafts.set(host.owner, {
@@ -363,7 +419,7 @@ async function create(
     ? selectedChatSessionRow(state)
     : state.sessionsResult?.sessions.find((candidate) => candidate.key === parentSessionKey);
   const fail = (error: string) => {
-    if (!pendingPane?.fail(error) && current()) {
+    if (!pendingPane?.fail(error) && (host.takeOver?.current() ?? current())) {
       showToast({ severity: "error", message: error });
     }
     return false;
@@ -403,12 +459,14 @@ async function create(
       pendingPane.open(nextDraft, handoff?.restore);
     } else {
       pendingPane?.fail();
-      if (!current()) {
+      if (!(host.takeOver?.current() ?? current())) {
         return created.initialRun.status === "started";
       }
-      opened = host.split(created.key, {
-        splitRight: openSplitPane(nextDraft, handoff?.restore),
-      });
+      const openPane = openSplitPane(nextDraft, handoff?.restore);
+      opened = host.split(
+        created.key,
+        host.takeOver ? { takeOver: openPane } : { splitRight: openPane },
+      );
     }
     if (rejected) {
       showToast({ severity: "error", message: rejected.error });
@@ -421,7 +479,29 @@ async function create(
   }
 }
 
-export function openSideChat(
+/** The loaded session list can lag (a phone-width browser loads it late) or leave out older chats. */
+async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
+  const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
+  const client = host.state.client;
+  if (loaded.length || !client) {
+    return loaded;
+  }
+  try {
+    const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
+      rowMode: "compact",
+      excludeDock: true,
+      limit: 200,
+      spawnedBy: host.parentSessionKey,
+    });
+    const found = sideChatsOf(result.sessions, host.parentSessionKey);
+    rememberSideChats(client, host.parentSessionKey, found);
+    return found;
+  } catch {
+    return [];
+  }
+}
+
+export async function openSideChat(
   host: SideChatHost,
   question: string,
   draft: string,
@@ -432,6 +512,29 @@ export function openSideChat(
       showToast({ severity: "error", message: t("chat.sendErrors.newSessionLoading") });
     }
     return Promise.resolve(false);
+  }
+  const request = Symbol("open side chat");
+  latestOpen.set(host.owner, request);
+  if (
+    !question &&
+    !draft &&
+    !images.length &&
+    !host.takeOver &&
+    !openDrafts.get(host.owner)?.isOpen()
+  ) {
+    if (selectedChatSessionRow(host.state)?.createdSurface === "side-chat") {
+      return Promise.resolve(true);
+    }
+    const existing = await findSideChats(host);
+    if (!host.current() || latestOpen.get(host.owner) !== request) {
+      return false;
+    }
+    if (existing[0]) {
+      const opened = host.split(existing[0].key, {
+        splitRight: reopenSplitPane(existing.map((row) => row.key)),
+      });
+      return Promise.resolve(opened !== false);
+    }
   }
   const key = isIncognitoSessionKey(host.parentSessionKey)
     ? undefined

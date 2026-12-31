@@ -38,8 +38,11 @@ export type PendingSplitPane = {
   isOpen: () => boolean;
   open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
+  select: (sessionKey: string) => void;
 };
 export type SplitPanePage = {
+  /** Drops a session that was never created from the pane's kept sessions. */
+  forget: (paneId: string, sessionKey: string) => void;
   context: () => ApplicationContext;
   paneId: string;
   sourceSessionKey: string;
@@ -57,6 +60,8 @@ export type SplitPanePage = {
 export type PaneSessionChangeOptions = {
   replace?: boolean;
   splitRight?: (page: SplitPanePage) => boolean;
+  /** Take over this pane instead of opening one beside it. */
+  takeOver?: (page: SplitPanePage) => boolean;
 };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 
