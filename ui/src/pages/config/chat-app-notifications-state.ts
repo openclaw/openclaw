@@ -76,7 +76,6 @@ function notificationSenderId(channelId: string, entry: string): string | undefi
       return id ? `users/${id}` : undefined;
     }
     case "slack": {
-      // Both bare and slack: entries can match names. Status doesn't tell us if that is enabled.
       const id = /^user:([a-z0-9]+)$/i.exec(value)?.[1] ?? /^<@([a-z0-9]+)>$/i.exec(value)?.[1];
       return id && /^[UW][A-Z0-9]{8,}$/i.test(id) && /[0-9]/.test(id)
         ? id.toUpperCase()
