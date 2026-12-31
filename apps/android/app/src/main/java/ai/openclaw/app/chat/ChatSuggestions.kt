@@ -85,6 +85,15 @@ internal class ChatSuggestions(
   private val _state = MutableStateFlow(ChatSuggestionsState())
   val state: StateFlow<ChatSuggestionsState> = _state.asStateFlow()
 
+  /** A suggestion whose reply was lost, with the ids that existed before it was sent. */
+  private class Unconfirmed(
+    val sessionId: String,
+    val text: String,
+    val before: Set<String>,
+  )
+
+  @Volatile private var unconfirmed: Unconfirmed? = null
+
   fun show(target: ChatSessionTarget?) {
     if (target == null) {
       _state.value = ChatSuggestionsState()
@@ -93,8 +102,7 @@ internal class ChatSuggestions(
     if (_state.value.sessionId != target.sessionId) _state.value = ChatSuggestionsState(sessionId = target.sessionId)
     scope.launch {
       try {
-        val result = request(target, "session.suggestions.list", target.params())
-        val listed = (result["suggestions"] as? JsonArray)?.mapNotNull(::parseChatSuggestion)?.filter { it.pending }.orEmpty()
+        val listed = list(target).filter { it.pending }
         _state.update { if (it.sessionId == target.sessionId) it.copy(pending = listed.sortedBy(ChatSuggestion::createdAtMs)) else it }
       } catch (err: CancellationException) {
         throw err
@@ -152,7 +160,7 @@ internal class ChatSuggestions(
     if (state.sending || !_state.compareAndSet(state, state.copy(sending = true, failed = false))) return false
     val added =
       try {
-        parseChatSuggestion(request(target, "session.suggestions.add", JsonObject(target.params() + ("text" to JsonPrimitive(text))))["suggestion"])
+        addOnce(target, text)
       } catch (err: CancellationException) {
         _state.update { it.copy(sending = false) }
         throw err
@@ -163,6 +171,31 @@ internal class ChatSuggestions(
     added?.takeIf { _state.value.sessionId == target.sessionId }?.let(::apply)
     return added != null
   }
+
+  /** The Gateway cannot recognize a repeated suggestion, so one with a lost reply is looked up before it is sent again. */
+  private suspend fun addOnce(
+    target: ChatSessionTarget,
+    text: String,
+  ): ChatSuggestion? {
+    val lost = unconfirmed?.takeIf { it.sessionId == target.sessionId && it.text == text }
+    val listed = list(target)
+    val delivered = lost?.let { sent -> listed.firstOrNull { it.id !in sent.before && it.text == text } }
+    if (delivered == null) {
+      if (lost == null) unconfirmed = Unconfirmed(target.sessionId, text, listed.mapTo(mutableSetOf()) { it.id })
+      try {
+        val reply = request(target, "session.suggestions.add", JsonObject(target.params() + ("text" to JsonPrimitive(text))))
+        return checkNotNull(parseChatSuggestion(reply["suggestion"])) { "Suggestion reply has no suggestion" }.also { unconfirmed = null }
+      } catch (err: GatewayRequestDefinitiveFailure) {
+        unconfirmed = null
+        throw err
+      }
+    }
+    unconfirmed = null
+    return delivered
+  }
+
+  /** Every suggestion this person can see, decided ones included. */
+  private suspend fun list(target: ChatSessionTarget): List<ChatSuggestion> = (request(target, "session.suggestions.list", target.params())["suggestions"] as? JsonArray)?.mapNotNull(::parseChatSuggestion).orEmpty()
 
   private fun ChatSessionTarget.params(): JsonObject =
     buildJsonObject {

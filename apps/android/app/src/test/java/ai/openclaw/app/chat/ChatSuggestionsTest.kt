@@ -76,6 +76,33 @@ class ChatSuggestionsTest {
     }
 
   @Test
+  fun aLostReplyIsNotSentTwiceButTheSameTextCanBeSuggestedAgain() =
+    runTest {
+      val stored = mutableListOf(suggestion("old", 1, "dismissed"))
+      var online = true
+      val suggestions =
+        ChatSuggestions(backgroundScope) { _, method, _ ->
+          check(online) { "connection lost" }
+          if (method == "session.suggestions.add") {
+            stored += suggestion("new${stored.size}", 2).replace("new${stored.size} text", "old text")
+            online = stored.size > 2
+            check(online) { "connection lost" }
+          }
+          json("""{"suggestion":${stored.last()},"suggestions":[${stored.joinToString()}]}""")
+        }
+      suggestions.show(target)
+      runCurrent()
+      assertFalse(suggestions.add(target, "old text"))
+      assertFalse(suggestions.add(target, "old text"))
+      online = true
+      assertTrue(suggestions.add(target, "old text"))
+      assertEquals(2, stored.size)
+      assertFalse(suggestions.state.value.failed)
+      assertTrue(suggestions.add(target, "old text"))
+      assertEquals("Suggesting the same text on purpose adds a second one", 3, stored.size)
+    }
+
+  @Test
   fun refusedSuggestionStaysWithItsAuthorAndAccessNeverFallsBackToSending() =
     runTest {
       val suggestions = ChatSuggestions(backgroundScope) { _, method, _ -> if (method == "session.suggestions.list") json("""{"suggestions":[]}""") else error("refused") }
