@@ -2048,6 +2048,7 @@ describe("usage archive identity", () => {
     "both",
     "damaged",
     "queued selector",
+    "queued both",
     "restored winner",
     "restored under primary",
     "requeued selector",
@@ -2059,6 +2060,7 @@ describe("usage archive identity", () => {
   it.each(retentionChanges)(
     "resumes a deferred archive after retention changes (%s)",
     async (change) => {
+      const bothExpired = change === "queued both";
       const underPrimary = change === "restored under primary";
       const restored = change === "restored winner" || underPrimary;
       const lostWinner =
@@ -2127,7 +2129,7 @@ describe("usage archive identity", () => {
         expect(item).toMatchObject({ rollupId, sourcePath });
         removed = lostWinner ? sourcePath : selector;
         await fs.rm(removed);
-        if (change === "both") {
+        if (change === "both" || bothExpired) {
           await fs.rm(sourcePath);
         } else if (change === "damaged") {
           await fs.writeFile(sourcePath, "not a zstd frame");
@@ -2142,7 +2144,7 @@ describe("usage archive identity", () => {
       });
       const read = () =>
         loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
-      if (change === "queued selector" || change === "queued winner" || requeue) {
+      if (change === "queued selector" || change === "queued winner" || bothExpired || requeue) {
         const reads: ReturnType<typeof cachedSessions>[] = [];
         const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
         spy.mockImplementationOnce(async (prepared, operation, wait) => {
@@ -2162,6 +2164,19 @@ describe("usage archive identity", () => {
             );
           }
           const reply = await run(prepared, operation, wait);
+          if (!requeue) {
+            const requested = bothExpired ? [selector, sourcePath] : [removed];
+            await expect(
+              cachedSessions({
+                ...main,
+                sessions: requested.map((sessionFile) => ({ sessionFile })),
+                maxPublicationWaitMs: 0,
+              }),
+            ).resolves.toMatchObject({
+              summaries: requested.map(() => null),
+              cacheStatus: { status: "refreshing", staleFiles: requested.length },
+            });
+          }
           if (restored) {
             expect(
               await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 }),
@@ -2191,25 +2206,44 @@ describe("usage archive identity", () => {
           const totalTokens = underPrimary ? 59 : lostWinner && !restored ? 17 : 46;
           const current = { summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } };
           const missing = { summaries: [null], cacheStatus: { status: "partial" } };
-          expect(await Promise.all(reads)).toMatchObject(
-            restored ? [current, current] : lostWinner ? [current, missing] : [missing, current],
-          );
-          expect(report.totals.totalTokens).toBe(46 + totalTokens);
-          expect(report.cacheStatus?.status).not.toBe("partial");
+          if (bothExpired) {
+            expect(await Promise.all(reads)).toMatchObject([missing, missing]);
+            expect(report.totals.totalTokens).toBe(46);
+          } else {
+            expect(await Promise.all(reads)).toMatchObject(
+              restored ? [current, current] : lostWinner ? [current, missing] : [missing, current],
+            );
+            expect(report.totals.totalTokens).toBe(46 + totalTokens);
+            expect(report.cacheStatus?.status).not.toBe("partial");
+          }
           await work.runWhenIdle(() => undefined);
         });
         const batches = spy.mock.calls.flatMap(([, op], index) =>
           op.kind === "refresh" ? [spy.mock.settledResults[index]] : [],
         );
         const pair = expectDefined(fixtures.get(selector), "retried archive");
-        expect(batches[1]).toMatchObject({
-          type: "fulfilled",
-          value: {
-            kind: "refresh",
-            missingArchivePaths: new Map([[removed, lostWinner ? selector : pair.sourcePath]]),
-            archiveSources: lostWinner ? new Map() : new Map([[selector, pair.sourcePath]]),
-          },
-        });
+        if (bothExpired) {
+          expect(batches[1]).toMatchObject({
+            type: "fulfilled",
+            value: {
+              missingTranscripts: [selector],
+              missingArchivePaths: new Map([
+                [selector, undefined],
+                [pair.sourcePath, undefined],
+              ]),
+            },
+          });
+        } else {
+          expect(batches[1]).toMatchObject({
+            type: "fulfilled",
+            value: {
+              kind: "refresh",
+              missingArchivePaths: new Map([[removed, lostWinner ? selector : pair.sourcePath]]),
+              archiveSources: lostWinner ? new Map() : new Map([[selector, pair.sourcePath]]),
+            },
+          });
+          expect(batches[1]).not.toHaveProperty("value.missingTranscripts");
+        }
         if (requeue && !restored) {
           expect(batches[2]).toMatchObject({
             type: "fulfilled",
@@ -2269,13 +2303,18 @@ describe("usage archive identity", () => {
       expect(
         spy.mock.calls.flatMap(([, op]) => (op.kind === "refresh" ? [op.sessionFiles] : [])),
       ).toEqual(
-        restored
-          ? [firstBatch, [selector], [removed]]
-          : requeue
-            ? [firstBatch, [selector], [removed], undefined]
-            : [firstBatch, [selector]],
+        bothExpired
+          ? [firstBatch, [selector], undefined]
+          : restored
+            ? [firstBatch, [selector], [removed]]
+            : requeue
+              ? [firstBatch, [selector], [removed], undefined]
+              : [firstBatch, [selector]],
       );
-      if (change !== "both" && change !== "damaged" && change !== "busy") {
+      if (bothExpired) {
+        expect(readRollups("main")).toHaveLength(1);
+        await expectFreshTotal(read(), 46);
+      } else if (change !== "both" && change !== "damaged" && change !== "busy") {
         expect(readRollups("main")).toHaveLength(2);
         const tokens =
           lostWinner && !restored ? 17 : change === "primary" || underPrimary ? 59 : 46;

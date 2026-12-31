@@ -155,7 +155,7 @@ type UsageCostRefreshState = {
   storePath: string;
   dirtySessionFiles: Set<string>;
   requestedSessionFiles: Set<string>;
-  staleDuringRefresh: Map<string, { aliases: string[]; absent: boolean }>;
+  staleDuringRefresh: Map<string, { aliases: string[]; absent: Set<string> | undefined }>;
   readingSessionFiles: Map<string, UsageCostPublication>;
   readingAliases: Map<string, Set<UsageCostPublication>>;
   runningSessionFiles: UsageCostRefreshBatch | "all";
@@ -733,9 +733,15 @@ function requestUsageReportRepair(
         covered?.add(active);
         state.requestedSessionFiles.add(active);
         if (!state.pendingSessionFiles.has(active)) {
-          const absent = params.absent?.has(file) === true;
-          if (!absent || !state.staleDuringRefresh.has(active)) {
-            state.staleDuringRefresh.set(active, { aliases: candidates, absent });
+          const absent = params.absent?.has(file);
+          const prior = state.staleDuringRefresh.get(active);
+          if (prior && absent) {
+            prior.absent?.add(file);
+          } else {
+            state.staleDuringRefresh.set(active, {
+              aliases: candidates,
+              absent: absent ? new Set([file]) : undefined,
+            });
           }
         }
         publisher = state;
@@ -1284,14 +1290,10 @@ function usageCostRetryWindow(
 function requeueUsageRepair(
   state: UsageCostRefreshState,
   file: string,
-  phase: "recovery" | "settlement" | "missing",
+  phase: "recovery" | "settlement",
 ): boolean {
-  const requested = state.staleDuringRefresh.get(file);
-  if (phase === "missing" && requested?.absent) {
-    return false;
-  }
   const aliases =
-    requested?.aliases ??
+    state.staleDuringRefresh.get(file)?.aliases ??
     (phase === "recovery" && state.requestedSessionFiles.has(file) ? [file] : undefined);
   if (!aliases) {
     return false;
@@ -1536,9 +1538,15 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
+              const absent = state.staleDuringRefresh.get(file)?.absent;
+              const workerConfirmedAbsence =
+                absent !== undefined &&
+                (missing.includes(file) ||
+                  [...absent].every((name) => sources.missingPaths?.has(name)));
               if (
+                !workerConfirmedAbsence &&
                 !sources.unreadable?.has(file) &&
-                requeueUsageRepair(state, file, missing.includes(file) ? "missing" : "settlement")
+                requeueUsageRepair(state, file, "settlement")
               ) {
                 continue;
               }
