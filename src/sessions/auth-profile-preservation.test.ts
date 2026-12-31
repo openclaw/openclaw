@@ -5,6 +5,7 @@ import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-re
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import * as authStore from "../agents/auth-profiles/store.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { createAgentPatchedSessionModelFallback } from "../config/sessions/session-model-fallback.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -27,6 +28,34 @@ const entry = {
   updatedAt: 1,
   authProfileOverride: "fixture-provider:work",
 } satisfies SessionEntry;
+
+it.each([
+  ["drops", "user", false],
+  ["keeps", "auto", true],
+] as const)("%s a pending rollback on a model change by: %s", (_name, selectionSource, kept) => {
+  const modelFallback = createAgentPatchedSessionModelFallback({
+    provider: "openai",
+    model: "gpt-5.4",
+    entry: {},
+    ts: 1,
+  });
+  const pending: SessionEntry = {
+    sessionId: "pending-rollback",
+    updatedAt: 1,
+    providerOverride: "anthropic",
+    modelOverride: "claude-opus-4-6",
+    modelFallback,
+  };
+  applyOverride({
+    cfg: {},
+    agentDir: "/fixture/agent",
+    entry: pending,
+    currentProvider: "anthropic",
+    selection: { provider: "anthropic", model: "claude-sonnet-4-6" },
+    selectionSource,
+  });
+  expect(pending.modelFallback).toEqual(kept ? modelFallback : undefined);
+});
 
 const defaults = { cfg: {}, agentDir: "/fixture/agent", entry, currentProvider: "openai" };
 function preserves(overrides: Partial<Parameters<typeof shouldPreserve>[0]>) {

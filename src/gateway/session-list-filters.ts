@@ -15,7 +15,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -590,7 +590,7 @@ export function filterSessionEntries(
         ]);
         let matched = matchesModelRefs(modelKey, () => [
           source.selectedModel ?? {},
-          source.rowModelIdentity,
+          isAcpSessionKey(storeKey) && !source.selectedModel ? {} : source.rowModelIdentity,
         ]);
         if (!matched) {
           const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
