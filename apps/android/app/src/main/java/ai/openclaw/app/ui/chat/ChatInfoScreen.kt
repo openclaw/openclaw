@@ -20,6 +20,7 @@ import ai.openclaw.app.ui.design.ClawTopBar
 import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -30,9 +31,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,10 +48,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -278,12 +281,20 @@ private fun ChatInfoIdentity(state: ChatInfoState) {
           ?.emoji
           ?.trim()
           .orEmpty()
-      Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
-        if (emoji.isNotEmpty()) {
-          Text(emoji, fontSize = with(LocalDensity.current) { 40.dp.toSp() })
-        } else {
-          Icon(ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy), contentDescription = null, modifier = Modifier.size(52.dp), tint = ClawTheme.colors.text)
-        }
+      Box(
+        Modifier
+          .size(60.dp)
+          .clip(CircleShape)
+          .background(ClawTheme.colors.userMessageSurface)
+          .clearAndSetSemantics {},
+        contentAlignment = Alignment.Center,
+      ) {
+        val mark = with(LocalDensity.current) { 28.dp.toSp() }
+        Text(
+          emoji.ifEmpty { state.agentName.take(1).uppercase() },
+          style = ClawTheme.type.title.copy(fontSize = mark, lineHeight = mark * 1.5f, fontWeight = FontWeight.Bold),
+          color = ClawTheme.colors.text,
+        )
       }
     }
     Text(

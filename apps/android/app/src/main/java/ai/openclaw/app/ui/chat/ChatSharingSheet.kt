@@ -110,7 +110,7 @@ internal fun ChatSharingSheet(
         level = it
         failed = false
       },
-      onSave = ::save,
+      onSave = { save() },
       onBack = { if (!saving) personId = null },
       onDismiss = onDismiss,
     )
