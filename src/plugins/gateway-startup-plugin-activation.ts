@@ -223,9 +223,6 @@ function passesPluginStartupPolicy(
   if (policy === "web-search-auto") {
     return activationState.explicitlyEnabled;
   }
-  if (policy === "credentialed-auto") {
-    return bundled || activationState.explicitlyEnabled;
-  }
   if (policy === "hook") {
     return (
       activationState.explicitlyEnabled ||

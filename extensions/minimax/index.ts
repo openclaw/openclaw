@@ -8,6 +8,7 @@ import {
   type ProviderCatalogContext,
   type ProviderCatalogResult,
   type ProviderFetchUsageSnapshotContext,
+  type ProviderPlugin,
   type ProviderResolveDynamicModelContext,
   type ProviderRuntimeModel,
   type ProviderWrapStreamFnContext,
@@ -75,9 +76,26 @@ import {
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
+function resolveMinimaxM31DefaultMaxTokens(model?: ProviderRuntimeModel): number | undefined {
+  if (model?.api !== "anthropic-messages" || model.id.toLowerCase() !== "minimax-m3.1-flash") {
+    return undefined;
+  }
+  // Published output maximum, not the 128K default (checked 2026-12-29):
+  // https://platform.minimax.io/docs/guides/text-models-matrix.md
+  return Math.min(model.maxTokens, 524_288);
+}
+
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = ctx.streamFn ?? streamSimple;
-  return (model, context, options) => {
+  return (model, context, rawOptions) => {
+    const defaultMaxTokens = resolveMinimaxM31DefaultMaxTokens({
+      ...model,
+      api: ctx.sourceApi ?? model.api,
+    });
+    const options =
+      defaultMaxTokens !== undefined && rawOptions?.maxTokens === undefined
+        ? { ...rawOptions, maxTokens: defaultMaxTokens }
+        : rawOptions;
     const isM4 = isMinimaxM4ModelId(model.id);
     const rowDefault = asOptionalRecord(model.compat)?.defaultThinkingLevel;
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
@@ -166,11 +184,23 @@ const MINIMAX_USAGE_ENV_VAR_KEYS = [
 ] as const;
 const MINIMAX_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({ family: "hybrid-anthropic-openai" }),
+  prepareExtraParams: ({ model, extraParams }) => {
+    const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
+    return maxTokens === undefined || extraParams?.maxTokens !== undefined
+      ? extraParams
+      : { ...extraParams, maxTokens };
+  },
+  resolveRequestOutputTokens: (model, options) => {
+    const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
+    return maxTokens === undefined
+      ? undefined
+      : Math.min(options.maxTokens ?? maxTokens, model.maxTokens);
+  },
   wrapStreamFn: wrapMinimaxProviderStream,
   wrapSimpleCompletionStreamFn: wrapMinimaxProviderStream,
   resolveReasoningOutputMode: () => "native" as const,
   isModernModelRef: ({ modelId }: { modelId: string }) => isMiniMaxModernModelId(modelId),
-};
+} satisfies Partial<ProviderPlugin>;
 
 function getProviderBaseUrl(cfg: OpenClawConfig, providerId: string): string | undefined {
   return normalizeOptionalString(cfg.models?.providers?.[providerId]?.baseUrl);

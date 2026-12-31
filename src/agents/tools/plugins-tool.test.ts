@@ -96,11 +96,16 @@ it.each([
   [
     { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
     "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
+    false,
   ],
-  [{ source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }, "@tiny-fish/openclaw-plugin"],
+  [
+    { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" },
+    "@tiny-fish/openclaw-plugin",
+    true,
+  ],
 ])(
   "hands legacy install requests to the user without calling the Gateway: %j",
-  async (request, ref) => {
+  async (request, ref, expectCard) => {
     const args = { action: "install", ...request };
     vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
     try {
@@ -116,7 +121,10 @@ it.each([
         isError: true,
         result: {
           content: [
-            { type: "text", text: expect.stringContaining(`Only the user can install ${ref}`) },
+            {
+              type: "text",
+              text: expect.stringContaining(`Ask the user to review and install ${ref}`),
+            },
           ],
         },
       });
@@ -124,10 +132,13 @@ it.each([
         const message = JSON.stringify(prepared.result.content);
         expect(message).toContain("same ClawHub registry as the Gateway");
         expect(message).toContain(command);
+        expect(message).toContain("Ask the operator");
+        expect(message.includes("message(action=")).toBe(expectCard);
+        expect(message).not.toContain("Never run the install yourself");
         expect(message.indexOf("same ClawHub registry")).toBeLessThan(message.indexOf(command));
         expect(message).not.toContain("private-registry.example");
       }
-      await expect(execute(args)).rejects.toThrow(`Only the user can install ${ref}`);
+      await expect(execute(args)).rejects.toThrow(`Ask the user to review and install ${ref}`);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -185,7 +196,7 @@ it.each([
     expect(prepared.kind).toBe("prepared");
     if (prepared.kind === "prepared") {
       const failed = tool.execute("saved", prepared.args);
-      await expect(failed).rejects.toThrow(`Only the user can install ${spec}`);
+      await expect(failed).rejects.toThrow(`Ask the user to review and install ${spec}`);
       await expect(failed).rejects.toThrow(`official catalog ID ${pluginId} (${source})`);
       await expect(failed).rejects.not.toThrow("message(action=");
       if (pluginId === "openclaw-weixin") {

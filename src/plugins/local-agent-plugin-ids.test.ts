@@ -107,9 +107,7 @@ function createLocalAgentSnapshot(): PluginMetadataSnapshot {
   ];
   const snapshot = createPluginMetadataSnapshotFixture({ plugins });
   for (const record of snapshot.index.plugins) {
-    const manifest = snapshot.manifestRegistry.plugins.find(
-      (entry) => entry.id === record.pluginId,
-    );
+    const manifest = snapshot.byPluginId.get(record.pluginId);
     if (!manifest) {
       continue;
     }
@@ -153,27 +151,6 @@ describe("resolveLocalAgentPluginIdsAsync", () => {
     });
 
     expect(pluginIds).toEqual(["memory-core", "skill-workshop"]);
-    for (const excluded of [
-      "bonjour",
-      "device-pair",
-      "workboard",
-      "visitor-access",
-      "slack-huddles",
-      "teams-meetings",
-      "zoom-meetings",
-      "talk-voice",
-      "voice-call",
-      "telegram",
-      "discord",
-      "slack",
-      "openai",
-      "anthropic",
-      "google",
-      "github",
-      "browser",
-    ]) {
-      expect(pluginIds).not.toContain(excluded);
-    }
   });
 
   it("returns empty when plugins are disabled or memory slot is none with empty config", async () => {

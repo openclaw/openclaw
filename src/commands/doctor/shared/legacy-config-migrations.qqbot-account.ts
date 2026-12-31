@@ -167,15 +167,17 @@ export function migrateClientSecretFile(
   if (!Object.hasOwn(params.entry, "clientSecretFile")) {
     return;
   }
-  if (params.entry.clientSecret !== undefined) {
+  const filePath =
+    typeof params.entry.clientSecretFile === "string" ? params.entry.clientSecretFile.trim() : "";
+  const { clientSecret } = params.entry;
+  const isBlank = typeof clientSecret === "string" && !clientSecret.trim();
+  if (clientSecret !== undefined && !(isBlank && filePath)) {
     delete params.entry.clientSecretFile;
     params.changes.push(
       `Removed ${params.path}.clientSecretFile (${params.path}.clientSecret already set).`,
     );
     return;
   }
-  const filePath =
-    typeof params.entry.clientSecretFile === "string" ? params.entry.clientSecretFile.trim() : "";
   if (!filePath) {
     params.entry.enabled = false;
     delete params.entry.clientSecretFile;

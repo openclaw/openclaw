@@ -581,7 +581,7 @@ it.each([false, true])(
     } = acquisitionFixture();
     {
       using seed = openNative(params.pathname);
-      seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1};`);
+      seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 2};`);
     }
     const nativeFailure = new Error("native close refused");
     const cacheFailure = new Error("Kysely cleanup refused");
@@ -610,7 +610,7 @@ it.each([false, true])(
       "latched terminal failure",
     );
     expect(terminalFailure.name).toBe("SqliteSchemaVersionError");
-    expect(terminalFailure.message).toContain(`uses newer schema version ${SCHEMA_VERSION + 1}`);
+    expect(terminalFailure.message).toContain(`uses newer schema version ${SCHEMA_VERSION + 2}`);
     expectAggregate(caught, terminalFailure, [
       terminalFailure,
       ...(cacheFails ? [cacheFailure] : []),

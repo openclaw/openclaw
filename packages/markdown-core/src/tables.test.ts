@@ -42,7 +42,13 @@ describe("convertMarkdownTables", () => {
     expect(rendered.endsWith(references)).toBe(true);
   });
 
+  it("skips an empty header-only table between paragraphs in native bullet mode", () => {
+    const input = "Before\n\n| | |\n| --- | --- |\n\nAfter";
+    expect(ir.markdownToIR(input, { tableMode: "bullets" }).text).toBe("Before\n\nAfter");
+  });
+
   it.each([
+    ["| Owner | Due |\n| --- | --- |", "• Owner\n• Due"],
     ["| A |\n| --- |\n| x |\n| y |", "• A: x\n\n• A: y"],
     ["| A | B |\n| --- | --- |\n| x | 1 |\n| | |\n| y | 2 |", "**x**\n• B: 1\n\n\n**y**\n• B: 2"],
   ])("preserves existing bullet spacing: %s", (input, expected) => {

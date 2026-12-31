@@ -6,6 +6,10 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import { polledAttribute } from "./chat-presentation.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -293,6 +297,27 @@ suite.define(() => {
     },
   );
 
+  it("keeps long code expandable when an update retires the highlighter", () =>
+    suite.withPage(desktop, async ({ page }) => {
+      const source = "const value = 1;\n".repeat(400);
+      const failure = await failControlUiModuleForDocuments(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/components/markdown-code-highlight.ts"),
+      );
+      await installMockGateway(page, {
+        historyMessages: [chatMessage("assistant", "```ts\n" + source + "```")],
+      });
+      const probe = page.waitForResponse("**/index.html");
+      await page.goto(suite.server.baseUrl + "chat");
+      await (await probe).finished();
+      const block = page.locator(".chat-thread .code-block-wrapper");
+      const expand = block.locator(".code-block-expand");
+      await expand.click();
+      expect(await expand.getAttribute("aria-expanded")).toBe("true");
+      expect(await block.locator("code").textContent()).toBe(source);
+      expect(failure.documentCount()).toBe(1);
+    }));
+
   it.each([8])("clips %i block-art lines to seven rendered rows", async (lineCount) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const art = Array.from({ length: lineCount }, () => "██  ██  ██").join("\n");
@@ -322,7 +347,7 @@ suite.define(() => {
   });
 
   it.each(["dark", "light"] as const)(
-    "keeps code controls correct through disclosure, resize, and virtual remount in %s mode",
+    "keeps code controls correct through disclosure, resize, and scrolling away in %s mode",
     async (theme) => {
       await suite.withPage({ ...desktop, colorScheme: theme }, async ({ page }) => {
         await installMockGateway(page, {
@@ -396,9 +421,14 @@ suite.define(() => {
         await thread.hover();
         await page.mouse.wheel(0, -100_000);
         await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
-        await expect.poll(() => wideBubble.isVisible()).toBe(false);
+        const wideInView = async () => {
+          const view = (await thread.boundingBox())!;
+          const box = await wideBubble.boundingBox();
+          return box !== null && box.y < view.y + view.height && box.y + box.height > view.y;
+        };
+        await expect.poll(wideInView).toBe(false);
         await page.mouse.wheel(0, 100_000);
-        await wideBubble.waitFor({ state: "visible" });
+        await expect.poll(wideInView).toBe(true);
         await expect.poll(() => wideWrapper.locator(".code-block-wrap").isVisible()).toBe(true);
         expect(await shortWrapper.locator(".code-block-wrap").isVisible()).toBe(false);
       });

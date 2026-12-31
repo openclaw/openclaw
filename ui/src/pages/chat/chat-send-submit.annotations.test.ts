@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createDeliveryAttachmentBatch,
+  createStagedAttachment,
+} from "./chat-delivery-attachments.test-support.ts";
 import {
   createBrowserAnnotationAttachment,
   findChatSendPayload,
@@ -100,16 +103,28 @@ describe("handleSendChat browser annotation context", () => {
   );
 
   it.each(["/btw", "/side"])(
-    "retains the %s command after a failed fork and routes retry to the fork",
+    "sends images and files together on %s and keeps them for retry on failure",
     async (command) => {
-      const chatMessage = `${command} Explain the rollout`;
+      const chatMessage = `${command} Compare these files`;
+      const { attachments, dataUrls } = createDeliveryAttachmentBatch();
       const openSessionCompanion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      const host = makeChatHost({ requestHandlers: {}, chatMessage, openSessionCompanion });
+      const host = makeChatHost({
+        requestHandlers: {},
+        chatMessage,
+        chatAttachments: attachments,
+        openSessionCompanion,
+      });
       await handleSendChat(host);
       expect(host.chatMessage).toBe(chatMessage);
+      expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
       await handleSendChat(host);
-      expect(openSessionCompanion).toHaveBeenCalledTimes(2);
+      const turn = [
+        "Compare these files",
+        dataUrls.map((dataUrl) => expect.objectContaining({ dataUrl })),
+      ];
+      expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);
       expect(host.chatMessage).toBe("");
+      expect(host.chatAttachments).toEqual([]);
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
     },
   );

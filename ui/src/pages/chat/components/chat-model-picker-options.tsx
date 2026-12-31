@@ -1,13 +1,15 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Errored, For, Loading, Show, useContext } from "solid-js";
+import type { GatewayContextWindowOption } from "../../../api/types.ts";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
-import { formatContextTokenCapacity } from "../../../lib/format.ts";
 import "../../../components/tooltip.ts";
+import { formatContextTokenCapacity } from "../../../lib/format.ts";
 import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
@@ -26,6 +28,8 @@ import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-pi
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
 
+registerEnglishCatalog(registerModelPickerEnglish);
+
 export const FAVORITES_GROUP = "$favorites";
 
 export function modelPickerOptionKey(option: ModelPickerOption): string {
@@ -35,14 +39,20 @@ export function modelPickerOptionKey(option: ModelPickerOption): string {
 export const modelRowKey = (option: ModelPickerOption, provider: string) =>
   `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
-function formatModelContextMeta(option: ModelPickerOption): string {
+function formatModelContextMeta(
+  option: ModelPickerOption,
+  selectedWindow?: GatewayContextWindowOption,
+): string {
   const active = option.contextTokens;
-  const maximum = option.contextWindow;
+  const maximum = selectedWindow?.contextWindow ?? option.contextWindow;
   if (active && maximum && active < maximum) {
     return t("chat.modelControls.contextActiveAndMax", {
       active: formatContextTokenCapacity(active, 0),
       maximum: formatContextTokenCapacity(maximum, 0),
     });
+  }
+  if (selectedWindow) {
+    return selectedWindow.label;
   }
   const capacity = active || maximum;
   return capacity ? formatContextTokenCapacity(capacity, 0) : "";
@@ -163,7 +173,8 @@ function optionPresentation(options: ModelPresentationProps) {
       ? options.contextWindow
       : undefined;
   const contextOption = context?.options.find((option) => option.id === context.selected);
-  const modelMeta = blocked ? "" : (contextOption?.label ?? formatModelContextMeta(options.entry));
+  const modelMeta =
+    blocked && !contextOption ? "" : formatModelContextMeta(options.entry, contextOption);
   const accessibleStatus = coolingDown
     ? t("chat.modelControls.cooldownStatus")
     : needsAuth
@@ -514,7 +525,11 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
       </openclaw-tooltip>
       <Show when={presentation().context}>
         {(context) => (
-          <ChatContextWindowControl contextWindow={context()} sessionKey={props.sessionKey!} />
+          <ChatContextWindowControl
+            contextWindow={context()}
+            label={presentation().modelMeta}
+            sessionKey={props.sessionKey!}
+          />
         )}
       </Show>
     </div>

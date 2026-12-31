@@ -134,14 +134,14 @@ export async function loadSessionCostSummary(params: {
 }): Promise<SessionCostSummary | null> {
   const source = await resolveUsageSessionSource(params);
   params.reportSignal?.throwIfAborted();
-  const prepared =
-    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  const report = { ...params, sessionFiles: source && [source.sessionFile] };
+  const prepared = source && prepareUsageCostWorker(report);
   params.onSourceCaptured?.();
   if (!source || !prepared) {
     return null;
   }
   const { sessionFile } = source;
-  const result = await runUsageReportAfterRefresh(prepared, params, () =>
+  const result = await runUsageReportAfterRefresh(prepared, report, () =>
     loadCapturedSessionCostSummariesFromCache(
       {
         ...params,

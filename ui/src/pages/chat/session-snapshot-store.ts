@@ -84,16 +84,19 @@ function readSharedPrewarm(
   return prepared;
 }
 
-export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | undefined {
+export function waitForPrewarmedChatSnapshot(
+  cacheKey: string,
+  joinDetails = true,
+): Promise<void> | undefined {
   const entry = peekPrewarmedChatSnapshot();
   if (entry?.cacheKey !== cacheKey || entry.cancelled) {
     return undefined;
   }
   if (entry.prepared?.snapshot !== undefined) {
-    return entry.prepared.snapshot ? entry.detailsReady : undefined;
+    return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
   return raceWithTimeout(entry.ready ?? Promise.resolve(), 100, () => undefined).then(() =>
-    entry.prepared?.snapshot ? entry.detailsReady : undefined,
+    joinDetails && entry.prepared?.snapshot ? entry.detailsReady : undefined,
   );
 }
 
@@ -376,8 +379,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
-  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
   warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
     if (this.warmed?.sessionKey !== sessionKey) {
       const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
@@ -446,6 +447,15 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   readSavedAt(sessionKey: string): number | null {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
+  }
+
+  markOpened(sessionKey: string): void {
+    const openedAt = Date.now();
+    this.savedAtBySession.set(sessionKey, openedAt);
+    const pending = this.pending.get(sessionKey);
+    if (pending) {
+      pending.savedAt = openedAt;
+    }
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
@@ -534,7 +544,8 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           }
           for (const { metadata } of currentRecords) {
             if (scopes.get(metadata.sessionKey)!.isCurrent()) {
-              this.savedAtBySession.set(metadata.sessionKey, metadata.savedAt);
+              const openedAt = this.savedAtBySession.get(metadata.sessionKey) ?? 0;
+              this.savedAtBySession.set(metadata.sessionKey, Math.max(openedAt, metadata.savedAt));
             }
           }
           for (const sessionKey of evicted) {
@@ -591,7 +602,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: Date.now(),
+      savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
     };

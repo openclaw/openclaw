@@ -352,6 +352,7 @@ async function confirmProvisionalSubagentKill(
     authority.status === "legacy-unverified"
       ? undefined
       : await resolveSubagentSessionCompletion({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           fallbackEndedAt: now,

@@ -145,6 +145,11 @@ export class WorkboardStoreRuntime {
           () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot),
           (result) => result === "updated",
         ),
+      maxPosition: (boardId, status) => this.runOperation(() => store.maxPosition(boardId, status)),
+      dependsOn: (cardId, targetParentId) =>
+        this.runOperation(() => store.dependsOn(cardId, targetParentId)),
+      countActiveByOwner: (now) => this.runOperation(() => store.countActiveByOwner(now)),
+      listReferencingCardIds: (id) => this.runOperation(() => store.listReferencingCardIds(id)),
       findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
       listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
