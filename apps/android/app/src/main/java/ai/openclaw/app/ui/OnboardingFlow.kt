@@ -135,6 +135,10 @@ fun OnboardingFlow(
       if (step == OnboardingStep.Gateway && setupMethods.back()) return
       val previous = onboardingStepAfterBack(step, lastGatewayInputSource, accessStage) ?: return
       permissionState.cancelRequest()
+      val checkingAccess = viewModel.nodeCapabilityApproval.value == GatewayNodeCapabilityApproval.Loading
+      if (step == OnboardingStep.Recovery && (checkingAccess || !canFinishOnboarding(viewModel.gatewayConnectionDisplay.value, onboardingTarget))) {
+        viewModel.disconnect()
+      }
       step = previous
     }
 
@@ -351,7 +355,10 @@ fun OnboardingFlow(
         prompt = prompt,
         onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
         onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
-        onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },
+        onDecline = {
+          viewModel.declineGatewayTrustPrompt(prompt)
+          if (step == OnboardingStep.Recovery) goBack()
+        },
       )
     }
 
@@ -369,13 +376,11 @@ fun OnboardingFlow(
           modifier = modifier,
           onBack = ::goBack,
           onManual = {
-            val nearbyGateway = gateways.firstOrNull()
-            if (nearbyGateway == null) {
-              attemptedGatewayName = null
-            } else {
-              val tls = nearbyGatewayManualTls(nearbyGateway)
-              manualForm.prefill(gatewayManualAddressForEditing(nearbyGateway.host, nearbyGatewayManualPort(nearbyGateway), tls), tls)
-              attemptedGatewayName = nearbyGateway.name
+            if (manualForm.address.isBlank()) {
+              gateways.firstOrNull()?.let {
+                val tls = nearbyGatewayManualTls(it)
+                manualForm.prefill(gatewayManualAddressForEditing(it.host, it.port.toString(), tls), tls)
+              }
             }
             step = OnboardingStep.Manual
           },
@@ -481,10 +486,7 @@ fun OnboardingFlow(
               gatewayName,
               reached = partial || recoveryState == GatewayRecoveryUiState.Pairing,
               paired = partial,
-              onCancel = {
-                viewModel.disconnect()
-                goBack()
-              },
+              onCancel = ::goBack,
               modifier = modifier,
             )
             return@ClawDesignTheme
@@ -848,8 +850,6 @@ internal fun canFinishNodeCapabilityApproval(
 ): Boolean =
   isOperatorConnected && isNodeConnected &&
     (approval == GatewayNodeCapabilityApproval.Approved || approval == GatewayNodeCapabilityApproval.Unsupported)
-
-internal fun nearbyGatewayManualPort(endpoint: GatewayEndpoint): String = endpoint.port.toString()
 
 internal fun nearbyGatewayManualTls(endpoint: GatewayEndpoint): Boolean =
   endpoint.tlsEnabled ||
