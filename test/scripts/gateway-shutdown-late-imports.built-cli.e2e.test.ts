@@ -19,7 +19,7 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../helpers/openclaw-test-instance.js";
-import { createDeferred } from "../helpers/promise.js";
+import { createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -135,7 +135,7 @@ it.skipIf(process.platform === "win32")(
         message,
         idempotencyKey: randomUUID(),
       });
-      await pending.promise;
+      await withinTest(pending.promise, signal);
     } finally {
       await client.stopAndWait();
     }
