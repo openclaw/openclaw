@@ -125,7 +125,7 @@ function desktopContract(schema: JsonValue) {
       nodeOnlyTarget = target;
     }
   }
-  for (const name of ["query", "depth", "maxElements"]) {
+  for (const name of ["text", "duration", "query", "depth", "maxElements"]) {
     const property = properties[name];
     if (isJsonObject(property)) {
       const { description: _description, ...shape } = property;

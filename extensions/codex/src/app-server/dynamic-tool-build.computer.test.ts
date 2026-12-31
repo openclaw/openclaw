@@ -376,44 +376,63 @@ it.each([
   },
 );
 
-it("keeps a supervised session desktop scoped when the action policy changes", async () => {
-  const execute = vi.fn(async () => textToolResult("session screenshot"));
-  const desktop = createTool("computer", {
-    description: "Control this session's desktop.",
-    catalogMode: "direct-only",
-    executionMode: "sequential",
-    parameters: {
-      type: "object",
-      properties: { action: { type: "string", enum: ["screenshot", "key", "type"] } },
-      required: ["action"],
-      additionalProperties: false,
-    },
-    execute,
-  });
-  const policy = (computer: string[]) => ({
-    config: { tools: { gatewayPolicy: { allow: ["computer"], actions: { computer } } } },
-  });
-  const { specs } = createBridge([desktop], { hookContext: policy(["screenshot", "key"]) });
-  const options = { registeredSpecs: specs, hookContext: policy(["screenshot", "type"]) };
-  const resumed = createBridge([desktop], options);
-  expect(resumed.specs).toEqual(specs);
-  const [current] = flattenCodexDynamicToolFunctions(resumed.availableSpecs);
-  expect(current?.inputSchema).toHaveProperty("properties.action.enum", ["screenshot"]);
-  expect(current?.inputSchema).not.toHaveProperty("properties.target");
-  expect((await callTool(resumed, "computer", { action: "screenshot" })).success).toBe(true);
-  for (const action of ["key", "type"]) {
-    expect((await callTool(resumed, "computer", { action }, action)).success).toBe(false);
-  }
-  expect(execute).toHaveBeenCalledTimes(1);
-  params.model = createCodexTestModel("codex", ["text", "image"]);
-  params.config = {
-    gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
-    tools: { codeMode: false, toolSearch: false },
-  };
-  const paired = await buildDesktop("unbound");
-  expect(paired[0]?.parameters).toHaveProperty("properties.target");
-  expect(createBridge(paired, options).availableTools).toEqual([]);
-});
+it.each([false, true])(
+  "keeps a supervised session desktop scoped after a policy change (lost hold_key: %s)",
+  async (lostHold) => {
+    const execute = vi.fn(async () => textToolResult("session screenshot"));
+    const desktop = (hold: boolean, maximum = 30) =>
+      createTool("computer", {
+        description: "Control this session's desktop.",
+        catalogMode: "direct-only",
+        executionMode: "sequential",
+        parameters: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["screenshot", "key", "type", ...(hold ? ["hold_key"] : [])],
+            },
+            text: { type: "string", description: hold ? "key/hold_key" : "key" },
+            duration: {
+              type: "number",
+              minimum: 0,
+              maximum,
+              description: hold ? "hold_key or wait" : "wait",
+            },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        execute,
+      });
+    const policy = (computer: string[]) => ({
+      config: { tools: { gatewayPolicy: { allow: ["computer"], actions: { computer } } } },
+    });
+    const { specs } = createBridge([desktop(true)], {
+      hookContext: policy(["screenshot", "key", "hold_key"]),
+    });
+    const options = { registeredSpecs: specs, hookContext: policy(["screenshot", "type"]) };
+    const resumed = createBridge([desktop(!lostHold)], options);
+    expect(resumed.specs).toEqual(specs);
+    const [current] = flattenCodexDynamicToolFunctions(resumed.availableSpecs);
+    expect(current?.inputSchema).toHaveProperty("properties.action.enum", ["screenshot"]);
+    expect(current?.inputSchema).not.toHaveProperty("properties.target");
+    expect((await callTool(resumed, "computer", { action: "screenshot" })).success).toBe(true);
+    for (const action of ["key", "type", "hold_key"]) {
+      expect((await callTool(resumed, "computer", { action }, action)).success).toBe(false);
+    }
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(createBridge([desktop(!lostHold, 10)], options).availableTools).toEqual([]);
+    params.model = createCodexTestModel("codex", ["text", "image"]);
+    params.config = {
+      gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
+      tools: { codeMode: false, toolSearch: false },
+    };
+    const paired = await buildDesktop("unbound");
+    expect(paired[0]?.parameters).toHaveProperty("properties.target");
+    expect(createBridge(paired, options).availableTools).toEqual([]);
+  },
+);
 
 it.each(["offline", "disjoint"])(
   "retains only the declaration for a desktop with %s actions",
