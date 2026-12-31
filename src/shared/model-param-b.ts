@@ -7,7 +7,6 @@ export function inferParamBFromIdOrName(text: string): number | null {
   );
   let best: number | null = null;
   for (const match of matches) {
-    // Consume the entire active-size token so its fractional part cannot match again.
     if (match[1] === "a" || match[3]) {
       continue;
     }
