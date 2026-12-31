@@ -92,11 +92,15 @@ class ChatCommandReviewTest {
         ChatMessage(id = "next", role = "user", content = listOf(ChatMessageContent(text = "Continue")), timestampMs = 400),
       )
     val record = GatewayExecApprovalRecord(request("test").copy(createdAtMs = 300), GatewayApprovalTerminalStatus.Allowed, "allow-once", 350, resolvedHere = true)
-    val items = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null, approvals = listOf(record)).items
+    val prepared = prepareChatHistory(history, "main", "main")
+    val timeline = prepared.buildTimeline(0, emptyList(), null, approvals = listOf(record))
+    val items = timeline.items
     val receipts = items.filterIsInstance<ChatTimelineItem.CommandReceipt>().map { it.receipt }
     assertEquals(listOf("test"), receipts.filterIsInstance<ChatCommandReceipt.Approval>().map { it.record.request.id })
     assertEquals(listOf("npm run build"), receipts.filterIsInstance<ChatCommandReceipt.Automatic>().map { it.command })
     val next = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == "next" }
     assertTrue("Both decisions stay above the next request", items.indexOfFirst { it is ChatTimelineItem.CommandReceipt } > next)
+    val latest = prepared.buildTimeline(0, emptyList(), null, approvals = listOf(record, record.copy(request = request("deploy").copy(createdAtMs = 500))))
+    assertTrue("A decision at the end scrolls into view", latest.latestContentVersion != timeline.latestContentVersion)
   }
 }

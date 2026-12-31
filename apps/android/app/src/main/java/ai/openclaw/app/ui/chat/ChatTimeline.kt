@@ -259,7 +259,7 @@ internal fun PreparedChatHistory.buildTimeline(
           outboxItems + recoveryOutboxItems,
           questions,
           waitingForSubagents,
-        )
+        ) + (items.first() as? ChatTimelineItem.CommandReceipt)?.let { ":decision=${it.receipt.key}" }.orEmpty()
       },
   )
 }
