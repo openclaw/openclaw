@@ -163,6 +163,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  onOpenSessions: () -> Unit = onOpenSidebar,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -1168,7 +1169,7 @@ internal fun ChatScreen(
         }
       }
     }
-    val block = chatBlock(activeSession)
+    val block = chatBlock(activeSession, activeSession?.sessionId?.let(workspaceStarts::get))
     if (block != null) {
       ChatBlockedStrip(
         block = block,
