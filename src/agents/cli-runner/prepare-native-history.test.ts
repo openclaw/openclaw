@@ -11,6 +11,8 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackServer,
 } from "../cli-runner.test-helpers.js";
+import { SessionManager } from "../sessions/session-manager.js";
+import { makeAgentUserMessage } from "../test-helpers/agent-message-fixtures.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   mockCliMcpPreparation,
@@ -36,16 +38,19 @@ const attestNativeLogin: OpenClawConfig = {
 
 describe("native Claude login history on preparation", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
-  const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z")) => {
+  const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z"), account = "a") => {
     const dir = path.join(fixture.session.dir, "claude-config");
     const writeJson = (name: string, value: unknown) =>
       fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
     fs.mkdirSync(dir, { recursive: true });
     fs.rmSync(path.join(dir, ".credentials.json"), { force: true });
-    writeJson(".claude.json", { oauthAccount: { accountUuid: "uuid:account-a" } });
+    writeJson(".claude.json", { oauthAccount: { accountUuid: `uuid:account-${account}` } });
     writeJson(".credentials.json", {
-      claudeAiOauth: { accessToken: `synthetic-token-for-uuid:account-a-${expiresAt}`, expiresAt },
+      claudeAiOauth: {
+        accessToken: `synthetic-token-for-uuid:account-${account}-${expiresAt}`,
+        expiresAt,
+      },
     });
   };
   const profile = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -95,6 +100,7 @@ describe("native Claude login history on preparation", () => {
     nextConfig: OpenClawConfig = attestNativeLogin,
     expiresAt?: number,
     firstConfig: OpenClawConfig = attestNativeLogin,
+    forkAccount?: "a" | "b",
   ) {
     const { dir, sessionTarget } = fixture.session;
     const runId = "native-history-run";
@@ -130,12 +136,36 @@ describe("native Claude login history on preparation", () => {
         timestamp: "2020-01-01T00:00:00.000Z",
         message: { role: "user", content: "native canary", timestamp: 1 },
       });
-      login(expiresAt);
+      login(expiresAt, forkAccount);
       profile.mockClear();
+      const manager = forkAccount ? SessionManager.inMemory(dir) : undefined;
+      if (manager) {
+        await manager.appendMessageAsync(makeAgentUserMessage({ content: "native canary" }));
+      }
       const context = await fixture.prepare({
         config: nextConfig,
         ...params,
         preparedRunAdmission: admission,
+        ...(manager
+          ? {
+              sessionManager: manager,
+              controlOperation: "fork" as const,
+              enforceKnownForkAccount: true as const,
+              cliForkHistorySource: {
+                sessionId: sessionTarget.sessionId,
+                ...(admitted?.accountFingerprint
+                  ? {
+                      cliHistoryBoundary: {
+                        version: 1 as const,
+                        state: "known" as const,
+                        sessionId: sessionTarget.sessionId,
+                        authFingerprint: admitted.accountFingerprint,
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
       });
       await context.preparedBackend.cleanup?.();
       return context;
@@ -163,4 +193,27 @@ describe("native Claude login history on preparation", () => {
     expect(context.openClawHistoryPrompt).toBeUndefined();
     expect(profile).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { account: "a", known: true, refused: false },
+    { account: "b", known: true, refused: true },
+    { account: "b", known: false, refused: false },
+  ] as const)(
+    "checks selected native fork account $account with known owner $known",
+    async ({ account, known, refused }) => {
+      const prepared = prepareAfterTurn(
+        attestNativeLogin,
+        undefined,
+        known ? attestNativeLogin : {},
+        account,
+      );
+      if (refused) {
+        await expect(prepared).rejects.toThrow(
+          "The current Claude account cannot read the selected conversation.",
+        );
+      } else {
+        expect((await prepared).cliHistoryAdmission?.replaysHistory).toBe(true);
+      }
+    },
+  );
 });

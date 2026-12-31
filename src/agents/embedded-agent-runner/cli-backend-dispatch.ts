@@ -276,6 +276,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       sessionManager: params.sessionManager,
       sessionReadScopeKey: params.sessionReadScopeKey,
       cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
+      enforceKnownForkAccount: params.selectedCliBackend ? true : undefined,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

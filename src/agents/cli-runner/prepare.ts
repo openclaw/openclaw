@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { isKnownCliHistoryBoundary } from "../../config/sessions/cli-history-boundary.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -1578,7 +1579,15 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
+    if (
+      forkSource &&
+      !cliHistoryAdmission?.replaysHistory &&
+      (params.controlOperation !== "fork" ||
+        (params.enforceKnownForkAccount &&
+          isKnownCliHistoryBoundary(forkSource.cliHistoryBoundary) &&
+          forkSource.cliHistoryBoundary.sessionId === forkSource.sessionId &&
+          cliHistoryAdmission?.accountFingerprint))
+    ) {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)

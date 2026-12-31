@@ -96,6 +96,7 @@ export type RunCliAgentParams = Pick<
   sessionReadScopeKey?: string;
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
+  enforceKnownForkAccount?: true;
   sessionFile: string;
   authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;

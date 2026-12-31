@@ -396,6 +396,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({
         provider: "claude-cli",
         authProfileId: expectedProfile,
+        enforceKnownForkAccount: true,
       });
     },
   );
