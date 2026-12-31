@@ -13,6 +13,7 @@ import {
 import { hashFile, sqliteFamily } from "./fixture-files.mjs";
 import { readDatabase } from "./observations.mjs";
 import { readSessionArchiveBytes } from "./session-archive-proof.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -494,7 +495,7 @@ function prepare(baselineVersion, candidateTarball, stateDir, snapshotFile, conf
   const snapshot = {
     baselineVersion,
     candidateVersion: manifest.version,
-    candidateSchemaVersions: manifest.openclaw.schemaVersions,
+    candidateSchemaVersions: writtenSchemas(manifest.openclaw.schemaVersions),
     candidateSha256: hashFile(candidateTarball.replace(/^file:/u, ""), 1024 * 1024),
     sourceSha: process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA ?? null,
     stateDir,

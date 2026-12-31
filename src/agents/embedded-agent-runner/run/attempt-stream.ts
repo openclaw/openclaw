@@ -370,8 +370,7 @@ export function installEmbeddedAttemptStreamGuards(
     input.setup.prepStages.mark("model-dispatch");
     input.setup.emitPrepStageSummary("model-dispatch");
   };
-  const providerRetry =
-    input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
+  const { providerRetry } = input.prepared;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
