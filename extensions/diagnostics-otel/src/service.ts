@@ -719,7 +719,7 @@ export function createDiagnosticsOtelService(
         };
         active.unregisterTracePropagationBridge =
           registerBridge({
-            startChannelTurn: diagnosticsTrace.startChannelTurn,
+            ...diagnosticsTrace.channelTurnBridge,
             resolveTurnContext: diagnosticsTrace.resolveTurnContext,
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,

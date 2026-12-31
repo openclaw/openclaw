@@ -797,7 +797,6 @@ export function runWithCronJobDiagnostics<T>(
 }
 
 export type DiagnosticEventPrivateData = Readonly<{
-  deliveryConfirmed?: boolean;
   errorMessage?: string;
   modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;
@@ -809,6 +808,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    deliveryConfirmed?: boolean;
     localDeliveryScope?: boolean;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
@@ -880,6 +880,7 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  deliveryConfirmed?: boolean;
   cronJob?: DiagnosticCronJob;
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
@@ -960,6 +961,7 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
+    deliveryConfirmed?: boolean;
     cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
@@ -1022,6 +1024,7 @@ function dispatchDiagnosticEvent(
           ) {
             privateValue = Object.freeze({
               ...privateValue,
+              deliveryConfirmed: options.deliveryConfirmed,
               localDeliveryScope: isLocalDiagnosticSpan(event.trace),
             });
           }
@@ -1164,6 +1167,7 @@ export async function waitForDiagnosticEventsDrained(): Promise<void> {
 }
 
 type EmitDiagnosticEventOptions = {
+  deliveryConfirmed?: boolean;
   toolExecutionLiveness?: DiagnosticToolExecutionLiveness;
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
@@ -1340,6 +1344,7 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      deliveryConfirmed: options.deliveryConfirmed,
       cronJob,
       workerDatabase: options.workerDatabase,
       privateData,
@@ -1386,7 +1391,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      deliveryConfirmed: options.deliveryConfirmed,
+    });
   }
 }
 
@@ -1451,6 +1460,13 @@ export function emitInternalDiagnosticEvent(
   privateData?: DiagnosticEventPrivateData,
 ): void {
   emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
+}
+
+export function emitMessageDeliveryCompleted(
+  event: Extract<DiagnosticEventInput, { type: "message.delivery.completed" }>,
+  deliveryConfirmed: boolean,
+): void {
+  emitDiagnosticEventWithTrust(event, false, { internal: true, deliveryConfirmed });
 }
 
 export function getInternalDiagnosticEventSequence(): number {

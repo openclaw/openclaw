@@ -296,19 +296,17 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
-      const finishProcessing = () => {
-        runtime.setSpanAttrs(span, spanAttrs);
-        if (evt.outcome === "error" && evt.error) {
-          span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
-        }
-      };
-      const turn = runtime.channelTurnSpans.get(span);
-      if (turn) {
-        turn.finishProcessing = finishProcessing;
-        return;
+      runtime.setSpanAttrs(span, spanAttrs);
+      if (evt.outcome === "error" && evt.error) {
+        span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
-      finishProcessing();
-      runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
+      if (!runtime.channelTurnSpans.has(span)) {
+        runtime.completeTurnSpan(
+          runtime.internalOrTrustedTraceContext(evt, metadata),
+          span,
+          evt.ts,
+        );
+      }
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

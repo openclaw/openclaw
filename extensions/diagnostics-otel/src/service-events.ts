@@ -8,6 +8,7 @@ import type { OtelLogger } from "./service-types.js";
 
 export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    deliveryConfirmed?: boolean;
     localDeliveryScope?: boolean;
     cronJob?: Readonly<{ id: string; name?: string }>;
     hostPluginId?: string;

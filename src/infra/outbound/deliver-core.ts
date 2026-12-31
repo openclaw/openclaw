@@ -10,6 +10,7 @@ import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
   emitInternalDiagnosticEvent,
+  emitMessageDeliveryCompleted,
   type DiagnosticMessageDeliveryKind,
 } from "../diagnostic-events.js";
 import { formatErrorMessage } from "../errors.js";
@@ -388,18 +389,18 @@ export async function deliverOutboundPayloadsCore(
         durationMs: Date.now() - deliveryStartedAt,
         ...(diagnosticSessionKey ? { sessionKey: diagnosticSessionKey } : {}),
       };
-      emitInternalDiagnosticEvent(
-        typeof result === "number"
-          ? { type: "message.delivery.completed", ...delivery, resultCount: result }
-          : {
-              type: "message.delivery.error",
-              ...delivery,
-              errorCategory: diagnosticErrorCategory(result.error),
-            },
-        typeof result === "number"
-          ? { deliveryConfirmed: result > 0 && !payloadEvidence.suppressionReason }
-          : undefined,
-      );
+      if (typeof result === "number") {
+        emitMessageDeliveryCompleted(
+          { type: "message.delivery.completed", ...delivery, resultCount: result },
+          result > 0 && !payloadEvidence.suppressionReason,
+        );
+      } else {
+        emitInternalDiagnosticEvent({
+          type: "message.delivery.error",
+          ...delivery,
+          errorCategory: diagnosticErrorCategory(result.error),
+        });
+      }
     };
     try {
       throwIfAborted(abortSignal);

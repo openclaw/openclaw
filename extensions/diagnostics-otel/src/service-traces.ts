@@ -27,8 +27,6 @@ import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
-type ChannelTurn = { finishProcessing?: () => void };
-
 const HTTP_METHODS = new Set([
   "CONNECT",
   "DELETE",
@@ -50,7 +48,7 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const channelTurnSpans = new WeakMap<ReturnType<typeof tracer.startSpan>, ChannelTurn>();
+  const channelTurnSpans = new WeakSet<ReturnType<typeof tracer.startSpan>>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -455,13 +453,11 @@ export function createDiagnosticsTraceRuntime(
           runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
       },
     );
-    const turn: ChannelTurn = {};
-    channelTurnSpans.set(span, turn);
+    channelTurnSpans.add(span);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
     return () => {
       if (activeTrustedSpans.get(id) === span) {
-        turn.finishProcessing?.();
         completeTurnSpan(scope, span, Date.now());
       }
     };
@@ -574,7 +570,7 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
     spanWithDuration,
-    startChannelTurn,
+    channelTurnBridge: { startChannelTurn },
     channelTurnSpans,
     startGatewayHttpSpan,
     trustedTraceContext,

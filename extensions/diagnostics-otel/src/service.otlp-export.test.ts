@@ -1165,6 +1165,29 @@ test.each(["direct", "group", "batch", "nested", "after-dispatch"] as const)(
   },
 );
 
+test("exports the recorded processing result when the exporter reloads during settlement", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  await sendOtelBufferedReply("telegram", false, async () => {
+    await waitForDiagnosticEventsDrained();
+    await service.start(ctx);
+  });
+  expect(receiver.capturedSpans).toMatchObject([
+    {
+      name: "openclaw.message.processed",
+      attributes: { "openclaw.channel": "telegram", "openclaw.outcome": "completed" },
+    },
+  ]);
+  await service.stop?.(ctx);
+  expect(receiver.capturedSpans).toHaveLength(1);
+});
+
 test("sets delivery status from the send and leaves an unknown result unset", async () => {
   await startOtelService({ traces: true });
   await sendOtelChannelReply("telegram", "early");
