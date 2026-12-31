@@ -178,9 +178,13 @@ reconnects. Pause hidden views. Check `signal` after awaits: removal aborts it
 and retires host handles.
 
 **Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
-workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from
-`mount(container,{name,bytes,signal,reportError})`. For asynchronous failures,
-call `reportError?.(error)` to restore source or download.
+workspace files and eligible managed chat attachments by extension (`["stl"]`), up to
+16 MiB. Return a disposer from `mount(container,{name,bytes,signal,reportError})`.
+Treat the bytes as untrusted. For asynchronous failures, call `reportError?.(error)`
+to restore source or leave the regular attachment card. In chat, the preview loads
+when the attachment approaches the viewport or receives focus; Download and Open
+remain available. Registering an extension does not change which files Chat can
+upload or read.
 
 **Session identity.** Use the view or action’s `sessionKey` and `agentId`, not
 the selected agent. Changing either retires view handles. Hiding the pane aborts pending header, composer, and message actions.

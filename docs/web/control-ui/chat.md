@@ -350,6 +350,10 @@ Select **Play** to watch a video in chat. **Open in new tab** opens the playable
 
 **View raw text** shows the original source.
 
+An enabled [viewer plugin](/plugins/feature-plugins) can add inline previews for
+matching attachments stored by the Gateway. Download and Open remain available
+whether or not a preview loads.
+
 HTML previews run isolated from your agent and the dashboard. `gateway.controlUi.embedSandbox`
 controls whether scripts run (see [Hosted embeds](#hosted-embeds)). An HTML file can load
 images, media, stylesheets, and scripts from its own folder: at most 64 references, 1 MiB
