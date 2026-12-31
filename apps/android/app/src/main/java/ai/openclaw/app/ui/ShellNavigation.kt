@@ -43,12 +43,8 @@ internal class ShellNavigation(
   /** Tab-bar-style switch: Back from the selected tab returns to Overview. */
   fun selectTab(tab: Tab) {
     if (tab == Tab.Settings) settingsRoute = SettingsRoute.Home
-<<<<<<< HEAD
     settingsParents = emptyList()
-=======
-    settingsRouteFromHome = false
     dashboardPage = null
->>>>>>> bb3dee4e9756 (improve: open the right Gateway page from the Android app)
     returnTab = null
     activeTab = tab
   }
@@ -79,9 +75,6 @@ internal class ShellNavigation(
     openDetailTab(Tab.Dashboard)
   }
 
-<<<<<<< HEAD
-  /** Unwinds one Back step: settings page to the page that opened it, otherwise tab to origin or Overview. */
-=======
   fun openDashboardPages() {
     dashboardPage = null
     openDetailTab(Tab.DashboardPages)
@@ -94,8 +87,7 @@ internal class ShellNavigation(
     openDetailTab(Tab.DashboardPages)
   }
 
-  /** Unwinds one Back step: settings detail to Home or origin, otherwise tab to origin or Overview. */
->>>>>>> bb3dee4e9756 (improve: open the right Gateway page from the Android app)
+  /** Unwinds one Back step: settings page to the page that opened it, otherwise tab to origin or Overview. */
   fun back() {
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
       val parent = settingsParents.lastOrNull()

@@ -41,23 +41,6 @@ internal fun ShellDestination(
         )
       }
 
-<<<<<<< HEAD
-    Tab.Chat -> {
-      UnifiedChatShellScreen(
-        offlineNotice = offlineNotice,
-        viewModel = viewModel,
-        tabletopPanes = tabletopPanes,
-        features = features,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onOpenDashboard = nav::openSessionDashboard,
-        onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
-        onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
-        onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
-        chatUnobscured = chatUnobscured(),
-      )
-    }
-=======
       Tab.Chat -> {
         UnifiedChatShellScreen(
           offlineNotice = offlineNotice,
@@ -69,10 +52,10 @@ internal fun ShellDestination(
           onOpenDashboard = nav::openSessionDashboard,
           onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+          onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
           chatUnobscured = chatUnobscured(),
         )
       }
->>>>>>> aff0038ca232 (improve(android): recover a missing or restricted hosted page without reconnecting)
 
       Tab.ProvidersModels -> {
         ProvidersModelsScreen(
@@ -105,21 +88,6 @@ internal fun ShellDestination(
         )
       }
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-    Tab.Settings -> {
-      SettingsShellScreen(
-        viewModel = viewModel,
-        route = nav.settingsRoute,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onRouteChange = nav::openNestedSettingsRoute,
-        onOpenTab = nav::openDetailTab,
-        onBack = nav::back,
-        onOpenCommand = onOpenCommand,
-      )
-=======
-=======
       Tab.DashboardPages -> {
         val hosted = nav.dashboardPage
         if (hosted == null) {
@@ -138,19 +106,18 @@ internal fun ShellDestination(
         }
       }
 
->>>>>>> bb3dee4e9756 (improve: open the right Gateway page from the Android app)
       Tab.Settings -> {
         SettingsShellScreen(
           viewModel = viewModel,
           route = nav.settingsRoute,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          onRouteChange = nav::openSettingsRouteFromHome,
+          onRouteChange = nav::openNestedSettingsRoute,
+          onOpenTab = nav::openDetailTab,
           onBack = nav::back,
           onOpenCommand = onOpenCommand,
         )
       }
->>>>>>> aff0038ca232 (improve(android): recover a missing or restricted hosted page without reconnecting)
     }
   }
 }
