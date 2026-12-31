@@ -200,6 +200,12 @@ private data class ChatMetadataScope(
     }
 }
 
+/** A command list and the Gateway's content hash of it. */
+private class ReceivedChatCommands(
+  val revision: String,
+  val commands: List<ChatCommandEntry>,
+)
+
 private enum class ChatMetadataRefreshReason { Invalidation, Retry, Health, Status }
 
 private class ChatMetadataRefresh(
@@ -752,7 +758,7 @@ class ChatController internal constructor(
           buildJsonObject {
             put("agentId", JsonPrimitive(requestedAgentId))
           }
-        val root = requestGatewayJson(requestCacheScope.gatewayId, "chat.metadata", params).asObjectOrNull()
+        val root = requestChatMetadata(requestCacheScope.gatewayId, params, receivedChatCommands[Pair(requestCacheScope.gatewayId, requestedAgentId)]?.revision)
         root?.get("swarmEnabled").asBooleanOrNull() == true
       }.getOrNull() ?: return null
     if (!enabled) {
@@ -914,7 +920,11 @@ class ChatController internal constructor(
   private var lastHealthPollAtMs: Long? = null
   private val chatMetadataRequestSequence = AtomicLong(0)
   private var chatMetadataScope: ChatMetadataScope? = null
+
+  // By Gateway and agent. Survives chat switches and reconnects, so an unchanged list is not downloaded again.
+  private val receivedChatCommands = ConcurrentHashMap<Pair<String?, String>, ReceivedChatCommands>()
   private var chatMetadataLoaded = false
+  private var chatModelRevision: String? = null
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
   private var sessionsListArchived = false
@@ -1226,6 +1236,7 @@ class ChatController internal constructor(
         restoreRunStateOnReconnect = false
         clearPendingRuns()
         clearLiveRunUi()
+        receivedChatCommands.clear()
       }
       appliedMainSessionKey = "main"
       beginHistoryLoad(
@@ -5591,7 +5602,33 @@ class ChatController internal constructor(
     _modelCatalog.value = emptyList()
     chatMetadataScope = nextScope
     chatMetadataLoaded = false
+    chatModelRevision = null
     chatMetadataNeedsStatusRefresh = false
+  }
+
+  /** Reads commands without models, which come from models.list. */
+  private suspend fun requestChatMetadata(
+    gatewayId: String?,
+    params: JsonObject,
+    receivedRevision: String? = null,
+  ): JsonObject? {
+    val compactParams =
+      buildJsonObject {
+        params.forEach { (name, value) -> put(name, value) }
+        put("includeModels", JsonPrimitive(false))
+        if (receivedRevision != null) put("ifRevision", JsonPrimitive(receivedRevision))
+      }
+    return try {
+      requestGatewayJson(gatewayId, "chat.metadata", compactParams)
+    } catch (err: GatewayRequestRejected) {
+      if (
+        err.gatewayError.code != "INVALID_REQUEST" ||
+        !err.gatewayError.message.startsWith("invalid chat.metadata params: at root: unexpected property")
+      ) {
+        throw err
+      }
+      requestGatewayJson(gatewayId, "chat.metadata", params)
+    }.asObjectOrNull()
   }
 
   private fun isChatMetadataNotice(text: NativeText?): Boolean =
@@ -5652,16 +5689,21 @@ class ChatController internal constructor(
         }
       var requestedSwarmState: Boolean? = null
       runCatchingCancellable {
+        val commandsOwner = Pair(requestCacheScope?.gatewayId, metadataScope.agentId)
+        val received = receivedChatCommands[commandsOwner]
         val root =
-          requestGatewayJson(
+          requestChatMetadata(
             requestCacheScope?.gatewayId,
-            "chat.metadata",
             metadataScope.params(gatewayAdvertisesCapability(SESSION_SCOPED_CHAT_METADATA_CAPABILITY) == true),
-          ).asObjectOrNull()
+            received?.revision,
+          )
+        val unchanged = received != null && root?.get("unchanged").asBooleanOrNull() == true
+        val commands = if (unchanged) received.commands else parseChatCommands(root)
         val metadataSwarmEnabled = root?.get("swarmEnabled").asBooleanOrNull() == true
         synchronized(gatewayScopeApplyLock) {
           if (!isCurrent()) return
-          _commands.value = parseChatCommands(root)
+          _commands.value = commands
+          root.nonBlankString("revision")?.let { receivedChatCommands[commandsOwner] = ReceivedChatCommands(it, commands) }
           synchronized(swarmLock) { swarmEnabled = metadataSwarmEnabled }
           requestedSwarmState = metadataSwarmEnabled
         }
@@ -5687,6 +5729,7 @@ class ChatController internal constructor(
             _modelCatalog.value = catalog.models
             val refreshFailed = catalog.refreshFailed
             chatMetadataLoaded = true
+            chatModelRevision = catalogResult.nonBlankString("sessionModelRevision")
             chatMetadataNeedsStatusRefresh = refreshFailed || catalog.hasPendingProviders
             _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::publishSelectedSessionSettings)
             if (requestSelection != null && isCurrentSessionAction(requestSelection)) {
@@ -7243,8 +7286,11 @@ class ChatController internal constructor(
           ?: payload["agentId"].asStringOrNull()
           ?: session?.get("ownerAgentId").asStringOrNull()
       val currentScope = currentChatMetadataScope()
+      val modelRevision = session.nonBlankString("sessionModelRevision")
+      // Marking a chat read or renaming it leaves its models and commands unchanged.
+      val modelsUnchanged = modelRevision != null && synchronized(gatewayScopeApplyLock) { modelRevision == chatModelRevision }
       // Profile-only mutations do not change global credentials or the visible session key.
-      if (key != null && currentScope?.sessionKey == key && currentScope.agentId == agentId) refreshCommands()
+      if (key != null && currentScope?.sessionKey == key && currentScope.agentId == agentId && !modelsUnchanged) refreshCommands()
     }
     if (reason == "rewind" || reason == "branch-switch") {
       // Mutation events do not contain a session preview. Refresh the drawer even for a

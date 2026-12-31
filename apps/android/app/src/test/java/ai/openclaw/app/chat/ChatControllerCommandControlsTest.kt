@@ -100,6 +100,113 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun unchangedCommandsAreNotDownloadedAgainAfterReconnectOrChatSwitch() =
+    runTest {
+      var revision = "r1"
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata") { paramsJson ->
+            if (paramsJson.orEmpty().contains("\"ifRevision\":\"$revision\"")) {
+              """{"unchanged":true,"swarmEnabled":false,"revision":"$revision"}"""
+            } else {
+              """{"commands":[{"name":"$revision","textAliases":["/$revision"]}],"swarmEnabled":false,"revision":"$revision"}"""
+            }
+          }
+          respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
+          respond("health", "{}")
+        }
+
+      fun names() = controller.commands.value.map { it.name }
+
+      fun lastParams() = requests.last { it.first == "chat.metadata" }.second.orEmpty()
+
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertFalse(lastParams().contains("ifRevision"))
+      assertTrue(lastParams().contains("\"includeModels\":false"))
+
+      controller.onDisconnected("gateway closed")
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(lastParams().contains("\"ifRevision\":\"r1\""))
+      assertEquals(listOf("r1"), names())
+
+      controller.switchSession("agent:main:dashboard:other")
+      advanceUntilIdle()
+      assertTrue(lastParams().contains("\"ifRevision\":\"r1\""))
+      assertEquals(listOf("r1"), names())
+
+      revision = "r2"
+      controller.refreshCommands()
+      advanceUntilIdle()
+      assertEquals(listOf("r2"), names())
+    }
+
+  @Test
+  fun sessionChangeReloadsMetadataOnlyWhenItsModelRevisionChanges() =
+    runTest {
+      var modelRevision = "m1"
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata", commandResponse("model"))
+          respond("models.list") { """{"models":[],"sessionModelRevision":"$modelRevision"}""" }
+          respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
+          respond("health", "{}")
+        }
+
+      fun reads() = requests.count { it.first == "chat.metadata" }
+
+      fun patched(revision: String?) {
+        val field = revision?.let { ""","sessionModelRevision":"$it"""" }.orEmpty()
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"patch","sessionKey":"agent:main:work","agentId":"main","session":{"key":"agent:main:work"$field}}""",
+        )
+      }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      val loaded = reads()
+
+      patched("m1")
+      advanceUntilIdle()
+      assertEquals("Marking the chat read must not reload its commands and models", loaded, reads())
+
+      modelRevision = "m2"
+      patched("m2")
+      advanceUntilIdle()
+      assertEquals(loaded + 1, reads())
+
+      patched(null)
+      advanceUntilIdle()
+      assertEquals("Older Gateways send no revision", loaded + 2, reads())
+    }
+
+  @Test
+  fun olderGatewayWithoutIncludeModelsStillReturnsCommands() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata") { paramsJson ->
+            if (paramsJson.orEmpty().contains("includeModels")) {
+              throw GatewayRequestRejected(
+                ErrorShape(
+                  "INVALID_REQUEST",
+                  "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+                ),
+              )
+            }
+            commandResponse("model")
+          }
+        }
+
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(2, requests.count { it.first == "chat.metadata" })
+    }
+
+  @Test
   fun commandListScopesToActiveAgentAndRefreshesAfterAgentSwitch() =
     runTest {
       val (controller, requests) =
