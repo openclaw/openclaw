@@ -19,6 +19,7 @@ type QuestionFreeTextProps = {
   question: Question;
   value: string;
   selected: boolean;
+  comment?: boolean;
   disabled: boolean;
   onInput: (value: string) => void;
   inputRef?: (element: HTMLInputElement | HTMLTextAreaElement) => void;
@@ -242,7 +243,7 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
               <div
                 class={[
                   "chat-question-panel__option chat-question-panel__option--other",
-                  { "chat-question-panel__option--selected": props.selected },
+                  { "chat-question-panel__option--selected": props.selected && !props.comment },
                 ]}
                 data-shortcut={
                   !props.disabled && props.question.options.length < 9
@@ -255,14 +256,18 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                   <span class="chat-question-panel__option-marker" aria-hidden="true">
                     {props.selected ? "✓" : ""}
                   </span>
-                ) : (
+                ) : props.comment ? null : (
                   <RadioMark checked={props.selected} />
                 )}
                 <FreeTextControl
                   {...props}
                   class="chat-question-panel__other"
-                  placeholder={t("chat.questions.other")}
-                  label={t("chat.questions.ownAnswerFor", { header: props.question.header })}
+                  placeholder={t(props.comment ? "chat.questions.comment" : "chat.questions.other")}
+                  label={
+                    props.comment
+                      ? t("chat.questions.comment")
+                      : t("chat.questions.ownAnswerFor", { header: props.question.header })
+                  }
                 />
                 {props.question.options.length < 9 && (
                   <Kbd keys={props.question.options.length + 1} />

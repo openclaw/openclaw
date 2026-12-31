@@ -64,6 +64,20 @@ class ChatQuestionTest {
   }
 
   @Test
+  fun singleSelectKeepsACommentOnlyWhereAllowed() {
+    val single = question.copy(multiSelect = false)
+    val commented = single.copy(allowComment = true)
+    val draft = ChatQuestionDraft().toggle(commented, "Pizza").setOther(commented, "No onions").toggle(commented, "Tacos")
+
+    assertEquals(mapOf("meal" to listOf("Tacos", "No onions")), draft.answers(listOf(commented)))
+    assertEquals(mapOf("meal" to listOf("No onions")), draft.toggle(commented, "Tacos").answers(listOf(commented)))
+    assertEquals(
+      mapOf("meal" to listOf("No onions")),
+      ChatQuestionDraft().toggle(single, "Pizza").setOther(single, "No onions").answers(listOf(single)),
+    )
+  }
+
+  @Test
   fun richChoicesSubmitCanonicalValuesAndKeepCustomTitles() {
     val parts =
       question.copy(

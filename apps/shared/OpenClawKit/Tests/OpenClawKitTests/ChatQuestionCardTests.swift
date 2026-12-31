@@ -51,6 +51,26 @@ struct ChatQuestionCardTests {
             QuestionOption(label: "Soup", description: "  ")) == "Soup")
     }
 
+    @Test func `question card keeps a comment with the chosen option`() {
+        let model = OpenClawQuestionCardModel(record: questionRecord(questions: [
+            Question(
+                questionid: "meal",
+                header: "Meal",
+                question: "Choose dinner",
+                options: [QuestionOption(label: "Pizza"), QuestionOption(label: "Tacos")],
+                isother: true,
+                allowcomment: true),
+        ]))
+        model.toggleOption(questionID: "meal", value: "Pizza")
+        model.setOtherText(questionID: "meal", value: "No onions")
+        model.toggleOption(questionID: "meal", value: "Tacos")
+        #expect(model.beginSubmission() == ["meal": ["Tacos", "No onions"]])
+        model.failSubmission("retry")
+
+        model.toggleOption(questionID: "meal", value: "Tacos")
+        #expect(model.beginSubmission() == ["meal": ["No onions"]])
+    }
+
     @Test func `question card single select and other are exclusive`() {
         let model = OpenClawQuestionCardModel(record: questionRecord())
         model.toggleOption(questionID: "meal", value: "Pizza")

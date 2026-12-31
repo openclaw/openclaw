@@ -291,7 +291,8 @@ private fun QuestionSection(
 ) {
   val secret = question.isSecret == true
   val freeText = question.options.isEmpty()
-  val other = freeText || draft.usesOther(question)
+  val commenting = question.allowComment == true && !draft.selectedOptions[question.questionId].isNullOrEmpty()
+  val other = freeText || (!commenting && draft.usesOther(question))
   val focus = remember { FocusRequester() }
   var choseOther by remember { mutableStateOf(false) }
   LaunchedEffect(missingAttempt, choseOther) {
@@ -318,9 +319,14 @@ private fun QuestionSection(
         onDraftChanged { it.toggleOther(question) }
       }
     }
-    if (other) {
+    if (other || commenting) {
       ClawOutlinedField(
-        label = if (secret) nativeString("Secret value") else nativeString("Your answer"),
+        label =
+          when {
+            secret -> nativeString("Secret value")
+            commenting -> nativeString("Comment (optional)")
+            else -> nativeString("Your answer")
+          },
         value = draft.otherText[question.questionId].orEmpty(),
         onValueChange = { value -> onDraftChanged { it.setOther(question, value) } },
         enabled = enabled,

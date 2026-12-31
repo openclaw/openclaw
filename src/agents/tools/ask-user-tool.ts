@@ -343,7 +343,7 @@ function answeredResult(
     const typedOnly =
       values.length > 0 &&
       !question.options.some((option) => values.includes(option.value ?? option.label));
-    return `${question.header}: ${values.length > 0 ? values.join(", ") : "(no answer)"}${
+    return `${question.header}: ${values.length > 0 ? values.join(question.allowComment ? "\nComment: " : ", ") : "(no answer)"}${
       typedOnly
         ? "\n(The user typed this reply and selected no option. If it asks something, answer that before acting on any option.)"
         : ""

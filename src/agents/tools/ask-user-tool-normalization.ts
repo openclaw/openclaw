@@ -64,7 +64,7 @@ export function normalizeAskUserParams(value: unknown) {
           label: option.label.trim(),
           ...(option.description?.trim() ? { description: option.description.trim() } : {}),
         })),
-        ...(question.multiSelect === true ? { multiSelect: true } : {}),
+        ...(question.multiSelect === true ? { multiSelect: true } : { allowComment: true }),
         isOther: true,
       })),
     );

@@ -139,7 +139,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
             }
         } else {
             selected = selected == [value] ? [] : [value]
-            if !selected.isEmpty {
+            if !selected.isEmpty, question.allowcomment != true {
                 self.otherText[questionID] = ""
             }
         }
@@ -167,7 +167,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
         self.otherText[questionID] = value
         let hasText = question.issecret == true || question.presentation == "form" ? !value.isEmpty : !value
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if question.multiselect != true, hasText {
+        if question.multiselect != true, question.allowcomment != true, hasText {
             self.selectedOptions[questionID] = []
         }
         self.errorText = nil
@@ -430,6 +430,14 @@ struct OpenClawQuestionCard: View {
         }
     }
 
+    private func isComment(_ question: Question) -> Bool {
+        question.allowcomment == true && self.model.selectedOptions[question.questionid]?.isEmpty == false
+    }
+
+    private func answerLabel(_ question: Question) -> LocalizedStringKey {
+        self.isComment(question) ? LocalizedStringKey("Comment (optional)") : LocalizedStringKey("Other answer")
+    }
+
     #if os(iOS)
     private var pendingCard: some View {
         let status = self.model.status()
@@ -573,7 +581,7 @@ struct OpenClawQuestionCard: View {
             get: { self.model.otherText[question.questionid] ?? "" },
             set: { self.model.setOtherText(questionID: question.questionid, value: $0) })
         return HStack(spacing: QuestionChoiceMetrics.markerSpacing) {
-            if !question.options.isEmpty {
+            if !question.options.isEmpty, !self.isComment(question) {
                 QuestionChoiceMarker(
                     isMultiSelect: question.multiselect == true,
                     isSelected: !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -588,8 +596,8 @@ struct OpenClawQuestionCard: View {
                 .textInputAutocapitalization(.never)
                 .accessibilityLabel("Secret value")
             } else {
-                TextField("Other answer", text: text, axis: .vertical)
-                    .accessibilityLabel("Other answer")
+                TextField(self.answerLabel(question), text: text, axis: .vertical)
+                    .accessibilityLabel(self.answerLabel(question))
             }
         }
         .font(OpenClawChatTypography.body(
@@ -673,7 +681,7 @@ struct OpenClawQuestionCard: View {
                     .accessibilityLabel("Secret value")
                 } else {
                     TextField(
-                        "Other answer",
+                        self.answerLabel(question),
                         text: Binding(
                             get: { self.model.otherText[question.questionid] ?? "" },
                             set: { self.model.setOtherText(questionID: question.questionid, value: $0) }),
@@ -681,7 +689,7 @@ struct OpenClawQuestionCard: View {
                         .font(OpenClawChatTypography.body)
                         .textFieldStyle(.roundedBorder)
                         .disabled(self.model.status() != .pending)
-                        .accessibilityLabel("Other answer")
+                        .accessibilityLabel(self.answerLabel(question))
                 }
             }
         }

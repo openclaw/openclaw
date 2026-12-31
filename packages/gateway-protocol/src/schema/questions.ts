@@ -89,6 +89,7 @@ const QuestionInputFields = {
   allowEmpty: Type.Optional(Type.Boolean()),
   defaultAnswers: Type.Optional(Type.Array(Type.String({ maxLength: 4096 }), { maxItems: 64 })),
   isOther: Type.Optional(Type.Boolean()),
+  allowComment: Type.Optional(withSince("2027.1", Type.Boolean())),
   isSecret: Type.Optional(Type.Boolean()),
   secretStore: Type.Optional(withSince("2026.8", QuestionSecretStoreBindingSchema)),
 };

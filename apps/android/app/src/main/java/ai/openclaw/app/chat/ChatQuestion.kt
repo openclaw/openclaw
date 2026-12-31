@@ -117,7 +117,7 @@ data class ChatQuestionDraft(
       }
     return copy(
       selectedOptions = selectedOptions + (question.questionId to next),
-      otherText = if (question.multiSelect != true && next.isNotEmpty()) otherText + (question.questionId to "") else otherText,
+      otherText = if (question.multiSelect != true && question.allowComment != true && next.isNotEmpty()) otherText + (question.questionId to "") else otherText,
       otherSelected = if (question.multiSelect != true) otherSelected - question.questionId else otherSelected,
     )
   }
@@ -127,7 +127,7 @@ data class ChatQuestionDraft(
     value: String,
   ): ChatQuestionDraft {
     if (question.options.isNotEmpty() && question.isOther != true) return this
-    val clearOptions = question.multiSelect != true && (if (question.isSecret == true || question.presentation == "form") value.isNotEmpty() else value.isNotBlank())
+    val clearOptions = question.multiSelect != true && question.allowComment != true && (if (question.isSecret == true || question.presentation == "form") value.isNotEmpty() else value.isNotBlank())
     return copy(
       selectedOptions = if (clearOptions) selectedOptions + (question.questionId to emptySet()) else selectedOptions,
       otherText = otherText + (question.questionId to value),

@@ -282,6 +282,21 @@ describe("ask_user", () => {
     expect(JSON.stringify(result.content).includes("selected no option")).toBe(typed);
   });
 
+  it("tells the agent which part of an answer is the comment", async () => {
+    const answers = { answers: { deploy_target: ["Production", "Only until Friday"] } };
+    const gateway = registeredGateway({
+      "question.waitAnswer": async () => ({ status: "answered", answers }),
+    });
+
+    const result = await ask();
+
+    expect(gateway.mock.mock.calls[0]?.[2]).toMatchObject({ questions: [{ allowComment: true }] });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining("Production\nComment: Only until Friday"),
+    });
+    expect(JSON.stringify(result.content)).not.toContain("selected no option");
+  });
+
   it("returns answered details plus readable answer lines", async () => {
     const answers = { answers: { deploy_target: ["Staging (Recommended)"] } };
     const gateway = gatewayStub({

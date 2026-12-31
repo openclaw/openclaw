@@ -549,17 +549,16 @@ export class QuestionManager {
       ) {
         throw this.invalidAnswer(question.questionId, "contains an empty answer");
       }
-      if (!question.multiSelect && values.length > 1) {
+      const canonicalValues = values.map((value) => canonicalizeQuestionAnswer(question, value));
+      const isOption = (value?: string) =>
+        question.options.some((option) => (option.value ?? option.label) === value);
+      const [choice, comment] = canonicalValues;
+      const choiceWithComment =
+        question.allowComment && values.length === 2 && isOption(choice) && !isOption(comment);
+      if (!question.multiSelect && values.length > 1 && !choiceWithComment) {
         throw this.invalidAnswer(question.questionId, "does not allow multiple answers");
       }
-      const canonicalValues = values.map((value) => canonicalizeQuestionAnswer(question, value));
-      if (
-        question.options.length > 0 &&
-        !question.isOther &&
-        canonicalValues.some(
-          (value) => !question.options.some((option) => (option.value ?? option.label) === value),
-        )
-      ) {
+      if (question.options.length > 0 && !question.isOther && !canonicalValues.every(isOption)) {
         throw this.invalidAnswer(question.questionId, "contains an unknown option");
       }
       canonical.answers[question.questionId] = canonicalValues;

@@ -226,6 +226,38 @@ describe("shared question panel", () => {
     });
   });
 
+  it("sends a comment with the chosen option, and the comment alone once the choice is cleared", async () => {
+    const prompt = gatewayPrompt();
+    prompt.questions[0]!.allowComment = true;
+    const onSubmit = await mountSubmission(prompt);
+    const box = () => container.querySelector<HTMLTextAreaElement>(".chat-question-panel__other")!;
+    const compact = () => container.querySelector<HTMLButtonElement>('[role="radio"]')!;
+    const submit = () =>
+      container.querySelector<HTMLButtonElement>(".chat-question-panel__advance")!.click();
+
+    compact().click();
+    flush();
+    expect(box().placeholder).toBe("Add a comment (optional)");
+    box().value = "Keep the table";
+    box().dispatchEvent(new InputEvent("input", { bubbles: true }));
+    flush();
+    expect(compact().getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelectorAll(".chat-question-panel__option--selected")).toHaveLength(1);
+    compact().dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    flush();
+    expect(compact().getAttribute("aria-checked")).toBe("true");
+    compact().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onSubmit).toHaveBeenLastCalledWith({ format: ["Compact", "Keep the table"] });
+    await waitForSolid(() => expect(compact().disabled).toBe(false));
+
+    compact().click();
+    flush();
+    expect(compact().getAttribute("aria-checked")).toBe("false");
+    expect(box().value).toBe("Keep the table");
+    submit();
+    expect(onSubmit).toHaveBeenLastCalledWith({ format: ["Keep the table"] });
+  });
+
   it("renders thumbnail fallbacks and submits suggested plus multiple custom array entries", async () => {
     const prompt = gatewayPrompt({
       questions: [

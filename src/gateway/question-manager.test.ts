@@ -346,6 +346,30 @@ describe("QuestionManager", () => {
     },
   );
 
+  it.each([
+    { values: ["Two", "only until Friday"], allowComment: true, accepted: true },
+    { values: ["Two", "only until Friday"], allowComment: undefined, accepted: false },
+    { values: ["only until Friday", "Two"], allowComment: true, accepted: false },
+    { values: ["One", "Two"], allowComment: true, accepted: false },
+    { values: ["first", "second"], allowComment: true, accepted: false },
+    { values: ["Two", "first", "second"], allowComment: true, accepted: false },
+  ])(
+    "takes one option with one comment only where allowed: $values, $allowComment",
+    ({ values, allowComment, accepted }) => {
+      const record = manager.request({
+        questions: [{ ...questions[0]!, allowComment }],
+        timeoutMs: 10_000,
+      });
+      const resolve = () => manager.resolve(record.id, { answers: { choice: values } });
+      if (accepted) {
+        expect(resolve()).toEqual({ status: "answered", answers: { answers: { choice: values } } });
+      } else {
+        expect(resolve).toThrow("does not allow multiple answers");
+        expect(manager.get(record.id)?.status).toBe("pending");
+      }
+    },
+  );
+
   it("accepts trimmed option labels and free text when allowed", () => {
     const strict = manager.request({
       questions: [{ ...questions[0]!, isOther: false }],

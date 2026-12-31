@@ -10,6 +10,7 @@ const enChatQuestionPanel = {
       resourcePreview: "Preview resource",
       resourceUploadTooLarge: "Selected resources exceed the upload limits.",
       other: "Type your own answer here",
+      comment: "Add a comment (optional)",
       multilineHint: "Enter adds a line · {shortcut} to continue",
       answer: en.chat.questions.answer,
       answerPlaceholder: "{label}",

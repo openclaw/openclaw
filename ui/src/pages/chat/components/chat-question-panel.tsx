@@ -124,13 +124,21 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const toggleOption = (item: QuestionPanelQuestion, value: string, advance = true) => {
     const previous = model().drafts.get(item.questionId);
     const selected = new Set(item.multiSelect ? previous?.selected : []);
-    if (item.multiSelect && selected.has(value)) {
+    if (previous?.selected.has(value) && (item.multiSelect || (item.allowComment && advance))) {
       selected.delete(value);
     } else {
       selected.add(value);
     }
-    updateDraft(item, { selected, freeText: item.multiSelect ? (previous?.freeText ?? "") : "" });
-    if (advance && !item.multiSelect && currentQuestionIndex() < model().questions.length - 1) {
+    updateDraft(item, {
+      selected,
+      freeText: item.multiSelect || item.allowComment ? (previous?.freeText ?? "") : "",
+    });
+    if (
+      advance &&
+      !item.multiSelect &&
+      selected.size > 0 &&
+      currentQuestionIndex() < model().questions.length - 1
+    ) {
       moveQuestion(1);
     }
   };
@@ -138,7 +146,9 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     const previous = model().drafts.get(item.questionId);
     updateDraft(item, {
       selected:
-        !item.multiSelect && (questionPreservesWhitespace(item) ? value : value.trim())
+        !item.multiSelect &&
+        !item.allowComment &&
+        (questionPreservesWhitespace(item) ? value : value.trim())
           ? new Set()
           : (previous?.selected ?? new Set()),
       freeText: value,
@@ -234,7 +244,11 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     ) {
       return;
     }
-    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+    if (
+      event.key === "Enter" &&
+      (!(event.target instanceof HTMLButtonElement) ||
+        (item.allowComment && event.target.getAttribute("aria-checked") === "true"))
+    ) {
       if (item.allowEmpty || answerValues(model(), item).length > 0) {
         event.preventDefault();
         advanceOrSubmit(item);
@@ -569,6 +583,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                     ? draft()?.freeText
                     : draft()?.freeText.trim(),
                 )}
+                comment={Boolean(item().allowComment && draft()?.selected.size)}
                 disabled={disabled()}
                 onInput={(value) => setFreeText(item(), value)}
                 inputRef={(element) => (answerControl = element)}

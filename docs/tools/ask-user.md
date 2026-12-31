@@ -26,9 +26,9 @@ Never answer `ask_user` with a password or API key. For credentials, the agent u
 
 ## Answer a question
 
-- **Control UI:** a panel opens above the message box. Press a number key to choose, and Ctrl+Enter (Cmd+Enter on macOS) to continue. **Other** takes your own answer. You can collapse the panel without canceling the question.
+- **Control UI:** a panel opens above the message box. Press a number key to choose, and Ctrl+Enter (Cmd+Enter on macOS) to continue. **Other** takes your own answer. After you choose, the same box adds a comment to your choice. Choose the option again to clear it. You can collapse the panel without canceling the question.
 - **TUI:** use the arrow or number keys, **Other…**, or **Skip**. Press Esc to return to the message box, then `/question` to reopen the question.
-- **iOS, macOS, and Android:** questions appear as cards in the chat.
+- **iOS, macOS, and Android:** questions appear as cards in the chat. You can add a comment to your choice.
 - **Telegram, Discord, and Slack:** one question that takes one choice has buttons. For several questions, or a question that takes several choices, reply in text.
 - **Text reply on a channel:** send a number, an option label (you can leave out `(Recommended)`), or your own answer. Separate several choices with commas. If any part is not one of the options, nothing is selected and the agent reads your whole message as your own answer. This works only if you have the same permissions as the person who started the run.
 
@@ -117,6 +117,8 @@ An answered result. `answers.answers` maps each question `id` to an array of val
   }
 }
 ```
+
+When the user adds a comment to a single choice, the array holds the option, then the comment.
 
 | `status`            | Meaning                                                                                                                                      |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
