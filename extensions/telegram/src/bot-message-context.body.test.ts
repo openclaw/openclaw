@@ -990,11 +990,20 @@ it("restores initial status reaction after abortSignal cancels post-context disp
     };
     const transcriptionStarted = createDeferred<void>();
     const ackSent = createDeferred<void>();
+    const thinkingStarted = createDeferred<void>();
+    const finishThinking = createDeferred<boolean>();
     const finishTranscription = createDeferred<string>();
-    const setMessageReaction = vi.fn(async () => {
-      ackSent.resolve();
-      return true;
-    });
+    const setMessageReaction = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        ackSent.resolve();
+        return true;
+      })
+      .mockImplementationOnce(async () => {
+        thinkingStarted.resolve();
+        return await finishThinking.promise;
+      })
+      .mockResolvedValue(true);
     const controller = new AbortController();
     transcribe.mockImplementation(async () => {
       transcriptionStarted.resolve();
@@ -1015,15 +1024,14 @@ it("restores initial status reaction after abortSignal cancels post-context disp
     expect(result?.statusReactionController).toBeTruthy();
     void result?.statusReactionController?.setThinking();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(setMessageReaction).toHaveBeenCalledWith(
-      chat.id,
-      919,
-      [{ type: "emoji", emoji: "🤔" }],
-      undefined,
-      controller.signal,
-    );
-    controller.abort(new Error("cancelled during dispatch"));
-    await result?.statusReactionController?.restoreInitial();
+    await thinkingStarted.promise;
+    expect(setMessageReaction).toHaveBeenCalledWith(chat.id, 919, [{ type: "emoji", emoji: "🤔" }]);
+    controller.abort(new Error("cancelled while thinking response in flight"));
+    const restorePromise = result?.statusReactionController?.restoreInitial();
+    expect(setMessageReaction).toHaveBeenCalledTimes(2);
+    finishThinking.resolve(true);
+    await restorePromise;
+    expect(setMessageReaction).toHaveBeenCalledTimes(3);
     expect(setMessageReaction).toHaveBeenLastCalledWith(chat.id, 919, [
       { type: "emoji", emoji: "👀" },
     ]);
@@ -1123,6 +1131,69 @@ it("retries plain ack post-body when early preflight ack was refused", async () 
     { type: "emoji", emoji: "👀" },
   ]);
   expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 921, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+});
+
+it("retries plain ack post-body when pending early preflight ack is refused after context is ready", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👀",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: false },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const firstAttemptStarted = createDeferred<void>();
+  const finishFirstAck = createDeferred<boolean>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      firstAttemptStarted.resolve();
+      return await finishFirstAck.promise;
+    })
+    .mockResolvedValue(true);
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 922, message_thread_id: 77 },
+    allMedia: [
+      { kind: "audio", path: "/tmp/plain-delayed-retry-voice.ogg", contentType: "audio/ogg" },
+    ],
+    cfg,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+  });
+  await transcriptionStarted.promise;
+  await firstAttemptStarted.promise;
+  finishTranscription.resolve("fast plain retry transcript");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let result: Awaited<typeof pending>;
+  try {
+    result = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Blocked on pending early plain ack")), 2_000);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+  expect(result).not.toBeNull();
+  finishFirstAck.reject(new Error("500 temporary refusal"));
+  const ok = await result?.ackReactionPromise;
+  expect(ok).toBe(true);
+  expect(setMessageReaction).toHaveBeenCalledTimes(2);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(1, chat.id, 922, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 922, [
     { type: "emoji", emoji: "👀" },
   ]);
 });

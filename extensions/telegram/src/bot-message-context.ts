@@ -403,11 +403,15 @@ export const buildTelegramMessageContext = async ({
   let allowedStatusReactionEmojisPromise: Promise<Set<TelegramReactionEmoji> | null> | null = null;
   const sendStatusReaction = async (
     emoji: string,
-    callOptions?: { signal?: AbortSignal },
+    requestOptions?: {
+      signal?: AbortSignal;
+      abortBeforeWriteSignal?: AbortSignal;
+      onBeforeWrite?: () => void;
+    },
   ): Promise<boolean> => {
-    const signal = callOptions?.signal;
+    const signal = requestOptions?.signal;
     const assertSignal = signal ? () => signal.throwIfAborted() : undefined;
-    if (signal?.aborted) {
+    if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
       return false;
     }
     const { variantsByEmoji } = ensureStatusReactionSetup();
@@ -455,6 +459,10 @@ export const buildTelegramMessageContext = async ({
     if (!resolvedEmoji) {
       return false;
     }
+    if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
+      return false;
+    }
+    requestOptions?.onBeforeWrite?.();
     await runAuthorizedTelegramRequest(assertSignal, () =>
       signal
         ? bot.api.setMessageReaction(
@@ -473,38 +481,33 @@ export const buildTelegramMessageContext = async ({
   let plainAckPromise: Promise<boolean> | null = null;
   let plainAckSettled: boolean | null = null;
   let loggedUnsupportedPlainAck = false;
-  const sendPlainAckReaction = (): Promise<boolean> | null => {
-    if (!msg.message_id || abortSignal?.aborted) {
-      return null;
-    }
-    if (!ackReactionEmoji) {
-      if (!loggedUnsupportedPlainAck) {
-        loggedUnsupportedPlainAck = true;
-        logVerbose(
-          `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
-        );
-      }
-      return null;
-    }
-    if (plainAckPromise && plainAckSettled !== false) {
-      return plainAckPromise;
+  const runPlainAckAttempt = (
+    emoji: TelegramReactionEmoji,
+    signal?: AbortSignal,
+  ): Promise<boolean> => {
+    if (!msg.message_id || signal?.aborted || abortSignal?.aborted) {
+      return Promise.resolve(false);
     }
     plainAckSettled = null;
-    plainAckPromise = withTelegramApiErrorLogging({
+    const assertSignal = signal
+      ? () => {
+          signal.throwIfAborted();
+          assertAuthorized?.();
+        }
+      : assertAuthorized;
+    const attempt = withTelegramApiErrorLogging({
       operation: "setMessageReaction",
       fn: () =>
-        runAuthorizedTelegramRequest(assertAuthorized, () =>
-          abortSignal
+        runAuthorizedTelegramRequest(assertSignal, () =>
+          signal
             ? bot.api.setMessageReaction(
                 chatId,
                 msg.message_id,
-                [{ type: "emoji", emoji: ackReactionEmoji }],
+                [{ type: "emoji", emoji }],
                 undefined,
-                abortSignal,
+                signal,
               )
-            : bot.api.setMessageReaction(chatId, msg.message_id, [
-                { type: "emoji", emoji: ackReactionEmoji },
-              ]),
+            : bot.api.setMessageReaction(chatId, msg.message_id, [{ type: "emoji", emoji }]),
         ),
     }).then(
       () => {
@@ -519,7 +522,43 @@ export const buildTelegramMessageContext = async ({
         return false;
       },
     );
-    return plainAckPromise;
+    plainAckPromise = attempt;
+    return attempt;
+  };
+  const sendPlainAckReaction = (requestOptions?: {
+    retryOnFailure?: boolean;
+    signal?: AbortSignal;
+  }): Promise<boolean> | null => {
+    if (!msg.message_id || abortSignal?.aborted) {
+      return null;
+    }
+    if (!ackReactionEmoji) {
+      if (!loggedUnsupportedPlainAck) {
+        loggedUnsupportedPlainAck = true;
+        logVerbose(
+          `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
+        );
+      }
+      return null;
+    }
+    if (plainAckPromise) {
+      if (plainAckSettled === true) {
+        return plainAckPromise;
+      }
+      if (plainAckSettled === false) {
+        return runPlainAckAttempt(ackReactionEmoji, requestOptions?.signal);
+      }
+      if (requestOptions?.retryOnFailure) {
+        return plainAckPromise.then((delivered) => {
+          if (delivered || abortSignal?.aborted) {
+            return delivered;
+          }
+          return runPlainAckAttempt(ackReactionEmoji, requestOptions.signal);
+        });
+      }
+      return plainAckPromise;
+    }
+    return runPlainAckAttempt(ackReactionEmoji, requestOptions?.signal);
   };
   let earlyStatusAckPromise: Promise<boolean> | null = null;
   let earlyStatusAckSettled: boolean | null = null;
@@ -575,7 +614,7 @@ export const buildTelegramMessageContext = async ({
             );
             return;
           }
-          sendPlainAckReaction();
+          sendPlainAckReaction({ signal: abortSignal });
         }
       : undefined,
     logger,
@@ -691,12 +730,17 @@ export const buildTelegramMessageContext = async ({
               if (abortSignal?.aborted && !allowAfterAbort) {
                 return;
               }
-              const sent = await sendStatusReaction(
-                emoji,
-                allowAfterAbort ? undefined : { signal: abortSignal },
-              );
-              if (sent) {
-                displayedPostContextStatus = !isQueuedEmoji && !isRestoreEmoji;
+              const sent = await sendStatusReaction(emoji, {
+                abortBeforeWriteSignal: allowAfterAbort ? undefined : abortSignal,
+                onBeforeWrite:
+                  !isQueuedEmoji && !isRestoreEmoji
+                    ? () => {
+                        displayedPostContextStatus = true;
+                      }
+                    : undefined,
+              });
+              if (sent && isRestoreEmoji) {
+                displayedPostContextStatus = false;
               }
             },
           },
@@ -725,7 +769,7 @@ export const buildTelegramMessageContext = async ({
   } else if (earlyStatusAckPromise) {
     ackReactionPromise = earlyStatusAckPromise;
   } else if (shouldSendAckReaction && msg.message_id) {
-    ackReactionPromise = sendPlainAckReaction();
+    ackReactionPromise = sendPlainAckReaction({ retryOnFailure: true });
   }
 
   return {
