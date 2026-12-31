@@ -419,14 +419,23 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     expectedSessionId?: string,
     options: {
       onConfirmed?: (result: SessionPatchResult) => void;
+      onSettled?: (confirmed: boolean) => void;
       sessionScope?: boolean;
     } = {},
   ): Promise<SessionsPageMutationResult> {
+    let { onSettled } = options;
+    let confirmed = false;
+    const settle = (result: boolean) => {
+      onSettled?.(result);
+      onSettled = undefined;
+    };
     if (!scope) {
+      settle(false);
       state.error = t("sessionsView.actionRequiresConnection");
       return { status: "failed", error: t("sessionsView.actionRequiresConnection") };
     }
     if (typeof patch.archived === "boolean" && !expectedSessionId?.trim()) {
+      settle(false);
       state.error = t("sessionsView.lifecycleIdentityRequired");
       return {
         status: "failed",
@@ -447,6 +456,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       },
     });
     if (accessError) {
+      settle(false);
       return { status: "failed", error: accessError };
     }
     const snapshot = scope.gateway.snapshot;
@@ -505,7 +515,15 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         scope.sessions.patch(key, patch, {
           agentId,
           ...(expectedSessionId ? { expectedSessionId } : {}),
-          ...(onConfirmed ? { onConfirmed } : {}),
+          ...(onSettled ? { onDeferredSettled: () => settle(confirmed) } : {}),
+          ...(onConfirmed || onSettled
+            ? {
+                onConfirmed: (receipt) => {
+                  confirmed = true;
+                  onConfirmed?.(receipt);
+                },
+              }
+            : {}),
         });
       const patched =
         patch.archived === true
@@ -522,6 +540,9 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
               request,
             })
           : await request();
+      if (!patched || !("queued" in patched)) {
+        settle(Boolean(patched));
+      }
       if (!isRequestScopeCurrent(scope)) {
         return "stale";
       }
@@ -539,6 +560,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       state.selectedSessions = settleSelectedSession(selected, key, patched.entry.sessionId);
       return "completed";
     } catch (error) {
+      settle(false);
       return publishRequestError(scope, error);
     } finally {
       if (preview && pendingRestores.get(key) === preview) {

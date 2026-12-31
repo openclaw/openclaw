@@ -123,6 +123,7 @@ export function createSessionsPage(
 
   let pageEpoch = 0;
   let selectionEpoch = 0;
+  const queuedRestores = new Map<string, string>();
   let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
@@ -143,12 +144,7 @@ export function createSessionsPage(
     isCurrent: isRequestScopeCurrent,
     refresh: refreshSessionList,
     listOptions: sessionListOptions,
-    reconcile: () => {
-      const binding = listBinding;
-      if (binding) {
-        applyListSnapshot(binding, binding.sessions.listSnapshot(binding.query));
-      }
-    },
+    reconcile: reconcileList,
     onDeleted: (scope, requests, deleted) => {
       const outcome = resolveSessionDeleteOutcome(scope.context, requests, deleted, {
         selectedSessions: state.selectedSessions,
@@ -214,6 +210,7 @@ export function createSessionsPage(
 
   function resetSelection() {
     selectionEpoch += 1;
+    queuedRestores.clear();
     state.selectedSessions = new Map();
   }
 
@@ -267,6 +264,14 @@ export function createSessionsPage(
     };
   }
 
+  function restoresAreQueued() {
+    const snapshot = application.gateway.snapshot;
+    return (
+      snapshot.phase !== "connected" ||
+      Boolean(snapshot.deferredIntentCount || snapshot.deferredIntentDraining)
+    );
+  }
+
   function restoreDisabledReason(): string | undefined {
     if (state.statusFilter !== "archived" || state.selectedSessions.size === 0) {
       return undefined;
@@ -274,21 +279,41 @@ export function createSessionsPage(
     const { saved, unsaved } = selectedRestoreRows();
     const session = sessionAccessRowForBatch(saved.length > 0 ? saved : unsaved);
     if (!session) {
-      return undefined;
+      return t("connection.queued", { count: String(state.selectedSessions.size) });
     }
-    const snapshot = application.gateway.snapshot;
     const patch = { archived: false };
-    const deferred =
-      snapshot.phase !== "connected" ||
-      snapshot.deferredIntentCount ||
-      snapshot.deferredIntentDraining;
     return mutationDisabledReason({
-      ...(deferred
+      ...(restoresAreQueued()
         ? { method: "sessions.patch", params: patch, allowDeferred: true }
         : { method: "sessions.patchMany", params: { patch } }),
       sessionScope: true,
       session,
     });
+  }
+
+  const ownsSelection = (selection: number) => active && selectionEpoch === selection;
+
+  async function queueRestore(
+    { key, sessionId = "" }: GatewaySessionRow,
+    scope: SessionsPageRequestScope,
+    selection: number,
+  ) {
+    queuedRestores.set(key, sessionId);
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    void patchSession(key, { archived: false }, scope, sessionId, {
+      sessionScope: true,
+      onSettled: resolve,
+    });
+    const restored = await promise;
+    if (!ownsSelection(selection)) {
+      return;
+    }
+    queuedRestores.delete(key);
+    if (restored) {
+      state.selectedSessions = settleSelectedSession(state.selectedSessions, key, sessionId);
+    } else {
+      reconcileList();
+    }
   }
 
   async function restoreSelected(): Promise<SessionsPageMutationResult | void> {
@@ -299,8 +324,14 @@ export function createSessionsPage(
     const { saved, unsaved } = selectedRestoreRows();
     const scope = captureRequestScope({ allowDeferred: true });
     restoringSelection = selection;
+    let queued: Promise<void>[] = [];
     try {
-      const restored = await archiveActions.restoreMany(saved);
+      let restored: Awaited<ReturnType<typeof archiveActions.restoreMany>> = [];
+      if (scope && restoresAreQueued()) {
+        queued = saved.map((row) => queueRestore(row, scope, selection));
+      } else {
+        restored = await archiveActions.restoreMany(saved);
+      }
       if (!scope || !isRequestScopeCurrent(scope)) {
         return "stale";
       }
@@ -320,12 +351,16 @@ export function createSessionsPage(
         selected = settleSelectedSession(selected, row.key, row.sessionId ?? "");
       }
       state.selectedSessions = selected;
-      return selected.size === 0 && unsaved.length === 0 ? "completed" : undefined;
     } finally {
       if (restoringSelection === selection) {
         restoringSelection = undefined;
       }
     }
+    await Promise.all(queued);
+    if (!ownsSelection(selection)) {
+      return "stale";
+    }
+    return state.selectedSessions.size === 0 && unsaved.length === 0 ? "completed" : undefined;
   }
 
   const categoryCatalog = projectOwner(
@@ -508,8 +543,17 @@ export function createSessionsPage(
             row.key,
             sessionAgentId(row.key, application),
             row.sessionId,
-          ) === "pending" || isLifecyclePending(row),
+          ) === "pending" ||
+          isLifecyclePending(row) ||
+          (queuedRestores.has(row.key) && queuedRestores.get(row.key) === row.sessionId),
       );
+    }
+  }
+
+  function reconcileList() {
+    const binding = listBinding;
+    if (binding) {
+      applyListSnapshot(binding, binding.sessions.listSnapshot(binding.query));
     }
   }
 

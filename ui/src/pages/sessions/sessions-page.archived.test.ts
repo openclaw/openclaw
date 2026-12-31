@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import { createGatewayDeferredIntents } from "../../app/gateway-store.deferred-intents.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { undoHeldArchive } from "../../components/session-archive-hold.ts";
 /* @vitest-environment jsdom */
@@ -28,6 +30,10 @@ import {
 } from "./sessions-page.test-support.ts";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
+vi.mock("../../app/stale-chunk-reload.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../app/stale-chunk-reload.ts")>();
+  return { ...original, retryControlUiImport: vi.fn(original.retryControlUiImport) };
+});
 const archived = (key: string): GatewaySessionRow => ({ key, kind: "direct", archived: true });
 function writeContext(sessions: SessionCapability) {
   const connection = createGateway({} as GatewayBrowserClient);
@@ -46,6 +52,7 @@ async function mount(
   return createRenderedPage(context, sessionsResult(rows, 1), "archived", deepLink);
 }
 beforeEach(() => {
+  document.body.append(document.createElement("openclaw-toast-host"));
   vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
 });
 afterEach(() => {
@@ -73,12 +80,13 @@ async function mountArchivedSelection(
   patchMany: () => Promise<{ outcomes: unknown[] }>,
   rows: () => GatewaySessionRow[],
   scopes?: readonly string[],
+  handlers: Record<string, (params?: { key: string }) => unknown> = {},
 ) {
-  const request = mockSessionRequests({
+  const request = mockSessionRequests<{ key: string }>({
     "sessions.list": () => sessionsResult(rows()),
     "sessions.subscribe": () => ({ subscribed: true }),
-    "sessions.patch": () => ({ ok: true, key: "", path: "", entry: {} }),
     "sessions.patchMany": patchMany,
+    ...handlers,
   });
   const client = { request } as unknown as GatewayBrowserClient;
   const { connection, sessions, context } = createLiveSessionContext(client);
@@ -91,7 +99,10 @@ async function mountArchivedSelection(
   await page.updateComplete;
   const writes = () =>
     request.mock.calls.filter(
-      ([method]) => method === "sessions.patch" || method === "sessions.patchMany",
+      ([method]) =>
+        method === "sessions.patch" ||
+        method === "sessions.patchMany" ||
+        method === "sessions.delete",
     );
   return { page, writes, client, connection, context };
 }
@@ -105,6 +116,9 @@ describe("sessions page bulk lifecycle actions", () => {
     new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
+  const restoredNotice = (session: string) => `Restored \u201c${session}\u201d.`;
+  const toasts = () =>
+    [...document.querySelectorAll(".app-toast__message")].map((item) => item.textContent);
 
   it.each([
     { outcome: "accepted", selectAnother: false },
@@ -364,12 +378,61 @@ describe("sessions page bulk lifecycle actions", () => {
       expect(selectionToolbarButton(page, "Restore").disabled).toBe(true);
       expect(selectionToolbarButton(page, "Restore").title).toBe(reason);
     });
+  });
 
-    it("queues Restore while the Gateway is reconnecting", async () => {
+  describe("while the Gateway is reconnecting", () => {
+    async function restoreOffline(
+      selected: GatewaySessionRow[],
+      scopes = ["operator.sessions.read", "operator.sessions.write"],
+    ) {
+      const owner = { sharingRole: "owner" } as const;
+      let rows: GatewaySessionRow[] = [
+        { ...first, ...owner },
+        { ...second, ...owner },
+        { ...sibling, ...owner },
+      ];
+      const refused = new Set<string>();
+      const accept = (keys: string[]) => {
+        rows = rows.map((row) => (keys.includes(row.key) ? { ...row, archived: false } : row));
+      };
+      const remove = (key: string) => {
+        rows = rows.filter((row) => row.key !== key);
+      };
+      const refuse = (key: string) => {
+        if (refused.has(key)) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Session worktree source repository is missing",
+            retryable: true,
+          });
+        }
+      };
+      let response: Promise<void> | undefined;
       const { page, writes, client, connection, context } = await mountArchivedSelection(
-        async () => ({ outcomes: [] }),
-        () => [owned(first), sibling],
-        sessionsWrite,
+        async () => {
+          accept([second.key]);
+          return { outcomes: [{ key: second.key, ok: true }] };
+        },
+        () => rows,
+        scopes,
+        {
+          "sessions.patch": async (params) => {
+            const { key } = params!;
+            await response;
+            refuse(key);
+            const { sessionId } = rows.find((row) => row.key === key)!;
+            accept([key]);
+            return { ok: true, key, path: "", entry: { sessionId } };
+          },
+          "sessions.delete": async (params) => {
+            const { key } = params!;
+            await response;
+            refuse(key);
+            remove(key);
+            return { ok: true, key, deleted: true, archived: [] };
+          },
+          "cron.list": () => ({ jobs: [], total: 0 }),
+        },
       );
       Object.assign(client, { recoveryScope: "bulk-restore", recoveryScopeReady: true });
       const deferred = createGatewayDeferredIntents({
@@ -381,27 +444,421 @@ describe("sessions page bulk lifecycle actions", () => {
       Object.assign(context.gateway, { defer: deferred.defer });
       onTestFinished(() => deferred.discard());
       connection.emit({ phase: "reconnecting" });
-      selectRows(page, first);
+      const queued = (count: number) =>
+        waitForFast(() => expect(context.gateway.snapshot.deferredIntentCount).toBe(count));
+      const settled = async () => {
+        await waitForFast(() =>
+          expect(context.gateway.snapshot).toMatchObject({
+            deferredIntentCount: 0,
+            deferredIntentDraining: false,
+          }),
+        );
+        await drain();
+        await page.updateComplete;
+      };
+      selectRows(page, ...selected);
       await page.updateComplete;
+      return {
+        page,
+        writes,
+        connection,
+        deferred,
+        accept,
+        remove,
+        refused,
+        queued,
+        settled,
+        hold: (promise: Promise<void>) => {
+          response = promise;
+        },
+        restore: async (count: number) => {
+          expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+          selectionToolbarButton(page, "Restore").click();
+          await queued(count);
+          await drain();
+          await page.updateComplete;
+        },
+        replay: async () => {
+          connection.emit({ phase: "connected" });
+          await deferred.flush();
+          await settled();
+        },
+      };
+    }
+    const visibleKeys = (page: Awaited<ReturnType<typeof createRenderedPage>>) =>
+      page.result?.sessions.map(({ key }) => key);
+    const selectedCount = (page: HTMLElement) =>
+      page.querySelector(".sessions-selection__count")?.textContent;
+    const checkedTitles = (page: HTMLElement) =>
+      [...page.querySelectorAll(".session-row")]
+        .filter((row) => row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+        .map((row) => row.querySelector(".session-row__title")?.textContent);
 
-      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+    it("keeps a session refused on replay selected for a retry", async () => {
+      const { page, writes, refused, restore, replay } = await restoreOffline([first, second]);
+      refused.add(second.key);
+
+      await restore(2);
+
+      expect(writes()).toHaveLength(0);
+      expect(visibleKeys(page)).toEqual([sibling.key]);
+      expect(selectedCount(page)).toBe("2 selected");
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(true);
+      expect(selectionToolbarButton(page, "Restore").title).toBe("2 queued");
+
+      await replay();
+
+      expect(writes()).toMatchObject([
+        ["sessions.patch", { key: first.key, expectedSessionId: "notes-id", archived: false }],
+        ["sessions.patch", { key: second.key, expectedSessionId: "plan-id", archived: false }],
+      ]);
+      expect(visibleKeys(page)).toEqual([second.key, sibling.key]);
+      expect(checkedTitles(page)).toEqual(["Plan"]);
+      expect(selectedCount(page)).toBe("1 selected");
+      await waitForFast(() =>
+        expect(toasts().toSorted((left, right) => left!.localeCompare(right!))).toEqual(
+          ["Session worktree source repository is missing", restoredNotice("Notes")].toSorted(
+            (left, right) => left.localeCompare(right),
+          ),
+        ),
+      );
+
       selectionToolbarButton(page, "Restore").click();
 
-      await waitForFast(() => expect(context.gateway.snapshot.deferredIntentCount).toBe(1));
-      expect(writes()).toHaveLength(0);
-      await waitForFast(() =>
-        expect(page.result?.sessions.map(({ key }) => key)).toEqual([sibling.key]),
-      );
+      await waitForFast(() => expect(writes()).toHaveLength(3));
+      expect(writes()[2]).toMatchObject(["sessions.patchMany", { targets: [{ key: second.key }] }]);
       await waitForFast(() =>
         expect(page.querySelector(".sessions-controls--selecting")).toBeNull(),
       );
-      expect(page.selectedSessions.size).toBe(0);
-      expect(page.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("queues the first Restore at once and sends it once before its code loads", async () => {
+      const chunk = createDeferred();
+      onTestFinished(() => {
+        chunk.resolve();
+        vi.mocked(retryControlUiImport).mockReset();
+      });
+      const { page, writes, connection, deferred, settled } = await restoreOffline([first]);
+      vi.mocked(retryControlUiImport).mockImplementation(async (run) => {
+        await chunk.promise;
+        return run();
+      });
+
+      selectionToolbarButton(page, "Restore").click();
+
+      expect(page.context.gateway.snapshot.deferredIntentCount).toBe(1);
+      await page.updateComplete;
+      expect(visibleKeys(page)).toEqual([second.key, sibling.key]);
+      expect(selectionToolbarButton(page, "Restore").title).toBe("1 queued");
+
       connection.emit({ phase: "connected" });
       await deferred.flush();
+      await settled();
+      chunk.resolve();
+      await drain();
+
       expect(writes()).toMatchObject([
-        ["sessions.patch", { key: first.key, expectedSessionId: first.sessionId, archived: false }],
+        ["sessions.patch", { key: first.key, expectedSessionId: "notes-id", archived: false }],
       ]);
+      expect(page.querySelector(".sessions-controls--selecting")).toBeNull();
+    });
+
+    it("closes the toolbar only after every queued Restore is confirmed", async () => {
+      const response = createDeferred();
+      onTestFinished(() => response.resolve());
+      const { page, writes, connection, deferred, hold, restore, settled } = await restoreOffline([
+        first,
+      ]);
+      hold(response.promise);
+      await restore(1);
+      page.onToggleSelect(second.key);
+      await page.updateComplete;
+      await restore(2);
+      expect(selectionToolbarButton(page, "Restore").title).toBe("2 queued");
+
+      connection.emit({ phase: "connected" });
+      const replayed = deferred.flush();
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      await drain();
+      await page.updateComplete;
+      expect(visibleKeys(page)).toEqual([sibling.key]);
+      expect(selectedCount(page)).toBe("2 selected");
+
+      response.resolve();
+      await replayed;
+      await settled();
+
+      expect(writes()).toHaveLength(2);
+      expect(toasts()).toHaveLength(2);
+      expect(toasts()).toEqual(
+        expect.arrayContaining([restoredNotice("Notes"), restoredNotice("Plan")]),
+      );
+      expect(page.selectedSessions.size).toBe(0);
+      expect(page.querySelector(".sessions-controls--selecting")).toBeNull();
+    });
+
+    it("reports a queued rename as confirmed to a caller without its own receipt", async () => {
+      const { page, queued, replay } = await restoreOffline([]);
+      const settled = vi.fn();
+      await page.patchSession(first.key, { label: "Renamed" }, undefined, first.sessionId, {
+        sessionScope: true,
+        onSettled: settled,
+      });
+      await queued(1);
+      expect(settled).not.toHaveBeenCalled();
+
+      await replay();
+
+      expect(settled.mock.calls).toEqual([[true]]);
+    });
+
+    it.each(["skipped", "failed"] as const)(
+      "keeps the selection when Restore cannot be queued (%s)",
+      async (outcome) => {
+        const { page, connection, accept } = await restoreOffline([first]);
+        vi.spyOn(page.context.sessions, "patch").mockImplementation(async () => {
+          connection.emit({ phase: "connected" });
+          if (outcome === "failed") {
+            throw new Error("Restore failed");
+          }
+          return null;
+        });
+
+        selectionToolbarButton(page, "Restore").click();
+        await drain();
+        await page.updateComplete;
+        expect(checkedTitles(page)).toEqual(["Notes"]);
+        expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+
+        accept([first.key]);
+        page.onRefresh();
+        await waitForFast(() => expect(visibleKeys(page)).toEqual([second.key, sibling.key]));
+        await page.updateComplete;
+        expect(selectedCount(page)).toBe("0 selected");
+      },
+    );
+
+    it("keeps the selection when the queued Restore is discarded", async () => {
+      const { page, writes, deferred, restore, settled } = await restoreOffline([first, second]);
+      await restore(2);
+
+      deferred.discard();
+      await settled();
+
+      expect(writes()).toHaveLength(0);
+      expect(checkedTitles(page)).toEqual(["Notes", "Plan"]);
+      expect(selectedCount(page)).toBe("2 selected");
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+    });
+
+    it.each(["refused", "accepted"] as const)(
+      "leaves a selection made before replay alone (%s)",
+      async (outcome) => {
+        const { page, refused, restore, replay } = await restoreOffline([first]);
+        if (outcome === "refused") {
+          refused.add(first.key);
+        }
+        await restore(1);
+        page.querySelector<HTMLButtonElement>(".sessions-selection__exit")!.click();
+        await page.updateComplete;
+        page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+        await page.updateComplete;
+
+        await replay();
+
+        expect(visibleKeys(page)?.includes(first.key)).toBe(outcome === "refused");
+        expect(checkedTitles(page)).toEqual([]);
+        expect(selectedCount(page)).toBe("0 selected");
+      },
+    );
+
+    it("keeps the same session selected in All when its queued Restore is confirmed", async () => {
+      const response = createDeferred();
+      onTestFinished(() => response.resolve());
+      const { page, writes, connection, deferred, hold, restore, settled } = await restoreOffline([
+        first,
+      ]);
+      hold(response.promise);
+      await restore(1);
+      page.onStatusFilterChange("all");
+      connection.emit({ phase: "connected" });
+      const replayed = deferred.flush();
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      await waitForFast(() => expect(visibleKeys(page)).toContain(first.key));
+      selectRows(page, first);
+      await page.updateComplete;
+
+      response.resolve();
+      await replayed;
+      await settled();
+
+      expect(checkedTitles(page)).toEqual(["Notes"]);
+      expect(selectedCount(page)).toBe("1 selected");
+    });
+
+    it("drops a newly selected session that leaves the list after its queued Restore", async () => {
+      const { page, remove, restore, replay } = await restoreOffline([first]);
+      await restore(1);
+      page.onStatusFilterChange("all");
+      await replay();
+      await waitForFast(() => expect(visibleKeys(page)).toContain(first.key));
+      selectRows(page, first);
+      await page.updateComplete;
+      expect(selectedCount(page)).toBe("1 selected");
+
+      remove(first.key);
+      page.onRefresh();
+
+      await waitForFast(() => expect(visibleKeys(page)).not.toContain(first.key));
+      await page.updateComplete;
+      expect(selectedCount(page)).toBe("0 selected");
+    });
+
+    it.each(["accepted", "refused"] as const)(
+      "disables Restore while a queued Delete hides the only selected session (%s)",
+      async (outcome) => {
+        const { page, writes, connection, refused, restore, replay } = await restoreOffline(
+          [first],
+          ["operator.admin"],
+        );
+        if (outcome === "refused") {
+          refused.add(first.key);
+        }
+        await restore(1);
+
+        selectionToolbarButton(page, "Delete\u2026").click();
+        await drain();
+        connection.emit({});
+        await page.updateComplete;
+
+        expect(showConfirmDialog).toHaveBeenCalledOnce();
+        expect(visibleKeys(page)).toEqual([second.key, sibling.key]);
+        expect(selectedCount(page)).toBe("1 selected");
+        expect(selectionToolbarButton(page, "Restore").disabled).toBe(true);
+        expect(selectionToolbarButton(page, "Restore").title).toBe("1 queued");
+
+        await replay();
+
+        expect(writes().map(([method, params]) => [method, params?.key])).toEqual([
+          ["sessions.delete", first.key],
+        ]);
+        expect(visibleKeys(page)).toEqual([
+          ...(outcome === "refused" ? [first.key] : []),
+          second.key,
+          sibling.key,
+        ]);
+        expect(checkedTitles(page)).toEqual(outcome === "refused" ? ["Notes"] : []);
+        expect(selectionToolbarButton(page, "Restore").disabled).toBe(outcome === "accepted");
+      },
+    );
+
+    it("restores only the visible session while another selected one is being deleted", async () => {
+      const response = createDeferred();
+      onTestFinished(() => response.resolve());
+      const { page, writes, connection, hold } = await restoreOffline([first], ["operator.admin"]);
+      hold(response.promise);
+      connection.emit({ phase: "connected" });
+      await page.updateComplete;
+
+      selectionToolbarButton(page, "Delete\u2026").click();
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      await page.updateComplete;
+      expect(visibleKeys(page)).toEqual([second.key, sibling.key]);
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(true);
+
+      page.onToggleSelect(second.key);
+      await page.updateComplete;
+      expect(selectedCount(page)).toBe("2 selected");
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(writes()).toHaveLength(2));
+      expect(writes()[1]).toMatchObject(["sessions.patchMany", { targets: [{ key: second.key }] }]);
+    });
+
+    it.each([
+      { applied: false, selection: ["Notes"], count: "1 selected" },
+      { applied: true, selection: [], count: undefined },
+    ])(
+      "follows the list when the connection drops before the reply (restored: $applied)",
+      async ({ applied, selection, count }) => {
+        const response = createDeferred();
+        onTestFinished(() => response.resolve());
+        const { page, writes, connection, deferred, refused, hold, restore, settled } =
+          await restoreOffline([first]);
+        if (!applied) {
+          refused.add(first.key);
+        }
+        hold(response.promise);
+        await restore(1);
+        connection.emit({ phase: "connected" });
+        const replayed = deferred.flush();
+        await waitForFast(() => expect(writes()).toHaveLength(1));
+
+        connection.emit({ phase: "reconnecting" });
+        await page.updateComplete;
+        expect(selectedCount(page)).toBe("1 selected");
+        connection.emit({ phase: "connected" });
+        response.resolve();
+        await replayed;
+        await settled();
+
+        await waitForFast(() => expect(checkedTitles(page)).toEqual(selection));
+        await waitForFast(() => expect(selectedCount(page)).toBe(count));
+      },
+    );
+
+    it("keeps the selection when access is lost before Restore is submitted", async () => {
+      const { page, writes, connection } = await restoreOffline([first]);
+      connection.emit({ hello: sessionMutationGatewayHello(["operator.sessions.read"]) });
+
+      const outcome = await Promise.race([page.onRestoreSelected(), drain().then(() => "hung")]);
+
+      expect(outcome).toBeUndefined();
+      await page.updateComplete;
+      expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+        "You don\u2019t have permission to do this.",
+      );
+      expect(checkedTitles(page)).toEqual(["Notes"]);
+      expect(writes()).toHaveLength(0);
+
+      connection.emit({ hello: sessionMutationGatewayHello(["operator.admin"]) });
+      await page.updateComplete;
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+      selectionToolbarButton(page, "Restore").click();
+      expect(page.context.gateway.snapshot.deferredIntentCount).toBe(1);
+    });
+
+    it.each(["offline", "missing session ID", "access denied"])(
+      "settles a patch that is not sent (%s)",
+      async (reason) => {
+        const { page, connection } = await restoreOffline([]);
+        if (reason === "access denied") {
+          connection.emit({ hello: sessionMutationGatewayHello(["operator.sessions.read"]) });
+        }
+        const onSettled = vi.fn();
+
+        await page.patchSession(
+          first.key,
+          reason === "offline" ? { model: "test" } : { archived: false },
+          undefined,
+          reason === "missing session ID" ? undefined : first.sessionId,
+          { onSettled },
+        );
+
+        expect(onSettled.mock.calls).toEqual([[false]]);
+      },
+    );
+
+    it("settles after the page closes and the queue is discarded", async () => {
+      const { page, deferred, queued } = await restoreOffline([first]);
+      const restored = page.onRestoreSelected();
+      await queued(1);
+
+      page.remove();
+      deferred.discard();
+
+      await expect(restored).resolves.toBe("stale");
     });
   });
 
@@ -481,6 +938,7 @@ describe("sessions page bulk lifecycle actions", () => {
       await settle();
 
       expect(page.result?.sessions.find(({ key }) => key === first.key)?.archived).toBe(false);
+      expect(toasts()).toEqual([restoredNotice("Notes")]);
       expect([...page.selectedSessions.keys()]).toEqual([first.key]);
       expect(selectedCount(page)).toBe("1 selected");
     });
@@ -558,6 +1016,103 @@ describe("sessions page bulk lifecycle actions", () => {
     await drain();
     await page.updateComplete;
     expect(page.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each([
+    {
+      restored: ["Notes"],
+      refused: [],
+      notices: [restoredNotice("Notes")],
+    },
+    {
+      restored: ["Notes", "Plan"],
+      refused: [],
+      notices: ["Restored conversations."],
+    },
+    {
+      restored: ["Notes"],
+      refused: ["Plan"],
+      notices: [restoredNotice("Notes")],
+    },
+  ])(
+    "shows one notice for $restored restored and $refused refused",
+    async ({ restored, refused, notices }) => {
+      const targets = [first, second].filter(({ label }) =>
+        [...restored, ...refused].includes(label),
+      );
+      let rows: GatewaySessionRow[] = [first, second, sibling];
+      const { page } = await mountArchivedSelection(
+        async () => {
+          rows = rows.filter(({ label }) => !restored.includes(label!));
+          return {
+            outcomes: targets.map(({ key, label }) =>
+              restored.includes(label)
+                ? { key, ok: true }
+                : { key, ok: false, error: { code: "INVALID_REQUEST", message: "Not permitted" } },
+            ),
+          };
+        },
+        () => rows,
+      );
+      selectRows(page, ...targets);
+      await page.updateComplete;
+
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(toasts()).toEqual(notices));
+      await drain();
+      expect(toasts()).toEqual(notices);
+      expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+        refused.length > 0 ? "Plan: Not permitted" : undefined,
+      );
+    },
+  );
+
+  it.each([
+    { result: "written", settled: true },
+    { result: "abandoned", settled: false },
+  ])("settles a direct patch once when it is $result", async ({ result, settled }) => {
+    const { page } = await mountArchivedSelection(
+      async () => ({ outcomes: [] }),
+      () => [first],
+    );
+    const written: SessionsPatchResult = {
+      ok: true,
+      key: first.key,
+      path: "",
+      entry: { sessionId: first.sessionId },
+    };
+    vi.spyOn(page.context.sessions, "patch").mockResolvedValue(
+      (result === "written" ? written : undefined) as never,
+    );
+    vi.spyOn(page.context.sessions, "refreshList").mockRejectedValue(new Error("List unavailable"));
+    const onSettled = vi.fn();
+
+    await page.patchSession(first.key, { archived: false }, undefined, first.sessionId, {
+      sessionScope: true,
+      onSettled,
+    });
+
+    expect(onSettled.mock.calls).toEqual([[settled]]);
+  });
+
+  it("drops a selected session without an ID when it leaves the list", async () => {
+    const draft = { ...archived("agent:main:draft"), label: "Draft" };
+    let rows: GatewaySessionRow[] = [draft, sibling];
+    const { page } = await mountArchivedSelection(
+      async () => ({ outcomes: [] }),
+      () => rows,
+    );
+    selectRows(page, draft);
+    await page.updateComplete;
+    expect(page.selectedKeys.size).toBe(1);
+
+    rows = [sibling];
+    page.onRefresh();
+
+    await waitForFast(() => expect(page.result?.sessions).toHaveLength(1));
+    await page.updateComplete;
+    expect(page.querySelector(".sessions-selection__count")?.textContent).toBe("0 selected");
   });
 
   it("names each session Restore skipped next to the refused one", async () => {
