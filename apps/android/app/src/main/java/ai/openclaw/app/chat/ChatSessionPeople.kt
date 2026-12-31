@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -47,7 +48,15 @@ internal data class ChatPeople(
   /** Presence belongs to the current connection; without it nobody is shown as viewing. */
   val live: Boolean = false,
   val typing: List<String> = emptyList(),
+  /** People you may invite. The Gateway only lists them to whoever manages access. */
+  val candidates: List<ChatPerson> = emptyList(),
+  /** Levels you may give each person, by id. */
+  val accessOptions: Map<String, List<ChatAccess>> = emptyMap(),
+  /** Your own turn is waiting for the owner, who alone can decide it. */
+  val waitingForOwner: Boolean = false,
 ) {
+  val canManageAccess: Boolean get() = accessOptions.isNotEmpty()
+
   /** Others with the chat open. Being signed in to the Gateway is not enough. */
   val viewers: List<ChatPerson> get() = people.filter { it.viewing && !it.isYou }
 }
@@ -122,6 +131,16 @@ private data class SessionTypingEvent(
   val typing: Boolean,
 )
 
+@Serializable
+private data class ParticipantApproval(
+  val sessionKey: String,
+  val updatedAtMs: Long,
+  val phase: String,
+  val approvalId: String,
+  val status: String,
+  val expiresAtMs: Long,
+)
+
 /**
  * Presence, access and typing of the chat on screen, on one connection.
  *
@@ -155,6 +174,8 @@ internal class ChatSessionPeople(
   private var typists: List<Typist> = emptyList()
   private var typistExpiry: Job? = null
   private var typingSentAtMs: Long? = null
+  private var approval: ParticipantApproval? = null
+  private var approvalExpiry: Job? = null
 
   // Guarded by declarations: the chat this connection last declared.
   private var declaredOn: Connection? = null
@@ -194,6 +215,7 @@ internal class ChatSessionPeople(
       typists = emptyList()
       typingSentAtMs = null
       typistExpiry?.cancel()
+      clearApprovalLocked()
       publishLocked()
     }
   }
@@ -240,6 +262,10 @@ internal class ChatSessionPeople(
         decode { json.decodeFromString<SessionTypingEvent>(payloadJson) }?.let(::applyTyping)
       }
 
+      "session.approval" -> {
+        decode { json.decodeFromString<ParticipantApproval>(payloadJson) }?.let(::applyApproval)
+      }
+
       "session.sharing", "session.sharing.evidence" -> {
         scope.launch { refreshAccess() }
       }
@@ -257,6 +283,45 @@ internal class ChatSessionPeople(
       publishLocked()
     }
   }
+
+  /** Turns that were already waiting when the chat was opened arrive with the subscription. */
+  fun replayApprovals(approvals: JsonArray) {
+    approvals.forEach { entry -> decode { json.decodeFromJsonElement(ParticipantApproval.serializer(), entry) }?.let(::applyApproval) }
+  }
+
+  /** Invites someone or changes a member's level. The list changes only after the Gateway accepts it. */
+  suspend fun setAccess(
+    expected: ChatPeopleTarget,
+    personId: String,
+    access: ChatAccess,
+    invite: Boolean,
+  ): Boolean {
+    val current =
+      synchronized(lock) {
+        val current = connection ?: return false
+        if (target?.sessionKey != expected.sessionKey || target?.agentId != expected.agentId) return false
+        if (access !in _state.value.accessOptions[personId].orEmpty()) return false
+        current
+      }
+    val method = if (invite) MEMBERS_ADD else MEMBERS_SET_ACCESS
+    if (!current.lease.supportsMethod(method)) return false
+    val params =
+      JsonObject(
+        expected.params() +
+          mapOf("identityId" to JsonPrimitive(personId), "access" to JsonPrimitive(access.wireValue)),
+      )
+    attempt { current.lease.request(method, params.toString()) } ?: return false
+    synchronized(lock) {
+      if (connection === current && target?.sessionKey == expected.sessionKey && target?.agentId == expected.agentId) {
+        sharing = sharing?.withAccess(personId, access)
+        publishLocked()
+      }
+    }
+    refreshAccess()
+    return true
+  }
+
+  val currentTarget: ChatPeopleTarget? get() = synchronized(lock) { target }
 
   /** Reports typing at most once a second, and once more when it stops. */
   fun setTyping(typing: Boolean) {
@@ -344,6 +409,39 @@ internal class ChatSessionPeople(
     }
   }
 
+  private fun applyApproval(event: ParticipantApproval) {
+    synchronized(lock) {
+      val routing = (connection ?: return).routing
+      val chat = target ?: return
+      if (event.phase != "participant") return
+      if (!reactionEventMatchesSession(chat.sessionKey, chat.agentId, event.sessionKey, sessionAgentId(event.sessionKey) ?: chat.agentId, routing)) return
+      val current = approval
+      if (current?.approvalId == event.approvalId && current.updatedAtMs > event.updatedAtMs) return
+      if (event.status != "pending" || event.expiresAtMs <= now()) {
+        if (current?.approvalId == event.approvalId) clearApprovalLocked()
+      } else {
+        approvalExpiry?.cancel()
+        approval = event
+        approvalExpiry =
+          scope.launch {
+            delay(event.expiresAtMs - now())
+            synchronized(lock) {
+              if (approval?.approvalId == event.approvalId) {
+                approval = null
+                publishLocked()
+              }
+            }
+          }
+      }
+      publishLocked()
+    }
+  }
+
+  private fun clearApprovalLocked() {
+    approval = null
+    approvalExpiry?.cancel()
+  }
+
   private fun scheduleTypistExpiryLocked() {
     typistExpiry?.cancel()
     val next = typists.minOfOrNull { it.retireAtMs } ?: return
@@ -363,6 +461,7 @@ internal class ChatSessionPeople(
     typists = emptyList()
     typingSentAtMs = null
     typistExpiry?.cancel()
+    clearApprovalLocked()
   }
 
   private fun publishLocked() {
@@ -377,6 +476,9 @@ internal class ChatSessionPeople(
           people = projectChatPeople(chat, viewerId, visible, roster, sharing, current.routing),
           live = true,
           typing = typists.map { it.name },
+          candidates = sharing?.candidates().orEmpty(),
+          accessOptions = sharing?.accessOptions().orEmpty(),
+          waitingForOwner = approval != null,
         )
       }
   }
@@ -402,6 +504,8 @@ internal class ChatSessionPeople(
     const val PRESENCE = "system-presence"
     const val VIEWERS = "sessions.viewers.set"
     const val MEMBERS = "session.members.listEvidence"
+    const val MEMBERS_ADD = "session.members.add"
+    const val MEMBERS_SET_ACCESS = "session.members.setAccess"
     const val TYPING = "session.typing"
 
     // The Gateway accepts one signal a second from each person and keeps it for 2.5 seconds.
@@ -409,6 +513,31 @@ internal class ChatSessionPeople(
     const val TYPING_SHOWN_MS = 2_500L
   }
 }
+
+private val ChatSharing.manages: Boolean get() = role == "owner" || role == "admin"
+
+private fun ChatSharing.accessOptions(): Map<String, List<ChatAccess>> {
+  if (!manages) return emptyMap()
+  return permissions.associate { it.identityId to it.options.mapNotNull(ChatAccess::fromWireValue) }.filterValues { it.isNotEmpty() }
+}
+
+private fun ChatSharing.candidates(): List<ChatPerson> {
+  if (!manages) return emptyList()
+  val members = members.mapTo(HashSet()) { it.identityId }
+  val labels = identities.associate { it.id to it.label }
+  return permissions
+    .filter { it.invitation == "available" && it.identityId !in members && it.identityId != owner?.id }
+    .map { ChatPerson(it.identityId, labels[it.identityId]?.trim()?.takeIf(String::isNotEmpty) ?: it.identityId) }
+}
+
+private fun ChatSharing.withAccess(
+  personId: String,
+  access: ChatAccess,
+): ChatSharing =
+  copy(
+    members = members.filterNot { it.identityId == personId } + ChatSharingMember(personId, access.wireValue),
+    permissions = permissions.map { if (it.identityId == personId) it.copy(invitation = "member", level = access.wireValue) else it },
+  )
 
 /** You first, then others viewing now, then the owner and members who are away. */
 internal fun projectChatPeople(

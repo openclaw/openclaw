@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatAccess
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
@@ -728,6 +729,15 @@ class MainViewModel internal constructor(
   ) {
     runtimeRef.value?.chatPeople?.show(target, visible)
   }
+
+  internal fun chatPeopleTarget(): ChatPeopleTarget? = runtimeRef.value?.chatPeople?.currentTarget
+
+  internal suspend fun setChatAccess(
+    target: ChatPeopleTarget,
+    personId: String,
+    access: ChatAccess,
+    invite: Boolean,
+  ): Boolean = runtimeRef.value?.chatPeople?.setAccess(target, personId, access, invite) == true
 
   internal fun setChatTyping(typing: Boolean) {
     runtimeRef.value?.chatPeople?.setTyping(typing)
