@@ -2614,6 +2614,42 @@ describe("diagnostics-otel service", () => {
     expect(contextCall?.[2]?.spanContext?.spanId).toBe(runSpanId);
   });
 
+  test.each([false, true])(
+    "isolates turns when the trace client certificate changes in place (proxy: %s)",
+    async (proxy) => {
+      const { sendOtelChannelReply } =
+        await import("../../../test/e2e/qa-lab/runtime/otel-background.test-support.js");
+      const certDir = mkdtempSync(path.join(tmpdir(), "openclaw-otel-route-"));
+      try {
+        const certPath = path.join(certDir, "client.pem");
+        const keyPath = path.join(certDir, "fixture.txt");
+        writeFileSync(certPath, "synthetic-certificate-a");
+        writeFileSync(keyPath, "test fixture");
+        process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE = certPath;
+        process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY = keyPath;
+        if (proxy) {
+          createNodeProxyAgentMock.mockReturnValue(nodeProxyAgent);
+        }
+        const { service, ctx } = await startServiceFixture(["traces"], {
+          endpoint: "https://collector.example.test",
+        });
+        await sendOtelChannelReply("telegram", "late", {
+          when: "after",
+          run: () => {
+            writeFileSync(certPath, "synthetic-certificate-b");
+            return service.start(ctx);
+          },
+        });
+        expect(startedSpanParentContexts("openclaw.message.delivery")).toEqual([undefined]);
+        expect(startedSpanOptions("openclaw.message.delivery")?.attributes).toMatchObject({
+          "openclaw.parent_missing": true,
+        });
+      } finally {
+        rmSync(certDir, { force: true, recursive: true });
+      }
+    },
+  );
+
   test("keeps the delivery parent when the default trace URL becomes explicit", async () => {
     const { sendOtelChannelReply } =
       await import("../../../test/e2e/qa-lab/runtime/otel-background.test-support.js");

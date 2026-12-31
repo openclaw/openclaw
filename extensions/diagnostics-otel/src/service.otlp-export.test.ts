@@ -1193,6 +1193,30 @@ test("exports only the last processing result after a session initialization ret
   ]);
 });
 
+test.each([false, true])("records terminal backoff cancellation (reload: %s)", async (reload) => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  const cancelled = new Error("synthetic shutdown");
+  await expect(
+    sendOtelChannelReply("discord", "retry", {
+      when: "backoff",
+      run: async () => {
+        if (reload) {
+          await service.start(ctx);
+        }
+        throw cancelled;
+      },
+    }),
+  ).rejects.toBe(cancelled);
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans.some((span) => span.name === "openclaw.message.delivery")).toBe(false);
+  expect(
+    spans.filter(
+      (span) =>
+        span.name === "openclaw.message.processed" && span.status.code === SpanStatusCode.ERROR,
+    ),
+  ).toMatchObject([{ attributes: { "openclaw.outcome": "error" } }]);
+});
+
 test.each(["retry", "exhausted"] as const)(
   "does not settle an in-flight turn during %s backoff",
   async (phase) => {

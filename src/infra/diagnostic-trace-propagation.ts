@@ -78,7 +78,7 @@ type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBrid
 > &
   Readonly<{
     startChannelTurn?: (trace: DiagnosticTraceContext, channel: string) => (() => void) | undefined;
-    retryChannelTurn?: (trace: DiagnosticTraceContext) => void;
+    retryChannelTurn?: (trace: DiagnosticTraceContext, state: "waiting" | "cancelled") => void;
   }>;
 
 type DiagnosticTracePropagationState = {
@@ -106,15 +106,22 @@ const preparedTurn = new AsyncContext<{
   resume: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
-export function noteChannelTurnRetry(): (() => void) | undefined {
+export function noteChannelTurnRetry(): ((ready: boolean) => void) | undefined {
   const turn = preparedTurn.getStore();
   if (!turn || turn.trace !== getActiveDiagnosticTraceContext()) {
     return undefined;
   }
   try {
-    tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace);
+    tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace, "waiting");
   } catch {}
-  return turn.resume;
+  return (ready) => {
+    try {
+      turn.resume();
+      if (!ready) {
+        tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace, "cancelled");
+      }
+    } catch {}
+  };
 }
 
 export async function runWithChannelTurnTrace<T>(

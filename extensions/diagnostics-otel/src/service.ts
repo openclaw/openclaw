@@ -45,7 +45,7 @@ import {
   findOtlpExporterError,
   formatError,
   readErrorCode,
-  resolveOtelHttpAgentOptions,
+  resolveOtelHttpTransport,
   resolveSignalOtelUrl,
 } from "./service-exporter.js";
 import { createDiagnosticsLogExporter } from "./service-logs.js";
@@ -203,7 +203,11 @@ function publicExporterEventForHealth(event: PublicExporterHealthUpdate): Public
   };
 }
 
-function traceRouteKey(url: string | undefined, headers: Record<string, string> | undefined) {
+function traceRouteKey(
+  url: string | undefined,
+  headers: Record<string, string> | undefined,
+  clientIdentity: string | undefined,
+) {
   const destination = new URL(url ?? "http://localhost:4318/v1/traces");
   destination.hash = "";
   const effective = {
@@ -221,6 +225,7 @@ function traceRouteKey(url: string | undefined, headers: Record<string, string> 
   return sha256Hex(
     JSON.stringify([
       destination.href,
+      clientIdentity,
       [...fields].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     ]),
   );
@@ -450,7 +455,7 @@ export function createDiagnosticsOtelService(
       const resolveSignal = (
         signal: TelemetryExporterDiagnosticEvent["signal"],
         enabled: boolean,
-      ) => {
+      ): { url?: string } & ReturnType<typeof resolveOtelHttpTransport> => {
         if (!enabled) {
           return {};
         }
@@ -466,17 +471,18 @@ export function createDiagnosticsOtelService(
         });
         return {
           url,
-          httpAgentOptions: resolveOtelHttpAgentOptions({ url, signalIdentifier }),
+          ...resolveOtelHttpTransport({ url, signalIdentifier }),
         };
       };
       const { url: logUrl, httpAgentOptions: logHttpAgentOptions } = resolveSignal(
         "logs",
         logsToOtlp,
       );
-      const { url: traceUrl, httpAgentOptions: traceHttpAgentOptions } = resolveSignal(
-        "traces",
-        tracesToOtlp,
-      );
+      const {
+        url: traceUrl,
+        httpAgentOptions: traceHttpAgentOptions,
+        clientIdentity,
+      } = resolveSignal("traces", tracesToOtlp);
       const { url: metricUrl, httpAgentOptions: metricHttpAgentOptions } = resolveSignal(
         "metrics",
         metricsToOtlp,
@@ -613,7 +619,9 @@ export function createDiagnosticsOtelService(
         : trace.getTracer("openclaw");
       const dispatchSpans = createRpcDispatchSpans();
       if (tracesActive) {
-        const traceRoute = sdkPreloaded ? "external" : traceRouteKey(traceUrl, headers);
+        const traceRoute = sdkPreloaded
+          ? "external"
+          : traceRouteKey(traceUrl, headers, clientIdentity);
         if (previousTraceRoute !== traceRoute) {
           for (const key of interruptedChannelTurns.keys()) {
             interruptedChannelTurns.set(key, undefined);

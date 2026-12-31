@@ -3,6 +3,7 @@ import nodePath from "node:path";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { collectErrorGraphCandidates, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   normalizeOptionalString,
   readNonBlankString,
@@ -101,10 +102,10 @@ function readOtelEnvFile(params: {
   );
 }
 
-export function resolveOtelHttpAgentOptions(params: {
+export function resolveOtelHttpTransport(params: {
   url: string | undefined;
   signalIdentifier: OtelSignalIdentifier;
-}): OtelHttpAgentFactory | OtelHttpAgentOptions | undefined {
+}): { httpAgentOptions?: OtelHttpAgentFactory | OtelHttpAgentOptions; clientIdentity?: string } {
   const { url, signalIdentifier } = params;
   const ca = readOtelEnvFile({
     signalIdentifier,
@@ -130,8 +131,10 @@ export function resolveOtelHttpAgentOptions(params: {
     );
   }
   if (!url) {
-    return undefined;
+    return {};
   }
+  const secure = new URL(url).protocol === "https:";
+  const clientIdentity = secure && cert ? sha256Hex(cert) : undefined;
   const agentOptions: OtelHttpAgentOptions = {
     keepAlive: true,
     ...(ca !== undefined ? { ca } : {}),
@@ -141,12 +144,15 @@ export function resolveOtelHttpAgentOptions(params: {
   try {
     const agent = createNodeProxyAgent({ mode: "env", targetUrl: url, agentOptions });
     if (agent) {
-      return () => agent;
+      return { httpAgentOptions: () => agent, clientIdentity };
     }
   } catch {
     throw new Error("Configured telemetry proxy is invalid or unsupported; refusing direct export");
   }
-  return (ca || cert || key) && new URL(url).protocol === "https:" ? agentOptions : undefined;
+  return {
+    httpAgentOptions: (ca || cert || key) && secure ? agentOptions : undefined,
+    clientIdentity,
+  };
 }
 
 export function formatError(err: unknown): string {

@@ -609,10 +609,18 @@ export function createDiagnosticsTraceRuntime(
     spanWithDuration,
     channelTurnBridge: {
       startChannelTurn,
-      retryChannelTurn(scope: DiagnosticTraceContext) {
+      retryChannelTurn(scope: DiagnosticTraceContext, state: "waiting" | "cancelled") {
         const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
         if (span && channelTurnSpans.has(span)) {
-          channelTurnSpans.set(span, undefined);
+          channelTurnSpans.set(
+            span,
+            state === "waiting"
+              ? undefined
+              : () => {
+                  setSpanAttrs(span, { "openclaw.outcome": "error" });
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                },
+          );
         }
       },
     },

@@ -58,8 +58,13 @@ export async function runWithSessionInitConflictRetry<T>(
         `reply session initialization conflicted; retrying in ${backoffMs}ms (attempt ${attemptIndex + 2}/${maxRetries + 1})`,
       );
       const resumeTurn = noteChannelTurnRetry();
-      await sleep(backoffMs, options?.signal);
-      resumeTurn?.();
+      let retryReady = false;
+      try {
+        await sleep(backoffMs, options?.signal);
+        retryReady = true;
+      } finally {
+        resumeTurn?.(retryReady);
+      }
     }
   }
 }
