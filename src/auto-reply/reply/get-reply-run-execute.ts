@@ -665,6 +665,10 @@ export async function executePreparedReplyRun(
         opts?.scheduledAutomation?.job.cyberAccessProgram ??
         preparedSessionState.sessionEntry?.cyberAccessProgram,
       thinkLevelOverride,
+      ...(thinkLevelOverride && thinkLevelOverride !== "default"
+        ? { thinkLevelOverrideTarget: { provider, model } }
+        : {}),
+      ...(opts?.normalizeThinkingLevelOverride ? { normalizeThinkingLevelOverride: true } : {}),
       ...(() => {
         if (useFastReplyRuntime) {
           return { fastMode: false, fastModeAutoOnSeconds: undefined, fastModeOverride: true };

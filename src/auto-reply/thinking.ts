@@ -32,6 +32,7 @@ import {
   BASE_THINKING_LEVELS,
   isProviderThinkLevel,
   normalizeThinkLevel,
+  selectSupportedThinkingLevelFromRankedLevels,
   THINKING_LEVEL_RANKS,
 } from "./thinking.shared.js";
 import type { ProviderThinkLevel, ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
@@ -582,24 +583,11 @@ export function resolveSupportedThinkingLevelFromProfile(
   profile: ResolvedThinkingProfile,
   level: ThinkLevel,
 ): ThinkLevel {
-  if (profile.levels.some((entry) => entry.id === level)) {
-    return level;
-  }
-  if (level === "persistent") {
-    return profile.defaultLevel ?? resolveSupportedThinkingLevelFromProfile(profile, "off");
-  }
-  if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
-    return profile.defaultLevel;
-  }
-  const requestedRank = THINKING_LEVEL_RANKS[level];
-  const ranked = profile.levels
-    .filter((entry) => isProviderThinkLevel(entry.id))
-    .toSorted((a, b) => b.rank - a.rank);
-  return (
-    ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
-    ranked.findLast((entry) => entry.id !== "off")?.id ??
-    "off"
-  );
+  return selectSupportedThinkingLevelFromRankedLevels({
+    levels: profile.levels,
+    level,
+    defaultLevel: profile.defaultLevel,
+  });
 }
 
 export function resolveSupportedThinkingLevel(

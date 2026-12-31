@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -623,6 +624,11 @@ async function runCommandAttempts(
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
               resolvedThinkLevel: plan.thinkLevel,
               thinkingExplicit: plan.thinkingExplicit,
+              thinkingTurnExplicit:
+                !runOptions.isFallbackRetry &&
+                normalizeProviderId(providerOverride) === normalizeProviderId(provider) &&
+                modelOverride === model &&
+                params.modelSelection.strictPrimaryThinking === true,
               fastMode,
               fastModeStartedAtMs,
               fastModeAutoOnSeconds:

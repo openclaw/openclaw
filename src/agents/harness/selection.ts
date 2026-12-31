@@ -93,6 +93,7 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
+import { runWithAgentHarnessThinkLevelClamp } from "./think-level-clamp-scope.js";
 import {
   hasAgentHarnessThinkingLevel,
   isAgentHarnessV3,
@@ -726,9 +727,13 @@ export async function runAgentHarnessAttempt(
                     },
                 (prepared) =>
                   pluginAttempt.runWithHostScope(() =>
-                    runWithScheduledOwnerToolPolicyRestricted(
-                      preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
-                      () => execute(prepared),
+                    runWithAgentHarnessThinkLevelClamp(
+                      internalParams.allowThinkLevelClamp === true,
+                      () =>
+                        runWithScheduledOwnerToolPolicyRestricted(
+                          preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
+                          () => execute(prepared),
+                        ),
                     ),
                   ),
               );
@@ -868,6 +873,7 @@ function withoutPluginHarnessPrivateState(
     inputAttachmentMedia: _inputAttachmentMedia,
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    allowThinkLevelClamp: _allowThinkLevelClamp,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams
   } = params;
