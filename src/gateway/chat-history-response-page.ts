@@ -8,6 +8,7 @@ import type {
   ChatHistoryResponsePage,
 } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -299,6 +300,12 @@ export function prepareChatHistoryResponsePage(
   const { normalized, activity, cost, byteLimited, capped, responseHistoryBytes } =
     selectChatHistoryResponsePage(...args);
   const pagination = historyPage.pagination;
+  const window = historyPage.anchor;
+  const readWindow = window
+    ? createTranscriptDisplaySource([
+        JSON.stringify([window.sessionId, window.source, window.historical, window.resetSeq]),
+      ])
+    : undefined;
   const cursors = resolveChatHistoryPageCursors(
     historyPage.anchor,
     capped,
@@ -345,6 +352,7 @@ export function prepareChatHistoryResponsePage(
   }
   return {
     messages: composeTranscriptDisplay(capped),
+    ...(readWindow ? { readWindow } : {}),
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
     messagesBytes:
       (capped.length ? 1 + cost : 2) +

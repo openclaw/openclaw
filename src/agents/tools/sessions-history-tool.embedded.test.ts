@@ -193,34 +193,79 @@ async function archivedScribeHistory(
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n",
   );
-  expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
-  return { key, ...scribeHistory(key, updatedAt, createEmbeddedCallGateway()) };
+  const [archive] = archiveSessionTranscriptPaths({ paths: [file], reason: "reset" });
+  assert(archive);
+  return {
+    key,
+    archivePath: archive.archivedPath,
+    ...scribeHistory(key, updatedAt, createEmbeddedCallGateway()),
+  };
 }
 
-it("continues retained archive reads across filtered stored rows", async () => {
+it("continues retained archive reads beyond one response window", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const { key, read, work } = await archivedScribeHistory(
-      state,
-      [
-        { role: "user", timestamp: 1, content: "older" },
-        { role: "user", timestamp: 2, content: "recent" },
-        { role: "assistant", timestamp: 3, content: "NO_REPLY" },
-        { role: "user", timestamp: 4, content: "newest" },
-      ],
-      4,
-    );
-    expect(await read(0, 2)).toMatchObject({
-      messages: [{ content: "recent" }, { content: "newest" }],
-      nextOffset: 3,
-    });
-    expect(await read(3, 2)).toMatchObject({
-      offset: 3,
-      messages: [{ content: "older" }],
-      hasMore: false,
-    });
-    expect(work.publicationWindow(key, 4)).toBe(4);
+    const messages = Array.from({ length: 1001 }, (_, index) => ({
+      role: "user",
+      timestamp: index + 1,
+      content: "row " + index,
+    }));
+    const { key, read, work } = await archivedScribeHistory(state, messages, 1001);
+    const seen: unknown[] = [];
+    let offset = 0;
+    while (offset < 1001) {
+      const page = await read(offset, 200);
+      expect(page.windowReset).toBeUndefined();
+      assert(Array.isArray(page.messages));
+      seen.unshift(...page.messages.map((message) => asOptionalRecord(message)?.content));
+      if (page.hasMore === false) break;
+      assert(typeof page.nextOffset === "number");
+      expect(page.nextOffset).toBeGreaterThan(offset);
+      offset = page.nextOffset;
+    }
+    expect(seen).toEqual(Array.from({ length: 1001 }, (_, index) => "row " + index));
+    expect(work.publicationWindow(key, 1001)).toBe(1001);
   });
 });
+
+it.each(["unchanged", "rewritten"])(
+  "validates retained archives across filtered rows: %s",
+  async (scenario) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { key, read, work, archivePath } = await archivedScribeHistory(
+        state,
+        [
+          { role: "user", timestamp: 1, content: "older" },
+          { role: "user", timestamp: 2, content: "recent" },
+          { role: "assistant", timestamp: 3, content: "NO_REPLY" },
+          { role: "user", timestamp: 4, content: "newest" },
+        ],
+        4,
+      );
+      expect(await read(0, 2)).toMatchObject({
+        messages: [{ content: "recent" }, { content: "newest" }],
+        nextOffset: 3,
+      });
+      if (scenario === "rewritten") {
+        const original = await fs.readFile(archivePath, "utf8");
+        const replacement = archivePath + ".replacement";
+        await fs.writeFile(
+          replacement,
+          original.replace('"content":"recent"', '"content":"edited"'),
+        );
+        await fs.rename(replacement, archivePath);
+        expect(await read(3, 2)).toMatchObject({ windowReset: true, messages: [] });
+        expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+        return;
+      }
+      expect(await read(3, 2)).toMatchObject({
+        offset: 3,
+        messages: [{ content: "older" }],
+        hasMore: false,
+      });
+      expect(work.publicationWindow(key, 4)).toBe(4);
+    });
+  },
+);
 
 it("continues retained archive reads after expanded recovery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -260,7 +305,7 @@ it("continues retained archive reads after expanded recovery", async () => {
 });
 
 it.each([4000, 10_000])(
-  "recovers retained archive messages at the Gateway byte cap (preview=%i)",
+  "recovers retained archive messages across bounded pages (preview=%i)",
   async (preview) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = "x".repeat(6000);

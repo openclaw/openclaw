@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import pLimit from "p-limit";
 import { Type } from "typebox";
 import { ArrayOptions, ObjectOptions } from "typebox/type";
-import { CHAT_HISTORY_MAX_ENTRIES } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import {
   ChatHistoryParamsSchema,
   ChatPendingInputsPageSchema,
@@ -16,14 +14,10 @@ import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/s
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isToolResultEnvelope } from "../../gateway/chat-display-projection.canvas.js";
 import {
-  DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   isChatHistoryToolActivityBlock,
   markChatHistoryDisplayTruncated,
 } from "../../gateway/chat-display-projection.helpers.js";
-import {
-  sanitizeChatHistoryContentBlock,
-  sanitizeChatHistoryMessage,
-} from "../../gateway/chat-display-projection.sanitize.js";
+import { sanitizeChatHistoryContentBlock } from "../../gateway/chat-display-projection.sanitize.js";
 import {
   decodeChatHistoryPageCursor,
   encodeChatHistoryPageCursor,
@@ -204,7 +198,7 @@ const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
-    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
+    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor" | "readWindow"
   > & { offset?: number; windowReset?: boolean };
 
 function sameHistorySource(page: HistoryPage, cursor: string) {
@@ -228,19 +222,10 @@ function tailCursor(page: HistoryPage) {
     : undefined;
 }
 
-function pageDigest(messages: unknown[], maxChars?: number) {
-  const prefix =
-    maxChars === undefined
-      ? messages
-      : messages.map((row) => sanitizeChatHistoryMessage(row, maxChars).message);
-  return createHash("sha256").update(JSON.stringify(prefix)).digest("base64url");
-}
-
 async function continueConversationPage(
   page: HistoryPage,
   offset: number,
   history: ConversationHistoryPage | undefined,
-  projectionMaxChars: number,
   readOlder: (cursor: string, limit?: number) => Promise<HistoryPage>,
 ): Promise<HistoryPage> {
   const reset = { messages: [], windowReset: true };
@@ -253,34 +238,30 @@ async function continueConversationPage(
     return reset;
   }
   if (!history.olderCursor) {
-    const nextOffset = page.hasMore ? page.nextOffset : page.totalMessages;
     if (
-      !history.replay ||
-      page.offset !== 0 ||
-      page.totalMessages !== history.total ||
-      nextOffset === undefined ||
-      nextOffset <= offset ||
-      page.messages.length < history.replay.messageCount ||
-      pageDigest(
-        page.messages.slice(page.messages.length - history.replay.messageCount),
-        projectionMaxChars > history.replay.maxChars ? history.replay.maxChars : undefined,
-      ) !== history.replay.digest
+      !history.readWindow ||
+      page.readWindow !== history.readWindow ||
+      page.offset !== offset ||
+      page.totalMessages !== history.total
     ) {
       return reset;
     }
-    return {
-      ...page,
-      olderCursor: undefined,
-      newerCursor: undefined,
-      offset,
-      messages: page.messages.slice(0, page.messages.length - history.replay.messageCount),
-    };
+    return { ...page, olderCursor: undefined, newerCursor: undefined };
   }
-  if (!history.tailCursor || !sameHistorySource(page, history.olderCursor)) {
+  if (!history.tailCursor) {
     return reset;
   }
   const anchored =
     page.totalMessages === history.total ? undefined : await readOlder(history.olderCursor);
+  if (
+    anchored
+      ? !sameHistorySource(anchored, history.olderCursor) ||
+        anchored.hasMore ||
+        anchored.olderCursor === history.olderCursor
+      : !sameHistorySource(page, history.olderCursor)
+  ) {
+    return reset;
+  }
   const tail =
     anchored && history.tailCursor === history.olderCursor
       ? anchored
@@ -290,13 +271,6 @@ async function continueConversationPage(
   }
   if (!anchored) {
     return page;
-  }
-  if (
-    !sameHistorySource(anchored, history.olderCursor) ||
-    anchored.hasMore ||
-    anchored.olderCursor === history.olderCursor
-  ) {
-    return reset;
   }
   const seq = decodeChatHistoryPageCursor(anchored.olderCursor)?.seq;
   const nextOffset = seq === undefined ? history.total : history.total - seq + 1;
@@ -879,11 +853,6 @@ export function createSessionsHistoryTool(opts?: {
           let firstPageOffset: number | undefined;
           let skippedCoveredPages = 0;
           const tracked = read && !view && !cursor ? conversationReadActivity.get(read) : undefined;
-          let projectionMaxChars = Math.max(
-            DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
-            maxChars ?? 0,
-            readOffset ? (tracked?.history?.replay?.maxChars ?? 0) : 0,
-          );
           const fetchPage = (
             readLimit: number | undefined,
             readCursor: string | undefined,
@@ -895,7 +864,7 @@ export function createSessionsHistoryTool(opts?: {
                 sessionKey: resolvedKey,
                 ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
                 limit: readLimit,
-                ...(tracked || maxChars !== undefined ? { maxChars: projectionMaxChars } : {}),
+                ...(maxChars !== undefined ? { maxChars } : {}),
                 ...(position !== undefined && !readCursor ? { offset: position } : {}),
                 ...(readCursor ? { cursor: readCursor } : {}),
                 ...(pendingBefore !== undefined ? { pendingBefore } : {}),
@@ -946,45 +915,17 @@ export function createSessionsHistoryTool(opts?: {
           }
           let history = tracked?.history;
           for (;;) {
-            const response =
-              readOffset && history?.replay
-                ? await readPage(
-                    Math.min(CHAT_HISTORY_MAX_ENTRIES, readOffset + (pageLimit ?? 200)),
-                    undefined,
-                    0,
-                  )
-                : await readPage(pageLimit, cursor);
-            if (
-              history?.replay &&
-              readOffset &&
-              pageLimit === 1 &&
-              maxChars === 64_000 &&
-              !response.windowReset &&
-              response.offset === 0 &&
-              response.totalMessages === history.total &&
-              response.hasMore &&
-              response.nextOffset !== undefined &&
-              response.nextOffset <= readOffset &&
-              projectionMaxChars > history.replay.maxChars
-            ) {
-              projectionMaxChars = Math.max(history.replay.maxChars, projectionMaxChars / 2);
-              continue;
-            }
+            const response = await readPage(pageLimit, cursor);
             let page =
               tracked && readOffset
-                ? await continueConversationPage(
-                    response,
-                    readOffset,
-                    history,
-                    projectionMaxChars,
-                    (position, size) => readPage(size ?? pageLimit, position),
+                ? await continueConversationPage(response, readOffset, history, (position, size) =>
+                    readPage(size ?? pageLimit, position),
                   )
                 : response;
             if (tracked && page.windowReset) {
               page = { messages: [], windowReset: true, offset: 0 };
             }
             if (tracked) {
-              const replayMaxChars = history?.replay?.maxChars ?? projectionMaxChars;
               tracked.next =
                 page.totalMessages === undefined
                   ? undefined
@@ -992,21 +933,7 @@ export function createSessionsHistoryTool(opts?: {
                       olderCursor: page.olderCursor,
                       tailCursor: readOffset ? history?.tailCursor : tailCursor(page),
                       total: page.totalMessages,
-                      replay:
-                        !page.olderCursor &&
-                        !page.newerCursor &&
-                        page.hasMore &&
-                        response.offset === 0 &&
-                        page.nextOffset !== undefined
-                          ? {
-                              digest: pageDigest(
-                                response.messages,
-                                projectionMaxChars > replayMaxChars ? replayMaxChars : undefined,
-                              ),
-                              maxChars: replayMaxChars,
-                              messageCount: response.messages.length,
-                            }
-                          : undefined,
+                      readWindow: page.readWindow,
                     };
             }
             windowReset ||= page.windowReset === true;

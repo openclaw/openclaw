@@ -227,6 +227,7 @@ export async function readChatHistoryPageKernel(
               sessionId,
               source,
               ...(readPage.historical ? { historical: true } : {}),
+              tailId: params.pageCursor?.tailId,
               direction,
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,

@@ -47,6 +47,7 @@ import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
   messages: unknown[];
+  readWindow?: string;
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
   responseHistoryBytes: number;
@@ -72,7 +73,7 @@ export type ChatHistoryPageCursor = {
 
 export type ChatHistoryPageAnchor = Pick<
   ChatHistoryPageCursor,
-  "sessionId" | "source" | "historical" | "resetSeq"
+  "sessionId" | "source" | "historical" | "resetSeq" | "tailId"
 > & {
   direction?: ChatHistoryPageCursor["direction"];
   hasOlder: boolean;

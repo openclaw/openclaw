@@ -61,6 +61,7 @@ type CachedIndex = {
   database?: EngineConnection;
   key: string;
   cursorKey: string;
+  prefixKey?: { count: number; key: string };
   index: CliHistoryIndex;
   release: () => void;
   readWindow?: TranscriptReadWindow;
@@ -227,17 +228,20 @@ export async function prepareCliSessionHistoryReader(
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
+  const keyForWindow = (
+    window: Pick<CachedIndex, "index" | "displaySource" | "readWindow">,
+    count = window.index.count,
+  ) =>
+    JSON.stringify([
+      identity,
+      source[0],
+      params.entry?.sessionStartedAt,
+      window.displaySource,
+      window.readWindow?.latestResetRawSeq,
+      count,
+      mergedPrefix(window.index, count),
+    ]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
-  const previous =
-    cached && cached.database === revision?.database && cached.key !== key && cached.displaySource
-      ? {
-          source: cached.displaySource,
-          reset: cached.readWindow?.latestResetRawSeq,
-          count: cached.index.count,
-          prefix: mergedPrefix(cached.index, cached.index.count),
-          cursorKey: cached.cursorKey,
-        }
-      : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
     cached = undefined;
@@ -354,14 +358,7 @@ export async function prepareCliSessionHistoryReader(
         cached = {
           database: revision?.database,
           key,
-          cursorKey:
-            previous &&
-            previous.source === displaySource &&
-            previous.reset === readWindow?.latestResetRawSeq &&
-            previous.count <= index.count &&
-            previous.prefix === mergedPrefix(index, previous.count)
-              ? previous.cursorKey
-              : key,
+          cursorKey: keyForWindow({ index, displaySource, readWindow }),
           index,
           readWindow,
           displaySource,
@@ -400,8 +397,28 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
+  let windowCount = index.count;
   let { cursorKey } = cached;
   let indexCursorSource = createTranscriptDisplaySource([cursorKey]);
+  if (
+    cached.database &&
+    params.pageCursor?.direction === "older" &&
+    params.pageCursor.source !== indexCursorSource
+  ) {
+    const end = index.ordinal(params.pageCursor.tailId ?? params.pageCursor.messageId);
+    if (end !== undefined && end + 1 < index.count) {
+      const count = end + 1;
+      if (cached.prefixKey?.count !== count) {
+        cached.prefixKey = { count, key: keyForWindow(cached, count) };
+      }
+      const prefixSource = createTranscriptDisplaySource([cached.prefixKey.key]);
+      if (params.pageCursor.source === prefixSource) {
+        cursorKey = cached.prefixKey.key;
+        indexCursorSource = prefixSource;
+        windowCount = count;
+      }
+    }
+  }
   if (
     params.pageCursor &&
     params.pageCursor.source !== indexCursorSource &&
@@ -488,11 +505,11 @@ export async function prepareCliSessionHistoryReader(
     return messages;
   };
   const page = async (options: SessionTranscriptPageOptions) => {
-    const end = resolveTranscriptPageEnd(index.count, options);
+    const end = resolveTranscriptPageEnd(windowCount, options);
     const start = Math.max(0, end - Math.max(1, options.maxMessages));
     return {
       messages: await readRange(start, end, options.maxBytes),
-      totalMessages: index.count,
+      totalMessages: windowCount,
       activeLeafEntryId: cached.leafEventId,
       transcriptSource: "active" as const,
       displaySource: cursorKey,
@@ -566,16 +583,17 @@ export async function prepareCliSessionHistoryReader(
         const ordinal = index.ordinal(options.messageId);
         if (
           ordinal === undefined ||
+          ordinal >= windowCount ||
           canonicalAnchorPage ||
           (params.pageCursor !== undefined && params.pageCursor.source !== indexCursorSource)
         ) {
           canonicalAnchorPage = true;
           return await readers.readSessionMessagesAroundIdWithStatsAsync(anchorScope, options);
         }
-        const range = resolveHistoryAnchorPageRange(index.count, ordinal, options);
+        const range = resolveHistoryAnchorPageRange(windowCount, ordinal, options);
         return {
           messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
-          totalMessages: index.count,
+          totalMessages: windowCount,
           found: true,
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,

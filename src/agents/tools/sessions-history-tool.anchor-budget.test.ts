@@ -614,10 +614,10 @@ it.each([false, true])("keeps navigation at the cursor limit (historical=%s)", (
 });
 
 it.each(["complete", "changed", "clipped"])(
-  "validates cursor-free recovery under the Gateway byte cap: %s",
+  "validates cursor-free source identity and bounded recovery: %s",
   async (scenario) => {
     const sessionKey = "agent:main:editing";
-    const target = "x".repeat(scenario === "clipped" ? 55_000 : 9000);
+    const target = "x".repeat(scenario === "clipped" ? 100_000 : 9000);
     const rows = [
       { role: "user", timestamp: 1, content: target, __openclaw: { seq: 1 } },
       ...Array.from({ length: 10 }, (_, i) => ({
@@ -652,6 +652,12 @@ it.each(["complete", "changed", "clipped"])(
           {
             messages,
             pagination: { offset, totalMessages: rows.length, rawPageMessages: messages.length },
+            anchor: {
+              sessionId: "chat",
+              source: typeof rows[10]?.content === "string" ? "replacement" : "original",
+              hasOlder: offset + messages.length < rows.length,
+              hasNewer: offset > 0,
+            },
           },
           { entry: undefined, maxHistoryBytes: 512 * 1024, messageId: undefined },
         ),
@@ -691,16 +697,27 @@ it("ignores late replies after a restart and leaves a sibling chat publishable",
     key,
     3,
     (req) => {
-      const { sessionKey, limit = 1 } = req.params as { sessionKey: string; limit?: number };
+      const {
+        sessionKey,
+        limit = 1,
+        offset = 0,
+      } = req.params as {
+        sessionKey: string;
+        limit?: number;
+        offset?: number;
+      };
       if (sessionKey === sibling) {
         return stable(req);
       }
+      const end = Math.max(0, rows.length - offset);
+      const start = Math.max(0, end - limit);
       return {
-        messages: rows.slice(-limit),
+        messages: rows.slice(start, end),
+        readWindow: JSON.stringify(rows),
         totalMessages: rows.length,
-        offset: 0,
-        hasMore: limit < rows.length,
-        nextOffset: limit,
+        offset,
+        hasMore: start > 0,
+        nextOffset: rows.length - start,
       };
     },
     { sibling },

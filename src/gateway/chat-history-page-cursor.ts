@@ -120,7 +120,10 @@ export function resolveChatHistoryPageCursors(
         ? { seq: cappedOlder ? firstCappedSeq : anchor.oldestSeq }
         : {}),
     };
-    const tailId = direction === "older" && !anchor.hasNewer ? anchor.newestMessageId : undefined;
+    const tailId =
+      direction === "older"
+        ? (anchor.tailId ?? (!anchor.hasNewer ? anchor.newestMessageId : undefined))
+        : undefined;
     return (
       (tailId ? encodeChatHistoryPageCursor({ ...learningCursor, tailId }) : undefined) ??
       encodeChatHistoryPageCursor(learningCursor) ??
