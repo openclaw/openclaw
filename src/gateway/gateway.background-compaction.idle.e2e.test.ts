@@ -633,12 +633,19 @@ describe("late return with a utility model (400k)", () => {
     await waitForSessionMaintenance(key);
     const owed = stored(key)?.idleSummary?.source.entryId;
     expect(owed).toBeDefined();
+    for (const size of [120_000, 200_000, 250_000]) {
+      await send(key, `Worked on until ${size} ${"detail ".repeat(60_000)}`, size);
+      await waitForSessionMaintenance(key);
+    }
+    expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
+    expect(compactions(key)).toBe(1);
 
     vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
     requests.length = 0;
     await send(key, "Asked the next day", 20_000);
     await waitForSessionMaintenance(key);
     expect(requests).not.toContain("summary");
+    expect(answers.at(-1)).toContain("Earlier messages omitted.");
     expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
     expect(compactions(key)).toBe(1);
   }, 180_000);
