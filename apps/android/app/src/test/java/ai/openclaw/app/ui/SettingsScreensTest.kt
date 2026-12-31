@@ -422,12 +422,10 @@ class SettingsScreensTest {
 
   @Test
   fun accentSwatchDescriptionsNameDefaultAndEveryColor() {
-    val descriptions =
-      (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentSwatchDescription)
+    val descriptions = (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentName)
 
-    assertEquals(appearanceAccentPalette.size + 1, descriptions.toSet().size)
-    assertEquals("Accent color, Default", descriptions.first())
-    assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
+    assertEquals(listOf("Theme default", "Yellow", "Red", "Coral", "Amber", "Mint", "Teal", "Blue", "Violet", "Pink"), descriptions)
+    assertEquals("#267C93", appearanceAccentName(0xFF267C93))
   }
 
   private fun settingsSource(fileName: String): String {
