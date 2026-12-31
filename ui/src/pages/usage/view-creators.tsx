@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -9,6 +9,7 @@ import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx"
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createResizeObserver } from "../../lib/reactive/observers.ts";
 import type { CreatorModel } from "./creator-model.ts";
 import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps } from "./types.ts";
@@ -300,7 +301,26 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const showTable = () =>
     Boolean(props.modelScope) || props.groups.length > 1 || props.selectedKey !== null;
   const hasMore = () => groups().length > 8;
-  const refreshing = () => props.modelScope?.refreshing;
+  const [panel, setPanel] = createSignal<HTMLDivElement>();
+  const [rankingHeight, setRankingHeight] = createSignal<number>();
+  createResizeObserver(
+    () => {
+      const element = panel();
+      return element && props.modelScope?.rows?.length && typeof ResizeObserver === "function"
+        ? [element]
+        : [];
+    },
+    ([entry]) => {
+      const height = entry?.borderBoxSize[0]?.blockSize;
+      if (height) {
+        setRankingHeight(height);
+      }
+    },
+    { box: "border-box" },
+  );
+  const refreshing = () =>
+    props.modelScope?.refreshing ||
+    Boolean(props.modelScope?.loading && !props.modelScope.rows && rankingHeight());
   const showPicker = () =>
     Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 0);
   return (
@@ -322,12 +342,19 @@ export function UsageCreators(props: UsageCreatorsProps) {
               </div>
             </Show>
             <div
+              ref={setPanel}
               class="usage-panel usage-creators"
               hidden={refreshing()}
               inert={refreshing()}
               style={
                 refreshing()
-                  ? { display: "block", visibility: "hidden", "grid-area": "1 / 1" }
+                  ? {
+                      display: "block",
+                      visibility: "hidden",
+                      "grid-area": "1 / 1",
+                      "min-height":
+                        !groups().length && rankingHeight() ? `${rankingHeight()}px` : undefined,
+                    }
                   : undefined
               }
             >
