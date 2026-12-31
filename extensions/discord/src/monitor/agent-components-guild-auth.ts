@@ -16,6 +16,7 @@ import type {
 } from "./agent-components.types.js";
 import {
   normalizeDiscordAllowList,
+  normalizeDiscordDisplaySlug,
   resolveDiscordAllowListMatch,
   resolveDiscordChannelConfigWithFallback,
   resolveDiscordChannelPolicyCommandAuthorizer,
@@ -47,7 +48,9 @@ function resolveComponentGuildContext(params: {
     channelSlug: channelCtx.channelSlug,
     parentId: channelCtx.parentId,
     parentName: params.parentName ?? channelCtx.parentName,
-    parentSlug: channelCtx.parentSlug || undefined,
+    parentSlug: params.parentName
+      ? normalizeDiscordDisplaySlug(params.parentName)
+      : channelCtx.parentSlug || undefined,
     scope: channelCtx.isThread ? "thread" : "channel",
   });
   const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({

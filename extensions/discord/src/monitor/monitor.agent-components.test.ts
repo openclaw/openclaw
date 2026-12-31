@@ -343,11 +343,13 @@ async function tapInThread(params: {
   fetchChannel: (id: string) => Promise<unknown>;
   isPolicyCurrent?: () => boolean;
   allowFrom?: string[];
+  components?: ReturnType<typeof sendMarked>;
 }) {
   const cfg: OpenClawConfig = {
     channels: { discord: { groupPolicy: "allowlist", guilds: { "145": params.guild } } },
   };
-  const components = sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
+  const components =
+    params.components ?? sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
   const result = await tap({
     components,
     customId: controlIds(components)[0]!,
@@ -381,6 +383,7 @@ async function tapInThread(params: {
 const missing = async () => {
   throw new Error("Unknown Channel");
 };
+const cafe = async () => ({ type: ChannelType.GuildText, name: "café" });
 const tryAgain = "Could not load this thread's channel. Try this interaction again.";
 const unauthorized = "You are not authorized to use this button.";
 const deny = { tools: { deny: ["exec"] } };
@@ -400,8 +403,23 @@ it.each([
   {
     name: "the deny of a parent channel with an accent in its name",
     guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
-    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "café" }),
+    fetchChannel: cafe,
     expected: deny.tools,
+  },
+  {
+    name: "the allow of a parent channel with an accent that lists the sender",
+    guild: {
+      ...deny,
+      channels: { "*": {}, café: { ...allow, users: ["123456789"] }, caf: {} },
+    },
+    fetchChannel: cafe,
+    expected: allow.tools,
+  },
+  {
+    name: "the allow of a parent channel with an accent beside a disabled channel",
+    guild: { ...deny, channels: { "*": {}, café: allow, caf: { enabled: false } } },
+    fetchChannel: cafe,
+    expected: allow.tools,
   },
   {
     name: "the deny of a parent channel named with digits",
@@ -468,6 +486,11 @@ it.each([
   { name: "a disabled parent channel", channels: { "*": {}, lobby: { enabled: false } } },
   { name: "a parent channel without the sender", channels: { "*": {}, lobby: { users: ["1"] } } },
   {
+    name: "a parent channel with an accent without the sender",
+    channels: { "*": {}, café: { users: ["1"] }, caf: {} },
+    fetchChannel: cafe,
+  },
+  {
     name: "a parent channel that can't be loaded",
     channels: { "*": {}, lobby: {} },
     fetchChannel: missing,
@@ -516,7 +539,12 @@ it("keeps the wildcard entry's prompt and command rights for an accepted button"
 it("accepts the next click after the parent channel loaded too slowly", async () => {
   const load = createDeferred<unknown>();
   const fetchChannel = vi.fn(() => load.promise);
-  const params = { parentId: "9001", guild: { channels: { "*": {}, lobby: deny } }, fetchChannel };
+  const params = {
+    parentId: "9001",
+    guild: { channels: { "*": {}, lobby: deny } },
+    fetchChannel,
+    components: sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]),
+  };
   const first = await tapInThread(params);
 
   expect(first.update).not.toHaveBeenCalled();
@@ -525,6 +553,7 @@ it("accepts the next click after the parent channel loaded too slowly", async ()
   await load.promise;
   const { policy } = await tapInThread(params);
 
+  expect(dispatchReplyMock).toHaveBeenCalledOnce();
   expect(policy).toEqual(deny.tools);
   expect(fetchChannel).toHaveBeenCalledTimes(1);
 });
