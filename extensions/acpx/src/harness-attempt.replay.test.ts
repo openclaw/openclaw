@@ -111,6 +111,7 @@ async function resumeAfterInterruptedRequest(
     ensured?: unknown[];
     bindings?: NativeSessionBindings;
     cancelAtEnsure?: AbortController;
+    abortSignal?: AbortSignal;
     closePrevious?: (target: unknown) => void;
   },
   recorded = true,
@@ -190,7 +191,7 @@ async function resumeAfterInterruptedRequest(
   let persisted = false;
   const attempt = {
     agentId,
-    abortSignal: host?.cancelAtEnsure?.signal,
+    abortSignal: host?.abortSignal ?? host?.cancelAtEnsure?.signal,
     config: {},
     hostCapabilities: {
       assertActive: () => {},
@@ -397,6 +398,44 @@ it("abandons a cancelled candidate before releasing its uncommitted worker", asy
     },
   );
   expect(publish).not.toHaveBeenCalled();
+  expect(abandon).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^agent:agent-1:harness:acp-fixture:/),
+    pending,
+    expect.any(Function),
+  );
+});
+
+it("clears a cancelled publication through the pending-candidate comparison", async () => {
+  const pending = {
+    expectedRevision: "initial",
+    operationId: "request-1",
+    candidateRevision: "candidate-1",
+  };
+  const controller = new AbortController();
+  const publish = vi.fn<NativeSessionBindings["publish"]>(async (_key, _pending, assertCurrent) => {
+    controller.abort();
+    assertCurrent();
+  });
+  const abandon = vi.fn<NativeSessionBindings["abandon"]>(async (_key, _pending, assertCurrent) => {
+    assertCurrent();
+    return true;
+  });
+  await resumeAfterInterruptedRequest(
+    [input("current", "CURRENT question", "run-current")],
+    { sessionOrigin: "new" },
+    {
+      earlier: undefined,
+      refused: "kind: 'aborted'",
+      abortSignal: controller.signal,
+      bindings: {
+        read: async () => ({ revision: "initial", pending }),
+        reserve: vi.fn(),
+        abandon,
+        publish,
+      },
+    },
+  );
+  expect(publish).toHaveBeenCalledOnce();
   expect(abandon).toHaveBeenCalledExactlyOnceWith(
     expect.stringMatching(/^agent:agent-1:harness:acp-fixture:/),
     pending,

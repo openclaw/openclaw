@@ -2474,7 +2474,7 @@ export async function runAcpHarnessAttempt(params: {
     decideSteerGate("closed");
     clearTimeout(timer);
     if (failure || signal.aborted) {
-      if (refresh && !publicationStarted) {
+      if (refresh) {
         try {
           if (
             await params.bindings?.abandon(bindingKey, refresh, () =>
