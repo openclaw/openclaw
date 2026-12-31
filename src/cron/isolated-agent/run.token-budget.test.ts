@@ -101,7 +101,11 @@ describe("runCronIsolatedAgentTurn token budget", () => {
       meta: { agentMeta: {} },
       ...(waiting && {
         acceptedSessionSpawns: [
-          { runId: "helper", childSessionKey: "agent:main:subagent:helper", expectsReply: true },
+          {
+            runId: "helper",
+            childSessionKey: "agent:main:subagent:helper",
+            expectsCompletionMessage: true,
+          },
         ],
       }),
     });
