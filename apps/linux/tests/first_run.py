@@ -11,7 +11,8 @@ runtime and a synthetic installer without installing a host Gateway service.
 --inline-browser uses a synthetic saved Gateway to exercise native child WebViews
 and requires xdotool for real pointer input.
 --window-chrome checks dragging, resizing, and window controls with xdotool and Openbox.
---gateway-switch checks saved connections, native windows and the private credential vault.
+--gateway-switch checks link registration in its own session, then saved connections,
+native windows and the private credential vault.
 --gateway-onboarding checks automatic first run and native authority under a Gateway base path.
 --quick-chat checks real Quick Chat streaming, disclosure, drafts and agent selection
 and requires a private gnome-keyring-daemon.
@@ -214,7 +215,7 @@ def interrupted(signum, _frame):
     raise RuntimeError(f"Native first-run smoke interrupted by signal {signum}")
 
 
-def drive(binary, *, remote_only, local_start_failure, inline_browser, window_chrome, gateway_switch, gateway_onboarding, quick_chat, desktop_sharing, artifacts_dir):
+def drive(binary, *, remote_only, local_start_failure, inline_browser, window_chrome, gateway_switch, gateway_onboarding, quick_chat, desktop_sharing, artifacts_dir, link_registration=False):
     try:
         import gi
 
@@ -279,9 +280,10 @@ def drive(binary, *, remote_only, local_start_failure, inline_browser, window_ch
         inline_fixture = WindowChromeFixture(artifacts_dir)
         inline_fixture.start()
     elif gateway_switch:
-        from gateway_switch import GatewaySwitchFixture
+        from gateway_switch import GatewaySwitchFixture, LinkRegistrationFixture
 
-        inline_fixture = GatewaySwitchFixture(artifacts_dir)
+        fixture = LinkRegistrationFixture if link_registration else GatewaySwitchFixture
+        inline_fixture = fixture(artifacts_dir)
         inline_fixture.start()
         # Keep GTK resources available without importing the host's desktop
         # entries or MIME preferences into the app or the test's URL openers.
@@ -349,6 +351,7 @@ def main():
         "--artifacts-dir", type=Path,
         help="Retain a screenshot of the final native state (requires ImageMagick)",
     )
+    parser.add_argument("--link-registration", action="store_true", help=argparse.SUPPRESS)
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument(
         "--remote-only",
@@ -411,6 +414,8 @@ def main():
         if not all(os.access(f"/usr/bin/{tool}", os.X_OK) for tool in ("import", "identify")):
             parser.error("Screenshot capture requires ImageMagick's import and identify")
 
+    if args.link_registration and not (args.driver and args.gateway_switch):
+        parser.error("Link registration is a Gateway switch driver phase")
     if args.driver:
         drive(
             binary,
@@ -419,6 +424,7 @@ def main():
             inline_browser=args.inline_browser,
             window_chrome=args.window_chrome,
             gateway_switch=args.gateway_switch,
+            link_registration=args.link_registration,
             gateway_onboarding=args.gateway_onboarding,
             quick_chat=args.quick_chat,
             desktop_sharing=args.desktop_sharing,
@@ -428,6 +434,14 @@ def main():
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupted)
+    # The registration matrix restarts the desktop hundreds of times. Give
+    # it its own HOME, bus and bounded driver before the storage scenario.
+    if args.gateway_switch:
+        run_driver(args, binary, link_registration=True)
+    run_driver(args, binary)
+
+
+def run_driver(args, binary, *, link_registration=False):
     with tempfile.TemporaryDirectory(prefix="openclaw-first-run-") as directory:
         root = Path(directory)
         # Allowlisting drops CLI/config overrides, credentials and existing desktop state.
@@ -483,9 +497,15 @@ def main():
             command.append("--quick-chat")
         if args.desktop_sharing:
             command.append("--desktop-sharing")
-        if args.artifacts_dir:
-            command.extend(["--artifacts-dir", str(args.artifacts_dir)])
+        artifacts = args.artifacts_dir
+        if link_registration:
+            command = ["dbus-run-session", "--", *command, "--link-registration"]
+            if artifacts:
+                artifacts = artifacts / "registration"
+        if artifacts:
+            command.extend(["--artifacts-dir", str(artifacts)])
         command.append(str(binary))
+        started = time.monotonic()
         worker = subprocess.Popen(
             command,
             cwd=root,
@@ -493,6 +513,7 @@ def main():
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+        scenario = "Link registration" if link_registration else "Native first-run"
         passed = False
         try:
             try:
@@ -500,10 +521,12 @@ def main():
                 timeout = 240 if args.desktop_sharing else 120
                 code = worker.wait(timeout=timeout)
             except subprocess.TimeoutExpired as error:
-                raise RuntimeError(f"Native first-run driver exceeded {timeout} seconds") from error
+                raise RuntimeError(f"{scenario} driver exceeded {timeout} seconds") from error
             if code:
-                raise RuntimeError(f"Native first-run driver exited with {code}")
+                raise RuntimeError(f"{scenario} driver exited with {code}")
             passed = True
+            if args.gateway_switch:
+                print(f"{scenario} driver finished in {time.monotonic() - started:.3f}s", flush=True)
         finally:
             try:
                 try:
