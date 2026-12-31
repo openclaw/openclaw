@@ -64,13 +64,13 @@ internal fun GatewayAdditionDialog(
     }
   }
 
-  ConnectDialog(onDismissRequest = ::back, title = nativeString("Connect Gateway"), modifier = Modifier.testTag("gateway-addition")) {
+  ConnectDialog(onDismissRequest = { back() }, title = nativeString("Connect Gateway"), modifier = Modifier.testTag("gateway-addition")) {
     when {
       review != null -> {
         GatewayDestinationReview(
           viewModel = viewModel,
           state = review,
-          onCancel = ::cancel,
+          onCancel = { cancel() },
           enabled = !handoff.pending,
           error =
             when (proxySaveFailure) {
@@ -87,7 +87,7 @@ internal fun GatewayAdditionDialog(
       step == GatewayAdditionStep.Manual -> {
         ManualGatewayScreen(
           form = form,
-          onBack = ::back,
+          onBack = { back() },
           onTest = {
             val plan =
               form.resolve {
@@ -107,7 +107,7 @@ internal fun GatewayAdditionDialog(
       else -> {
         GatewaySetupMethods(
           state = methods,
-          onBack = ::back,
+          onBack = { back() },
           onManual = { step = GatewayAdditionStep.Manual },
           onSetupCode = { code, source ->
             val config = resolveGatewayConnectConfig(true, code, "", "", false, "", "", "")
