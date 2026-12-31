@@ -51,8 +51,24 @@ export type CliPreToolText = Pick<
   offset: number;
 };
 
+export type CliReplyRange = {
+  kind: "native" | "held" | "pending" | "commentary";
+  start: number;
+  end: number;
+  text: string;
+  externalId?: string;
+  timestamp: number;
+  tainted?: boolean;
+};
+
+export type CliReplySegment = {
+  text: string;
+  ranges: CliReplyRange[];
+};
+
 export type CliOutput = {
   text: string;
+  restartSegments?: CliReplySegment[];
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];

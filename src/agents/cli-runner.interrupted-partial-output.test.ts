@@ -1,11 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliSessionBinding } from "../config/sessions.js";
 import * as transcript from "../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeStopHookFeedback,
+  claudeStreamEvent,
+  claudeTextDelta,
+  createClaudeParser,
+  finishCliFrames,
+} from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { createCliStreamRefusalError } from "./cli-runner/exit-error.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
+import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "./failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -41,6 +54,240 @@ beforeEach(() => {
 });
 
 describe("runPreparedCliAgent interrupted partial output", () => {
+  const record = (text: string, id = "native") => ({
+    type: "assistant",
+    uuid: id,
+    message: { id, role: "assistant", content: [{ type: "text", text }] },
+  });
+  const held = (result: string) => ({ type: "result", result, openclaw_interim_result: true });
+  const tool = [
+    claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+    claudeBlockStop(1),
+    claudeMessageStop(),
+  ];
+  const note = "Reading the file.";
+  const start = [claudeMessageStart("first"), claudeTextDelta("First."), record("First.", "first")];
+  const opening = [claudeMessageStart("opening"), claudeTextDelta("Opening.")];
+  const narration = [claudeMessageStart("note"), claudeTextDelta(note), ...tool];
+  const done = [claudeMessageStart("done"), claudeTextDelta("Done.")];
+  const reject = [
+    claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+    claudeMessageStop(),
+    claudeStopHookFeedback,
+  ];
+  it.each([
+    {
+      name: "uncovered paragraphs between held records",
+      frames: [
+        ...start,
+        ...done,
+        record("Done.", "done"),
+        held("First.\n\nOpening.\n\nDone.\n\nLast."),
+      ],
+      expected: ["First.", "Opening.", "Done.", "Last."],
+    },
+    {
+      name: "accepted text before a refused unfinished segment",
+      frames: [...opening, claudeMessageStart(), claudeTextDelta('<invoke name="Read">')],
+      expected: ["Opening."],
+    },
+    {
+      name: "accepted text before a native Stop-hook rejection",
+      frames: [
+        ...opening,
+        claudeMessageStart("discard"),
+        claudeTextDelta("Rejected."),
+        record("Rejected.", "discard"),
+        ...reject,
+      ],
+      expected: ["Opening."],
+    },
+    {
+      name: "only the valid prefix of a pending message",
+      frames: [
+        ...start,
+        held("First."),
+        claudeMessageStart(),
+        claudeTextDelta('Safe.\n<invoke name="Read">'),
+      ],
+      expected: ["First.", "Safe."],
+    },
+    {
+      name: "held prefix",
+      frames: [
+        ...opening,
+        claudeMessageStart("last"),
+        claudeTextDelta("Read complete."),
+        record("Read complete.", "last"),
+        held("Opening.\n\nRead complete."),
+      ],
+      expected: ["Opening.", "Read complete."],
+    },
+    {
+      name: "uncovered text before a later record",
+      frames: [...start, ...opening, ...narration, ...done, record("Done.", "done")],
+      expected: ["First.", "Opening.", note, "Done."],
+    },
+    {
+      name: "delivered interim followed by pending text",
+      frames: [...start, held("First."), ...done],
+      receipt: "First.",
+      expected: ["Done."],
+    },
+    {
+      name: "raw tool protocol after a held reply",
+      frames: [
+        ...start,
+        held("First."),
+        claudeMessageStart(),
+        claudeTextDelta('<invoke name="Read">'),
+      ],
+      expected: ["First."],
+    },
+    {
+      name: "accepted answer before Stop-hook rejection",
+      frames: [
+        ...opening,
+        held("Opening."),
+        claudeMessageStart("discard"),
+        claudeTextDelta("Rejected."),
+        record("Rejected.", "discard"),
+        ...reject,
+        ...done,
+      ],
+      expected: ["Opening.", "Done."],
+    },
+    {
+      name: "narration once in stream order",
+      frames: [...start, ...opening, ...narration, ...done],
+      expected: ["First.", "Opening.", note, "Done."],
+    },
+    {
+      name: "read is not inside Already",
+      frames: [
+        claudeMessageStart(),
+        claudeTextDelta("Already checked."),
+        claudeMessageStart("read"),
+        claudeTextDelta("read"),
+        record("read", "read"),
+        held("Already checked.\n\nread"),
+      ],
+      expected: ["Already checked.", "read"],
+    },
+    {
+      name: "paragraphs around a native record",
+      frames: [
+        claudeMessageStart("middle"),
+        claudeTextDelta("Middle."),
+        record("Middle.", "middle"),
+        held("First.\n\nMiddle.\n\nLast."),
+      ],
+      expected: ["First.", "Middle.", "Last."],
+    },
+    {
+      name: "whole held receipt before a separate tail",
+      frames: [...start, held("First. More."), ...done],
+      receipt: "First. More.",
+      expected: ["Done."],
+    },
+    {
+      name: "unrecorded interim and rejected protocol",
+      frames: [
+        ...opening,
+        held("Opening."),
+        claudeMessageStart(),
+        claudeTextDelta('<parameter name="file">'),
+      ],
+      expected: ["Opening."],
+    },
+    {
+      name: "native commentary remains commentary",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta(note),
+        {
+          ...record(note, "note"),
+          message: {
+            id: "note",
+            content: [
+              { type: "text", text: note },
+              { type: "tool_use", id: "read", name: "Read", input: {} },
+            ],
+          },
+        },
+        ...done,
+      ],
+      expected: [note, "Done."],
+      commentary: true,
+    },
+  ])("restarts with $name", async ({ frames, receipt, expected, commentary }) => {
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart",
+      sessionId: "restart",
+      storePath: "store",
+    };
+    const context = buildPreparedCliRunContext({ sessionTarget: target });
+    const stop = new AbortController();
+    const reason = createAgentRunRestartAbortError();
+    context.params.persistAssistantTranscript = true;
+    context.params.abortSignal = stop.signal;
+    context.params.assertCurrent = () => stop.signal.throwIfAborted();
+    using append = vi
+      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+      .mockResolvedValue({ ok: true, target, messageId: "reply" });
+    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({
+        onNativeReply: options?.onNativeReply,
+        onNativeReplyRejected: options?.onNativeReplyRejected,
+        onNativeReplyPhase: options?.onNativeReplyPhase,
+      });
+      finishCliFrames(parser, { type: "init", session_id: sessionId }, ...frames);
+      const output = parser.getOutput();
+      assert(output);
+      stop.abort(reason);
+      if (output.partialOutputRejected && output.errorText) {
+        throw createCliStreamRefusalError(
+          output.errorText,
+          { provider: "claude-cli", model: "sonnet", sessionId },
+          output,
+          { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
+        );
+      }
+      assert(!output.errorText);
+      return {
+        ...output,
+        terminalInterruption: { reason: "aborted" },
+        ...(receipt && {
+          didDeliverSourceReplyViaMessageTool: true,
+          messagingToolSourceReplyPayloads: [{ text: receipt, sourceReplyFinal: true }],
+        }),
+      };
+    });
+    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+    const calls = append.mock.calls.map(([row]) => row);
+    expect(calls.map(({ message }) => message)).toMatchObject(
+      expected.map((text) => ({
+        role: "assistant",
+        stopReason: "aborted",
+        content: [{ type: "text", text }],
+      })),
+    );
+    expect(new Set(calls.map((row) => row.idempotencyKey)).size).toBe(expected.length);
+    for (const [i, text] of expected.entries()) {
+      if (text === note) {
+        expect(calls[i]?.message.content).toMatchObject([
+          { textSignature: expect.stringContaining('"phase":"commentary"') },
+        ]);
+      }
+    }
+    if (commentary) {
+      expect(calls[0]?.message).toMatchObject({
+        __openclaw: { externalId: "note", cliSessionId: sessionId },
+      });
+    }
+  });
+
   const first = "Streamed before restart.";
   const second = "Another block.";
   const tail = " More text";

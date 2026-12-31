@@ -4,6 +4,7 @@ import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
   createClaudeParser,
+  claudeStopHookFeedback,
   createPluginParser,
   joinJsonlFrames,
   claudeStreamEvent,
@@ -593,6 +594,107 @@ it.each<[name: string, frames: unknown[], expected: string, commentary?: boolean
   );
   const output = parser.getOutput();
   expect(output?.rawFinalText ?? output?.text.trim()).toBe(expected);
+});
+
+it.each([
+  {
+    name: "adjacent blocks",
+    deltas: ["First.", " More."],
+    held: "First. More.",
+    positions: [
+      [0, 6],
+      [6, 12],
+    ],
+  },
+  {
+    name: "one middle paragraph",
+    deltas: ["Middle."],
+    held: "First.\n\nMiddle.\n\nLast.",
+    positions: [
+      [0, 6],
+      [8, 15],
+      [17, 22],
+    ],
+  },
+  {
+    name: "the second read",
+    deltas: ["Already checked.", "\n\nread"],
+    held: "Already checked.\n\nread",
+    positions: [
+      [0, 16],
+      [18, 22],
+    ],
+  },
+  {
+    name: "uneven paragraph separators",
+    deltas: ["Middle."],
+    held: "First.\n\n\nMiddle.\n\nLast.",
+    positions: [
+      [0, 6],
+      [9, 16],
+      [18, 23],
+    ],
+  },
+])("locates interrupted text at its real offsets for $name", ({ deltas, held, positions }) => {
+  const parser = createClaudeParser({ onNativeReply: () => {} });
+  finishFrames(
+    parser,
+    init("positions"),
+    messageStart,
+    ...deltas.flatMap((text, i) => [
+      claudeTextDelta(text),
+      { ...assistant([{ type: "text", text: text.replace(/^\n+/u, "") }]), uuid: String(i) },
+    ]),
+    result(held, { openclaw_interim_result: true }),
+  );
+  const segment = parser.getOutput()?.restartSegments?.[0];
+  assert(segment);
+  expect(segment.ranges.map(({ start, end }) => [start, end])).toEqual(positions);
+  for (const range of segment.ranges) {
+    expect(segment.text.slice(range.start, range.end)).toBe(range.text);
+  }
+});
+
+it.each([undefined, "draft"])(
+  "rewinds the stream position when a Stop hook rejects a native draft: %s",
+  (id) => {
+    const parser = createClaudeParser({ onNativeReply: () => {}, onNativeReplyRejected: () => {} });
+    finishFrames(
+      parser,
+      init("rewind"),
+      ...message("Before."),
+      claudeStreamEvent({ type: "message_start", message: { id } }),
+      "Rejected.",
+      {
+        type: "assistant",
+        message: { id, role: "assistant", content: [{ type: "text", text: "Rejected." }] },
+        uuid: "draft",
+      },
+      claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+      messageStop,
+      claudeStopHookFeedback,
+      ...message("After."),
+    );
+    const ranges = parser.getOutput()?.restartSegments?.flatMap((segment) => segment.ranges);
+    expect(ranges?.map(({ text }) => text)).toEqual(["Before.", "After."]);
+  },
+);
+
+it("keeps native-only text separate from the next streamed message", () => {
+  const parser = createClaudeParser({ onNativeReply: () => {} });
+  finishFrames(
+    parser,
+    init("native-only"),
+    { ...assistant([{ type: "text", text: "Native." }]), uuid: "native-row" },
+    ...message("Another."),
+  );
+  const segments = parser.getOutput()?.restartSegments;
+  assert(segments);
+  expect(
+    segments.flatMap((segment) =>
+      segment.ranges.map((range) => segment.text.slice(range.start, range.end)),
+    ),
+  ).toEqual(["Native.", "Another."]);
 });
 
 it("judges post-interim-result segments on their own stream state", () => {

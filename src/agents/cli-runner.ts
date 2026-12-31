@@ -24,7 +24,7 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
+import { resolveCliAssistantRows, resolveCliRestartRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import {
@@ -89,6 +89,7 @@ import {
   resolveSourceReplyDelivery,
 } from "./embedded-agent-runner/delivery-evidence.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "./failover-error.js";
+import { isCliPartialOutputRejected } from "./failover/error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -492,6 +493,28 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
+    const persistRestart = async (output: CliOutput, error: unknown) => {
+      if (
+        !turnSideEffectsDisabled &&
+        !output.yielded &&
+        !isAgentRunDirectAbortReason(error) &&
+        readAgentRunAbortCause(error) === "restart"
+      ) {
+        await persistCliAssistantTranscript({
+          runParams: params,
+          ...resolveCliRestartRows(
+            output,
+            nativeReplies.replies,
+            context.backendResolved.textTransforms?.output,
+          ),
+          modelId: context.modelId,
+          stopReason: "aborted",
+          tainted: turnTaint.observed,
+        });
+        return true;
+      }
+      return false;
+    };
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
@@ -514,6 +537,13 @@ async function runPreparedCliAgentOwned(
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
+        if (
+          refused.restartSegments &&
+          isCliPartialOutputRejected(error) &&
+          (await persistRestart(refused, params.abortSignal?.reason))
+        ) {
+          throw params.abortSignal?.reason;
+        }
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
       await nativeReplies.persistFailed(error);
@@ -532,31 +562,8 @@ async function runPreparedCliAgentOwned(
     try {
       params.assertCurrent?.();
     } catch (error) {
-      if (
-        !turnSideEffectsDisabled &&
-        !output.yielded &&
-        output.terminalInterruption &&
-        !isAgentRunDirectAbortReason(error) &&
-        readAgentRunAbortCause(error) === "restart"
-      ) {
-        const delivered = (text: string) =>
-          output.messagingToolSourceReplyPayloads?.some(
-            (reply) => reply.text?.trim() === text.trim(),
-          ) === true;
-        if (!delivered(output.text)) {
-          const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
-          await persistCliAssistantTranscript({
-            runParams: params,
-            ...resolveCliAssistantRows({
-              output: { ...output, text: tail },
-              nativeReplies: nativeReplies.replies.values(),
-              sourceReplyWasDelivered: delivered(tail),
-            }),
-            modelId: context.modelId,
-            stopReason: "aborted",
-            tainted: turnTaint.observed,
-          });
-        }
+      if (output.terminalInterruption) {
+        await persistRestart(output, error);
       }
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;

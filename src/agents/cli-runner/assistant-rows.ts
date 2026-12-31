@@ -1,7 +1,9 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
+import type { PluginTextReplacement } from "../../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
@@ -45,6 +47,63 @@ function includeStreamedNarration(
   return missing.length
     ? [...replies, ...missing].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
     : replies;
+}
+
+export type CliRestartText = {
+  position: string;
+  text: string;
+  phase?: "commentary";
+  timestamp: number;
+  tainted?: boolean;
+};
+
+export function resolveCliRestartRows(
+  output: CliOutput,
+  replies: ReadonlyMap<string, CliNativeReply>,
+  replacements?: PluginTextReplacement[],
+) {
+  const delivered = new Set(
+    output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
+  );
+  if (!output.restartSegments) {
+    if (delivered.has(output.text.trim())) {
+      return { text: "" };
+    }
+    const tail = replies.size ? (output.pendingNativeText ?? "") : output.text;
+    return resolveCliAssistantRows({
+      output: { ...output, text: tail },
+      nativeReplies: replies.values(),
+      sourceReplyWasDelivered: delivered.has(tail.trim()),
+    });
+  }
+  const rows: (CliNativeReply | CliRestartText)[] = [];
+  const written = new Set<string>();
+  for (const [index, segment] of output.restartSegments.entries()) {
+    if (delivered.has(applyPluginTextReplacements(segment.text, replacements).trim())) {
+      continue;
+    }
+    for (const range of segment.ranges) {
+      if (range.kind === "native") {
+        const reply = range.externalId && replies.get(range.externalId);
+        if (reply && !written.has(reply.externalId) && !delivered.has(reply.text.trim())) {
+          rows.push(reply);
+          written.add(reply.externalId);
+        }
+        continue;
+      }
+      const text = applyPluginTextReplacements(range.text, replacements);
+      if (text.trim() && !delivered.has(text.trim())) {
+        rows.push({
+          text,
+          position: `${index}:${range.start}`,
+          phase: range.kind === "commentary" ? "commentary" : undefined,
+          timestamp: range.timestamp,
+          tainted: range.tainted,
+        });
+      }
+    }
+  }
+  return { text: "", nativeReplies: rows };
 }
 
 function isStandaloneVisibleText(text: string): boolean {

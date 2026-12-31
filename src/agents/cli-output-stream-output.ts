@@ -1,5 +1,10 @@
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
-import type { CliJsonlStreamingParserOptions, CliOutput } from "./cli-output-contracts.js";
+import type {
+  CliJsonlStreamingParserOptions,
+  CliOutput,
+  CliReplyRange,
+  CliReplySegment,
+} from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
 import { withCliRawFinalText } from "./cli-output-results.js";
@@ -26,6 +31,149 @@ type StreamOutputState = {
 };
 
 type ParsedOutput = CliOutput & { partialOutputRejected?: true };
+
+function interruptedProtocolStart(text: string): number | undefined {
+  const codeRegions = findCodeRegions(text);
+  for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
+    if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
+      return match.index;
+    }
+  }
+  return undefined;
+}
+
+function heldSegments(
+  ranges: CliReplyRange[],
+  result: string,
+  tainted?: boolean,
+): CliReplySegment[] {
+  const segments: CliReplySegment[] = [];
+  let answer: CliReplyRange[] = [];
+  const emitAnswer = () => {
+    if (answer.length) {
+      segments.push({ text: result, ranges: answer });
+      answer = [];
+    }
+  };
+  const boundaries = new Map<string, number[]>();
+  for (const paragraph of result.matchAll(/[^\n]+(?:\n(?!\n)[^\n]+)*/gu)) {
+    const positions = boundaries.get(paragraph[0]) ?? [];
+    positions.push(paragraph.index);
+    boundaries.set(paragraph[0], positions);
+  }
+  let cursor = 0;
+  const gap = (end: number) => {
+    const raw = result.slice(cursor, end);
+    const trimmed = raw.replace(/^\n+/u, "");
+    const text = trimmed.replace(/\n+$/u, "");
+    if (text.trim()) {
+      const start = cursor + raw.length - trimmed.length;
+      answer.push({
+        kind: "held",
+        text,
+        start,
+        end: start + text.length,
+        timestamp: Date.now(),
+        tainted,
+      });
+    }
+  };
+  for (const range of ranges) {
+    const aligned = range.start >= cursor && result.slice(range.start, range.end) === range.text;
+    const start = aligned
+      ? range.start
+      : boundaries.get(range.text)?.find((offset) => offset >= cursor);
+    if (start === undefined) {
+      emitAnswer();
+      segments.push({ text: range.text, ranges: [{ ...range, start: 0, end: range.text.length }] });
+      continue;
+    }
+    gap(start);
+    cursor = start + range.text.length;
+    answer.push({ ...range, start, end: cursor });
+  }
+  gap(result.length);
+  emitAnswer();
+  return segments;
+}
+
+export function createClaudeReplyRanges() {
+  const settled: CliReplySegment[] = [];
+  let ranges: CliReplyRange[] = [];
+  let origin = 0;
+  let cursor = 0;
+  const pending = (stream: string, kind: "commentary" | "pending", tainted?: boolean) => {
+    const raw = stream.slice(cursor);
+    const valid = raw.slice(0, interruptedProtocolStart(raw));
+    const trimmed = valid.replace(/^\n+/u, "");
+    const text = trimmed.trimEnd();
+    const start = cursor - origin + valid.length - trimmed.length;
+    return text.trim()
+      ? { kind, start, end: start + text.length, text, timestamp: Date.now(), tainted }
+      : undefined;
+  };
+  const flush = (stream: string, kind: "commentary" | "pending", tainted?: boolean) => {
+    const piece = pending(stream, kind, tainted);
+    if (piece) {
+      ranges.push(piece);
+    }
+    cursor = stream.length;
+  };
+  return {
+    flush,
+    record(stream: string, text: string, externalId: string, tainted?: boolean) {
+      const end = stream.trimEnd().length;
+      const start = end - text.length;
+      const covered = start >= cursor && stream.slice(start, end) === text;
+      if (covered) {
+        flush(stream.slice(0, start), "pending", tainted);
+        cursor = stream.length;
+      }
+      const offset = (covered ? start : stream.length) - origin;
+      ranges.push({
+        kind: "native",
+        start: offset,
+        end: offset + text.length,
+        text,
+        externalId,
+        timestamp: Date.now(),
+        tainted,
+      });
+    },
+    discard(externalId: string) {
+      ranges = ranges.filter((range) => range.externalId !== externalId);
+    },
+    reject(end: number) {
+      ranges = ranges.filter((range) => range.end <= end - origin);
+      cursor = Math.min(cursor, end);
+    },
+    hold(stream: string, result: string, tainted?: boolean) {
+      flush(stream, "pending", tainted);
+      settled.push(...heldSegments(ranges, result, tainted));
+      ranges = [];
+      origin = stream.length;
+    },
+    snapshot(stream: string, tainted?: boolean): CliReplySegment[] {
+      const tail = pending(stream, "pending", tainted);
+      const current = tail ? [...ranges, tail] : ranges;
+      if (!current.length) {
+        return [...settled];
+      }
+      const text = stream.slice(origin, origin + current.at(-1)!.end);
+      if (current.every((piece) => text.slice(piece.start, piece.end) === piece.text)) {
+        return [...settled, { text, ranges: current }];
+      }
+      const segments = [...settled];
+      for (const piece of current) {
+        segments.push({
+          text: piece.text,
+          ranges: [{ ...piece, start: 0, end: piece.text.length }],
+        });
+      }
+      return segments;
+    },
+  };
+}
 
 export function resolveCliStreamOutput(
   state: StreamOutputState & {
@@ -87,16 +235,13 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
         partialOutputRejected: true,
       };
     }
-    const codeRegions = findCodeRegions(text);
-    for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
-      if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
-        return {
-          ...partialOutput,
-          text: "",
-          errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
-          partialOutputRejected: true,
-        };
-      }
+    if (interruptedProtocolStart(text) !== undefined) {
+      return {
+        ...partialOutput,
+        text: "",
+        errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
+        partialOutputRejected: true,
+      };
     }
   }
   if (sawCustomJsonlEvent || partialOutput.text) {
