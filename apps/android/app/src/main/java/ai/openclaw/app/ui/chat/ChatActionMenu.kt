@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRowIcon
@@ -51,6 +52,7 @@ private class HeldMessage(
   val photo: (@Composable () -> Unit)?,
   val details: ChatMessageDetails?,
   val reactions: ChatMessageReactionState?,
+  val quotes: ChatPassageQuotes,
   val actions: List<ChatMessageAction>,
   /** Rows below the divider. A row with a page opens it in the same sheet. */
   val moreActions: List<Pair<ChatMessageAction, HeldMessagePage?>>,
@@ -67,9 +69,11 @@ private enum class HeldMessagePage {
 @Composable
 internal fun ChatMessageActionHost(
   text: String,
-  onReply: (String) -> Unit,
+  onReply: (ChatReplyTarget) -> Unit,
   modifier: Modifier = Modifier,
   author: String = "",
+  entryId: String? = null,
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
   photo: (@Composable () -> Unit)? = null,
   details: ChatMessageDetails? = null,
   showSessionActions: Boolean = false,
@@ -88,6 +92,13 @@ internal fun ChatMessageActionHost(
   val context = LocalContext.current
   val keyboard = LocalSoftwareKeyboardController.current
   val readers = rememberChatReaders()
+  val photoLabel = nativeString("Photo")
+  val own = user && author == nativeString("You")
+  val quotes =
+    ChatPassageQuotes(
+      here = { passage -> onReply(ChatReplyTarget(author, passage, entryId, excerpt = true, own = own)) },
+      newChat = onReplyInNewChat?.let { open -> { passage -> open(ChatReplyTarget(author, passage, excerpt = true, own = own)) } },
+    )
   val shareText = { shareChatMessage(context, text) }
   val actions =
     buildList {
@@ -119,7 +130,9 @@ internal fun ChatMessageActionHost(
       ) = add(ChatMessageAction(icon, label, onClick) to page)
 
       if (reactions?.onReact != null) row(R.drawable.ic_symbol_add_reaction, nativeString("React"), HeldMessagePage.Reactions)
-      if (text.isNotBlank()) row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(quoteChatMessage(text)) }
+      if (text.isNotBlank() || entryId != null) {
+        row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(ChatReplyTarget(author, if (text.isBlank() && photo != null) photoLabel else text, entryId, own = own)) }
+      }
       onReadFull?.let { row(R.drawable.ic_symbol_open_in_full, nativeString("Read full message"), onClick = it) }
       if (text.isNotBlank()) {
         row(R.drawable.ic_symbol_text_select_start, nativeString("Select text"), HeldMessagePage.SelectText)
@@ -137,7 +150,7 @@ internal fun ChatMessageActionHost(
   }
 
   // The sheet outlives this row, so it reads the newest state the row had.
-  val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, reactions, actions, moreActions))
+  val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, reactions, quotes, actions, moreActions))
   val open = { page: HeldMessagePage -> readers.open { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
   Layout(
     content = {
@@ -190,7 +203,7 @@ private fun HeldMessageSheet(
       },
     onDismissRequest = onDismiss,
     onBack = back.takeIf { page != HeldMessagePage.Actions },
-    footer = if (page == HeldMessagePage.SelectText) ({ ChatSelectedTextActions(selection, onDismiss) }) else null,
+    footer = if (page == HeldMessagePage.SelectText) ({ ChatSelectedTextActions(selection, message.quotes, onDismiss) }) else null,
   ) {
     BackHandler(enabled = page != firstPage, onBack = back)
     when (page) {

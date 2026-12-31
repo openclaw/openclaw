@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatMentionCandidate
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -121,6 +122,40 @@ class ChatComposerDraftTest {
     for (refused in listOf(restored.also { it.completeSend(request, accepted = false) }, interrupted)) {
       assertEquals(listOf(ChatHumanMention("sam-2", 6, 10)), refused.textDrafts.mentions(owner))
     }
+
+    val quoting = ChatComposerStateStore()
+    quoting.textDrafts[owner] = "Ask @Sa"
+    quoting.textDrafts.mention(owner, ChatMentionCandidate("sam-2", "Sam"))
+    quoting.replies[owner] = ChatReplyTarget("OpenClaw", "The passage", "entry", excerpt = true)
+    val quoted = requireNotNull(quoting.beginSend(owner).request)
+    assertEquals(listOf("@Sam"), quoted.mentions.map { quoted.message.substring(it.start, it.end) })
+  }
+
+  @Test
+  fun replyStaysWithTheDraftUntilItsTextIsAccepted() {
+    val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
+    val passage = ChatReplyTarget("OpenClaw", "The passage", "entry", excerpt = true)
+    var saved: String? = null
+    val state = ChatComposerStateStore(replies = ChatReplyDrafts { saved = it })
+    state.textDrafts[owner] = "Why?"
+    state.replies[owner] = passage
+
+    val refused = requireNotNull(state.beginSend(owner).request)
+    assertEquals("> **OpenClaw:**\n> The passage\n\nWhy?", refused.message)
+    state.completeSend(refused, accepted = false)
+    state.acknowledgeSendAdmission(owner, refused.commandId)
+    assertEquals("Why?", state.textDrafts[owner])
+
+    val lease = requireNotNull(state.beginMediaAcquisition(owner))
+    val note = requireNotNull(state.beginVoiceNoteSend(owner, lease, PendingAttachment("note", "note.m4a", "audio/mp4", "YQ==")))
+    assertNull(note.reply)
+    state.completeSend(note, accepted = true)
+    state.acknowledgeSendAdmission(owner, note.commandId)
+    assertEquals(passage, ChatReplyDrafts(saved)[owner])
+
+    state.completeSend(requireNotNull(state.beginSend(owner).request), accepted = true)
+    assertNull(state.replies[owner])
+    assertNull(saved)
   }
 
   @Test
@@ -413,7 +448,7 @@ class ChatComposerDraftTest {
   fun pendingReplyDraftClaimsTheCanonicalMainAliasOwner() {
     val alias = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "main")
     val canonical = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:device")
-    val draft = ChatDraft(text = "reply", placement = ChatDraftPlacement.BeforeExisting, owner = alias)
+    val draft = ChatDraft(text = "reply", placement = ChatDraftPlacement.AfterExisting, owner = alias)
 
     val claimed = claimChatDraftForOwner(draft, canonical, canonical.sessionKey)
 
@@ -617,13 +652,6 @@ class ChatComposerDraftTest {
   }
 
   @Test
-  fun replyDraftPreservesExistingComposerText() {
-    val draft = ChatDraft(text = "> quoted\n\n", placement = ChatDraftPlacement.BeforeExisting)
-
-    assertEquals("> quoted\n\nmy reply", mergeChatDraft(draft, "my reply"))
-  }
-
-  @Test
   fun assistantPromptFollowsExistingComposerText() {
     val draft = ChatDraft(text = "Check the links", placement = ChatDraftPlacement.AfterExisting)
 
@@ -656,14 +684,14 @@ class ChatComposerDraftTest {
   @Test
   fun replyDraftCanOnlyMergeIntoItsOriginatingOwner() {
     val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "agent-a", sessionKey = "session-a")
-    val draft = ChatDraft(text = "> quoted\n\n", placement = ChatDraftPlacement.BeforeExisting, owner = owner)
+    val draft = ChatDraft(text = "quoted", placement = ChatDraftPlacement.AfterExisting, owner = owner)
 
     assertEquals(
       null,
       mergeChatDraft(draft = draft, currentInput = "wrong", currentOwner = owner.copy(sessionKey = "session-b")),
     )
     assertEquals(
-      "> quoted\n\nreply",
+      "reply\n\nquoted",
       mergeChatDraft(draft = draft, currentInput = "reply", currentOwner = owner),
     )
   }

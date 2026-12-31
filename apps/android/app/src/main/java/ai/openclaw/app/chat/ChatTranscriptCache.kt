@@ -63,6 +63,7 @@ private data class CachedMessagePayload(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
+  val replyTo: ChatMessageReply? = null,
 )
 
 /**
@@ -381,6 +382,7 @@ class RoomChatTranscriptCache internal constructor(
         provider = payload.provider,
         model = payload.model,
         deliveryMirror = payload.deliveryMirror,
+        replyTo = payload.replyTo,
         usage = payload.usage,
         cost = payload.cost,
         isSyntheticDisplay = payload.isSyntheticDisplay,
@@ -505,6 +507,7 @@ class RoomChatTranscriptCache internal constructor(
               provider = message.provider,
               model = message.model,
               deliveryMirror = message.deliveryMirror,
+              replyTo = message.replyTo,
               usage = message.usage,
               cost = message.cost,
               isSyntheticDisplay = message.isSyntheticDisplay,

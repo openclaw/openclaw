@@ -485,7 +485,6 @@ internal fun mergeChatDraft(
   val text = draft?.text?.takeIf(String::isNotBlank) ?: return null
   return when (draft.placement) {
     ChatDraftPlacement.AfterExisting -> mergeSharedChatText(text, currentInput)
-    ChatDraftPlacement.BeforeExisting -> text + currentInput
   }
 }
 

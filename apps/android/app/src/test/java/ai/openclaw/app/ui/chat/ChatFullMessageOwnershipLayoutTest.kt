@@ -62,6 +62,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -250,7 +251,9 @@ class ChatFullMessageOwnershipLayoutTest {
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
       composeRule.onNodeWithText("Reply").performClick()
-      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
+      }
       input.assertIsFocused()
     }
     gateway.historyTextOverride = "Which project should we plan next?"
@@ -1287,8 +1290,7 @@ class ChatFullMessageOwnershipLayoutTest {
     }
 
     fun assertActions(text: String) {
-      // Reply prepends to an existing draft; exercise each content state independently.
-      composeRule.onNode(hasSetTextAction()).performTextClearance()
+      composeRule.onNode(hasSetTextAction()).performTextReplacement("Keep my draft")
       openMessageActions()
       composeRule.onNodeWithText("Copy").performClick()
       assertEquals(
@@ -1306,11 +1308,12 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.runOnIdle { model.stopChatMessageSpeech() }
       openMessageActions()
       composeRule.onNodeWithText("Reply").performClick()
-      val expectedReply = quoteChatMessage(text)
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-        composeRule.onAllNodes(hasSetTextAction() and hasText(expectedReply)).fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertExists()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
+      composeRule.onNodeWithContentDescription("Cancel reply").performClick()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
     }
 
     assertMediaOrder()

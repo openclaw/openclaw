@@ -20,14 +20,6 @@ internal fun chatMessagePlainText(content: List<ChatMessageContent>): String =
     .filter(String::isNotBlank)
     .joinToString("\n\n")
 
-internal fun quoteChatMessage(text: String): String {
-  val quoted =
-    text
-      .lineSequence()
-      .joinToString("\n") { line -> if (line.isEmpty()) ">" else "> $line" }
-  return nativeString("\$quoted\n\n", quoted)
-}
-
 internal fun copyChatText(
   context: Context,
   text: String,

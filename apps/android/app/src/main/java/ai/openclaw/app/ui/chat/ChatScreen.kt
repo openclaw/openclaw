@@ -452,6 +452,8 @@ internal fun ChatScreen(
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   var reopenAdd by remember(composerOwner) { mutableStateOf(false) }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey, onBack = { reopenAdd = true })
+  val replies by composerState.replies.targets.collectAsState()
+  var originalRequest by remember(composerOwner) { mutableStateOf<ChatOriginalRequest?>(null) }
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -730,7 +732,6 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1066,7 +1067,9 @@ internal fun ChatScreen(
       }
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
-    onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
+    onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
+    originalRequest = originalRequest,
     onQuoteText = { value -> viewModel.quoteInChatDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
@@ -1204,7 +1207,16 @@ internal fun ChatScreen(
             ) { Text(nativeString("Jump to latest")) }
           }
         },
-        composerNotices = composerNotices,
+        composerNotices = {
+          composerNotices()
+          replies[composerOwner]?.let { target ->
+            ChatReplyPill(
+              target = target,
+              onOpenOriginal = target.entryId?.let { id -> { originalRequest = ChatOriginalRequest(id) } },
+              onCancel = { viewModel.setChatReply(null, composerOwner) },
+            )
+          }
+        },
         workspaceBlocksSend = workspaceBlocksSend,
         activityPills = {
           val live = subagents.filter { !it.state.finished }
