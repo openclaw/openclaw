@@ -230,6 +230,7 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
   await writeSkill("guide");
   const delivery = (await prepare(await loadSnapshot()))!;
   const name = "Review & Guide";
+  const flatSource = path.join(workspace, "review.md");
   const source = delivery.skills[0]!;
   const materialized = await materialize({
     ...delivery,
@@ -237,6 +238,7 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       { ...source, name, displayName: "first", sourcePath: "/first/SKILL.md" },
       { ...source, name, displayName: "second", sourcePath: "/second&source/SKILL.md" },
       { ...source, name: name.toLowerCase(), sourcePath: "/first/SKILL.md" },
+      { ...source, name: "flat-guide", sourcePath: flatSource },
     ],
   });
   const skills = materialized.snapshot.resolvedSkills!;
@@ -254,6 +256,12 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       `<location>${escapeSkillXml(second.filePath)}</location>`,
     ),
   );
+  const flatTarget = skills.find((skill) => skill.name === "flat-guide")!.filePath;
+  expect(
+    materialized.rewriteReferences(
+      [flatSource, `${flatSource}.notes.md`, `${flatSource}#section`].join("\n"),
+    ),
+  ).toBe([flatTarget, `${flatSource}.notes.md`, `${flatTarget}#section`].join("\n"));
 });
 
 it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
@@ -422,11 +430,18 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("delivers long flat descriptions and skips stale instructions", async () => {
+it("bounds flat metadata without changing instructions and skips stale files", async () => {
   const directory = path.join(workspace, "agents");
   await fs.mkdir(directory);
   const description = `${"x".repeat(1023)}🦞${"x".repeat(403)}`;
-  const flatMarkdown = markdown.replace("Workspace procedure", description);
+  const flatMarkdown = markdown
+    .replace("Workspace procedure", description)
+    .replace("# Guide", `# ${"h".repeat(255)}🦞`);
+  const oversizedName = "n".repeat(129);
+  await fs.writeFile(
+    path.join(directory, "oversized-name.md"),
+    markdown.replace("description:", `name: ${oversizedName}\ndescription:`),
+  );
   const names = process.platform === "win32" ? ["healthy", "stale"] : ["aux", "healthy", "stale"];
   for (const name of names) {
     await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
@@ -447,10 +462,12 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
   });
   releases.push(() => closeSkillsWatchers(true));
   expect(snapshot.resolvedSkills).toEqual([]);
+  expect(snapshot.discoverySkills?.some((skill) => skill.name === oversizedName)).toBe(true);
   const initial = (await prepare(snapshot))!;
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);
   for (const skill of initial.skills) {
     expect(skill.description).toBe("x".repeat(1023));
+    expect(skill.displayName).toBe("h".repeat(255));
     const bundle = prepareSkillBundle(skill.files);
     expect(bundle.files.map((file) => file.path)).toEqual(["SKILL.md"]);
     expect(bundle.files[0]?.bytes).toEqual(Buffer.from(flatMarkdown));
