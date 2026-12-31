@@ -193,7 +193,11 @@ async function reportBackwardRead(previous, previousBuild) {
       snapshot,
       (db) => db.prepare("PRAGMA user_version").get().user_version,
     );
-    assert.equal(receipt.snapshot.beforeSchema, fixture.next.schema, "snapshot is not schema N+1");
+    assert.equal(
+      receipt.snapshot.beforeSchema,
+      fixture.next.schema,
+      "snapshot is not the next schema",
+    );
     gateway = startNodeFixture(args, probeEnv);
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
@@ -324,7 +328,7 @@ try {
   }
   save("fixture.json", fixture);
   assert.notEqual(fixture.previous.buildId, fixture.next.buildId);
-  assert.equal(fixture.next.schema, fixture.previous.schema + 1);
+  assert(fixture.next.schema > fixture.previous.schema);
   const registry = start(
     process.execPath,
     [

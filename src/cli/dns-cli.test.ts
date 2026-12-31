@@ -171,4 +171,36 @@ describe("dns-cli probe bounds", () => {
     });
     expect(spawnSyncMock).not.toHaveBeenCalled();
   });
+
+  it.each(["", "help"])("prints help for dns %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerDnsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(subcommand ? ["dns", subcommand] : ["dns"], {
+        from: "user",
+      });
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw dns [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
 });

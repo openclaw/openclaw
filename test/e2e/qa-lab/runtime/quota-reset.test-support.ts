@@ -926,11 +926,20 @@ export async function createQuotaResetFixture(
       idempotencyKey: randomUUID(),
     });
     expect(started.status, evidence()).toBe("started");
-    const terminal = await client.request<{ status: string; error?: unknown }>(
-      "agent.wait",
-      { runId: started.runId, timeoutMs: 100_000 },
-      { timeoutMs: 105_000 },
-    );
+    const deadline = performance.now() + 100_000;
+    let terminal: { status: string; error?: unknown };
+    do {
+      const timeoutMs = Math.max(1, Math.ceil(deadline - performance.now()));
+      terminal = await client.request<typeof terminal>(
+        "agent.wait",
+        { runId: started.runId, timeoutMs },
+        { timeoutMs: timeoutMs + 5_000 },
+      );
+      if (terminal.status !== "pending") {
+        break;
+      }
+      await delay(Math.max(0, Math.min(100, deadline - performance.now())));
+    } while (performance.now() < deadline);
     const history = await readHistory(key);
     turns.push({ started, terminal, history });
     const after = assistantTexts(history);

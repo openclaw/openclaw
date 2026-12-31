@@ -18,7 +18,6 @@ import { withLegacyStateV40Additions } from "./openclaw-state-db-schema-v40-lazy
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
-import { withLegacyStateIndexesV42 } from "./openclaw-state-db-schema-v43-indexes.js";
 import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -97,7 +96,6 @@ export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
-    [43, withLegacyStateIndexesV42],
     [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],

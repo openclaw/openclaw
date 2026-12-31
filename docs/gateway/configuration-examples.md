@@ -17,17 +17,19 @@ If your config still has an `agents.list` array, run `openclaw doctor --fix` bef
 
 ```json5
 {
+  gateway: { mode: "local" },
   agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   channels: { whatsapp: { allowFrom: ["+15555550123"] } },
 }
 ```
 
-Save this to `~/.openclaw/openclaw.json`. You can then message the bot from that number.
+Save this to `~/.openclaw/openclaw.json`.
 
 ### Recommended starter
 
 ```json5
 {
+  gateway: { mode: "local" },
   agents: {
     defaults: {
       workspace: "~/.openclaw/workspace",

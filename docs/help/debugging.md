@@ -166,10 +166,10 @@ OPENCLAW_RUN_NODE_CPU_PROF_DIR=.artifacts/cli-cpu pnpm openclaw status
 
 Profiles go in a subdirectory per command, such as `.artifacts/cli-cpu/openclaw-status/`. Set `OPENCLAW_RUN_NODE_CPU_PROF_MAX_FILES` to limit how many are kept.
 
-If a stall looks like synchronous file or module loading, turn on Node's sync I/O trace:
+If a stall looks like synchronous file or module loading, stop the Gateway and start it with Node's sync I/O trace:
 
 ```bash
-OPENCLAW_TRACE_SYNC_IO=1 pnpm openclaw gateway --force
+OPENCLAW_TRACE_SYNC_IO=1 pnpm openclaw gateway
 ```
 
 For Gateway startup phase timings, set `OPENCLAW_GATEWAY_STARTUP_TRACE=1`. It also shows how long each plugin takes to validate, load, and register.

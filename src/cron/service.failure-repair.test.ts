@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
@@ -94,6 +95,91 @@ function applyOutcome(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["delivered", "not-delivered"] as const)(
+    "describes a previous %s notification in a terminal owner repair brief",
+    (previousStatus) =>
+      withRepair(async (f) => {
+        const alertFailed = previousStatus === "not-delivered";
+        f.sendCronFailureAlert.mockImplementationOnce(async ({ onDeliverySettled }) => {
+          await onDeliverySettled({
+            delivered: false,
+            status: "not-delivered",
+            error: "No configured channels",
+          });
+        });
+        f.runScriptJob.mockResolvedValue({
+          status: "error",
+          error: "Invalid automation input",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        const job = await f.addJob("retained one-shot", {
+          ...owned,
+          schedule: oneShot(),
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+          failureAlert: alertFailed
+            ? { ...owned.failureAlert, channel: "telegram" }
+            : owned.failureAlert,
+          payload: { kind: "script", script: "json({})" },
+        });
+
+        await f.cron.run(job.id, "force");
+        await vi.waitFor(() =>
+          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+            previousStatus,
+          ),
+        );
+        expectNotifications(f, alertFailed ? 0 : 1, alertFailed ? 1 : 0);
+        vi.setSystemTime(Date.now() + 60_000);
+        await f.cron.update(job.id, {
+          enabled: true,
+          schedule: oneShot(),
+          ...(alertFailed ? { failureAlert: { channel: null } } : {}),
+        });
+
+        f.runScriptJob.mockResolvedValueOnce({
+          status: "error",
+          error: "Workspace unavailable",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, alertFailed ? 1 : 2, alertFailed ? 1 : 0);
+        const brief = f.runCronFailureRepair.mock.lastCall?.[0].message;
+        expect(brief).toContain("will not run again (now disabled)");
+        expect(brief).toContain(`Previous failure notification outcome: ${previousStatus}.`);
+        expect(brief).toContain(
+          "Last error:\n<prompt-data>\nWorkspace unavailable\n</prompt-data>",
+        );
+        if (alertFailed) {
+          expect(brief).toContain(
+            "Failure alert delivery error:\n<prompt-data>\nNo configured channels\n</prompt-data>",
+          );
+        }
+      }),
+  );
+
+  it(
+    "alerts once while the owner's access is missing",
+    repairCase(async (f) => {
+      f.runIsolatedAgentJob.mockResolvedValue({
+        status: "error",
+        error: operatorRefusalText("role-denies", "run this automation"),
+        executionStarted: false,
+      });
+      const job = await f.addJob("waiting for access", {
+        ...owned,
+        schedule: { kind: "every", everyMs: 60_000 },
+        failureAlert: {},
+      });
+      for (let run = 0; run < 3; run++) {
+        await f.cron.run(job.id, "force");
+        vi.setSystemTime(Date.now() + 60_000);
+      }
+      expectNotifications(f, 0, 1);
+      expect(f.cron.getJob(job.id)?.enabled).toBe(true);
+    }),
+  );
+
   it(
     "preserves the preceding failure cause across an effectful cancellation",
     repairCase(async (f) => {
@@ -608,11 +694,9 @@ describe("CronService failure repair", () => {
             error: "missing creator channel",
             errorClassification: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
             failureNotificationDetail: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
           },
         },
@@ -634,7 +718,7 @@ describe("CronService failure repair", () => {
           }
           expectNotifications(f, 0, Number(inherited), 1);
           expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
-            expect.stringContaining('toolsAllowMode to "exact"'),
+            expect.stringContaining("ask the agent to save this automation's tools again"),
             expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
           );
           const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
