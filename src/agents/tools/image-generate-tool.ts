@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { extensionForMime } from "@openclaw/media-core/mime";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { Type } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
@@ -19,7 +18,6 @@ import type {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseImageGenerationModelRef } from "../../media-generation/model-ref.js";
 import { withImageGenerationProviders } from "../../media-generation/registry.js";
-import { resolveReferenceImageCapabilityError } from "../../media-generation/runtime-shared.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { readImageMetadataFromHeader } from "../../media/image-header-metadata.js";
 import { encodeImageWithinBytes, getImageMetadata } from "../../media/media-services.js";
@@ -443,19 +441,15 @@ export function createImageGenerateTool(
             const primaryModelRef = parseImageGenerationModelRef(
               imageGenerationModelConfig.primary,
             );
-            const selectedProviderId = selectedProvider
-              ? normalizeProviderId(selectedProvider.id)
-              : undefined;
+            const selectedProviderId = selectedProvider?.id;
             const selectedModelId =
               model !== undefined
-                ? explicitModelRef &&
-                  normalizeProviderId(explicitModelRef.provider) === selectedProviderId
+                ? explicitModelRef && explicitModelRef.provider === selectedProviderId
                   ? explicitModelRef.model
                   : selectedProvider?.models?.includes(model)
                     ? model
                     : (explicitModelRef?.model ?? model)
-                : primaryModelRef &&
-                    normalizeProviderId(primaryModelRef.provider) === selectedProviderId
+                : primaryModelRef && primaryModelRef.provider === selectedProviderId
                   ? primaryModelRef.model
                   : (imageGenerationModelConfig.primary ?? selectedProvider?.defaultModel);
             if (readSnakeCaseParamRaw(params, "count") === null) {
@@ -517,56 +511,13 @@ export function createImageGenerateTool(
                 : inputImages.length > 0
                   ? await inferImageGenerationResolution(inputImages, signal)
                   : undefined;
-            const suppressInferredResolution =
-              inferredResolution &&
-              aspectRatio &&
-              modeCaps?.supportsInferredResolutionWithAspectRatio === false &&
-              selectedCapabilities &&
-              resolveReferenceImageCapabilityError({
-                candidateRef: `${selectedProviderId}/${selectedModelId}`,
-                inputImageCount: inputImages.length,
-                edit: selectedCapabilities.edit,
-              }) === undefined;
             const resolution =
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
-              suppressInferredResolution ||
               (selectedModelId &&
                 selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
                 : inferredResolution);
-            const fallbacks =
-              model === undefined && imageGenerationModelConfig.fallbacks?.length
-                ? imageGenerationModelConfig.fallbacks
-                : undefined;
-            const fallbackNeedsExplicitResolution =
-              inferredResolution &&
-              resolution &&
-              aspectRatio &&
-              fallbacks?.some((fallback) => {
-                const provider = resolveSelectedCapabilityProvider({
-                  providers: imageGenerationProviders,
-                  modelConfig: imageGenerationModelConfig,
-                  modelOverride: fallback,
-                });
-                const ref = parseImageGenerationModelRef(fallback);
-                if (!provider) {
-                  return false;
-                }
-                const fallbackModel = ref?.model ?? fallback;
-                const fallbackCapabilities = resolveImageGenerationModelCapabilities(
-                  provider,
-                  fallbackModel,
-                );
-                return (
-                  fallbackCapabilities.edit.supportsInferredResolutionWithAspectRatio === false &&
-                  resolveReferenceImageCapabilityError({
-                    candidateRef: `${provider.id}/${fallbackModel}`,
-                    inputImageCount: inputImages.length,
-                    edit: fallbackCapabilities.edit,
-                  }) === undefined
-                );
-              });
             const requestKey = buildMediaGenerationRequestKey({
               tool: "image_generate",
               deliveryMode,
@@ -583,10 +534,13 @@ export function createImageGenerateTool(
               imageInputs,
               referenceInputs,
               timeoutMs,
-              fallbacks,
+              fallbacks:
+                model === undefined && imageGenerationModelConfig.fallbacks?.length
+                  ? imageGenerationModelConfig.fallbacks
+                  : undefined,
               size,
               aspectRatio,
-              resolution: fallbackNeedsExplicitResolution ? explicitResolution : resolution,
+              resolution,
               quality,
               outputFormat,
               background,

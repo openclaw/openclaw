@@ -353,7 +353,7 @@ function resolveFalGptImageEditSize(aspectRatio: string, edge: number): FalImage
   const landscape = widthRatio >= heightRatio;
   const ratio = landscape ? widthRatio / heightRatio : heightRatio / widthRatio;
   if (ratio > GPT_IMAGE_MAX_ASPECT_RATIO) {
-    throw new Error("fal GPT Image 2 edit supports aspect ratios between 1:3 and 3:1");
+    return aspectRatioToDimensions(aspectRatio, 1024);
   }
   const requestedPixels = (edge * edge) / ratio;
   const pixels = Math.min(GPT_IMAGE_MAX_PIXELS, Math.max(GPT_IMAGE_MIN_PIXELS, requestedPixels));
@@ -448,7 +448,7 @@ function mapGptImage25Models<T>(value: () => T): Record<string, T> {
 }
 
 export function buildFalImageGenerationProvider(): ImageGenerationProvider {
-  const provider: ImageGenerationProvider = {
+  return {
     id: "fal",
     label: "fal",
     defaultModel: DEFAULT_FAL_IMAGE_MODEL,
@@ -793,17 +793,4 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
     },
   };
-  provider.capabilitiesByModel = Object.fromEntries(
-    FAL_GPT_IMAGE_2_MODELS.map((model) => [
-      model,
-      {
-        ...provider.capabilities,
-        edit: {
-          ...provider.capabilities.edit,
-          supportsInferredResolutionWithAspectRatio: false,
-        },
-      },
-    ]),
-  );
-  return provider;
 }

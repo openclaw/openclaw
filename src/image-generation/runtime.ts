@@ -32,25 +32,10 @@ export function resolveImageGenerationModelCapabilities(
   model?: string,
 ) {
   const overrides = provider.capabilitiesByModel;
-  const capabilities =
+  return (
     (model && overrides && Object.hasOwn(overrides, model) ? overrides[model] : undefined) ??
-    provider.capabilities;
-  const edit = capabilities.edit;
-  if (!model || (!edit.maxInputImagesByModel && !edit.maxInputImagesByModelPrefix)) {
-    return capabilities;
-  }
-  let prefixLimit: number | undefined;
-  let prefixLength = -1;
-  for (const [prefix, limit] of Object.entries(edit.maxInputImagesByModelPrefix ?? {})) {
-    if (prefix.length > prefixLength && model.startsWith(prefix)) {
-      prefixLimit = limit;
-      prefixLength = prefix.length;
-    }
-  }
-  const maxInputImages = edit.maxInputImagesByModel?.[model] ?? prefixLimit ?? edit.maxInputImages;
-  return maxInputImages === undefined || maxInputImages === edit.maxInputImages
-    ? capabilities
-    : { ...capabilities, edit: { ...edit, maxInputImages } };
+    provider.capabilities
+  );
 }
 
 type ImageGenerationRuntimeDeps = {
@@ -114,10 +99,29 @@ async function runImageGeneration(
       const inputImageCount = params.inputImages?.length ?? 0;
       const model = candidate.model.trim();
       const capabilities = resolveImageGenerationModelCapabilities(provider, model);
+      let prefixLimit: number | undefined;
+      let prefixLength = -1;
+      if (model) {
+        for (const [prefix, limit] of Object.entries(
+          capabilities.edit.maxInputImagesByModelPrefix ?? {},
+        )) {
+          if (prefix.length > prefixLength && model.startsWith(prefix)) {
+            prefixLimit = limit;
+            prefixLength = prefix.length;
+          }
+        }
+      }
+      const maxInputImages =
+        (model ? capabilities.edit.maxInputImagesByModel?.[model] : undefined) ??
+        prefixLimit ??
+        capabilities.edit.maxInputImages;
       const referenceImageError = resolveReferenceImageCapabilityError({
         candidateRef: `${candidate.provider}/${candidate.model}`,
         inputImageCount,
-        edit: capabilities.edit,
+        edit: {
+          enabled: capabilities.edit.enabled,
+          ...(maxInputImages !== undefined ? { maxInputImages } : {}),
+        },
       });
       if (referenceImageError) {
         logger.warn(`image-generation candidate skipped: ${referenceImageError}`);
@@ -150,11 +154,11 @@ async function runImageGeneration(
           supportsGeometry !== false &&
           modeCapabilities.supportsResolution !== false &&
           resolutions?.length !== 0;
+        const inferredResolution = supportsResolution ? params.inferredResolution : undefined;
         const sanitized = resolveMediaGeometryOverrides({
           size: params.size,
           aspectRatio: params.aspectRatio,
-          resolution: params.resolution,
-          inferredResolution: supportsResolution ? params.inferredResolution : undefined,
+          resolution: params.resolution ?? inferredResolution,
           capabilities: {
             ...modeCapabilities,
             supportsResolution: modeCapabilities.supportsResolution && supportsResolution,

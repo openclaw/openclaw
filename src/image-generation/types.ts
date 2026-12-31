@@ -38,7 +38,6 @@ type ImageGenerationModeCapabilities = {
   supportsSize?: boolean;
   supportsAspectRatio?: boolean;
   supportsResolution?: boolean;
-  supportsInferredResolutionWithAspectRatio?: boolean;
   supportsGeometryByModel?: Readonly<Record<string, boolean>>;
 };
 
