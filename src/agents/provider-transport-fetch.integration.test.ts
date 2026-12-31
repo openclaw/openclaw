@@ -73,7 +73,6 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         );
         if (imported?.type === "ImportSpecifier") {
           return {
-            package: statement.source.value,
             url: pathToFileURL(resolve(statement.source.value)).href,
             name:
               imported.imported.type === "Identifier"
@@ -89,6 +88,7 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         import assert from "node:assert/strict";
         import { APIError } from "openai";
         import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
+        import * as owner from "@openclaw/ai/internal/shared";
 
         const [projectionBinding, captureBinding] = ${JSON.stringify(bindings)};
         const project = (await import(projectionBinding.url))[projectionBinding.name];
@@ -114,15 +114,13 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
           const replay = rejectedModelRequestError(projected.errorMessage, projected);
           assert.equal(capture(replay.message, replay, project(replay))[receipt], true, shape + " replay");
         }
+        assert.equal(project, owner.projectProviderError, "Gateway projection owner");
+        assert.equal(capture, owner.captureApiRejection, "Gateway capture owner");
       `,
       { cwd: repoRoot, timeout: 20_000 },
     );
     expect(subprocess.error).toBeUndefined();
     expect(subprocess.status, subprocess.stderr).toBe(0);
-    expect(bindings.map(({ package: specifier }) => specifier)).toEqual([
-      "@openclaw/ai/internal/shared",
-      "@openclaw/ai/internal/shared",
-    ]);
   },
 );
 

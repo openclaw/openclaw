@@ -16,7 +16,7 @@ export {
   isCredentialFieldName,
 } from "../utils/credential-redaction.js";
 export { resolveCompactionThreshold } from "../utils/compaction-threshold.js";
-export { projectProviderError } from "../utils/provider-error.js";
+export { projectProviderError, readTransportDiagnosticLabel } from "../utils/provider-error.js";
 export {
   apiErrorInfo,
   captureApiRejection,
@@ -30,6 +30,7 @@ export {
   parseApiErrorInfo,
   parseApiErrorPayload,
   readDiagnostic,
+  readProviderMessageVerdict,
   recordProviderResponseOrigin,
   stripRetryTiming,
   type ApiRejection,
