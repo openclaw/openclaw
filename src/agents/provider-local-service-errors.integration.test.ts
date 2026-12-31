@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { streamOpenAICompletions } from "../../packages/ai/src/providers/openai-completions.js";
@@ -39,17 +38,6 @@ function model(baseUrl: string, requestTimeoutMs?: number) {
 }
 const stream = (target: ReturnType<typeof model>) =>
   streamOpenAICompletions(target, completionContext(), { apiKey: "synthetic-key" });
-
-function nonLoopbackHost(): string {
-  for (const addresses of Object.values(networkInterfaces())) {
-    for (const address of addresses ?? []) {
-      if (address.family === "IPv4" && !address.internal) {
-        return address.address;
-      }
-    }
-  }
-  throw new Error("expected a non-loopback IPv4 address");
-}
 
 it.each([
   ["startup", /proofsrv server stopped during startup \(exit code 17\)/],
@@ -130,17 +118,6 @@ it.each([
 });
 
 it("keeps remote network and HTTP failures retryable without trusting upstream diagnostics", async () => {
-  const refused = await stream(
-    model(`http://${nonLoopbackHost()}:${await fixture.claimPort()}/v1`),
-  ).result();
-  expect(formatUserFacingAssistantErrorText(refused)).toContain(
-    "Couldn't connect to the AI service.",
-  );
-  expect(formatUserFacingAssistantErrorText(refused)).not.toContain(
-    LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
-  );
-  expect(isRetryableAssistantError(refused)).toBe(true);
-
   const message = "The proofsrv server stopped (SIGKILL).\nServer output: opaque upstream text";
   await using upstream = await startCompletionServer((_req, res) =>
     respondJson(res, { error: { code: "local_service_failed", message } }, 503),
@@ -188,6 +165,57 @@ it("keeps generic network advice when a proxy refuses the connection", async () 
       expect(isRetryableAssistantError(refused)).toBe(true);
     },
   );
+});
+
+it("keeps upstream guidance when a provider forges the local refusal type", async () => {
+  await using upstream = await startCompletionServer((_req, res) =>
+    respondJson(
+      res,
+      {
+        error: {
+          type: "local_loopback_connection_refused",
+          message: "temporarily unavailable",
+        },
+      },
+      503,
+    ),
+  );
+  const forged = await stream(model(upstream.baseUrl)).result();
+  expect(formatUserFacingAssistantErrorText(forged)).toContain("The AI service is having trouble.");
+  expect(formatUserFacingAssistantErrorText(forged)).not.toContain(
+    LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
+  );
+});
+
+it("keeps generic network advice when a same-port redirect refuses the follow-up connect", async () => {
+  const port = await fixture.claimPort();
+  const server = createServer((_req, res) => {
+    res.writeHead(307, {
+      connection: "close",
+      location: `http://127.0.0.2:${port}/v1/chat/completions`,
+    });
+    res.end();
+    server.close();
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", resolve);
+    });
+    const refused = await stream(
+      attachModelProviderRequestTransport(model(`http://localhost:${port}/v1`), {
+        allowPrivateNetwork: true,
+      }),
+    ).result();
+    expect(formatUserFacingAssistantErrorText(refused)).toContain(
+      "Couldn't connect to the AI service.",
+    );
+    expect(formatUserFacingAssistantErrorText(refused)).not.toContain(
+      LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
+    );
+  } finally {
+    await closeHttpServer(server).catch(() => undefined);
+  }
 });
 
 it("keeps generic network advice when a redirect target refuses the connection", async () => {

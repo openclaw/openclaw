@@ -358,6 +358,7 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    let receivedResponse = false;
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -376,6 +377,9 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
+      onResponse: () => {
+        receivedResponse = true;
+      },
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -436,6 +440,7 @@ export function buildGuardedModelFetch(
             baseUrl: model.baseUrl,
             url,
             proxied: Boolean(dispatcherPolicy && dispatcherPolicy.mode !== "direct") || useEnvProxy,
+            receivedResponse,
           },
         ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },

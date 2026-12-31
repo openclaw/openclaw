@@ -20,7 +20,43 @@ import {
 const MAX_ERROR_BODY_LENGTH = 4000;
 
 export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
-export const LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE = "local_loopback_connection_refused";
+export const LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC = "local_loopback_connection_refused";
+const LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK = Symbol.for(
+  "openclaw.local_loopback_connection_refused",
+);
+const MAX_ERROR_GRAPH_NODES = 16;
+
+export function markLocalLoopbackConnectionRefused(error: Error): Error {
+  Object.defineProperty(error, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK, {
+    value: true,
+    configurable: true,
+  });
+  return error;
+}
+
+export function hasLocalLoopbackConnectionRefusedMark(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const pending: unknown[] = [error];
+  while (pending.length > 0 && seen.size < MAX_ERROR_GRAPH_NODES) {
+    const current = pending.pop();
+    if (current == null || typeof current !== "object" || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    if (Reflect.get(current, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK) === true) {
+      return true;
+    }
+    const record = asOptionalRecord(current);
+    if (!record) {
+      continue;
+    }
+    pending.push(record.cause, record.reason, record.original, record.error);
+    if (Array.isArray(record.errors)) {
+      pending.push(...record.errors);
+    }
+  }
+  return false;
+}
 
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
@@ -375,11 +411,13 @@ export function projectProviderError(
       "openclaw.provider_headers_timeout",
     ]);
     let ownedErrorCode: string | undefined;
+    const seenCauses = new Set<Record<string, unknown>>();
     for (
       let cause = asOptionalRecord(localSnapshot);
-      cause;
+      cause && seenCauses.size < MAX_ERROR_GRAPH_NODES && !seenCauses.has(cause);
       cause = asOptionalRecord(cause.cause)
     ) {
+      seenCauses.add(cause);
       const code = typeof cause.code === "symbol" ? Symbol.keyFor(cause.code) : undefined;
       if (code && ownedErrorCodes.has(code)) {
         localSnapshot = cause.message;
@@ -404,16 +442,6 @@ export function projectProviderError(
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
       projection.errorCode = "provider_error";
-    }
-    if (projection.errorType !== LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
-      for (let cause = asOptionalRecord(error); cause; cause = asOptionalRecord(cause.cause)) {
-        const type =
-          readProviderErrorField(cause, "errorType") ?? readProviderErrorField(cause, "type");
-        if (type === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
-          projection.errorType = type;
-          break;
-        }
-      }
     }
     if (retryAfterSeconds !== undefined) {
       const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);

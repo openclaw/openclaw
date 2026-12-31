@@ -313,7 +313,13 @@ describe("handleEmbeddedAssistantFailure", () => {
         content: [],
         errorMessage: "Connection error.",
         errorCode: "ECONNREFUSED",
-        errorType: "local_loopback_connection_refused",
+        diagnostics: [
+          {
+            type: "local_loopback_connection_refused",
+            timestamp: 1,
+            error: { message: "Connection error." },
+          },
+        ],
       },
       { fallbackConfigured: false },
     );
@@ -342,6 +348,7 @@ describe("handleEmbeddedAssistantFailure", () => {
         content: [],
         errorMessage: "Connection error.",
         errorCode: "ECONNREFUSED",
+        errorType: "local_loopback_connection_refused",
       },
       { fallbackConfigured: false },
     );

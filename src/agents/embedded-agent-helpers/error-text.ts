@@ -1,7 +1,4 @@
-import {
-  LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE,
-  LOCAL_SERVICE_ERROR_CODE,
-} from "@openclaw/ai/diagnostics";
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
@@ -26,6 +23,7 @@ import {
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
   LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
@@ -293,7 +291,9 @@ export function formatAssistantErrorText(
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
-  if (msg.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+  if (
+    msg.diagnostics?.some((entry) => entry.type === LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC)
+  ) {
     return LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE;
   }
 
@@ -413,7 +413,10 @@ export function formatUserFacingAssistantError(
       return { text: formatRunFailurePresentationText(refused) };
     }
   }
-  if (!facts.storageFailure && msg.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE) {
+  if (
+    !facts.storageFailure &&
+    msg.diagnostics?.some((entry) => entry.type === LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC)
+  ) {
     return { text: LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE };
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {

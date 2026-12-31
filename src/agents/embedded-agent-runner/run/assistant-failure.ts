@@ -1,4 +1,3 @@
-import { LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE } from "@openclaw/ai/diagnostics";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
@@ -9,7 +8,10 @@ import {
   isModelInCredentialListing,
   type ProviderCatalogOutcome,
 } from "../../../plugins/provider-catalog-outcome.js";
-import { captureApiRejection } from "../../../shared/assistant-error-format.js";
+import {
+  captureApiRejection,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
+} from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
@@ -445,7 +447,9 @@ export async function handleEmbeddedAssistantFailure(input: {
         : errorCopy &&
             (errorCopy.modelLoadFailure ||
               isRefusedProviderRoute(assistantFailoverReason, assistantSignal) ||
-              failedAssistant?.errorType === LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE)
+              failedAssistant?.diagnostics?.some(
+                (entry) => entry.type === LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
+              ))
           ? { userMessage: errorCopy.text }
           : {}),
     });

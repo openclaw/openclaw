@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE } from "@openclaw/ai/diagnostics";
+import { markLocalLoopbackConnectionRefused } from "@openclaw/ai/internal/shared";
 import {
   isCloudMetadataIpAddress,
   isLinkLocalIpAddress,
@@ -82,14 +82,21 @@ function refusedSocketMatchesConfiguredLoopback(
     : isLoopbackProviderHostname(record.address);
 }
 
+function isDirectSocketFailure(candidate: unknown): boolean {
+  const record = asOptionalRecord(candidate);
+  return Boolean(
+    record &&
+    (record.syscall === "connect" ||
+      ((typeof record.address === "string" || typeof record.port === "number") &&
+        typeof record.code === "string")),
+  );
+}
+
 function isConfirmedConfiguredLoopbackRefusal(
   error: unknown,
   endpoint: { hostname: string; port: number },
 ): boolean {
-  const sockets = collectNestedErrorCandidates(error).filter((candidate) => {
-    const record = asOptionalRecord(candidate);
-    return record?.code === "ECONNREFUSED" && record.syscall === "connect";
-  });
+  const sockets = collectNestedErrorCandidates(error).filter(isDirectSocketFailure);
   return (
     sockets.length > 0 &&
     sockets.every((socket) => refusedSocketMatchesConfiguredLoopback(socket, endpoint))
@@ -102,11 +109,13 @@ export function withConfirmedLoopbackRefusal(
     baseUrl?: string;
     url: string;
     proxied: boolean;
+    receivedResponse: boolean;
   },
 ): unknown {
-  const endpoint = params.proxied
-    ? undefined
-    : readConfiguredLoopbackEndpoint(params.baseUrl, params.url);
+  const endpoint =
+    params.proxied || params.receivedResponse
+      ? undefined
+      : readConfiguredLoopbackEndpoint(params.baseUrl, params.url);
   if (
     !endpoint ||
     !isConfirmedConfiguredLoopbackRefusal(error, endpoint) ||
@@ -114,7 +123,7 @@ export function withConfirmedLoopbackRefusal(
   ) {
     return error;
   }
-  return Object.assign(error, { type: LOCAL_LOOPBACK_CONNECTION_REFUSED_ERROR_TYPE });
+  return markLocalLoopbackConnectionRefused(error);
 }
 
 function normalizeProviderOriginHostname(value: unknown): string | undefined {
