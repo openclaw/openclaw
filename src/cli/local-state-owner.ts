@@ -89,6 +89,7 @@ export async function runWithLocalStateOwner<T>(params: {
   databasePortMaintenance?: true;
   databaseEngine?: "configured";
   databaseAccess?: "none";
+  offlineOwnerWait?: { timeoutMs: number; pollIntervalMs: number };
   requiredCapabilities?: readonly string[];
   clientCaps?: GatewayClientCap[];
   scopes?: readonly OperatorScope[];
@@ -377,6 +378,9 @@ export async function runWithLocalStateOwner<T>(params: {
         allowInTests: true,
         databasePortRecovery,
         databaseAccess: params.databaseAccess,
+        timeoutMs: params.offlineOwnerWait?.timeoutMs,
+        pollIntervalMs: params.offlineOwnerWait?.pollIntervalMs,
+        routeGatewayOwner: params.offlineOwnerWait !== undefined,
         assertCurrent: assertTargetCurrent,
       });
     } catch (error) {

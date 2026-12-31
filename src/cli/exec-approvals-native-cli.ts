@@ -25,7 +25,7 @@ export function registerNativeExecApprovalsCli(approvals: Command): void {
         }
         let result;
         if (input.operation === "get") {
-          result = await loadSnapshotLocal();
+          result = await loadSnapshotLocal("native");
         } else if (input.operation === "set") {
           const policy = parsePersistedExecApprovals(JSON.stringify(input.file));
           if (!policy.ok) {

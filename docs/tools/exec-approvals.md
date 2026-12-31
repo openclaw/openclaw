@@ -278,6 +278,13 @@ For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#
 | `exec.node-prepare`    | Integer (ms) | 15000   | Gateway preparation and separate permanent approval recheck   |
 | `exec.companion-probe` | Integer (ms) | 1000    | Each node check uses at most half the caller's remaining time |
 
+When another local command holds shared state, the macOS approval helper waits
+up to 500 ms before reading policy and again before committing authorization.
+Set `cli-state-read` in the companion's `OPENCLAW_TIMEOUTS` launch environment
+to adjust each wait (positive milliseconds, capped at 1000 ms to leave time for
+the prompt and reply). If state stays busy or policy no longer allows the
+command, the helper denies execution without starting the command.
+
 ### Session and turn shortcuts
 
 - `/exec security=full ask=off <task>` applies to that message only.

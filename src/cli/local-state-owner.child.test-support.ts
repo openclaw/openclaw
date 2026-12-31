@@ -89,6 +89,16 @@ try {
       laterMutationRan,
       laterRefused,
     });
+  } else if (process.argv[2] === "hold") {
+    await runWithLocalStateOwner({
+      method: "native-owner-holder-fixture",
+      params: {},
+      target: "synthetic native owner holder",
+      runLocal: async () => {
+        process.stdout.write("held\n");
+        await once(process.stdin, "data");
+      },
+    });
   } else if (process.argv[2] === "settlement") {
     const { ManagedWorktreeService } = await import("../agents/worktrees/service.js");
     const { getOpenClawDatabaseMaintenanceScope } =
