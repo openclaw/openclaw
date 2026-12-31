@@ -623,7 +623,13 @@ describe("chat.history cursor catch-up", () => {
         const projected = mediaUrls
           ? original.filter((part) => part.text === progress)
           : original.map((part) =>
-              part.text === progress ? part : { type: "text", text: "Counter B." },
+              part.text === progress
+                ? part
+                : {
+                    type: "text",
+                    text: "Counter B.",
+                    textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+                  },
             );
         if (mediaUrls) {
           expect(saved.at(-1)).toMatchObject({ message: { openclawDelivery: { mediaUrls } } });
@@ -758,6 +764,14 @@ describe("chat.history cursor catch-up", () => {
         {
           role: "assistant",
           content: [{ text: "Checking the counter." }, { type: "toolCall", id: "lookup_1" }],
+          openclawDisplayContent: [
+            {
+              type: "text",
+              text: "Checking the counter.",
+              textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+            },
+            { type: "toolCall", id: "lookup_1" },
+          ],
           stopReason: "toolUse",
           openclawSplitAnswer: true,
           usage: { totalTokens: 0 },

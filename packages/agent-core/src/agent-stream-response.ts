@@ -975,6 +975,7 @@ export async function streamAgentResponse(
               openclawSplitAnswer: true,
             };
           }
+          const mixedAnswer = recoveryEnabled && hasUnphasedAnswerBesideCommentary(finalMessage);
           const settleReply = (message: AssistantMessage & { display?: boolean }) => {
             if (
               !projection ||
@@ -989,20 +990,15 @@ export async function streamAgentResponse(
             if (answer === "silent") {
               return { ...message, display: false };
             }
-            if (projection.displayContent) {
-              return { ...message, openclawDisplayContent: projection.displayContent };
-            }
-            if (
-              answer === "unphased" &&
-              message.openclawSplitAnswer &&
-              hasUnphasedAnswerBesideCommentary(message)
-            ) {
-              return {
-                ...message,
-                openclawDisplayContent: splitReplyDisplayContent(message.content, "final_answer"),
-              };
-            }
-            return message;
+            const display =
+              projection.displayContent ??
+              (mixedAnswer && answer === "unphased" ? message.content : undefined);
+            return display
+              ? {
+                  ...message,
+                  openclawDisplayContent: splitReplyDisplayContent(display, "final_answer"),
+                }
+              : message;
           };
           if (split) {
             commitAnswer = (message) => {
@@ -1031,10 +1027,7 @@ export async function streamAgentResponse(
               unfinished ||
               hasHeldLead(finalMessage.content) ||
               shouldHoldForSettlement(result.content);
-            if (
-              (unfinished && successful) ||
-              (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
-            ) {
+            if ((unfinished && successful) || mixedAnswer) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
             }
             finalMessage = await commitFragment(

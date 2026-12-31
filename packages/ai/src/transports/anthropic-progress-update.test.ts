@@ -200,37 +200,55 @@ describe("Anthropic progress updates", () => {
     ]);
   });
 
-  it.each([false, true])(
-    "keeps signed progress separate from the displayed answer without a local lookup (tagged=%s)",
-    async (tagged) => {
+  it.each(["pause", "tagged", "plain", "media"])(
+    "keeps signed progress separate from the displayed answer without a local lookup (%s)",
+    async (mode) => {
       const final = { type: "text" as const, text: "Confirmed." };
-      const raw = tagged
-        ? [shownUpdate, { ...final, text: "<final>Confirmed.</final>" }]
-        : [shownUpdate];
-      const first = makeAssistantMessage(raw);
+      const paused = mode === "pause";
+      const media = mode === "media";
+      const tagged = mode === "tagged";
+      const raw = [
+        shownUpdate,
+        ...(paused
+          ? []
+          : [
+              {
+                ...final,
+                text: tagged ? "<final>Confirmed.</final>" : media ? "Draft." : final.text,
+              },
+            ]),
+      ];
+      const delivery = { mediaUrls: ["https://example.test/result.png"] };
+      const first = {
+        ...makeAssistantMessage(raw),
+        endTurn: !paused,
+        ...(media ? { openclawDelivery: delivery } : {}),
+      };
       const { agent, requests } = captureAgent(tagged ? [makeTool("read")] : [], {
         initialState: { model: makeAnthropicTransportModel() },
-        streamFn: () =>
-          reply(
-            requests.length === 1 ? { ...first, endTurn: tagged } : makeAssistantMessage([final]),
-          ),
+        streamFn: () => reply(requests.length === 1 ? first : makeAssistantMessage([final])),
       });
       setInternalToolRepeatPolicy(agent, {
         enabled: true,
         recoveryAttempts: 1,
-        enforceFinalTag: tagged,
+        enforceFinalTag: tagged || media,
       });
       await agent.prompt("Check.");
-      expect(requests).toHaveLength(tagged ? 1 : 2);
-      expect(agent.state.messages[1]).toMatchObject({
-        content: raw,
-        openclawDisplayContent: tagged
-          ? [
+      expect(requests).toHaveLength(paused ? 2 : 1);
+      const stored = agent.state.messages[1];
+      expect(stored).toMatchObject({ content: raw });
+      if (media) {
+        expect(stored).toHaveProperty("openclawDelivery", delivery);
+      }
+      expect(stored).toHaveProperty(
+        "openclawDisplayContent",
+        paused || media
+          ? [displayUpdate]
+          : [
               displayUpdate,
               { ...final, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
-            ]
-          : [displayUpdate],
-      });
+            ],
+      );
     },
   );
 

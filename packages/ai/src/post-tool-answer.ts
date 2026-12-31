@@ -121,14 +121,7 @@ export function resolvePostToolReply(
         text: reply.text,
         textSignature: answer[0]?.textSignature,
       });
-      const narration = display.some(
-        (block) =>
-          block.type === "text" && readAnthropicProgressUpdateSignature(block.textSignature),
-      );
-      return {
-        kind,
-        displayContent: narration ? splitReplyDisplayContent(display, "final_answer") : display,
-      };
+      return { kind, displayContent: display };
     }
     return { kind };
   }
