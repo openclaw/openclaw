@@ -36,7 +36,6 @@ type LocalUserMessageInput = {
   createdAt: number;
   pending?: {
     recording?: ChatQueueItem["recordingResult"] | "pending";
-    checkDelivery?: boolean;
     reconciling?: boolean;
     error?: string;
     id?: string;
@@ -147,7 +146,6 @@ export function buildLocalUserMessage(
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
             ...(pending.recording ? { recording: pending.recording } : {}),
-            ...(pending.checkDelivery ? { checkDelivery: true } : {}),
             ...(pending.reconciling ? { reconciling: true } : {}),
             ...(isFollowUpQueueMode(input.queueMode) ? { followUp: true } : {}),
           }

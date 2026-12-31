@@ -59,27 +59,8 @@ export type StoredComposerSession = StoredGoalDraft & {
   updatedAt: number;
 };
 
-export function isBranchBoundInput(item: ChatQueueItem): boolean {
-  return Boolean(
-    item.sessionId &&
-    item.expectedLeafEntryId &&
-    item.sendRunId &&
-    !item.offlineTarget &&
-    !item.localCommandName &&
-    !item.intent &&
-    !item.queueMode,
-  );
-}
-
 export function recordedClip(item: Pick<ChatQueueItem, "attachments">) {
   return item.attachments?.find((clip) => clip.recordedAudio);
-}
-
-export function needsDeliveryCheck(item: ChatQueueItem): boolean {
-  if (recordedClip(item)) {
-    return false;
-  }
-  return item.sendState === "held" && Boolean(item.sendAttempts) && isBranchBoundInput(item);
 }
 
 export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQueueItem): boolean {
@@ -104,12 +85,14 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
     left.recordingResult === right.recordingResult &&
+    (!recordedClip(left) || left.expectedLeafEntryId === right.expectedLeafEntryId) &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
-    left.expectedLeafEntryId === right.expectedLeafEntryId &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
-      (left.sessionId === right.sessionId && left.queueMode === right.queueMode)) &&
+      (left.sessionId === right.sessionId &&
+        left.expectedLeafEntryId === right.expectedLeafEntryId &&
+        left.queueMode === right.queueMode)) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     sameQueuedDeliveryDestination(left, right) &&
@@ -319,8 +302,9 @@ export function normalizeStoredQueueItem(
       item.offlineTarget = entry.offlineTarget;
     }
   }
+  const clip = recordedClip({ attachments });
   if (
-    (item.intent || item.sessionId) &&
+    (item.intent || item.offlineTarget || clip) &&
     (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
   ) {
     item.expectedLeafEntryId = entry.expectedLeafEntryId;
@@ -454,10 +438,6 @@ export function normalizeStoredQueueItem(
   ) {
     item.sendState = "held";
   }
-  if (attempted && item.sendState === "waiting-reconnect" && isBranchBoundInput(item)) {
-    item.sendState = "held";
-  }
-  const clip = recordedClip(item);
   if (
     clip &&
     (entry.recordingResult || item.sendState === "failed" || item.sendState === "held" || attempted)

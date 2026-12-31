@@ -1,65 +1,27 @@
-import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  recordingAttemptId,
+  recordingRevisionTag,
+} from "../../../../packages/gateway-client/src/recording-identity.js";
 import type { RecordingBinding } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { readChatHistoryCursor } from "./session-message-cache.ts";
 
-function digest(...values: unknown[]) {
-  return btoa(String.fromCharCode(...sha256(new TextEncoder().encode(JSON.stringify(values)))))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-}
-
 export function recordingKey(binding: RecordingBinding, attempt = 0) {
-  const {
-    profileId,
-    agentId,
-    destination,
-    originalId,
-    sessionKey,
-    sessionId,
-    expectedLeafEntryId,
-    lifecycleRevision,
-    cursor,
-  } = binding;
-  let generation = "empty",
-    seq = -1;
-  if (cursor) {
+  let cursor: unknown = null;
+  if (binding.cursor !== null) {
     try {
-      const parsed = JSON.parse(
-        new TextDecoder().decode(
-          Uint8Array.from(atob(cursor.replaceAll("-", "+").replaceAll("_", "/")), (x) =>
-            x.charCodeAt(0),
-          ),
-        ),
-      );
-      if (
-        parsed.version !== 1 ||
-        parsed.sessionId !== sessionId ||
-        parsed.agentId !== agentId ||
-        !Number.isSafeInteger(parsed.lastSeq) ||
-        !/^[a-f0-9]{32}$/.test(parsed.generation)
-      ) {
-        return undefined;
-      }
-      generation = parsed.generation;
-      seq = parsed.lastSeq;
+      const bytes = atob(binding.cursor.replaceAll("-", "+").replaceAll("_", "/"));
+      cursor = JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes, (x) => x.charCodeAt(0))));
     } catch {
       return undefined;
     }
-  } else if (expectedLeafEntryId !== null || !lifecycleRevision) {
-    return undefined;
   }
-  const base = [
-    "rc1",
-    digest(profileId, agentId, destination, originalId),
-    generation,
-    seq,
-    digest(sessionKey, sessionId, expectedLeafEntryId, lifecycleRevision),
-  ].join(".");
-  return { tag: "rc1." + digest(base) + "." + destination, idempotencyKey: base + "." + attempt };
+  const idempotencyKey = recordingAttemptId(binding, attempt, cursor);
+  return idempotencyKey
+    ? { idempotencyKey, tag: recordingRevisionTag(idempotencyKey, binding.destination) }
+    : undefined;
 }
 
 export function recordingRequest(

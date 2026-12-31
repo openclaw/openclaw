@@ -7,7 +7,6 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
-  isBranchBoundInput,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
@@ -91,7 +90,6 @@ const resetRetryState = (
     sendAttempts: attempted ? entry.sendAttempts : 0,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
-    expectedLeafEntryId: renewAdmission ? undefined : entry.expectedLeafEntryId,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
     ...reviewed,
@@ -125,20 +123,6 @@ export async function retryChatDelivery(
   const { id } = item;
   const userInitiated = intent.source === "user";
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
-  if (
-    !chatOutboxOwner(host).savedInputs.has(id) &&
-    isBranchBoundInput(item) &&
-    item.sendState === "held" &&
-    (!userInitiated ||
-      item.sendAttempts ||
-      host.currentSessionId !== item.sessionId ||
-      resolveDisplayedLeafEntryId(host) !== item.expectedLeafEntryId)
-  ) {
-    if (userInitiated) {
-      setChatError(host, t("chat.sendErrors.activeLeafChanged"));
-    }
-    return;
-  }
   const retriesFailedDelivery = item.sendState === "failed" && !item.localCommandName;
   const retriesAttempted = hasAttemptedChatDelivery(item);
   const needsReviewedBinding =

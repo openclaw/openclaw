@@ -7,9 +7,8 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
@@ -18,108 +17,6 @@ import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useTranscriptDom(resetChatViewState);
 useChatSendBrowserFixture();
-
-it("explains how to keep or discard an unconfirmed copy without resending", async () => {
-  const host = makeChatHost({
-    currentSessionId: "conversation",
-    chatDisplayedLeafEntryId: "origin",
-    chatMessage: "Did the file arrive?",
-    requestHandlers: {
-      "chat.send": vi.fn().mockRejectedValue(new Error("gateway closed (1006)")),
-      "chat.history": () => ({
-        sessionInfo: {
-          ...idleChatHistory().sessionInfo,
-          sessionId: "conversation",
-          activeLeafEntryId: "origin",
-        },
-        messages: [{ role: "assistant", content: "Ready", __openclaw: { id: "origin", seq: 1 } }],
-        sessionId: "conversation",
-        inputReceipts: [],
-      }),
-    },
-  });
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
-  await handleSendChat(host);
-  const item = host.chatQueue[0]!;
-  await retryQueuedChatMessage(host, item.id, { source: "user" });
-  expect(requestCalls(host.request, "chat.history").at(-1)?.[1]).toMatchObject({
-    inputRunIds: [item.sendRunId],
-  });
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-  expect(item.sendRunId).toEqual(expect.any(String));
-  expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
-    sessionKey: host.sessionKey,
-    sessionId: "conversation",
-    expectedLeafEntryId: "origin",
-    idempotencyKey: item.sendRunId,
-  });
-  expect(host.chatDisplayedLeafEntryId).toBe("origin");
-  expect(host.chatQueue).toMatchObject([
-    {
-      id: item.id,
-      sendRunId: item.sendRunId,
-      sendAttempts: 1,
-      sendState: "held",
-      sessionId: "conversation",
-      expectedLeafEntryId: "origin",
-    },
-  ]);
-  const view = renderChatView({
-    sessionKey: host.sessionKey,
-    historyState: host,
-    messages: host.chatMessages,
-    queue: host.chatQueue,
-    connected: true,
-    canSend: true,
-    onDiscardQueuedMessage: vi.fn(),
-    onQueueRetry: vi.fn(),
-  });
-  const status = await waitForSolid(() => {
-    const row = view.querySelector('.chat-send-status[data-send-state="held"] [role=status]');
-    expect(row).not.toBeNull();
-    return row;
-  });
-  expect(status?.textContent).toBe(
-    "We couldn’t confirm this was sent. Check delivery won’t send it again. Discard removes your copy so the next message can go.",
-  );
-  expect(status?.textContent).toContain("couldn’t confirm");
-  expect(status?.textContent).toContain("won’t send it again");
-  expect(status?.textContent).toContain("removes your copy");
-  expect(view.querySelector(".chat-send-status")?.textContent).toBe(
-    status?.textContent + "Check delivery·Discard",
-  );
-  expect(
-    Array.from(view.querySelectorAll(".chat-send-status button"), (button) => button.textContent),
-  ).toEqual(["Check delivery", "Discard"]);
-});
-
-it("resumes an unanchored turn with its original session and key after reconnect", async () => {
-  const host = makeChatHost({
-    currentSessionId: "conversation",
-    chatDisplayedLeafEntryId: null,
-    chatMessage: "First question",
-    requestHandlers: {
-      "chat.send": vi
-        .fn()
-        .mockRejectedValueOnce(new Error("gateway closed (1006)"))
-        .mockResolvedValue({ status: "ok" }),
-    },
-  });
-  await handleSendChat(host);
-  const original = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "first turn");
-  expect(original).toMatchObject({
-    sessionId: "conversation",
-    expectedLeafEntryId: null,
-    idempotencyKey: expect.any(String),
-  });
-  host.connectionEpoch++;
-  host.reconnectResumeSessionId = "conversation";
-  await resumeStoredChatOutboxes(host);
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
-    original,
-    { ...original, __controlUiReconnectResume: true },
-  ]);
-});
 
 it("restores an attempted turn while reconnect history is held, then shows its consumed answer", async () => {
   const sent = createDeferred<string>();
@@ -170,9 +67,7 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   host.connectionEpoch++;
   const subscription =
     createDeferred<Awaited<ReturnType<typeof host.sessions.subscribeMessages>>>();
-  const subscribe = vi
-    .spyOn(host.sessions, "subscribeMessages")
-    .mockReturnValue(subscription.promise);
+  vi.spyOn(host.sessions, "subscribeMessages").mockReturnValue(subscription.promise);
   const selected = syncSelectedSessionMessageSubscription(host, {
     force: true,
     initialHistory: true,
@@ -188,7 +83,6 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendAttempts: 1 });
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-  expect(subscribe.mock.calls[0]?.[1]?.initialHistory).toMatchObject({ inputRunIds: [runId] });
   subscription.resolve({
     key: host.sessionKey,
     agentId: null,
@@ -232,12 +126,10 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   expect(host.chatQueue).toHaveLength(0);
   expect(host.chatMessage).toBe("Next draft");
   const calls = requestCalls(host.request, "chat.send");
-  expect(calls).toHaveLength(1);
-  expect(requireRecord(calls[0]?.[1], "original send")).toMatchObject({
-    sessionKey: host.sessionKey,
-    sessionId: "conversation",
-    message: "Question",
-    idempotencyKey: runId,
-    expectedLeafEntryId: "origin",
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.[1]).toEqual({
+    ...requireRecord(calls[0]?.[1], "original send"),
+    expectedLeafEntryId: null,
+    __controlUiReconnectResume: true,
   });
 });

@@ -1,53 +1,26 @@
-import { createHash } from "node:crypto";
 import type { Static } from "typebox";
+import { recordingAttemptId } from "../../../packages/gateway-client/src/recording-identity.js";
 import type { ChatRecordingRecoverParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { parseRawTranscriptCursor } from "./session-transcript-raw-cursor.js";
 
 type RecordingRequest = Static<typeof ChatRecordingRecoverParamsSchema>;
 export type RecordingScope = { sessionKey: string; sessionId: string };
 
-function digest(fields: unknown[]) {
-  return createHash("sha256").update(JSON.stringify(fields)).digest("base64url");
-}
-
-export function recordingPosition(
-  scope: RecordingScope,
-  leaf: string | null,
-  lifecycle: string | null,
-) {
-  return digest([scope.sessionKey, scope.sessionId, leaf, lifecycle]);
-}
+export {
+  recordingPosition,
+  recordingRevisionTag,
+} from "../../../packages/gateway-client/src/recording-identity.js";
 
 export function recordingRunId(
   request: Omit<RecordingRequest, "idempotencyKey">,
   profileId: string,
 ) {
-  const { recordingAttempt: binding, agentId, expectedLeafEntryId } = request;
-  const cursor = binding.cursor === null ? null : parseRawTranscriptCursor(binding.cursor);
-  if (
-    cursor
-      ? cursor.sessionId !== request.sessionId ||
-        cursor.agentId !== agentId ||
-        !/^[a-f0-9]{32}$/.test(cursor.generation)
-      : binding.cursor !== null || expectedLeafEntryId !== null || !binding.lifecycleRevision
-  ) {
-    return undefined;
-  }
-  const position = recordingPosition(request, expectedLeafEntryId, binding.lifecycleRevision);
-  const owner = digest([profileId, agentId, binding.destination, binding.originalId]);
-  return [
-    "rc1",
-    owner,
-    cursor?.generation ?? "empty",
-    cursor?.lastSeq ?? -1,
-    position,
-    binding.attempt,
-  ].join(".");
-}
-
-export function recordingRevisionTag(runId: string, destination: string) {
-  const original = runId.slice(0, runId.lastIndexOf("."));
-  return ["rc1", digest([original]), destination].join(".");
+  const { recordingAttempt } = request;
+  return recordingAttemptId(
+    { ...request, ...recordingAttempt, profileId },
+    recordingAttempt.attempt,
+    recordingAttempt.cursor === null ? null : parseRawTranscriptCursor(recordingAttempt.cursor),
+  );
 }
 
 export function parseRecordingKey(key: string) {

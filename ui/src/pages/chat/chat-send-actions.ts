@@ -10,7 +10,7 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
-  needsDeliveryCheck,
+  sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -36,6 +36,7 @@ import {
 } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
@@ -255,16 +256,6 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     }
     return;
   }
-  if (needsDeliveryCheck(item) && !chatOutboxOwner(host).savedInputs.has(id)) {
-    if (userInitiated && host.connected) {
-      const current = captureChatConnectionOwner(host);
-      const { checkChatDelivery } = await retryControlUiImport(
-        () => import("./chat-check-delivery.ts"),
-      );
-      await checkChatDelivery(host, item, current);
-    }
-    return;
-  }
   if (item.offlineTarget === "guarded" && item.retryAbortedAttempt) {
     const owner = chatOutboxOwner(host);
     const located = owner.locate(host, id);
@@ -286,10 +277,24 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       host.currentSessionId === item.sessionId &&
       visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId);
     try {
-      const { retryStoppedDelivery } = await retryControlUiImport(
-        () => import("./chat-check-delivery.ts"),
-      );
-      await retryStoppedDelivery(host, item, current);
+      if (
+        !current() ||
+        (host.chatLoading && !(await waitForQueuedChatHistory(host, item, host.sessionKey)))
+      ) {
+        return;
+      }
+      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
+        await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
+      const latest = owner.locate(host, id);
+      if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
+        return;
+      }
+      await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
+        routingSessionKey: host.sessionKey,
+        userInitiated,
+        canDispatch: current,
+        retryAbortedAttempt: item.retryAbortedAttempt,
+      });
     } finally {
       decision.release();
     }

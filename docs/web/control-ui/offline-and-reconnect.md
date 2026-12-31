@@ -129,14 +129,12 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
-| State                     | Meaning                                                             |
-| ------------------------- | ------------------------------------------------------------------- |
-| **Waiting for reconnect** | The browser will resume eligible queued messages after reconnecting |
-| **Needs review**          | Check the conversation and use the action shown beside the message  |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**               |
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
 
-- **Check delivery** looks for the original message in the same conversation without sending it again. If the Gateway cannot confirm delivery, the message stays in place. A missing confirmation does not mean the message was rejected.
-- **Retry** after a confirmed rejection starts a new attempt on the branch you reviewed. If the browser knows the message never left, return to the original branch to retry it.
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
 - If the chat was reset, check the current chat before you choose **Retry**.
@@ -163,7 +161,7 @@ Chat checks [microphone recordings](/web/control-ui/chat#send-a-recording) autom
 While a recording is **Sending**, it stays in the chat. Once accepted, it appears as a normal message. If the connection drops, **Waiting for connection** appears until the browser can check delivery.
 
 - **Not sent** means the Gateway refused the attempt. **Retry** uses the original chat version and recording destination.
-- **Saved on this device** means the browser can’t verify delivery or safely retry. Play, download or delete the local copy. Deleting it doesn’t cancel an accepted message.
+- **Saved on this device** keeps the recording out of the queue. You can play, download or delete it. Chat won’t send it again. Deleting your copy doesn’t cancel an accepted message.
 
 If browser storage is full, you can still send while connected. Download the recording before leaving the tab. Closing or forcing a reload can lose an unsaved clip.
 

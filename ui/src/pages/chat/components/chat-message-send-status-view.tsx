@@ -29,14 +29,11 @@ function SendStatusAction(props: {
   id: string;
   callback?: (id: string) => void;
   label?: string;
-  separator?: boolean;
 }) {
   return (
     <Show when={props.callback}>
       <span class="chat-send-status__part">
-        <Show when={props.separator !== false}>
-          <span aria-hidden="true">{"·"}</span>
-        </Show>
+        <span aria-hidden="true">{"·"}</span>
         <button
           class={["chat-send-status__action", `chat-send-status__${props.kind}`]}
           type="button"
@@ -83,46 +80,6 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         : props.actions.onDiscardQueuedMessage
       : undefined;
   const recording = () => props.status?.recording;
-  const Actions = () => (
-    <>
-      <SendStatusAction
-        kind="retry"
-        id={props.status!.id}
-        callback={
-          recording()
-            ? recording() === "refused"
-              ? props.actions.onRetryQueuedMessage
-              : undefined
-            : retry()
-        }
-        separator={!props.status?.checkDelivery}
-        label={props.status?.checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
-      />
-      <Show when={props.status?.recordingDownload}>
-        {(clip) => (
-          <span class="chat-send-status__part">
-            <span aria-hidden="true">{"·"}</span>
-            <a class="chat-send-status__action" href={clip().href} download={clip().name}>
-              {t("chat.attachments.download")}
-            </a>
-          </span>
-        )}
-      </Show>
-      <SendStatusAction
-        kind="discard"
-        id={props.status!.id}
-        callback={
-          recording()
-            ? recording() === "local" || recording() === "rejected"
-              ? props.actions.onDiscardQueuedMessage
-              : undefined
-            : discard()
-        }
-        label={recording() ? t("chat.queue.deleteRecording") : undefined}
-        separator={!props.status?.checkDelivery || Boolean(retry())}
-      />
-    </>
-  );
   const label = (state: NonNullable<SendStatus>["state"]) => {
     if (recording() === "unsaved") {
       return t("chat.queue.unsavedRecording");
@@ -147,11 +104,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       return t("chat.queue.notSent");
     }
     if (state === "held") {
-      return t(
-        props.status?.checkDelivery
-          ? "chat.queue.deliveryUnknown"
-          : "chat.queue.states.needsReview",
-      );
+      return t("chat.queue.states.needsReview");
     }
     return t(
       reconnecting() ? "chat.queue.states.waitingForReconnect" : "chat.queue.states.waitingToSend",
@@ -168,11 +121,40 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           <span class="chat-send-status__part">
             <span role="status">{label(status().state)}</span>
           </span>
-          <Show when={status().checkDelivery} fallback={<Actions />}>
-            <span class="chat-send-status__part">
-              <Actions />
-            </span>
+          <SendStatusAction
+            kind="retry"
+            id={status().id}
+            callback={
+              recording()
+                ? recording() === "refused"
+                  ? props.actions.onRetryQueuedMessage
+                  : undefined
+                : retry()
+            }
+            label={action()?.label}
+          />
+          <Show when={status().recordingDownload}>
+            {(clip) => (
+              <span class="chat-send-status__part">
+                <span aria-hidden="true">{"·"}</span>
+                <a class="chat-send-status__action" href={clip().href} download={clip().name}>
+                  {t("chat.attachments.download")}
+                </a>
+              </span>
+            )}
           </Show>
+          <SendStatusAction
+            kind="discard"
+            id={status().id}
+            callback={
+              recording()
+                ? recording() === "local" || recording() === "rejected"
+                  ? props.actions.onDiscardQueuedMessage
+                  : undefined
+                : discard()
+            }
+            label={recording() ? t("chat.queue.deleteRecording") : undefined}
+          />
         </span>
       )}
     </Show>

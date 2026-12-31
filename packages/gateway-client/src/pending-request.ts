@@ -346,9 +346,11 @@ export class GatewayPendingRequests {
             if (!isPending() || pending.expireIfDue?.(this.deadlineNow())) {
               return;
             }
-            options?.beforeSend?.();
-            if (!isPending() || signal?.aborted) {
-              return;
+            if (options?.beforeSend) {
+              options.beforeSend();
+              if (!isPending() || signal?.aborted) {
+                return;
+              }
             }
             inFlight = true;
             sender.send(frame);

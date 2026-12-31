@@ -1,5 +1,6 @@
 import type { HumanMention, SessionPermissionMode } from "@openclaw/gateway-protocol";
 import type { MediaKind } from "@openclaw/media-core/constants";
+import type { RecordingBinding } from "../../../../packages/gateway-client/src/recording-identity.js";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { NodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
@@ -61,17 +62,7 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
-export type RecordingBinding = {
-  sessionKey: string;
-  agentId: string;
-  sessionId: string;
-  expectedLeafEntryId: string | null;
-  profileId: string;
-  originalId: string;
-  cursor: string | null;
-  lifecycleRevision: string | null;
-  destination: string;
-};
+export type { RecordingBinding };
 
 export type ChatAttachment = {
   recordingBinding?: RecordingBinding;
