@@ -20,6 +20,7 @@ import {
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
@@ -69,7 +70,18 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+    createSessionTurnHistory: (scope: object): SessionTurnHistory => ({
+      append: async (messages) => {
+        const saved = [];
+        for (const message of messages) {
+          saved.push((await transcriptMock.appendStrict({ ...scope, message })).result);
+        }
+        return saved;
+      },
+      user: async (persist) => {
+        await persist();
+      },
+    }),
   };
 });
 
@@ -790,9 +802,12 @@ it.each([
     failedToolStream(final, terminalStatus, said);
     const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
-      [{ message: { content: Array<{ text?: string }> } }]
+      [{ message: { role: string; content: Array<{ text?: string }> } }]
     >;
-    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    const text = calls
+      .filter(([{ message }]) => message.role === "assistant")
+      .flatMap(([{ message }]) => message.content.flatMap((block) => block.text ?? []))
+      .at(-1);
     if (explained) {
       expect(text).toContain("reported a failed tool operation");
     } else {
@@ -1939,13 +1954,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       name: "identified text continued by a blank chunk across a tool start before a token",
       events: [chunk("Hi.", "a"), toolStart, chunk(" ", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "NO_REPLY",
-      visible: "Hi. ",
+      visible: "Hi.",
     },
     {
       name: "an identified short answer continued across a tool start before a token",
       events: [chunk("N", "a"), toolStart, chunk("o", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "No",
-      visible: "No",
+      visible: "",
     },
     {
       name: "an identified token continued after a later tool start",
@@ -2170,8 +2185,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(
         assistantEvents.every(
           (event) =>
-            event.data.itemId === result.assistantTranscriptIdempotencyKey &&
-            event.data.replaceable === true,
+            String(event.data.itemId).includes(":acp:text:") && event.data.replaceable === true,
         ),
       ).toBe(true);
       expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
@@ -2256,13 +2270,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       .map(([event]) => event)
       .filter((event) => event.stream === "assistant");
     expect(result.assistantTranscriptIdempotencyKey).toEqual(expect.any(String));
-    expect(
-      assistantEvents.every(
-        (event) =>
-          event.data.itemId === result.assistantTranscriptIdempotencyKey &&
-          event.data.replaceable === true,
-      ),
-    ).toBe(true);
+    expect(assistantEvents.every((event) => event.data.replaceable === true)).toBe(true);
+    const liveIds = [...new Set(assistantEvents.map((event) => event.data.itemId))];
+    expect(liveIds).toHaveLength(5);
     const preambleEvents = publishedEvents.filter(
       (event) => event.stream === "item" && event.data.kind === "preamble",
     );
@@ -2281,21 +2291,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       ),
     ).toBe(true);
     expect(preambleEvents.map((event) => event.assistantProjection)).toEqual(
-      Array.from({ length: 4 }, () => ({
-        itemId: result.assistantTranscriptIdempotencyKey,
-        text: "",
-        replace: true,
-      })),
+      liveIds.slice(0, 4).map((itemId) => ({ itemId, text: "", replace: true })),
     );
     expect(assistantEvents.at(-2)?.data).toMatchObject({
-      itemId: result.assistantTranscriptIdempotencyKey,
+      itemId: liveIds[4],
       text: "Set for ",
       delta: "",
       replace: true,
       replaceable: true,
     });
     expect(assistantEvents.at(-1)?.data).toMatchObject({
-      itemId: result.assistantTranscriptIdempotencyKey,
+      itemId: liveIds[4],
       text: "Set for today at 8:00 AM.",
       delta: "today at 8:00 AM.",
       replaceable: true,
