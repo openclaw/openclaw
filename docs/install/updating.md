@@ -209,10 +209,10 @@ For [Bun or pnpm](/install/updating/update-methods#alternative-manual-npm-pnpm-o
 skip `openclaw gateway install --force`. Stop and start the unit with `systemctl`;
 run Doctor as the service account.
 
-**Root-owned global npm installs:** For standard and custom prefixes, use the
-[Gateway runbook](/gateway#supervision-and-service-lifecycle). In the same root shell,
-check the executables and package trees, then run the quoted absolute-path command
-with `OPENCLAW_SYSTEMD_UNIT` set to your unit. Select versions with `--tag <version>`.
+**Root-owned global npm installs:** For any prefix, follow the
+[Gateway runbook](/gateway#supervision-and-service-lifecycle) in one root shell.
+Stop unless the probe prints both verified paths. Use them in the quoted update
+command with `OPENCLAW_SYSTEMD_UNIT` set to your unit. Select versions with `--tag <version>`.
 State stays in the service account's `HOME` or `OPENCLAW_STATE_DIR`.
 
 Root replaces the package and restarts the unit. The service migrates its state.

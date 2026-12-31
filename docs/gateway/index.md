@@ -300,16 +300,21 @@ sh -ec '
   entry="$modules/openclaw/openclaw.mjs"
   [ -f "$entry" ] || { echo "Missing $entry; check the npm prefix" >&2; exit 1; }
   node=$(node -p "process.execPath")
-  runuser -u gateway -- "$node" "$entry" --version >&2
+  # Keep trailing blank lines when capturing both streams.
+  result=$(runuser -u gateway -- "$node" "$entry" --version 2>&1 && printf .) ||
+    { printf "%s\n" "$result" >&2; exit 1; }
+  result=${result%.}
+  printf "%s" "$result" >&2
+  printf "%s" "$result" | awk "
+    /^OpenClaw [0-9]+[.][0-9]+[.][0-9]+([-+][[:alnum:].+-]+)?( [(][[:xdigit:]]+[)])?$/ { version = 1 }
+    END { exit !(NR == 1 && version) }"
   printf "%s\n" "$node" "$entry"
 '
 ```
 
-**Stop if the probe warns that Node is unsupported**, even if it prints the version and exits successfully. Before changing `ExecStart=` or restarting, check that Node satisfies `engines.node` for both the installed and target versions. Restarting interrupts service.
+The probe prints both paths only if the selected Node runs OpenClaw without a warning or retry. **Stop if either path is missing.** If you see `Retrying with`, use the named Node only if it is root-owned and passes the checks above. Put that Node or another compatible, root-owned system Node first on `PATH` and repeat **all** checks, including the tree checks. If the package is private to root, reinstall the same version under a shared, root-owned prefix and repeat the checks.
 
-For an unsupported or root-private Node, put a compatible root-owned system Node first on `PATH`. For a private package, reinstall the same version under a shared, root-owned prefix. Repeat the checks after either change.
-
-Proceed only if the version appears and both paths match the checked installation. Copy both paths into `ExecStart=`, keeping the quotes:
+Before editing `ExecStart=` or restarting, match both paths to the checked installation and verify that Node satisfies `engines.node` for both the installed and target versions. Restarting interrupts service. Copy both paths into `ExecStart=`, keeping the quotes:
 
 ```ini
 [Service]
@@ -338,7 +343,7 @@ systemctl daemon-reload &&
 
 If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, repair the unit as above, preserving its arguments. Repeat all checks, including both npm locations, before every update.
 
-For retries and routine updates, substitute the verified Node and `openclaw.mjs` paths from `ExecStart=` below. Use your unit name in both `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. Other Gateways sharing the package can restart when they detect its replacement. For routine updates, run only the last command after the checks.
+For retries and routine updates, replace the example paths below with both paths printed by the probe. They must match `ExecStart=`. Use your unit name in both `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. Other Gateways sharing the package can restart when they detect its replacement. For routine updates, run only the last command after the checks.
 
 ```bash
 systemctl daemon-reload &&
