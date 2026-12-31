@@ -58,7 +58,9 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
       }
     }
     expect(candidates).toHaveLength(1);
-    const { entry, source } = candidates[0];
+    const [candidate] = candidates;
+    assert(candidate);
+    const { entry, source } = candidate;
     const resolve = createRequire(entry).resolve;
     const program = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     const bindings = ["projectProviderError", "captureApiRejection"].map((local) => {
