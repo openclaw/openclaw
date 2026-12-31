@@ -375,7 +375,7 @@ class SettingsScreensTest {
 
   @Test
   fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = gatewaySettingsSource()
+    val source = settingsSource("ApprovalsSettingsScreen.kt")
     val cardStart = source.indexOf("private fun ExecApprovalCard(")
     val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
     val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
@@ -404,7 +404,7 @@ class SettingsScreensTest {
 
   @Test
   fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = gatewaySettingsSource()
+    val source = settingsSource("GatewaySettingsScreen.kt")
     val screenStart = source.indexOf("internal fun GatewaySettingsScreen(")
     // Pairing stays reachable without scrolling; management precedes technical details.
     val trailingScan = source.indexOf("trailingAction = {", screenStart)
@@ -430,13 +430,13 @@ class SettingsScreensTest {
     assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
   }
 
-  private fun gatewaySettingsSource(): String {
+  private fun settingsSource(fileName: String): String {
     val candidates =
       listOf(
-        Path.of("src/main/java/ai/openclaw/app/ui/GatewaySettingsScreen.kt"),
-        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/GatewaySettingsScreen.kt"),
+        Path.of("src/main/java/ai/openclaw/app/ui/$fileName"),
+        Path.of("apps/android/app/src/main/java/ai/openclaw/app/ui/$fileName"),
       )
-    val path = candidates.firstOrNull(Files::exists) ?: error("GatewaySettingsScreen.kt not found")
+    val path = candidates.firstOrNull(Files::exists) ?: error("$fileName not found")
     return Files.readString(path)
   }
 
