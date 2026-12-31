@@ -31,7 +31,7 @@ it.each(["session", "branch", "sibling", "unbound", "unknown", "replay"] as cons
     const sibling = "agent:main:main:thread:$ab";
     const pending = new GatewayPendingRequests({
       createRequestId: () => "idle",
-      createRequestError: () => new Error("idle read failed"),
+      createRequestError: () => gatewayRequestError("INVALID_REQUEST", "idle read failed"),
       nowMs: Date.now,
     });
     const frames: RequestFrame[] = [];
@@ -57,11 +57,17 @@ it.each(["session", "branch", "sibling", "unbound", "unknown", "replay"] as cons
       currentSessionId: change === "unknown" ? undefined : "original",
       chatDisplayedLeafEntryId: "anchor",
       client: createTestGatewayClient(async (method, params, options) => {
-        if (method === "chat.send") return send(params);
-        if (method !== "chat.history") return {};
+        if (method === "chat.send") {
+          return send(params);
+        }
+        if (method !== "chat.history") {
+          return {};
+        }
         const key = requireRecord(params, "idle read").sessionKey;
         calls.push(key === sibling ? "sibling" : "visible");
-        if (frames.length) return idleChatHistory(sibling);
+        if (frames.length) {
+          return idleChatHistory(sibling);
+        }
         return pending.request(
           { send: (raw) => frames.push(JSON.parse(raw) as RequestFrame) },
           method,
