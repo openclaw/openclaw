@@ -171,6 +171,7 @@ export function createRequestBoundaryCompaction(params: {
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
   timeoutMs: number;
+  turnSignal?: AbortSignal;
   authProfileId?: string;
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
@@ -763,7 +764,7 @@ export function createRequestBoundaryCompaction(params: {
           },
         };
         const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
-        const signals = [getGatewayRestartDrainSignal(), requestOptions.signal];
+        const signals = [getGatewayRestartDrainSignal(), params.turnSignal];
         runWithoutOwnedSessionTranscriptWrites(() =>
           runOutsideAsyncWorkScope(() =>
             startEarlySummary(

@@ -611,6 +611,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
+                turnSignal: attempt.abortSignal,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
                 ...(attempt.sessionKey
