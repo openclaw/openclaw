@@ -566,7 +566,11 @@ describe("createManagedOutgoingImageBlocks", () => {
       localRoots: [root],
       items: [
         { url: pathToFileURL(file).href, mimeType: "video/mp4", trustedLocal: true },
-        { url: `data:video/mp4;base64,${bytes.toString("base64")}`, mimeType: "video/mp4" },
+        {
+          url: `data:video/mp4;base64,${bytes.toString("base64")}`,
+          mimeType: "video/mp4",
+          trustedLocal: false,
+        },
       ],
     });
     expect(blocks.map((block) => block.type)).toEqual(["video", "video"]);
