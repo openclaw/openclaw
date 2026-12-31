@@ -1594,10 +1594,32 @@ class ChatComposerLayoutTest {
           )
         }
       }
-      withChatSendRequests(onSendJob = sendJob::set, onAbort = { aborts.add(it) }) { sent ->
+      val stopAnswer = CompletableDeferred<Unit>()
+      withChatSendRequests(
+        onSendJob = sendJob::set,
+        onAbort = {
+          aborts.add(it)
+          stopAnswer.await()
+        },
+      ) { sent ->
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"assistant","data":{"text":"Part that arrived"}}""",
+          )
+        }
         composeRule.onNodeWithContentDescription(nativeString("Stop response")).performClick()
         composeRule.waitUntil { aborts.isNotEmpty() }
         assertEquals("An existing run must be stoppable without a local Send", 1, aborts.size)
+        val stopping =
+          composeRule
+            .onNodeWithText(nativeString("Stopping…"))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val arrived = composeRule.onNodeWithText("Part that arrived").getUnclippedBoundsInRoot()
+        assertTrue("Stopping must sit under the part of the reply that arrived", stopping.top >= arrived.bottom)
+        stopAnswer.complete(Unit)
         assertEquals(JsonPrimitive("android-screenshot-active-run"), aborts.single()["runId"])
         finishRun("android-screenshot-active-run")
         aborts.clear()
@@ -2486,7 +2508,7 @@ class ChatComposerLayoutTest {
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
     responseGate: CompletableDeferred<Unit>? = null,
-    onAbort: (JsonObject) -> Unit = {},
+    onAbort: suspend (JsonObject) -> Unit = {},
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
