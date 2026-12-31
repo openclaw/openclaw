@@ -70,7 +70,7 @@ class BrowserSignInActivity : ComponentActivity() {
       }
     }
     setContent {
-      OpenClawAppTheme(app.prefs, app.peekRuntime()?.gatewayAccentArgb) {
+      OpenClawAppTheme(app.prefs) {
         BrowserSignInScreen(
           currentUrl = currentUrl,
           error = error,

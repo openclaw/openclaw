@@ -60,7 +60,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -127,7 +126,7 @@ class ChatCameraActivity : ComponentActivity() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     setContent {
       val app = application as NodeApp
-      OpenClawAppTheme(app.prefs, app.peekRuntime()?.gatewayAccentArgb) {
+      OpenClawAppTheme(app.prefs) {
         CameraScreen()
       }
     }
@@ -376,7 +375,7 @@ class ChatCameraActivity : ComponentActivity() {
           }
         }
         IconButton(
-          modifier = Modifier.size(72.dp).background(if (mode == Mode.Video) ClawTheme.colors.accent else Color.White, CircleShape),
+          modifier = Modifier.size(72.dp).background(if (recording != null) ClawTheme.colors.danger else ClawTheme.colors.text, CircleShape),
           enabled = ready && (!busy || (recording != null && !stoppingVideo)),
           onClick = {
             if (recording != null) {
@@ -395,7 +394,7 @@ class ChatCameraActivity : ComponentActivity() {
               mode == Mode.Photo -> Icons.Default.PhotoCamera to nativeString("Take photo")
               else -> Icons.Default.Videocam to nativeString("Record video")
             }
-          Icon(icon, label, modifier = Modifier.size(32.dp), tint = if (mode == Mode.Photo) Color.Black else Color.White)
+          Icon(icon, label, modifier = Modifier.size(32.dp), tint = ClawTheme.colors.canvas)
         }
       }
     }

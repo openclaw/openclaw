@@ -28,10 +28,9 @@ internal enum class ClawTopBarNavigation {
   Back,
 }
 
-private const val LARGE_FONT_SCALE = 1.6f
+internal const val LARGE_FONT_SCALE = 1.6f
 private val largeTitleSize = 28.dp
 
-/** Page title with one way out. Pass no [navigation] when a permanent pane already offers it. */
 @Composable
 internal fun ClawTopBar(
   title: String,
@@ -58,7 +57,6 @@ internal fun ClawTopBar(
   }
 }
 
-/** Page and sheet titles stop growing at 28 dp and wrap, so large text never pushes the actions away. */
 @Composable
 internal fun ClawPageTitle(
   title: String,
