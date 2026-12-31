@@ -83,6 +83,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.FileOutputStream
 
 @Composable
 internal fun ControlUiScreenFrame(
@@ -337,16 +338,23 @@ private fun rememberDashboardDownload(): DashboardDownload {
   val scope = rememberCoroutineScope()
   var file by remember { mutableStateOf<DashboardFile?>(null) }
   var failed by remember { mutableStateOf(false) }
+  var retrying by remember { mutableStateOf(false) }
   val picker =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val pending = file ?: return@rememberLauncherForActivityResult
+      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
+      if (uri == null) {
+        if (retrying) failed = true else file = null
+        return@rememberLauncherForActivityResult
+      }
       file = null
-      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK } ?: return@rememberLauncherForActivityResult
       scope.launch {
         try {
           withContext(Dispatchers.IO) {
-            checkNotNull(context.contentResolver.openOutputStream(uri)).use {
-              it.write(pending.data, pending.offset, pending.data.size - pending.offset)
+            checkNotNull(context.contentResolver.openFileDescriptor(uri, "w")).use { target ->
+              val output = FileOutputStream(target.fileDescriptor)
+              output.write(pending.data, pending.offset, pending.data.size - pending.offset)
+              if (target.statSize >= 0) output.fd.sync()
             }
           }
         } catch (cancelled: CancellationException) {
@@ -360,9 +368,10 @@ private fun rememberDashboardDownload(): DashboardDownload {
         }
       }
     }
-  val choose = { pending: DashboardFile ->
+  val choose = { pending: DashboardFile, again: Boolean ->
     file = pending
     failed = false
+    retrying = again
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(pending.name.substringAfterLast('.').lowercase())
     picker.launch(
       Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -381,11 +390,11 @@ private fun rememberDashboardDownload(): DashboardDownload {
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .ifBlank { "download" }
-        choose(DashboardFile(name, data, end + 1))
+        choose(DashboardFile(name, data, end + 1), false)
       }
     },
     failedName = file?.name?.takeIf { failed },
-    retry = { file?.takeIf { failed }?.let(choose) },
+    retry = { file?.takeIf { failed }?.let { choose(it, true) } },
   )
 }
 

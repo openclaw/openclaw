@@ -128,7 +128,7 @@ export function BoardWidgetMenu(props: {
   onSettled(() =>
     android
       ? listen(window, "openclaw:native-file-back", (event) => {
-          if (menu?.close()) {
+          if (menu?.overlay.open && menu.close()) {
             event.preventDefault();
           }
         })

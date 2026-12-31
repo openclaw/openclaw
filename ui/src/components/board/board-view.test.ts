@@ -670,6 +670,7 @@ describe("openclaw-board-view", () => {
   });
 
   it("deletes only the confirmed widget and keeps the board when cancelled or replaced", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
     const applyOps = vi.fn(async () => undefined);
     const initial = snapshot();
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
@@ -678,18 +679,22 @@ describe("openclaw-board-view", () => {
       await openBoardMenu(cell);
       view.querySelector<HTMLButtonElement>('[data-value="remove"]')!.click();
     };
+    const nativeBack = () => {
+      const event = new Event("openclaw:native-file-back", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
 
     await requestDelete();
     await vi.waitFor(() => expect(document.body.textContent).toContain("Delete Alpha status?"));
     await answerDelete("Cancel");
     await settleCells(view);
     expect(applyOps).not.toHaveBeenCalled();
+    expect(nativeBack()).toBe(false);
 
     await requestDelete();
     await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
-    const back = new Event("openclaw:native-file-back", { cancelable: true });
-    window.dispatchEvent(back);
-    expect(back.defaultPrevented).toBe(true);
+    expect(nativeBack()).toBe(true);
     await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
     expect(applyOps).not.toHaveBeenCalled();
 
