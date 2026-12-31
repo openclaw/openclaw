@@ -93,7 +93,6 @@ private enum class InstalledSkillFilter {
     }
 }
 
-/** Skills on the connected Gateway, as the current chat's agent sees them. */
 @Composable
 internal fun SkillsSettingsScreen(
   viewModel: MainViewModel,
@@ -354,7 +353,6 @@ private fun InstalledSkills(
   }
 }
 
-/** The Gateway knows a skill's emoji, not a symbol for it, so skills without one share the Skills icon. */
 @Composable
 private fun SkillIcon(skill: GatewaySkillSummary) {
   val emoji = skill.emoji
@@ -468,7 +466,6 @@ private fun SkillDetailScreen(
             listOfNotNull(
               nativeString("Skill key") to skill.skillKey,
               nativeString("Agent") to agentName,
-              // The header already names the source unless it had to explain a restriction.
               (nativeString("Source") to source).takeIf { detail != null },
             ),
           )
@@ -540,7 +537,6 @@ private data class ReleaseBadge(
   val muted: Boolean = false,
 )
 
-/** Rows stay top-aligned so publisher and version line up whether or not a state follows them. */
 @Composable
 private fun ClawHubReleaseRow(
   result: GatewayClawHubSkillSummary,
@@ -799,7 +795,6 @@ private fun skillRowDetail(
     GatewaySkillAvailability.GatewayRestricted -> nativeString("Blocked by \$gateway", gatewayName)
   }
 
-/** The state, and why, when the source alone does not explain it. */
 private fun skillAvailabilityReason(
   skill: GatewaySkillSummary,
   gatewayName: String,

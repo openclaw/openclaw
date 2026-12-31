@@ -225,7 +225,6 @@ data class ChatPluginRecommendation(
   val pluginId: String? = null,
 )
 
-/** The recorded end of one plugin installation. It reports what happened and never starts another. */
 @Serializable
 data class ChatPluginInstallReceipt(
   val pluginId: String,
@@ -234,7 +233,6 @@ data class ChatPluginInstallReceipt(
   val error: String? = null,
 )
 
-/** A tool result its plugin draws on the web. Other clients show the summary recorded beside it. */
 @Serializable
 data class ChatPluginResult(
   val pluginId: String,

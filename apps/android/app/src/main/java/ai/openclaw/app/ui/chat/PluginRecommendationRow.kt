@@ -46,14 +46,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 
-/** One plugin named by a reply, by the identity the reply carried. */
 internal data class ChatPluginTarget(
   val catalogId: String?,
   val pluginId: String?,
   val name: String,
-  /** What the reply said, shown only while the listing cannot be read. */
   val official: Boolean = false,
-  /** Starts at the install question instead of the listing. */
   val confirmingInstall: Boolean = false,
 ) {
   companion object {
@@ -65,7 +62,6 @@ internal data class ChatPluginTarget(
   }
 }
 
-/** What the transcript may read about plugins. Rows never install anything themselves. */
 @Stable
 internal class ChatPluginAccess(
   val connected: Boolean,
@@ -80,7 +76,6 @@ internal class ChatPluginAccess(
   fun installed(recommendation: ChatPluginRecommendation): GatewayPlugin? = plugins.installed(recommendation.id, recommendation.pluginId)
 }
 
-/** Matches by identity only. Two plugins can share a name. */
 internal fun GatewayPluginsState.installed(
   catalogId: String?,
   pluginId: String?,
@@ -91,7 +86,6 @@ internal fun GatewayPluginsState.installed(
 
 internal val LocalChatPluginAccess = compositionLocalOf<ChatPluginAccess?> { null }
 
-/** Opens plugin pages over the conversation, which stays composed at the same reading position. */
 @Composable
 internal fun ChatPluginHost(
   viewModel: MainViewModel,
@@ -193,7 +187,6 @@ private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
   }
 }
 
-/** The Gateway's state when it is known; otherwise only what the saved reply already said. */
 private fun recommendationDetail(
   recommendation: ChatPluginRecommendation,
   plugin: GatewayPlugin?,

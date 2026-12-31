@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 
-/** Suggestions share one panel; receipts stay separate rows. Both keep the order of the reply. */
 @Composable
 internal fun ChatPluginParts(parts: List<ChatMessageContent>) {
   val suggestions = parts.mapNotNull { it.pluginRecommendation }
@@ -33,7 +32,6 @@ internal fun ChatPluginParts(parts: List<ChatMessageContent>) {
     .forEach { ChatPluginInstallRow(it) }
 }
 
-/** Reports one recorded installation and opens that plugin. It never offers to install again. */
 @Composable
 private fun ChatPluginInstallRow(receipt: ChatPluginInstallReceipt) {
   val access = LocalChatPluginAccess.current
@@ -46,7 +44,6 @@ private fun ChatPluginInstallRow(receipt: ChatPluginInstallReceipt) {
   )
 }
 
-/** Results recorded in the answer's own turn, held for its last visible text so they follow the reply. */
 internal fun chatPluginResults(
   messages: List<ChatMessage>,
   answer: ChatMessage,

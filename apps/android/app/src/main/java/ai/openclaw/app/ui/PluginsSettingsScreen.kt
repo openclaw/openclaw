@@ -37,7 +37,6 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Plugins installed on the connected Gateway. Catalog offers never appear here. */
 @Composable
 internal fun PluginsSettingsScreen(
   viewModel: MainViewModel,

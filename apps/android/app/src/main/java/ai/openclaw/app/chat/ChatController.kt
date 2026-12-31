@@ -9871,7 +9871,6 @@ private fun parsePluginInstallReceipt(obj: JsonObject): ChatPluginInstallReceipt
   )
 }
 
-/** Accepts only the view recorded for this exact call, so a result never speaks for another plugin. */
 private fun parseChatPluginResult(
   details: JsonElement?,
   toolCallId: String?,
