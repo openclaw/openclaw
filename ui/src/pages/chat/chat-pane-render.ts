@@ -445,6 +445,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sending: state.chatSending || this.collaboration.addOperation !== undefined,
       placementStartup: placementStartup ?? placementComposer.startup,
       guestWelcome: this.context.guestWelcome,
+      onNewSideChat: this.sideChatBehindAction(),
       onRetrySessionPlacementStartup: placementStartup?.retryable
         ? this.retrySessionPlacementStartup
         : undefined,
