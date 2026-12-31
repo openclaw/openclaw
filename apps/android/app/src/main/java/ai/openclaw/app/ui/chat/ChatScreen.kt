@@ -453,6 +453,8 @@ internal fun ChatScreen(
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   var reopenAdd by remember(composerOwner) { mutableStateOf(false) }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey, onBack = { reopenAdd = true })
+  val replies by composerState.replies.targets.collectAsState()
+  var originalRequest by remember(composerOwner) { mutableStateOf<ChatOriginalRequest?>(null) }
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -998,7 +1000,9 @@ internal fun ChatScreen(
       }
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
-    onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
+    onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
+    originalRequest = originalRequest,
     onQuoteText = { value -> viewModel.quoteInChatDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
@@ -1065,6 +1069,13 @@ internal fun ChatScreen(
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
           }
+        }
+        replies[composerOwner]?.let { target ->
+          ChatReplyPill(
+            target = target,
+            onOpenOriginal = target.entryId?.let { id -> { originalRequest = ChatOriginalRequest(id) } },
+            onCancel = { viewModel.setChatReply(null, composerOwner) },
+          )
         }
       },
       progressCard = progressCard,

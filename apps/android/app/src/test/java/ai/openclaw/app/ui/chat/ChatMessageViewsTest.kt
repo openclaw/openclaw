@@ -456,15 +456,8 @@ class ChatMessageViewsTest {
       }
     }
 
-    listOf("assistant.pdf", "unpersisted.pdf", "disabled.pdf").forEach { fileName ->
-      val speaker = if (fileName == "assistant.pdf") "OpenClaw" else "You"
-      val semantics =
-        composeRule
-          .onNode(hasContentDescription(speaker) and hasText(fileName))
-          .fetchSemanticsNode()
-          .config
-      assertTrue(SemanticsActions.OnLongClick !in semantics)
-    }
+    val unpersisted = composeRule.onNode(hasContentDescription("You") and hasText("unpersisted.pdf")).fetchSemanticsNode()
+    assertTrue(SemanticsActions.OnLongClick !in unpersisted.config)
 
     listOf("photo.png" to "Rewind to here", "report.pdf" to "Fork from here").forEach { (fileName, selectedAction) ->
       composeRule
@@ -474,7 +467,7 @@ class ChatMessageViewsTest {
       listOf("Rewind to here", "Fork from here").forEach { label ->
         composeRule.onNode(hasText(label) and hasClickAction()).assertExists()
       }
-      listOf("Copy", "Select text", "Share", "Reply", "Listen").forEach { label ->
+      listOf("Copy", "Select text", "Share", "Listen").forEach { label ->
         composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isDialog())).assertCountEquals(0)
       }
       composeRule.onNodeWithText(selectedAction).performClick()

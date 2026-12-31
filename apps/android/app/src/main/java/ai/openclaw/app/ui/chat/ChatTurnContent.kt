@@ -1,7 +1,9 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -93,7 +95,7 @@ internal fun ChatBubble(
   role: String,
   live: Boolean,
   content: List<ChatMessageContent>,
-  onReplyMessage: (String) -> Unit,
+  onReplyMessage: (ChatReplyTarget) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -109,6 +111,11 @@ internal fun ChatBubble(
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage? = { _, _ -> null },
   senderLabel: String? = null,
   agentName: String = nativeString("OpenClaw"),
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
+  repliesTo: ChatMessageReply? = null,
+  onOpenOriginal: (String) -> Unit = {},
+  found: Boolean = false,
+  onFoundShown: () -> Unit = {},
   details: ChatMessageDetails? = null,
   interrupted: Boolean = false,
   delivery: (@Composable () -> Unit)? = null,
@@ -194,6 +201,8 @@ internal fun ChatBubble(
         author = if (normalizedRole == "assistant") agentName else speaker,
         photo = heldPhoto?.let { photo -> { ChatExcerptPhoto(photo, loadImageArtifact) } },
         details = details,
+        entryId = entryId,
+        onReplyInNewChat = onReplyInNewChat,
         showSessionActions = isUser && entryId != null && sessionActionsEnabled,
         onRewind = entryId?.let { value -> { onRewindMessage(value) } },
         onFork = entryId?.let { value -> { onForkMessage(value) } },
@@ -206,7 +215,7 @@ internal fun ChatBubble(
           },
         user = isUser,
         onReadFull = onReadFull,
-        modifier = modifier,
+        modifier = modifier.foundMessage(found, onFoundShown),
         content = body,
       )
     },
@@ -232,6 +241,9 @@ internal fun ChatBubble(
     caption?.let {
       Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
+    val firstText = groups.firstOrNull { !it.first().isDetachedChatAttachment() }
+    val reference = @Composable { repliesTo?.let { ChatReplyReference(it, agentName, onOpenOriginal) } }
+    if (repliesTo != null && firstText == null) ChatMessageTextSurface(isUser) { reference() }
     groups.forEach { parts ->
       if (parts.first().isDetachedChatAttachment()) {
         val groupImageOffset = imageOffset
@@ -248,6 +260,7 @@ internal fun ChatBubble(
         )
       } else {
         ChatMessageTextSurface(isUser) {
+          if (parts === firstText) reference()
           if (collapsibleUserText && messageText.isNotBlank()) {
             ChatUserMessageText(
               textParts = displayableContent.mapNotNull { it.text },

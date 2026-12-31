@@ -315,7 +315,13 @@ class ScreenTypographyLayoutTest {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
       ai.openclaw.app.ui.chat
-        .ChatSelectTextSheet("Reader body", {}, {})
+        .ChatSelectTextSheet(
+          "Reader body",
+          ai.openclaw.app.ui.chat
+            .ChatPassageQuotes({}, {}),
+          {},
+          {},
+        )
     }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule

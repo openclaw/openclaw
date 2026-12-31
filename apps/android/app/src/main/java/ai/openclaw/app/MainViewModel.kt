@@ -15,6 +15,7 @@ import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.ChatSwarmGroup
@@ -58,6 +59,7 @@ import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
 import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
+import ai.openclaw.app.ui.chat.ChatReplyDrafts
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
@@ -106,7 +108,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class ChatDraftPlacement {
   Replace,
-  BeforeExisting,
   AfterExisting,
 }
 
@@ -166,6 +167,7 @@ data class ChatShareDraft(
 internal const val MAX_PENDING_CHAT_SHARES = 16
 private const val INITIAL_SHARE_CHECKPOINT = "chat-initial-share-checkpoint"
 private const val CHAT_COMPOSER_DRAFTS_STATE_KEY = "chat-composer-text-drafts"
+private const val CHAT_COMPOSER_REPLIES_STATE_KEY = "chat-composer-replies"
 
 /** Bounded process-local queue whose stable head survives Activity recreation with the ViewModel. */
 internal class ChatShareDraftQueue(
@@ -384,6 +386,7 @@ class MainViewModel internal constructor(
     ChatComposerStateStore(
       initialDrafts = chatComposerTextDraftsFromSnapshot(savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY]),
       onDraftSnapshotChanged = { snapshot -> savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY] = snapshot },
+      replies = ChatReplyDrafts(savedStateHandle[CHAT_COMPOSER_REPLIES_STATE_KEY]) { savedStateHandle[CHAT_COMPOSER_REPLIES_STATE_KEY] = it },
     )
   private val assistantAutoSendLock = Any()
 
@@ -1308,13 +1311,15 @@ class MainViewModel internal constructor(
     }
   }
 
-  internal fun setChatReplyDraft(
-    value: String,
+  /** Chooses what the draft answers, or clears it. The text already written stays as it is. */
+  internal fun setChatReply(
+    target: ChatReplyTarget?,
     owner: ChatComposerOwner,
-  ) {
-    if (!isCurrentChatComposerOwner(owner)) return
+  ): Boolean {
+    if (!isCurrentChatComposerOwner(owner)) return false
     pendingAssistantAutoSendMutable.value = null
-    setChatDraft(ChatDraft(text = value, placement = ChatDraftPlacement.BeforeExisting, owner = owner))
+    chatComposerState.replies[owner] = target
+    return true
   }
 
   /** Adds a passage below what is already written, without sending. */
@@ -2192,16 +2197,33 @@ class MainViewModel internal constructor(
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 
+  private var newChatReply: ChatReplyTarget? = null
+
   internal fun cancelNewChatFocus() {
+    newChatReply = null
     runtimeRef.value?.chat?.cancelNewChatFocus()
   }
 
   internal fun takeNewChatFocus(
     owner: ChatComposerOwner,
     generation: Long,
-  ): Boolean = isCurrentChatSelection(owner, generation) && runtimeRef.value?.chat?.takeNewChatFocus(generation) == true
+  ): Boolean {
+    if (!isCurrentChatSelection(owner, generation) || runtimeRef.value?.chat?.takeNewChatFocus(generation) != true) return false
+    newChatReply?.let { chatComposerState.replies[owner] = it }
+    newChatReply = null
+    return true
+  }
 
-  fun startNewChat(worktree: Boolean = false): Unit = ensureRuntime().startNewChat(worktree = worktree)
+  fun startNewChat(worktree: Boolean = false) {
+    newChatReply = null
+    ensureRuntime().startNewChat(worktree = worktree)
+  }
+
+  /** Opens a chat with the passage waiting in its draft. Nothing is sent, and this chat keeps its own draft. */
+  internal fun replyInNewChat(target: ChatReplyTarget) {
+    startNewChat()
+    newChatReply = target
+  }
 
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
 
@@ -2233,12 +2255,11 @@ class MainViewModel internal constructor(
     owner: ChatComposerOwner,
     thinking: String,
     followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
-    replyToId: String? = null,
   ): ChatComposerSendStartResult {
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
-    dispatchChatComposerSend(request, thinking, followUpMode, replyToId)
+    dispatchChatComposerSend(request, thinking, followUpMode)
     return ChatComposerSendStartResult.Started
   }
 
@@ -2257,7 +2278,6 @@ class MainViewModel internal constructor(
     request: ChatComposerSendRequest,
     thinking: String,
     followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
-    replyToId: String? = null,
   ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
@@ -2272,7 +2292,7 @@ class MainViewModel internal constructor(
               attachments = outgoing,
               idempotencyKey = request.commandId,
               followUpMode = followUpMode,
-              replyToId = replyToId,
+              replyToId = request.reply?.replyToId,
               onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)

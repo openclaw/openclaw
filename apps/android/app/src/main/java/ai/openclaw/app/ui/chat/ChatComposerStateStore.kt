@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.SessionEditorAttachment
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ internal data class ChatComposerSendRequest(
   val attachments: List<PendingAttachment>,
   /** Carries only [attachments]; the draft it was sent from keeps its text and files. */
   val standalone: Boolean = false,
+  val reply: ChatReplyTarget? = null,
 )
 
 internal data class ChatComposerSendStart(
@@ -49,6 +51,7 @@ internal data class ChatComposerSendState(
 internal class ChatComposerStateStore(
   initialDrafts: ChatComposerDraftSnapshot = ChatComposerDraftSnapshot(),
   onDraftSnapshotChanged: (ArrayList<String>) -> Unit = {},
+  val replies: ChatReplyDrafts = ChatReplyDrafts(),
 ) {
   private val lock = Any()
   private val attachmentStore = ChatComposerAttachmentStore()
@@ -86,7 +89,10 @@ internal class ChatComposerStateStore(
     admitted: Boolean,
   ) {
     synchronized(lock) {
-      val resolvedOwner = textDrafts.resolveAdmission(commandId, admitted)?.owner ?: fallbackOwner
+      val pending = textDrafts.resolveAdmission(commandId, admitted)
+      val resolvedOwner = pending?.owner ?: fallbackOwner
+      // A voice note has no text, and it never carries the reply waiting in the draft.
+      if (admitted && !pending?.inputSnapshot.isNullOrBlank()) replies[resolvedOwner] = null
       finishActiveSendLocked(fallbackOwner, resolvedOwner, commandId)
     }
   }
@@ -133,7 +139,9 @@ internal class ChatComposerStateStore(
       if (inputSnapshot.isBlank() && attachments.isEmpty()) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
-      if (inputSnapshot.length > CHAT_COMPOSER_MAX_SEND_CHARS) {
+      val reply = replies[owner]
+      val message = inputSnapshot.trim().let { reply?.messageFor(it) ?: it }
+      if (maxOf(inputSnapshot.length, message.length) > CHAT_COMPOSER_MAX_SEND_CHARS) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.MessageTooLong)
       }
       val commandId = UUID.randomUUID().toString()
@@ -144,7 +152,7 @@ internal class ChatComposerStateStore(
         sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
       ChatComposerSendStart(
         result = ChatComposerSendStartResult.Started,
-        request = ChatComposerSendRequest(commandId, owner, inputSnapshot.trim(), attachments),
+        request = ChatComposerSendRequest(commandId, owner, message, attachments, reply = reply),
       )
     }
 
@@ -181,6 +189,7 @@ internal class ChatComposerStateStore(
         return
       }
       if (accepted) {
+        replies.consume(resolvedOwner, request.reply)
         attachmentStore.remove(
           resolvedOwner,
           request.attachments.mapTo(linkedSetOf()) { attachment -> attachment.id },
@@ -257,6 +266,7 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       val owner = textDrafts.takeRestoreOwner(guard) ?: return
       textDrafts[owner] = text.orEmpty()
+      replies[owner] = null
       // Rewind replaces the whole prompt, including images staged during the round trip.
       val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
       releaseUnusedSourcesLocked()
@@ -429,7 +439,11 @@ internal class ChatComposerStateStore(
         attachmentNoticesState.value.keys.filterTo(linkedSetOf()) { source ->
           shouldMigrateComposerDraft(source, to, mainSessionKey)
         }
-      val sources = textSources + attachmentMigration.sources + sendSources + mediaSources + noticeSources
+      val replySources =
+        replies.targets.value.keys
+          .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+      replies.migrate(replySources, to)
+      val sources = textSources + replySources + attachmentMigration.sources + sendSources + mediaSources + noticeSources
 
       if (sendSources.isNotEmpty()) {
         val owners = sendSources + to
@@ -462,6 +476,7 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       removeMediaOwnersLocked(matches)
       textDrafts.removeOwners(matches)
+      replies.removeOwners(matches)
       val currentSendStates = sendStatesState.value
       var nextSendStates = currentSendStates.filterKeys { !matches(it) }
       val retainedEntry =

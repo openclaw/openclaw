@@ -6,12 +6,14 @@ import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -30,6 +32,7 @@ import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -52,10 +55,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -64,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextAlign
@@ -118,7 +124,9 @@ internal fun ChatMessageList(
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
-  onReplyMessage: (String) -> Unit,
+  onReplyMessage: (ChatReplyTarget) -> Unit,
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
+  originalRequest: ChatOriginalRequest? = null,
   onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
@@ -225,6 +233,23 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
+      val context = LocalContext.current
+      val scope = rememberCoroutineScope()
+      var original by remember(fullMessageOwner) { mutableStateOf<String?>(null) }
+      val openOriginal: (String) -> Unit = { entryId ->
+        val index = timeline.items.indexOfFirst { (it as? ChatTimelineItem.Message)?.message?.entryId == entryId }
+        if (index < 0) {
+          Toast.makeText(context, nativeString("Original message unavailable"), Toast.LENGTH_SHORT).show()
+        } else {
+          original = entryId
+          readerScroll.navigation.launch(scope) { readerScroll.listState.animateScrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
+        }
+      }
+      val outboxReference = @Composable { item: ChatOutboxItem ->
+        item.delivery.replyToId?.let { ChatReplyReference(ChatMessageReply(it).withOriginal(messages), agentName, openOriginal) }
+        Unit
+      }
+      LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner) { ChatReaders(onQuoteText) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
@@ -234,6 +259,12 @@ internal fun ChatMessageList(
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
+          quotes = { message ->
+            ChatPassageQuotes(
+              here = { onReplyMessage(ChatReplyTarget(agentName, it, message.entryId, excerpt = true)) },
+              newChat = onReplyInNewChat?.let { open -> { open(ChatReplyTarget(agentName, it, excerpt = true)) } },
+            )
+          },
         ) { openFullMessage, loadedMessage ->
           // Decided once at opening, so nothing collapses while it is being read.
           val newestAtOpening = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
@@ -266,6 +297,11 @@ internal fun ChatMessageList(
                           live = false,
                           content = item.message.content.filter { it.toolActivity == null },
                           agentName = agentName,
+                          onReplyInNewChat = onReplyInNewChat,
+                          repliesTo = item.message.replyTo?.withOriginal(messages),
+                          onOpenOriginal = openOriginal,
+                          found = original != null && item.message.entryId == original,
+                          onFoundShown = { original = null },
                           details = chatMessageDetails(item.message),
                           interrupted = item.message.interrupted,
                           delivery = messageDelivery(item.message),
@@ -315,7 +351,7 @@ internal fun ChatMessageList(
                             ChatBubbleContainer(
                               user = false,
                               speaker = label,
-                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, author = agentName, content = body) },
                             ) {
                               Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
                               ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
@@ -329,6 +365,7 @@ internal fun ChatMessageList(
                       ChatOutboxBubble(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
+                        reference = { outboxReference(item.item) },
                         onRetry = { onRetryOutbox(item.item.id) },
                         onDelete = { onDeleteOutbox(item.item.id) },
                       )
@@ -338,6 +375,7 @@ internal fun ChatMessageList(
                       ChatOutboxBubble(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
+                        reference = { outboxReference(item.item) },
                         retryEnabled = false,
                         onRetry = { onRetryOutbox(item.item.id) },
                         onDelete = { onDeleteOutbox(item.item.id) },

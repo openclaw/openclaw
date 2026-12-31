@@ -42,6 +42,7 @@ internal fun ChatMessageDisclosure(
   selectionGeneration: Long,
   catalogRevision: Long,
   prepareRead: (ChatMessage) -> ChatController.FullMessageRead?,
+  quotes: (ChatMessage) -> ChatPassageQuotes,
   content: @Composable (openFullMessage: (ChatMessage) -> Unit, loadedMessage: (ChatMessage) -> List<ChatMessageContent>?) -> Unit,
 ) {
   val scope = key(owner, selectionGeneration, catalogRevision) { rememberCoroutineScope() }
@@ -105,7 +106,7 @@ internal fun ChatMessageDisclosure(
 
   if (visible && active != null && state != null) {
     key(active) {
-      ChatFullMessageReader(state, onRetry = { open(active.message, retry = true) }, onDismiss = ::close)
+      ChatFullMessageReader(state, quotes(active.message), onRetry = { open(active.message, retry = true) }, onDismiss = ::close)
     }
   }
 }
