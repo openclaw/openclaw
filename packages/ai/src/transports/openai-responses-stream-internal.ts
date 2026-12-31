@@ -681,7 +681,7 @@ export async function processResponsesStream<TApi extends Api>(
           new Error(
             message ? (code ? `Error Code ${code}: ${message}` : message) : "Unknown error",
           ),
-          { code: details.code, error: details },
+          { code: details.code, error: details, headers: options?.getResponseHeaders?.() },
         );
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
