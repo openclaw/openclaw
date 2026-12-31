@@ -4,6 +4,8 @@ import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isNotFoundPathError } from "@openclaw/fs-safe/path";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../infra/file-lock.js";
 import { pathExists } from "../infra/fs-safe.js";
@@ -272,18 +274,24 @@ export async function withSetupMigrationTargetLock<T>(
   }
 }
 
-export function assertFreshSetupMigrationTarget(freshness: {
-  fresh: boolean;
-  reasons: readonly string[];
-}): void {
+export function assertFreshSetupMigrationTarget(
+  freshness: {
+    fresh: boolean;
+    reasons: readonly string[];
+  },
+  request: { providerId: string; importSource?: string },
+): void {
   if (freshness.fresh) {
     return;
   }
+  const source = request.importSource?.trim();
+  const previewCommand = formatRecoveryCommand(
+    `openclaw migrate ${quoteCliArg(request.providerId)}${source ? ` --from ${quoteCliArg(source)}` : ""} --dry-run`,
+  );
   throw new SetupMigrationFreshnessError(
     [
       "Migration import during onboarding requires a fresh OpenClaw setup.",
-      "Create a fresh setup or reset config, credentials, sessions, and workspace before importing.",
-      "Backup plus overwrite/merge imports are feature-gated for now.",
+      `To import into this setup, preview with \`${previewCommand}\`, then run it again without --dry-run.`,
       "Existing setup:",
       ...freshness.reasons.map((reason) => `- ${reason}`),
     ].join("\n"),

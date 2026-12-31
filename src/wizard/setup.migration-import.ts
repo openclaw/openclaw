@@ -350,7 +350,10 @@ export async function runSetupMigrationImport(params: {
       stateDir,
       workspaceDir,
     });
-    assertFreshSetupMigrationTarget(freshness);
+    assertFreshSetupMigrationTarget(freshness, {
+      providerId,
+      importSource: params.opts.importSource,
+    });
     return await withMigrationProvider(providerId, lockedBaseConfig, async (provider, isClaude) => {
       const planningBaseConfig = await params.readConfigFile();
       const planningTargetSnapshotHash = await buildSetupMigrationTargetSnapshot({

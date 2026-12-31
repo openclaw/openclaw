@@ -118,8 +118,18 @@ describe("setup migration import freshness", () => {
       "state sessions/ exists",
       "state agents/ exists",
     ]);
-    expect(() => assertFreshSetupMigrationTarget(result)).toThrow(
-      "Migration import during onboarding requires a fresh OpenClaw setup.",
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        expect(() =>
+          assertFreshSetupMigrationTarget(result, {
+            providerId: "hermes",
+            importSource: "/old agents/hermes",
+          }),
+        ).toThrow(
+          "preview with `openclaw --profile work migrate hermes --from '/old agents/hermes' --dry-run`",
+        );
+      },
     );
   });
 });
