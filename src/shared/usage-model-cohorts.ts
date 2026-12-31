@@ -6,7 +6,12 @@ import {
   usageDailyModelGroup,
   usageModelGroup,
 } from "./usage-aggregates.js";
-import { buildUsageOverview, getSessionModels, USAGE_FILTER_KEYS } from "./usage-overview.js";
+import {
+  buildUsageOverview,
+  getSessionModels,
+  USAGE_FILTER_KEYS,
+  usageSearchChecks,
+} from "./usage-overview.js";
 import { extractQueryTerms } from "./usage-query.js";
 import type {
   SessionUsageEntry,
@@ -27,6 +32,7 @@ type Cohort = {
 };
 
 export type UsageModelCohorts = {
+  searchChecks?: ReturnType<typeof usageSearchChecks>;
   sessionCount: number;
   cohorts: Cohort[];
   filterOptions: SessionsUsageOverview["filterOptions"];
@@ -46,8 +52,10 @@ export function prepareUsageModelCohorts(
   dayBucket: UsageDailyBucket,
 ): UsageModelCohorts {
   const groups = new Map<string, Omit<Cohort, "report">>();
+  const searchChecks: ReturnType<typeof usageSearchChecks> = [];
   let position = 0;
   for (const [index, row] of rows.entries()) {
+    searchChecks.push(...usageSearchChecks(row));
     const models = [...new Set(getSessionModels(row))].toSorted();
     const key = JSON.stringify(models);
     const group: Omit<Cohort, "report"> = groups.get(key) ?? {
@@ -123,6 +131,7 @@ export function prepareUsageModelCohorts(
     filterOptionCounts[key] = Object.fromEntries(counts);
   }
   return {
+    ...(searchChecks.length ? { searchChecks } : {}),
     sessionCount: rows.length,
     cohorts,
     filterOptions,
@@ -135,6 +144,7 @@ export function selectUsageModelCohorts(
   options: UsageOverviewOptions,
 ): (UsageModelCohortQuery & { indices: number[] }) | undefined {
   if (
+    options.verifiedNames ||
     options.creatorModel ||
     options.selectedDays?.length ||
     options.selectedHours?.length ||

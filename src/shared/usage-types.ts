@@ -123,7 +123,10 @@ export type ActivityUsageResult = Pick<
 
 export type UsageCreatorModel = { provider?: string | null; model?: string | null };
 
+export type UsageSearchAxis = "provider" | "model";
+
 export type UsageOverviewOptions = {
+  verifiedNames?: Partial<Record<UsageSearchAxis, Set<string>>>;
   creatorModel?: UsageCreatorModel;
   limit?: number;
   offset?: number;

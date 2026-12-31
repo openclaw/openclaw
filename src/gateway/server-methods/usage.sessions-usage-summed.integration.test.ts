@@ -445,6 +445,8 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
     const rebuild = scenario !== "separate";
     const tied = scenario === "tie";
     const repeated = scenario === "repeated";
+    const merged = scenario === "same" || tied;
+    const displayedModel = tied ? undefined : "unknown";
     await withOpenClawTestState({ label: "usage-measured-model" }, async (state) => {
       await state.writeConfig({ plugins: { enabled: false } });
       const config = await captureRuntimeConfigAsyncReader()();
@@ -463,11 +465,7 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
         cwd: state.workspaceDir,
         updateMode: "none",
         messages: entries.map(([provider, model, tokens], index) => {
-          const now =
-            start +
-            (tied && index === 2
-              ? 900_000
-              : index * (scenario === "same" || tied ? 1_000 : 900_000));
+          const now = start + (tied && index === 2 ? 900_000 : index * (merged ? 1_000 : 900_000));
           const message = {
             ...usageMessage(tokens, now, tied && index === 2 ? 0.02 : 0.01),
             provider,
@@ -490,17 +488,17 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
               "SELECT count(DISTINCT quarter_time) AS quarters, count(*) AS models FROM session_usage_models",
             )
             .get(),
-        ).toMatchObject({ quarters: tied ? 2 : repeated ? 3 : 1, models: 3 });
+        ).toMatchObject({ quarters: tied ? 2 : repeated ? 3 : 1, models: merged ? 2 : 3 });
       }
       const detail = await readUsage(params, undefined, config);
       expect(detail.sessions).toMatchObject([
         {
           modelProvider: "cloud",
-          model: "unknown",
+          model: displayedModel,
           usage: {
             totalTokens: tied ? 200 : 190,
             modelUsage: [
-              { provider: "cloud", model: "unknown", count: 2, totals: { totalTokens: 100 } },
+              { provider: "cloud", model: displayedModel, count: 2, totals: { totalTokens: 100 } },
               {
                 provider: "local",
                 model: "Atlas",
@@ -551,9 +549,14 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
         expect(ordinary.aggregates.byModel).toEqual(detail.aggregates.byModel);
         expect(ordinary.aggregates.modelDaily).toEqual(detail.aggregates.modelDaily);
         expect(ordinary.sessions).toMatchObject([
-          { modelProvider: "cloud", model: "unknown", usage: { totalTokens: tied ? 200 : 190 } },
+          {
+            modelProvider: "cloud",
+            model: displayedModel,
+            usage: { totalTokens: tied ? 200 : 190 },
+          },
         ]);
       }
+      expect(detailReads).not.toHaveBeenCalled();
       for (const query of [undefined, "provider:cloud"]) {
         for (const [provider, model, tokens] of entries) {
           const report = await readUsage(
@@ -567,7 +570,13 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
           ]);
         }
       }
-      expect(detailReads).not.toHaveBeenCalled();
+      expect(detailReads).toHaveBeenCalledTimes(merged ? 4 : 0);
+      for (const [request] of detailReads.mock.calls) {
+        expect(request).toMatchObject({
+          verifyCreatorModel: { provider: "cloud" },
+          requestRefresh: false,
+        });
+      }
       await refreshUsage({ agentId: "main", config, waitForRefresh: true, publish: true });
       expect((await readUsage(overview, undefined, config)).comparisonRevision).not.toBe(
         baseline.comparisonRevision,
@@ -934,14 +943,14 @@ it.each([false, true, "append", "limit"] as const)(
       await refreshUsage({ agentId: "main", config, waitForRefresh: true });
       const { db } = openOpenClawAgentDatabase({ agentId: "main" });
       expect(
-        db.prepare("SELECT model, total_tokens FROM session_usage_models ORDER BY model").all(),
-      ).toMatchObject([
-        { model: "", total_tokens: 20 },
-        { model: "unknown", total_tokens: 80 },
+        db
+          .prepare(
+            "SELECT provider, model, calls, total_tokens, total_cost FROM session_usage_models",
+          )
+          .all(),
+      ).toEqual([
+        { provider: "fixture", model: "unknown", calls: 2, total_tokens: 100, total_cost: 0.02 },
       ]);
-      db.exec(
-        "DELETE FROM session_usage_models WHERE model = ''; UPDATE session_usage_models SET calls = 2, total_tokens = 100, input = 100, total_cost = 0.02, input_cost = 0.02 WHERE model = 'unknown'",
-      );
       using uncached = spyOnUncachedUsage();
       const read = (creatorModel: UsageCreatorModel, query?: string) =>
         readUsage(

@@ -207,7 +207,7 @@ function mergeModels(
   }
 }
 
-export function storedFileModels(entries: SessionModelUsage[]) {
+export function storedUsageModels(entries: SessionModelUsage[]) {
   if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
     return entries;
   }

@@ -92,6 +92,7 @@ import {
   runUsageAgentTasks,
   withUsageRequestBudget,
   verifyUsageCreatorModel,
+  verifyUsageSearch,
 } from "./usage-session-loading.js";
 import {
   loadUsageSessionContext,
@@ -708,6 +709,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         dayBucket: reportDayBucket,
       });
       let visible: SessionUsageEntry[];
+      let searchPartial: UsageCacheStatus["partial"];
       let settledReport: UsageOverviewSlice | undefined;
       if (result.summed) {
         visible = result.sessions;
@@ -715,6 +717,20 @@ export const usageHandlers: GatewayRequestHandlers = {
         await budget.read(prepareUnavailableSources, () => undefined);
         visible = readVisibleRows();
         const selected = selectRows(visible);
+        if (overviewOptions?.query) {
+          searchPartial = await verifyUsageSearch({
+            config,
+            startMs,
+            endMs,
+            dayBucket,
+            includeUntimestamped,
+            read: budget.read,
+            options: overviewOptions,
+            rows: selected,
+            source: sourceFor,
+            prepared: result.overviewUsage?.prepared,
+          });
+        }
         settledReport = reportFor ? await reportFor.run(selected) : undefined;
         const page = settledReport
           ? settledReport.sessions
@@ -948,7 +964,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
-        : (comparisonPartial ?? result.partial ?? result.cacheStatus?.partial);
+        : (searchPartial ?? comparisonPartial ?? result.partial ?? result.cacheStatus?.partial);
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }

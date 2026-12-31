@@ -22,6 +22,7 @@ import type {
   UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
+  UsageSearchAxis,
 } from "./usage-types.js";
 
 export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
@@ -229,8 +230,45 @@ const prepareUsageQuery = (
   return (session) => matches(getValue(session), threshold);
 };
 
-const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => {
-  const terms = extractQueryTerms(query);
+export function usageSearchAxis(
+  term: ReturnType<typeof extractQueryTerms>[number],
+): UsageSearchAxis | undefined {
+  const key = normalizeLowercaseStringOrEmpty(term.key);
+  const value = normalizeLowercaseStringOrEmpty(term.value);
+  const axis = key === "has" ? value : value && "unknown".includes(value) ? key : undefined;
+  return axis === "model" || axis === "provider" ? axis : undefined;
+}
+
+export function usageSearchChecks(row: SessionUsageEntry) {
+  const entries = row.usage?.modelUsage;
+  const uncertain = row.usage?.uncertainModels;
+  if (
+    !entries ||
+    uncertain?.size === 0 ||
+    !entries.some((entry) => !entry.model || !entry.provider)
+  ) {
+    return [];
+  }
+  return (["model", "provider"] as const).flatMap((axis) => {
+    const count = countCreatorModelTokens(entries, { [axis]: "unknown" }, undefined, uncertain);
+    if (!count.needsCheck || count.tokens !== undefined) {
+      return [];
+    }
+    const names = axis === "model" ? getSessionModels(row) : getSessionProviders(row);
+    return [
+      {
+        axis,
+        key: usageOverviewRowKey(row),
+        names,
+        calls: count.calls,
+        possibleTokens: count.possibleTokens,
+      },
+    ];
+  });
+}
+
+const filterSessionsByQuery = (sessions: SessionUsageEntry[], options: UsageOverviewOptions) => {
+  const terms = extractQueryTerms(options.query ?? "");
   if (terms.length === 0) {
     return { sessions, warnings: [] };
   }
@@ -240,7 +278,12 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
   const predicates: UsageQueryPredicate[] = [];
   for (const term of terms) {
     const key = normalizeLowercaseStringOrEmpty(term.key ?? "");
-    const predicate = prepareUsageQuery(term, key, warnings);
+    const matchesQuery = prepareUsageQuery(term, key, warnings);
+    const axis = usageSearchAxis(term);
+    const verified = axis && options.verifiedNames?.[axis];
+    const predicate: UsageQueryPredicate = verified
+      ? (session) => matchesQuery(session) || verified.has(usageOverviewRowKey(session))
+      : matchesQuery;
     if (!MULTI_VALUE_QUERY_KEYS.has(key)) {
       predicates.push(predicate);
       continue;
@@ -423,7 +466,7 @@ function selectUsageOverviewSessions(
   const hours = new Set(options.selectedHours);
   const queried = filterSessionsByQuery(
     sessions.filter((session) => touchesHours(session, hours, calendar)),
-    options.query ?? "",
+    options,
   );
   const matched = queried.sessions.filter(
     (session) =>
@@ -520,6 +563,13 @@ export function buildUsageOverview(params: {
     }
     if (session.model) {
       values.model.add(session.model);
+    }
+    if (options.verifiedNames) {
+      for (const axis of ["model", "provider"] as const) {
+        if (options.verifiedNames[axis]?.has(usageOverviewRowKey(session))) {
+          values[axis].add("unknown");
+        }
+      }
     }
     for (const model of session.usage?.modelUsage ?? []) {
       if (model.provider) {
