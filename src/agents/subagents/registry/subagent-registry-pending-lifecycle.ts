@@ -21,7 +21,7 @@ type PendingLifecycleParams = {
   cancellation?: true;
   error?: string;
   terminalReply?: SubagentCompletionRequest["terminalReply"];
-  readbackGuard?: SubagentCompletionRequest["readbackGuard"];
+  recoveredAfterReadback?: boolean;
 };
 
 type PendingLifecycleTerminal = PendingLifecycleParams & {
@@ -87,7 +87,7 @@ export function createPendingLifecycleScheduler(params: {
         {
           runId: entry.runId,
           expectedEntry: entry,
-          readbackGuard: pending.readbackGuard,
+          recoveredAfterReadback: pending.recoveredAfterReadback,
           recoveryCurrent: {
             prepare: async () => isCurrent(),
             isHostCurrent: isCurrent,

@@ -20,6 +20,7 @@ import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
+import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { watchdogWorkFor } from "./subagent-delivery-state.js";
 import {
@@ -27,6 +28,7 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import {
+  canReplaySubagentCompletion,
   captureSubagentCompletionTrace,
   mutateSubagentObservation,
   persistWatchdogDecision,
@@ -38,10 +40,7 @@ import {
   getSubagentRunsForRequesterSession,
 } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
-import {
-  assertSubagentRegistryWriteSourceCurrent,
-  mutateSubagentRuns,
-} from "./subagent-registry-persistence.js";
+import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import {
   hasRestartResumeCustody,
   settleUnreachableYieldedSubagentRun,
@@ -54,7 +53,6 @@ import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects
 export function createSubagentRegistryListener(config: {
   runs: Map<string, SubagentRunRecord>;
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
-  newerGenerationOwnsSession: (entry: SubagentRunRecord) => boolean;
   resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
   adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
   completeSubagentRunWithRecovery: (
@@ -134,8 +132,7 @@ export function createSubagentRegistryListener(config: {
         subagentRegistryLog.warn("requester settlement handler failed", { err });
       });
     });
-    type Start = { previous?: number; attempted: number; latest: number };
-    const uncertainStarts = new WeakMap<object, Start>();
+    const pendingStarts = new WeakMap<object, { startedAt: number; recovering: boolean }>();
     const stopAgent = onAgentEvent((evt) => {
       if (evt.stream !== "lifecycle") {
         return;
@@ -160,16 +157,9 @@ export function createSubagentRegistryListener(config: {
         let entry = original;
         const runId = entry.runId;
         const owner = getSubagentRunRuntimeKey(entry);
-        let readbackGuard: SubagentCompletionRequest["readbackGuard"];
-        const isCurrent = () => {
-          const current = runs.get(runId);
-          return (
-            isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-            current !== undefined &&
-            isSameSubagentRunOwner(current, entry) &&
-            readbackGuard?.(current) !== false
-          );
-        };
+        const isCurrent = () =>
+          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+          isSameSubagentRunOwner(runs.get(runId), entry);
         if (!isCurrent()) {
           return;
         }
@@ -184,58 +174,58 @@ export function createSubagentRegistryListener(config: {
         };
         if (phase === "start") {
           if (startedAt) {
-            const pendingStart = uncertainStarts.get(owner);
-            if (pendingStart) {
-              pendingStart.latest = startedAt;
-            }
-            let attempt: Start | undefined;
-            await mutateSubagentRuns(
-              [runId],
-              (rows) => {
-                const current = rows.get(runId)!;
-                if (
-                  current.execution.status === "terminal" ||
-                  current.killIntent ||
-                  current.killReconciliation ||
-                  (shouldSuppressSubagentSessionEffects(current) &&
-                    resolveSubagentChildAuthority(current).status !== "legacy-unverified") ||
-                  (current.execution.status === "running" &&
-                    current.execution.startedAt === startedAt &&
-                    typeof current.sessionStartedAt === "number")
-                ) {
-                  return { value: undefined };
-                }
-                attempt = {
-                  previous: current.execution.startedAt,
-                  attempted: startedAt,
-                  latest: startedAt,
-                };
-                return {
-                  value: undefined,
-                  postimages: new Map([
-                    [
-                      runId,
-                      {
-                        ...current,
-                        sessionStartedAt: current.sessionStartedAt ?? startedAt,
-                        execution: { ...current.execution, status: "running" as const, startedAt },
-                      },
-                    ],
-                  ]),
-                };
-              },
-              {
-                runs,
-                context,
-                assertCurrent,
-                onUncertain: () => {
-                  if (attempt) {
-                    uncertainStarts.set(owner, attempt);
+            const token = { startedAt, recovering: false };
+            pendingStarts.set(owner, token);
+            try {
+              const applied = await mutateSubagentObservation(
+                [runId],
+                (rows) => {
+                  const current = rows.get(runId)!;
+                  if (
+                    pendingStarts.get(owner) !== token ||
+                    current.execution.status === "terminal" ||
+                    current.killIntent ||
+                    current.killReconciliation ||
+                    (shouldSuppressSubagentSessionEffects(current) &&
+                      resolveSubagentChildAuthority(current).status !== "legacy-unverified") ||
+                    (current.execution.status === "running" &&
+                      current.execution.startedAt === startedAt &&
+                      typeof current.sessionStartedAt === "number")
+                  ) {
+                    return { value: false };
                   }
+                  return {
+                    value: true,
+                    postimages: new Map([
+                      [
+                        runId,
+                        {
+                          ...current,
+                          sessionStartedAt: current.sessionStartedAt ?? startedAt,
+                          execution: {
+                            ...current.execution,
+                            status: "running" as const,
+                            startedAt,
+                          },
+                        },
+                      ],
+                    ]),
+                  };
                 },
-                onPublished: () => uncertainStarts.delete(owner),
-              },
-            );
+                { runs, context, assertCurrent },
+                () => {
+                  token.recovering = true;
+                  return isCurrent() && pendingStarts.get(owner) === token;
+                },
+              );
+              if (applied === undefined) {
+                return;
+              }
+            } finally {
+              if (pendingStarts.get(owner) === token) {
+                pendingStarts.delete(owner);
+              }
+            }
           }
           assertCurrent();
           pendingLifecycle.clearPriorAttempt(runId);
@@ -247,6 +237,24 @@ export function createSubagentRegistryListener(config: {
         if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
+        const endedAt = typeof evt.data?.endedAt === "number" ? evt.data.endedAt : Date.now();
+        const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
+        const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
+          phase,
+          data: evt.data,
+          startedAt,
+          endedAt,
+        });
+        const yielded =
+          evt.data?.yielded === true &&
+          (!entry.collect ||
+            (terminalOutcome.status !== "timeout" && terminalOutcome.reason !== "blocked"));
+        const classification = yielded
+          ? "success"
+          : classifySubagentTerminalOutcome(terminalOutcome);
+        const allowProvisionalKill =
+          !(yielded && !entry.collect) &&
+          (classification === "success" || classification === "timeout");
         const observe = (retry?: () => boolean) =>
           mutateSubagentObservation(
             [runId],
@@ -268,6 +276,7 @@ export function createSubagentRegistryListener(config: {
             retry,
           );
         let observed: SubagentRunRecord | undefined;
+        let recoveredAfterReadback = false;
         if (watchdogStopped) {
           const work = watchdogWorkFor(entry);
           const marker = persistWatchdogDecision({
@@ -287,51 +296,37 @@ export function createSubagentRegistryListener(config: {
           }
         } else {
           observed = await observe(() => {
-            readbackGuard = (current) =>
-              current.execution.status === "running" &&
-              !current.killIntent &&
-              !current.killReconciliation &&
-              !config.newerGenerationOwnsSession(current);
-            return isCurrent();
+            recoveredAfterReadback = true;
+            return (
+              isCurrent() &&
+              canReplaySubagentCompletion(runs.get(runId), runs, allowProvisionalKill)
+            );
           });
         }
         if (!observed) {
           return;
         }
-        const attempt = uncertainStarts.get(owner);
+        const pendingStart = pendingStarts.get(owner);
         const observedStart =
-          attempt &&
-          (attempt.previous === observed.execution.startedAt ||
-            attempt.attempted === observed.execution.startedAt)
-            ? attempt.latest
+          pendingStart?.recovering &&
+          observed.execution.status === "running" &&
+          !observed.killIntent &&
+          !observed.killReconciliation
+            ? pendingStart.startedAt
             : observed.execution.startedAt;
         if (startedAt !== undefined && observedStart !== undefined && observedStart !== startedAt) {
           return;
         }
         entry = observed;
-        const endedAt = typeof evt.data?.endedAt === "number" ? evt.data.endedAt : Date.now();
-        const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
-        const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
-          phase,
-          data: evt.data,
-          startedAt,
-          endedAt,
-        });
         const completion = await prepareSubagentTerminalObservation({
           entry,
           terminal: terminalOutcome,
-          yielded:
-            evt.data?.yielded === true &&
-            (!entry.collect ||
-              (terminalOutcome.status !== "timeout" && terminalOutcome.reason !== "blocked")),
+          yielded,
           terminalReply,
+          recoveredAfterReadback,
           runs,
           context,
           assertCurrent,
-          ownsSession: (current) => !config.newerGenerationOwnsSession(current),
-          onPausePublished: () => {
-            readbackGuard = undefined;
-          },
           clearPending: () => pendingLifecycle.clear(runId),
           adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,
           resumePaused: (paused) => config.resumeRequesterSettleWake(paused.runId, paused),
@@ -343,7 +338,7 @@ export function createSubagentRegistryListener(config: {
         const pendingTerminal = {
           runId,
           expectedEntry: completion.expectedEntry,
-          readbackGuard,
+          recoveredAfterReadback: completion.recoveredAfterReadback,
           endedAt,
           startedAt,
           terminalReply,
@@ -371,7 +366,7 @@ export function createSubagentRegistryListener(config: {
         }
         pendingLifecycle.clear(runId);
         await completeSubagentRunWithRecovery(
-          readbackGuard ? { ...completion, readbackGuard } : completion,
+          completion,
           `lifecycle-${terminalOutcome.reason}-event`,
         );
       }, "subagents:lifecycle-event");

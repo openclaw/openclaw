@@ -121,7 +121,6 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
     ) =>
       createSubagentRegistryListener({
         runs,
-        newerGenerationOwnsSession: () => false,
         pendingLifecycle:
           overrides.pendingLifecycle ??
           createPendingLifecycleScheduler({ runs, completeInBackground: vi.fn() }),

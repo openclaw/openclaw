@@ -203,7 +203,6 @@ export abstract class SubagentWaitManager {
         runs: this.options.runs,
         context: stateContext,
         assertCurrent,
-        ownsSession: (current) => this.currentRunOwnsSession(current),
         clearPending: () => {
           this.options.clearPendingLifecycleError(runId);
           this.options.clearPendingLifecycleTimeout(runId);

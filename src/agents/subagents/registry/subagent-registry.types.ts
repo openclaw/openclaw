@@ -28,7 +28,6 @@ type SubagentRecoveryCurrent = {
   prepare(): Promise<boolean>;
   isHostCurrent(): boolean;
   onPublished?(entry: SubagentRunRecord): void;
-  onReadback?(ready: Promise<void>, canResume: (current: SubagentRunRecord) => boolean): void;
 };
 
 export type SubagentCompletionRequest = {
@@ -43,7 +42,7 @@ export type SubagentCompletionRequest = {
   startedAt?: number;
   suppressSessionEffects?: boolean;
   recoveryCurrent?: SubagentRecoveryCurrent;
-  readbackGuard?: (current: SubagentRunRecord) => boolean;
+  recoveredAfterReadback?: boolean;
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;

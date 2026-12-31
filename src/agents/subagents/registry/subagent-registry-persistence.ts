@@ -720,7 +720,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     if (isSubagentRegistryReadbackPending(failure)) {
       pending.uncertain = failure;
       if (!failure.readback) {
-        const readback = createDeferredCore<void>();
+        const readback = createDeferredCore();
         failure.readback = readback.promise;
         pending.finishReadback = readback.resolve;
       }

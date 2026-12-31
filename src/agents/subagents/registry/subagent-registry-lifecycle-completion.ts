@@ -25,7 +25,6 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
-  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { completeTerminalEffects } from "./subagent-registry-terminal-effects.js";
@@ -202,23 +201,7 @@ export async function completeSubagentRunAttempt(
             },
           },
         );
-      try {
-        settled = collectorSession
-          ? await collectorSession.withPublication(commit)
-          : await commit();
-      } catch (error) {
-        if (error instanceof SubagentRegistryWriteError && error.readback) {
-          completeParams.recoveryCurrent?.onReadback?.(
-            error.readback,
-            (current) =>
-              isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-              !current.killIntent &&
-              current.killReconciliation?.taskCancellationAccepted !== true &&
-              !context.newerGenerationOwnsSession(current),
-          );
-        }
-        throw error;
-      }
+      settled = collectorSession ? await collectorSession.withPublication(commit) : await commit();
       if (settled) {
         context.bindTerminalSessionEffects(settled.entry, completeParams.sessionEffects);
         if (settled.replacedProvisionalKill) {
