@@ -21,6 +21,7 @@ import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/anno
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { assertFailedSubagentInput } from "../../config/sessions/session-pending-input-source.js";
 import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deleteMediaBuffer } from "../../media/store.js";
@@ -52,6 +53,7 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
@@ -238,6 +240,18 @@ export async function prepareAgentRunUserTurn(params: {
     }
 
     const settleWakeReplay = params.settleWakeReplay;
+    const failedInput = readInProcessSubagentResume(params.client?.internal)?.recovery?.failedInput;
+    if (
+      failedInput &&
+      (params.suppressVisibleSessionEffects ||
+        params.requestedPromptPersistenceSuppression ||
+        !params.resolvedSessionKey)
+    ) {
+      throw new Error("The original task input no longer belongs to this session.");
+    }
+    if (failedInput) {
+      assertFailedSubagentInput(failedInput, params.admittedSessionId, message);
+    }
     if (
       settleWakeReplay &&
       (!params.runId.startsWith("announce:") ||
@@ -383,7 +397,8 @@ export async function prepareAgentRunUserTurn(params: {
                 .join("\n")
             : effectiveTranscriptInputText,
         timestamp: Date.now(),
-        idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+        idempotencyKey:
+          failedInput?.idempotency_key ?? buildRunUserTurnIdempotencyKey(params.runId),
         ...senderFields,
         senderIsOwner: params.senderIsOwner,
         requesterOrigin,
@@ -420,9 +435,9 @@ export async function prepareAgentRunUserTurn(params: {
       });
       const recoveryEntry = settleWakeReplay
         ? completionTarget?.sessionEntry
-        : params.sessionEntry?.createdIndependently &&
-            params.inputProvenance?.kind === "inter_session" &&
+        : params.inputProvenance?.kind === "inter_session" &&
             params.inputProvenance.sourceTool === "sessions_send" &&
+            !params.request.deliver &&
             !caller?.workerMessageOwner
           ? params.sessionEntry
           : undefined;
@@ -432,12 +447,13 @@ export async function prepareAgentRunUserTurn(params: {
           : undefined;
       if (
         !(await recorder.stageApproved!({
-          runId: params.runId,
+          runId: failedInput?.run_id ?? params.runId,
           recoverySource:
             recoverySource && caller?.senderPermissionMode
               ? { ...recoverySource, permissionCeiling: caller.senderPermissionMode }
               : recoverySource,
-          retryCancelled: trackRequesterCompletion,
+          retryCancelled: trackRequesterCompletion || failedInput !== undefined,
+          recoverQueuedInput: failedInput ? { ...failedInput, failedTask: true } : undefined,
           storageTarget: params.freshChildStorePath
             ? {
                 agentId: params.activeSessionAgentId,
@@ -457,7 +473,10 @@ export async function prepareAgentRunUserTurn(params: {
       ) {
         throw new Error("agent turn was not durably admitted");
       }
-      if (settleWakeReplay) {
+      if (failedInput && recorder.getPendingInputMessage?.()?.content !== message) {
+        throw new Error("Retry requires the original unread task input.");
+      }
+      if (settleWakeReplay || failedInput) {
         inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);
       }
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;

@@ -15,6 +15,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { planFileWriteDiff } from "./file-tool-planning.js";
 import {
+  fileWriteObserver,
   type PersistedFileStat,
   readPersistedFileStat,
   verifyPersistedUtf8File,
@@ -170,7 +171,9 @@ export function createWriteTool(
             signal,
           );
           assertFileToolNotAborted(signal);
+          const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
+            observer?.record(requestedContent, requestedContent);
             return textResult(
               `No changes made to ${path}. The file already has identical content.`,
               {
@@ -182,6 +185,7 @@ export function createWriteTool(
             precheck.beforeStat === null
               ? normalizeNewFileLineEndings(absolutePath, requestedContent)
               : requestedContent;
+          let beforeText = precheck.beforeStat === null ? "" : precheck.beforeText;
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
             details =
@@ -192,7 +196,6 @@ export function createWriteTool(
                   : { changed: true };
           } else {
             const beforeStat = precheck.beforeStat;
-            let beforeText = precheck.beforeText;
             if (
               beforeText === undefined &&
               !precheck.readAttempted &&
@@ -218,6 +221,9 @@ export function createWriteTool(
               : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
+          if (observer && beforeText === undefined) {
+            beforeText = await observer.readBefore();
+          }
           assertFileToolNotAborted(signal);
           try {
             await ops.mkdir?.(dir);
@@ -229,6 +235,7 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
+            observer?.record(beforeText, content);
             return successfulWriteResult(path, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
@@ -238,6 +245,7 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
+                observer?.record(beforeText, content);
                 return successfulWriteResult(path, content, details);
               }
             }

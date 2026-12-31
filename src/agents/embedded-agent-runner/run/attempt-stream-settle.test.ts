@@ -46,7 +46,6 @@ function createSettleFixture({
   ...overrides
 }: SettleOverrides = {}): SettleInput {
   const sessionId = "sess-settle-1";
-  const runAbortDeadlineAtMs = Date.now() + 600_000;
   return {
     attempt: {
       runId: "run-settle-1",
@@ -79,8 +78,6 @@ function createSettleFixture({
       timedOutDuringCompaction: false,
     }),
     markTimedOutDuringCompaction: vi.fn(),
-    getRunAbortDeadlineAtMs: () => runAbortDeadlineAtMs,
-    onRunAbortDeadlineChanged: () => () => {},
     runAbortSignal: new AbortController().signal,
     isProbeSession: true,
     abortable: async <T>(promise: Promise<T>) => await promise,
