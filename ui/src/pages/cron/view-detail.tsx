@@ -1,17 +1,20 @@
 import { createMemo, Show } from "solid-js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
-import { isCronJobActiveFailure } from "../../lib/cron-status.ts";
+import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
+import { canExecuteCronJob } from "../../lib/cron/human-owner.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { failedRunId } from "./route-model.ts";
-import { FailureDetails } from "./view-attention.tsx";
+import { AttentionDetails } from "./view-attention.tsx";
 import {
   AdminRequired,
   BackRow,
@@ -21,7 +24,13 @@ import {
   NoticeBanner,
 } from "./view-controls.tsx";
 import { Editor, EditorActions } from "./view-editor.tsx";
-import { describeJobNextRun, describeJobSchedule, TriggerIndicator } from "./view-job-status.tsx";
+import {
+  describeEditedOneShotStatus,
+  describeJobNextRun,
+  describeJobSchedule,
+  describeScriptCopy,
+  TriggerIndicator,
+} from "./view-job-status.tsx";
 import { RunHistory } from "./view-runs.tsx";
 import { CronSuggestionLists } from "./view-suggestions.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
@@ -33,18 +42,26 @@ export function DetailView(
     mode: CronPanelMode;
   },
 ) {
-  // Keep control placement on the same breakpoint as cron.css.
   const phoneLayout = createMediaQuery("(max-width: 640px)");
-  // Status refresh updates the selected job's runtime facts in place.
   const selectedJob = createMemo(
-    () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
+    () =>
+      props.mode === "job" ? (props.transferConflict ?? props.editingJob ?? undefined) : undefined,
     { equals: false },
   );
-  // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
-  const failedJob = () => {
+  const attentionJob = () => {
     const job = selectedJob();
-    return job && isCronJobActiveFailure(job) ? job : undefined;
+    return job && resolveCronJobAttention(job) ? { job } : undefined;
+  };
+  const historyEmptyHint = () => {
+    const job = selectedJob();
+    return props.canManage &&
+      job?.payloadSource?.kind === "scriptCopy" &&
+      job.payloadSource.runAsProfileId &&
+      !job.enabled &&
+      job.state.lastRunAtMs === undefined
+      ? t("cron.runs.turnOnCopy")
+      : undefined;
   };
   const conditionActivity = () => {
     const job = selectedJob();
@@ -72,34 +89,62 @@ export function DetailView(
           selectedJob={selectedJob()}
         />
         <AdminRequired {...props} />
-        <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
+        <ErrorBanner
+          error={props.error}
+          statusError={props.statusError}
+          reads={editing() ? props.reads : undefined}
+        />
         <NoticeBanner notice={props.notice} />
+        <Show
+          when={
+            selectedJob()?.reauthorizationRequired && !selectedJob()?.transferBlockedBySuspension
+          }
+        >
+          <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
+        </Show>
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
             <>
-              <Editor {...props} mode={props.mode} phoneLayout={phoneLayout()} />
+              <Editor
+                {...props}
+                mode={props.mode}
+                phoneLayout={phoneLayout()}
+                selectedJob={selectedJob()}
+              />
               <CronSuggestionLists {...props} />
             </>
           ) : (
-            <Show when={selectedJob()} keyed>
+            <Show when={selectedJob()}>
               {(job) => (
                 <>
-                  <SavedPrompt {...props} job={job} />
-                  <Show when={failedJob()}>
-                    {(failed) => (
-                      <FailureDetails
-                        job={failed()}
+                  <SavedPrompt {...props} job={job()} />
+                  <Show when={attentionJob()}>
+                    {(current) => (
+                      <AttentionDetails
+                        job={current().job}
                         onReviewRun={(() => {
-                          // Review opens the failed run in the history below; without one there is none.
-                          const runId = failedRunId(failed());
-                          return runId ? () => props.onSelectJob(failed(), runId) : undefined;
+                          const currentJob = current().job;
+                          if (resolveCronJobAttention(currentJob) !== "error") {
+                            return undefined;
+                          }
+                          const runId = failedRunId(currentJob);
+                          return runId
+                            ? () => props.onRunsFiltersChange({ cronRunsRunId: runId })
+                            : undefined;
                         })()}
                       />
                     )}
                   </Show>
                   <RunHistory
                     {...props}
+                    job={job()}
+                    runsInProgress={
+                      isCronJobRunning(job())
+                        ? [{ ...job(), runningAtMs: job().state.runningAtMs }]
+                        : []
+                    }
                     title={t("cron.detail.historyTitle")}
+                    emptyHint={historyEmptyHint()}
                     conditionActivity={conditionActivity()}
                   />
                 </>
@@ -121,13 +166,14 @@ function DetailHeader(
 ) {
   const title = () =>
     props.mode === "job"
-      ? (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
+      ? props.editing && props.canManage
+        ? t("cron.detail.editTitle")
+        : (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
       : t("cron.detail.newTitle");
   const reading = () => props.mode === "job" && !props.editing;
   const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
-  // Header describes the SAVED job (schedule + next run); the form's live
-  // summary describes unsaved edits, so the two never contradict each other.
-  // The cadence reads as the Automations sidebar does ("Daily"); event triggers keep their source.
+  const editStatus = () =>
+    props.editing ? describeEditedOneShotStatus(props.selectedJob, props.form) : undefined;
   const subtitle = () => {
     const job = props.selectedJob;
     return reading() && job
@@ -146,6 +192,44 @@ function DetailHeader(
             {props.selectedJob?.trigger ? <TriggerIndicator /> : undefined}
           </div>
         ) : undefined}
+        {editStatus() ? (
+          <div class="cron-detail-runtime" data-test-id="cron-schedule-runtime" role="status">
+            {editStatus()}
+          </div>
+        ) : undefined}
+        <Show when={props.selectedJob?.pendingOwnerProfileId}>
+          {(pending) => (
+            <div class="cron-detail-description" data-test-id="cron-transfer-pending">
+              {t(
+                props.selectedJob?.transferBlockedBySuspension
+                  ? "cron.form.transferSuspended"
+                  : pending() !== GATEWAY_OWNER_PROFILE_ID
+                    ? "cron.form.transferOffered"
+                    : props.sharedOwnerVerificationUnavailable
+                      ? "cron.form.sharedTransferUnavailable"
+                      : "cron.form.sharedTransferOffered",
+                {
+                  name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
+                },
+              )}
+              <Show when={props.gateway && props.selectedJob && props.onAcceptTransfer}>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  data-test-id="cron-accept-transfer"
+                  disabled={props.busy || !props.connected}
+                  onClick={() => props.selectedJob && props.onAcceptTransfer?.(props.selectedJob)}
+                >
+                  {t(
+                    pending() === props.gateway?.snapshot.selfUser?.id
+                      ? "cron.form.acceptTransfer"
+                      : "cron.form.cancelTransfer",
+                  )}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}
@@ -165,17 +249,24 @@ function DetailHeader(
             {props.canManage ? <EnabledSwitch {...props} job={job} /> : undefined}
             {props.editing ? (
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
-            ) : props.canManage ? (
+            ) : props.canManage && !props.transferConflict ? (
               <>
-                <button
-                  type="button"
-                  class="btn btn--sm cron-run-now"
-                  data-test-id="cron-run-now"
-                  disabled={props.busy || !props.connected}
-                  onClick={() => props.onRun(job)}
+                <Show
+                  when={
+                    canExecuteCronJob(props.gateway, job) &&
+                    (job.enabled || job.payloadSource?.kind !== "scriptCopy")
+                  }
                 >
-                  <Icon name="play" /> {t("cron.actions.runNow")}
-                </button>
+                  <button
+                    type="button"
+                    class="btn btn--sm cron-run-now"
+                    data-test-id="cron-run-now"
+                    disabled={props.busy || !props.connected}
+                    onClick={() => props.onRun(job)}
+                  >
+                    <Icon name="play" /> {t("cron.actions.runNow")}
+                  </button>
+                </Show>
                 <JobMenu {...props} job={job} />
               </>
             ) : undefined}
@@ -185,7 +276,6 @@ function DetailHeader(
     </div>
   );
 }
-/** The saved prompt, read-only, on the composer's sheet; the tray says when and how it runs. */
 function SavedPrompt(props: CronProps & { job: CronJob }) {
   const saved = createMemo(() => jobToForm(props.job, props.form));
   const delivery = () => {
@@ -230,6 +320,9 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             {saved().payloadText}
           </div>
         )}
+        <Show when={describeScriptCopy(props.job, props.ownerOptions)}>
+          {(note) => <div class="cron-help cron-prompt__note">{note()}</div>}
+        </Show>
       </div>
       <div class="cron-prompt__tray">
         <div class="cron-prompt__controls">
@@ -241,7 +334,7 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             type="button"
             class="btn btn--sm cron-prompt__edit"
             data-test-id="cron-edit"
-            onClick={() => props.onDetailTabChange("settings")}
+            onClick={() => props.onOpenJobSettings(props.job)}
           >
             <Icon name={props.canManage ? "pencil" : "settings"} />{" "}
             {t(props.canManage ? "cron.detail.edit" : "cron.detail.settingsTab")}

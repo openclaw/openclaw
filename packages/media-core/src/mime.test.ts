@@ -8,12 +8,12 @@ import {
   imageMimeFromFormat,
   isAudioFileName,
   isGifMedia,
+  isNativeAudioFileHint,
   kindFromMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "./mime.js";
 
-// file-type classifies this generic ISO-BMFF brand as video/mp4 without track metadata.
 const ISOM_BRAND_BUFFER = Buffer.from(
   "0000001c6674797069736f6d0000000069736f6d0000000000000000",
   "hex",
@@ -78,6 +78,7 @@ describe("mime detection", () => {
 
   it.each([
     { hints: { filePath: "file.xlsx" }, expected: XLSX_MIME },
+    { hints: { filePath: "document.hwpx" }, expected: "application/hwp+zip" },
     { hints: { filePath: "fake.png" }, expected: "application/zip" },
     { hints: { headerMime: "image/png" }, expected: "application/zip" },
     { hints: { headerMime: "application/epub+zip" }, expected: "application/epub+zip" },
@@ -229,9 +230,29 @@ describe("mimeTypeFromFilePath", () => {
     ["https://cdn.example.com/render.mp4%2Fpreview", undefined],
     ["https://cdn.example.com/render.mp4%5Cpreview", undefined],
     ["https://cdn.example.com/bad%E0%A4%A%2Emp4", undefined],
+    ["assembly.glb", "model/gltf-binary"],
+    ["gear.stl", "model/stl"],
+    ["housing.obj", "model/obj"],
+    ["board.step", "model/step"],
+    ["board.stp", "model/step"],
+    ["board.kicad_pcb", "application/x-kicad-pcb"],
+    ["filter.kicad_sch", "application/x-kicad-schematic"],
     ["unknown.bin", undefined],
   ])("maps %s", (filePath, expected) => {
     expect(mimeTypeFromFilePath(filePath)).toBe(expected);
+  });
+});
+
+describe("isNativeAudioFileHint", () => {
+  it.each([
+    [" AUDIO/WAVE; codecs=pcm ", "clip.bin", true],
+    ["audio/mp3", undefined, true],
+    ["application/octet-stream", "clip.WAV", true],
+    ["", "clip.MP3", true],
+    ["audio/ogg", "clip.ogg", false],
+    ["text/plain", "clip.wav.txt", false],
+  ] as const)("estimates recording space for %s and %s", (mime, fileName, expected) => {
+    expect(isNativeAudioFileHint(mime, fileName)).toBe(expected);
   });
 });
 
@@ -251,6 +272,7 @@ describe("extensionForMime", () => {
     ["audio/mp4", ".m4a"],
     [" VIDEO/VND.AVI; codec=DIVX ", ".avi"],
     ["application/xml", ".xml"],
+    ["application/hwp+zip", ".hwpx"],
     ["video/unknown", undefined],
     [undefined, undefined],
   ])("maps %s to extension", (mime, expected) => {
@@ -291,7 +313,6 @@ describe("normalizeMimeType", () => {
 });
 
 describe("prototype-named mime keys", () => {
-  // Untrusted headers must not resolve inherited Object.prototype members.
   it.each(["__proto__", "constructor"])("normalizeMimeType(%s) stays a plain string", (input) => {
     expect(normalizeMimeType(input)).toBe(input);
   });
@@ -306,6 +327,12 @@ describe("prototype-named mime keys", () => {
 describe("mediaKindFromMime", () => {
   it.each([
     ["text/html; charset=utf-8", "document"],
+    ["model/gltf-binary", "document"],
+    ["model/stl", "document"],
+    ["model/obj", "document"],
+    ["model/step", "document"],
+    ["application/x-kicad-pcb", "document"],
+    ["application/x-kicad-schematic", "document"],
     ["model/gltf+json", undefined],
     [undefined, undefined],
   ])("classifies %s", (mime, expected) => {
@@ -314,6 +341,8 @@ describe("mediaKindFromMime", () => {
 
   it.each([
     [" Audio/Ogg; codecs=opus ", "audio"],
+    ["model/gltf-binary", "document"],
+    ["model/step", "document"],
     [undefined, undefined],
     ["model/gltf+json", undefined],
   ])("maps kindFromMime(%s) => %s", (mime, expected) => {

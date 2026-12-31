@@ -64,8 +64,6 @@ async function fixture(retire = withSessionDeletion, initialIdentity = session, 
   const { client } = harness;
   const values = new Map<string, StoredBinding>();
   const storedBindings = createBindingStore(createStateStore(values));
-  // These cases own subscription ordering. The host native-binding suite owns
-  // real worker deletion, compensation, and exact persisted-row authority.
   const store: BindingStore = {
     ...storedBindings,
     async withSessionDeletion(identity, assertCurrent, run) {

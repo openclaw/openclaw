@@ -107,8 +107,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const remove = vi.fn(
       async (_params: LegacyTarget & { recursive?: boolean; force?: boolean }) => undefined,
     );
-    // Deliberately model the interface shipped before canonical mutation pins:
-    // no resolvePinnedMutationTarget method and no pinnedPath parameters.
     const legacyBridge = {
       resolvePath: ({ filePath }: LegacyTarget) => ({
         relativePath: filePath,
@@ -138,11 +136,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     ).resolves.toEqual({});
     expect(mkdirp).toHaveBeenCalledWith({ filePath: "/workspace/legacy-dir" });
     await expect(copy(socket, "source.txt", "copied.txt")).resolves.toEqual({});
-    expect(copyFile).toHaveBeenCalledWith({
-      sourcePath: "/workspace/source.txt",
-      destinationPath: "/workspace/copied.txt",
-      mkdir: true,
-    });
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/source.txt",
+        destinationPath: "/workspace/copied.txt",
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
     await expect(
       fileRpc(socket, "remove", "legacy.txt", { recursive: false, force: false }),
     ).resolves.toEqual({});
@@ -194,6 +195,611 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("denies copies whose canonical source is policy-protected", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const stat = vi.fn(async () => ({ ...fileStat(7), type: "file" as const }));
+    const socket = await connect({
+      copyFile,
+      stat,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/private/secret.txt"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    let error: Error | undefined;
+    try {
+      await copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/alias_direct/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    expect(stat).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("passes the canonical source policy path to copyFile", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/ok.txt"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/alias.txt", "public/copied.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/alias.txt",
+        destinationPath: "/workspace/public/copied.txt",
+        expectedPolicyPath: "/workspace/public/ok.txt",
+      }),
+    );
+  });
+
+  it("enforces all applicable directory policy paths before listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("honors a decisive deny glob on an alternate copy source path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: { type: "path", path: "file:///workspace/public" }, access: "write" },
+        { path: globPath("/workspace/private/**"), access: "deny" },
+      ],
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: policy,
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("allows an unmentioned alternate mount name for an admitted directory", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/agent/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: codexFsSandboxContext({
+          entries: [
+            {
+              path: { type: "path", path: "file:///workspace/public" },
+              access: "write",
+            },
+          ],
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("rejects an opted-in copy admission with no policy path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => [] as unknown as [string, ...string[]],
+        readDirectory,
+      },
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("copy source admission returned no policy path");
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "bounds a directly requested authorized file link with recursive=%s",
+    async (recursive) => {
+      const data = Buffer.from("allowed bytes");
+      const readFile = vi.fn(async () => data);
+      const writeFile = vi.fn(async () => undefined);
+      const copyFile = vi.fn(async () => undefined);
+      const target = "/workspace/public/target";
+      const statCopySource = vi.fn(async () => ({
+        type: "other" as const,
+        size: data.length,
+        mtimeMs: 1,
+      }));
+      const socket = await connect({
+        readFile,
+        writeFile,
+        copyFile,
+        statCopySource,
+        copySourceAdmission: {
+          resolvePolicyPaths: async () => [target],
+          readDirectory: async () => [],
+        },
+      });
+      await copy(socket, "public/alias", "public/output", {
+        recursive,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      expect(statCopySource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: "/workspace/public/alias",
+          expectedPolicyPath: target,
+        }),
+      );
+      expect(readFile).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedPolicyPath: target, maxBytes: 512 * 1024 * 1024 }),
+      );
+      expect(copyFile).not.toHaveBeenCalled();
+      expect(writeFile).toHaveBeenCalledWith(
+        expect.objectContaining({ filePath: "/workspace/public/output", data }),
+      );
+    },
+  );
+
+  it("honors mounted source rejection before either copy data path", async () => {
+    const readFile = vi.fn(async () => Buffer.from("permitted target"));
+    const copyFile = vi.fn(async () => undefined);
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      readFile,
+      copyFile,
+      writeFile,
+      stat: async () => ({ type: "other", size: 1, mtimeMs: 1 }),
+      statCopySource: async () => {
+        throw new Error("Cannot copy unsupported filesystem entry");
+      },
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/target"],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/alias", "public/output", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("unsupported filesystem entry");
+    expect(readFile).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("preserves the requested source entry kind for recursive copy", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readFile = vi.fn(async () => {
+      throw new Error("EISDIR: illegal operation on a directory, read");
+    });
+    const stat = vi.fn(async (params?: { expectedPolicyPath?: string }) =>
+      params?.expectedPolicyPath !== undefined
+        ? { type: "directory" as const, size: 1, mtimeMs: 1 }
+        : { type: "other" as const, size: 1, mtimeMs: 1 },
+    );
+    const socket = await connect({
+      mkdirp,
+      readFile,
+      stat,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/drafts"] as [string, ...string[]],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/drafts-link", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("EISDIR");
+    expect(stat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/drafts-link",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "copies only published mirror members after source admission (first seed: %s)",
+    async (first) => {
+      const copyFile = vi.fn(async () => undefined);
+      const mkdirp = vi.fn(async () => undefined);
+      const order: string[] = [];
+      const visible = { name: "published.txt", isDirectory: false, isFile: true };
+      let seeded = !first;
+      const socket = await connect({
+        copyFile,
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => {
+            order.push("authorize");
+            return [filePath];
+          },
+          readPublishedDirectory: async () => {
+            expect(mkdirp).not.toHaveBeenCalled();
+            order.push("guest");
+            seeded = true;
+            return [visible];
+          },
+          readDirectory: async () => {
+            order.push("host");
+            return [...(seeded ? [visible] : []), { ...visible, name: "host-only.txt" }];
+          },
+        },
+        stat: async ({ filePath }) =>
+          filePath.endsWith("/dir") ? { type: "directory", size: 0, mtimeMs: 1 } : fileStat(1),
+      });
+      await expect(
+        copy(socket, "public/dir", "public/backup", {
+          recursive: true,
+          sandbox: makeWorkspacePolicy({
+            type: "path",
+            path: "file:///workspace/private",
+            access: "deny",
+          }),
+        }),
+      ).resolves.toEqual({});
+      expect(order.slice(0, 4)).toEqual(["authorize", "guest", "authorize", "host"]);
+      expect(copyFile).toHaveBeenCalledTimes(1);
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({ sourcePath: "/workspace/public/dir/published.txt" }),
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "reports an actionable mirror mismatch without naming the child (wrong type: %s)",
+    async (wrongType) => {
+      const mkdirp = vi.fn(async () => undefined);
+      const name = "private-report.txt";
+      const socket = await connect({
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => [filePath],
+          readPublishedDirectory: async () => [{ name, isDirectory: false, isFile: true }],
+          readDirectory: async ({ publishedNames }) => {
+            expect(publishedNames).toEqual(new Set([name]));
+            return wrongType ? [{ name, isDirectory: true, isFile: false }] : [];
+          },
+        },
+        stat: async () => ({ type: "directory", size: 0, mtimeMs: 1 }),
+      });
+      const result = copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      await expect(result).rejects.toThrow(
+        /published copy source could not be verified.*Retry after the mirror syncs or select another source/,
+      );
+      await expect(result).rejects.not.toThrow(name);
+      expect(mkdirp).not.toHaveBeenCalled();
+    },
+  );
+
+  it("binds recursive copy listing to the admitted directory", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => [
+      { name: "child.txt", isDirectory: false, isFile: true },
+    ]);
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async ({ filePath }) => ({
+        type: filePath.endsWith("/dir") ? ("directory" as const) : ("file" as const),
+        size: 1,
+        mtimeMs: 1,
+      }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/dir/child.txt",
+        destinationPath: "/workspace/public/backup/child.txt",
+        expectedPolicyPath: "/workspace/public/dir/child.txt",
+      }),
+    );
+  });
+
+  it("rejects invalid admitted child names before creating the destination", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => [
+      { name: "reports/note.txt", isDirectory: false, isFile: true },
+    ]);
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission: {
+        resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+          [filePath] as [string, ...string[]],
+        readDirectory: readAdmittedDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Invalid sandbox directory entry name");
+    expect(mkdirp).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses recursive copy before creating the destination if the admitted directory changed", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => {
+      throw new Error("Sandbox directory changed after authorization: /workspace/public/dir");
+    });
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("changed after authorization");
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
+  it("creates the destination for an admitted recursive copy with an empty listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => []);
+    const copySourceAdmission = {
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
+      readDirectory: readAdmittedDirectory,
+    };
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission,
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("falls back to legacy recursive listing when the bridge has no admitted listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const stat = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      type: filePath.endsWith("/dir") ? ("directory" as const) : ("file" as const),
+      size: 1,
+      mtimeMs: 1,
+    }));
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      runShellCommand: async () => ({
+        stdout: Buffer.from("ffile.txt\0"),
+        stderr: Buffer.alloc(0),
+        code: 0,
+      }),
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat,
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/dir/file.txt",
+        destinationPath: "/workspace/public/backup/file.txt",
+      }),
+    );
+  });
+
   it("honors Codex fs sandbox protected metadata carveouts", async () => {
     const remove = vi.fn(async () => undefined);
     const writeFile = vi.fn(async () => undefined);
@@ -239,6 +845,29 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     expect(writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a deeper path allow override a Codex fs sandbox glob deny", async () => {
+    const readFile = vi.fn(async () => Buffer.from("secret"));
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({ readFile, writeFile });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("project_roots"), access: "write" },
+        { path: globPath("/workspace/**/*.pem"), access: "deny" },
+        { path: { type: "path", path: "file:///workspace/src" }, access: "write" },
+      ],
+    });
+    await expect(fileRpc(socket, "readFile", "src/key.pem", { sandbox: policy })).rejects.toThrow(
+      "Codex fs sandbox denied read access",
+    );
+    await expect(write(socket, uri("src/nested/prod.pem"), "overwrite", policy)).rejects.toThrow(
+      "Codex fs sandbox denied write access",
+    );
+    await write(socket, uri("src/notes.txt"), "ok", policy);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    socket.close();
   });
 
   it("denies a bridge-resolved read path before content or metadata leaves", async () => {
@@ -338,17 +967,25 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       recursive: true,
     });
     for (const suffix of ["", "/subdir"]) {
-      expect(mkdirp).toHaveBeenCalledWith({ filePath: `/workspace/destination-dir${suffix}` });
+      expect(mkdirp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: `/workspace/destination-dir${suffix}`,
+          signal: expect.any(AbortSignal),
+        }),
+      );
       expect(runShellCommand).toHaveBeenCalledWith(
         expect.objectContaining({ args: [`/workspace/source-dir${suffix}`] }),
       );
     }
     for (const file of ["file.txt", "subdir/nested.txt"]) {
-      expect(copyFile).toHaveBeenCalledWith({
-        sourcePath: `/workspace/source-dir/${file}`,
-        destinationPath: `/workspace/destination-dir/${file}`,
-        mkdir: true,
-      });
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourcePath: `/workspace/source-dir/${file}`,
+          destinationPath: `/workspace/destination-dir/${file}`,
+          mkdir: true,
+          signal: expect.any(AbortSignal),
+        }),
+      );
     }
   });
 
@@ -366,15 +1003,21 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
     const socket = await openSandboxSocket(sandbox);
     await copy(socket, "source.txt", "destination.txt");
-    expect(readFile).toHaveBeenCalledWith({
-      filePath: "/workspace/source.txt",
-      maxBytes: 512 * 1024 * 1024,
-    });
-    expect(writeFile).toHaveBeenCalledWith({
-      filePath: "/workspace/destination.txt",
-      data,
-      mkdir: true,
-    });
+    expect(readFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/source.txt",
+        maxBytes: 512 * 1024 * 1024,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/destination.txt",
+        data,
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("bounds legacy whole-file reads within the sandbox filesystem bridge", async () => {
@@ -645,7 +1288,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     const disconnected = waitForSocketClose(socket);
     socket.close();
     await disconnected;
-    // The client can close before the server observes and cancels the peer connection.
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     stats.get("/workspace/stat-pending.txt")?.(fileStat(5));
     reads.get("/workspace/pending.txt")?.(Buffer.from("small"));

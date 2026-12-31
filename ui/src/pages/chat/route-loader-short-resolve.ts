@@ -56,7 +56,6 @@ export async function resolveShortSessionReference(
     gateway.snapshot.client === client &&
     gateway.snapshot.hello === hello &&
     gateway.snapshot.selfUser?.id === profileId;
-  // Subscribe before sending: an accepted connect publication can resolve the same short URL.
   const resolution = Promise.resolve().then(async () => {
     signal.throwIfAborted();
     const result = await client.request<SessionsResolveResult>("sessions.resolve", {
@@ -117,7 +116,6 @@ export async function resolveShortSessionReference(
       isCurrent,
     });
   });
-  // Retire the prepared result before a later connection publication can reuse its scope.
   stopGateway = gateway.subscribe(() => {
     if (!isCurrent()) {
       retire();
@@ -139,7 +137,6 @@ export async function resolveShortSessionReference(
       if (!isCurrent()) {
         return await resolution;
       }
-      // Keep retirement observable until the compatible resolver can canonicalize.
       canonicalizationPending = true;
       void resolution.then(stop, stop);
     }

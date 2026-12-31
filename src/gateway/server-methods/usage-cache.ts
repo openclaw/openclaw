@@ -7,10 +7,8 @@ const USAGE_CACHE_MAX = 256;
 export type UsageCacheEntry<T extends object> = {
   configRef: object;
   revision: string | number;
-  /** Monotonic last-access reading for eviction ordering; never persisted or serialized. */
   lastAccessedMonotonic: number;
   value?: T;
-  /** Monotonic completion reading anchoring TTL freshness; never persisted or serialized. */
   updatedAtMonotonic?: number;
   inFlight?: Promise<T>;
 };
@@ -29,7 +27,6 @@ function setUsageCache<T extends object>(
   }
   if (!cache.has(cacheKey) && cache.size >= maxEntries) {
     let evictionKey = cache.keys().next().value;
-    // Preserve active loads whenever a settled entry can be evicted instead.
     for (const [key, candidate] of cache) {
       if (!candidate.inFlight) {
         evictionKey = key;
@@ -43,12 +40,37 @@ function setUsageCache<T extends object>(
   cache.set(cacheKey, entry);
 }
 
+function matchingUsageCache<T extends object>(params: {
+  cache: Map<string, UsageCacheEntry<T>>;
+  cacheKey: string;
+  configRef: object;
+  revision: string | number;
+  canReuse?: (value: T) => boolean;
+}): UsageCacheEntry<T> | undefined {
+  const candidate = params.cache.get(params.cacheKey);
+  return candidate?.configRef === params.configRef &&
+    candidate.revision === params.revision &&
+    (!candidate.value || params.canReuse?.(candidate.value) !== false)
+    ? candidate
+    : undefined;
+}
+
+export function readRetainedUsageResult<T extends object>(params: {
+  cache: Map<string, UsageCacheEntry<T>>;
+  cacheKey: string;
+  configRef: object;
+  revision: string | number;
+}): T | undefined {
+  return matchingUsageCache(params)?.value;
+}
+
 export async function loadUsageResultCached<T extends object>(params: {
   cache: Map<string, UsageCacheEntry<T>>;
   cacheKey: string;
   configRef: object;
   revision: string | number;
   load: () => Promise<T>;
+  canReuse?: (value: T) => boolean;
   isComplete?: (value: T) => boolean;
   revisionOnly?: boolean;
   maxEntries?: number;
@@ -56,9 +78,7 @@ export async function loadUsageResultCached<T extends object>(params: {
 }): Promise<T> {
   const { cache, cacheKey, configRef, revision } = params;
   const nowMonotonic = monotonicNow();
-  const candidate = cache.get(cacheKey);
-  const cached =
-    candidate?.configRef === configRef && candidate.revision === revision ? candidate : undefined;
+  const cached = matchingUsageCache(params);
   if (cached) {
     cached.lastAccessedMonotonic = nowMonotonic;
   }
@@ -75,11 +95,9 @@ export async function loadUsageResultCached<T extends object>(params: {
       : await cached.inFlight;
   }
 
-  // Each request-owned flight may reuse settled data, but owns its publication and cleanup.
   const entry: UsageCacheEntry<T> = cached
     ? { ...cached, inFlight: undefined }
     : { configRef, revision, lastAccessedMonotonic: nowMonotonic };
-  // Stale responses and cache eviction do not release the initiating owner's work.
   const inFlight = trackAsyncWork(() =>
     params
       .load()
@@ -88,7 +106,6 @@ export async function loadUsageResultCached<T extends object>(params: {
           entry.value = value;
           entry.updatedAtMonotonic = monotonicNow();
         } else if (!entry.value) {
-          // Partial snapshots serve cold callers without masking the next refresh.
           entry.value = value;
           delete entry.updatedAtMonotonic;
         }

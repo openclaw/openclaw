@@ -44,7 +44,6 @@ describe("compile related blocks", () => {
       `Hub User ${String(index).padStart(2, "0")}`,
       ["source.hub", ...(index === 0 ? ["source.beta"] : [])],
     ]);
-    // Exactly 24 other pages share this source: the last count that still relates them.
     const edgePages: PageSpec[] = Array.from({ length: 25 }, (_, index): PageSpec => [
       `concepts/edge-${String(index).padStart(2, "0")}.md`,
       `concept.edge-${index}`,
@@ -77,7 +76,6 @@ describe("compile related blocks", () => {
       ...edgePages,
     ]);
 
-    // Bound relation-list reads independently of wall-clock timing.
     let relationReads = 0;
     const scan = markdown.scanWikiPageSummary;
     vi.spyOn(markdown, "scanWikiPageSummary").mockImplementation((params) => {

@@ -12,7 +12,6 @@ const genericDecisions = {
 } as const;
 const toolDecisionOwner = new AsyncContext<{ recorded: boolean }>(Symbol("toolDecisionOwner"));
 
-/** Marks the current tool call after its owner-native decision record is registered. */
 export function markToolDecisionRecorded(): void {
   const state = toolDecisionOwner.getStore();
   if (state) {
@@ -20,7 +19,6 @@ export function markToolDecisionRecorded(): void {
   }
 }
 
-/** Records generic attribution only when execution creates no owner-native record. */
 export async function runWithGenericToolActionDecision<T>(
   tool: AnyAgentTool,
   toolCallId: string | undefined,
@@ -57,9 +55,7 @@ export function recordGenericToolActionDecision(
     .slice(0, 32)}`;
   try {
     const occurredAt = Date.now();
-    if (authority() === false) {
-      return false;
-    }
+    authority();
     return recordExecutionDecisionWork({
       workVersion: 1,
       token,

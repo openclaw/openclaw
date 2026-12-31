@@ -15,6 +15,7 @@ export type QueueSettings = {
 export type ResolveQueueSettingsParams = {
   cfg: OpenClawConfig;
   channel?: string;
+  chatType?: string;
   sessionEntry?: SessionEntry;
   inlineMode?: QueueMode;
   inlineOptions?: Partial<QueueSettings>;
@@ -24,7 +25,6 @@ export type ResolveQueueSettingsParams = {
 export type QueueDedupeMode = "message-id" | "none";
 
 export type EnqueueFollowupRunOptions = {
-  /** Physical owner of a new source, when it differs from the configured store. */
   storePath?: string;
   position?: "tail" | "front";
   steerCandidate?: boolean;

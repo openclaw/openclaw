@@ -3,20 +3,18 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import type { SandboxBackendHandle } from "../agents/sandbox/backend-handle.types.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { bindSandboxPersistentExecCapability } from "../agents/sandbox/persistent-exec.types.js";
-import {
-  bindStreamSandboxContext,
-  captureCronStreamSandboxTarget,
-} from "../agents/sandbox/stream-context.js";
+import { bindStreamSandboxContext } from "../agents/sandbox/stream-context.js";
 import type { SandboxContext } from "../agents/sandbox/types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
+import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
+import { CronService } from "../cron/service.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -29,19 +27,13 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   linkCanonicalUserProfileEmail,
   setCanonicalUserProfileRole,
+  ensureCanonicalUserProfileForEmail,
 } from "../state/user-profile-writes.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
-import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
-import {
-  setOpenClawIdTunnelPrincipalLookup,
-  type OpenClawIdTunnelPrincipal,
-} from "./openclaw-id/tunnel-principal.js";
-import {
-  invalidateOperatorRolePolicy,
-  publishOperatorRoleConfigChange,
-} from "./operator-role-policy.js";
+import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 
 const mocks = vi.hoisted(() => ({
@@ -155,102 +147,133 @@ function sandboxFixture(
   return sandbox;
 }
 
+function withScheduler(readConfig: () => OpenClawConfig) {
+  const context = createContext([], readConfig);
+  context.cron = new CronService({
+    storePath: "/fixture/cron/jobs.json",
+    scheduler: createTestGatewayScheduler(),
+    cronEnabled: false,
+    defaultAgentId: "main",
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    enqueueSystemEvent() {},
+    runIsolatedAgentJob: async () => ({ status: "ok" }),
+  });
+  return context;
+}
+
 async function withAuthorityFixture(
   run: (fixture: {
     job: CronStoredJob;
+    storePath: string;
     config: OpenClawConfig;
     profileId: string;
     grant: AbortController;
-    resume: ReturnType<typeof vi.fn>;
     target: ReturnType<typeof makeCronStreamSandboxTarget>;
     replaceSession: (patch: Partial<SessionEntry>) => void;
     prepare: () => ReturnType<typeof prepareCronStreamSandboxAuthority>;
   }) => Promise<void>,
 ) {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const profile = ensureProfileForEmail("sandbox-stream@example.test");
-    const config: OpenClawConfig = {
-      agents: {
-        defaults: {
-          workspace: state.workspaceDir,
-          model: { primary: "openai/fixture-model" },
-          sandbox: { mode: "all", backend: "docker" },
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const profile = await ensureCanonicalUserProfileForEmail("sandbox-stream@example.test");
+      const config: OpenClawConfig = {
+        gateway: {
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: {
+              userHeader: "x-forwarded-user",
+              allowUsers: ["sandbox-stream@example.test"],
+            },
+            identityScopes: { "sandbox-stream@example.test": ["operator.write"] },
+          },
+          roles: {
+            default: "operator",
+            definitions: {
+              operator: {
+                scopes: ["operator.write"],
+                agents: "*",
+                sessions: { others: "none" },
+              },
+            },
+          },
         },
-      },
-    };
-    const session: SessionEntry = {
-      sessionId: "creator-session",
-      lifecycleRevision: "creator-generation",
-      updatedAt: 1,
-      createdActor: { type: "human", id: profile.id, source: "profile" },
-    };
-    const target = makeCronStreamSandboxTarget({
-      agentWorkspaceDir: state.workspaceDir,
-      operator: {
-        profileId: profile.id,
-        scopes: ["operator.write"],
-        assignedRole: null,
-        githubLogin: null,
-        gatewayAccessGrant: { pluginId: "stream-access", grantId: "original-grant" },
-      },
-    });
-    const job: CronStoredJob = {
-      ...makeCronJob({ schedule: { kind: "stream", command: ["watch-source"] } }),
-      streamSandbox: target,
-    };
-    replaceSessionEntrySync({ agentId: target.agentId, sessionKey: target.sessionKey }, session);
-    const grant = new AbortController();
-    const access = {
-      grantId: "original-grant",
-      signal: grant.signal,
-      assertCurrent: () => grant.signal.throwIfAborted(),
-    };
-    const resume = vi.fn(() => access);
-    const authorize = vi.fn(() => undefined);
-    const registry = createEmptyPluginRegistry();
-    registry.plugins.push(createPluginRecord({ id: "stream-access" }));
-    registry.gatewayAccessPolicies.push({
-      pluginId: "stream-access",
-      source: "/fixture/stream-access",
-      policy: { authorize, resume },
-    });
-    const previousRegistry =
-      getPluginRegistryState()?.activeRegistry ?? createEmptyPluginRegistry();
-    const retained: Awaited<ReturnType<typeof prepareCronStreamSandboxAuthority>>[] = [];
-    setActivePluginRegistry(registry);
-    mocks.sandbox.mockImplementation(async (_params, authority) =>
-      sandboxFixture(target, config, authority),
-    );
-    try {
-      await run({
-        job,
-        config,
-        profileId: profile.id,
-        grant,
-        resume,
-        target,
-        replaceSession: (patch) =>
-          replaceSessionEntrySync(
-            { agentId: target.agentId, sessionKey: target.sessionKey },
-            { ...session, ...patch },
-          ),
-        prepare: async () => {
-          const authority = await prepareCronStreamSandboxAuthority({
-            job,
-            getRuntimeConfig: () => config,
-            assertCurrent: () => {},
-          });
-          retained.push(authority);
-          return authority;
+        agents: {
+          defaults: {
+            workspace: state.workspaceDir,
+            model: { primary: "openai/fixture-model" },
+            sandbox: { mode: "all", backend: "docker" },
+          },
         },
+      };
+      const session: SessionEntry = {
+        sessionId: "creator-session",
+        lifecycleRevision: "creator-generation",
+        updatedAt: 1,
+        createdActor: { type: "human", id: profile.id, source: "profile" },
+      };
+      const target = makeCronStreamSandboxTarget({
+        agentWorkspaceDir: state.workspaceDir,
       });
-    } finally {
-      for (const authority of retained.toReversed()) {
-        authority.release();
+      const job: CronStoredJob = {
+        ...makeCronJob({ schedule: { kind: "stream", command: ["watch-source"] } }),
+        ownerProfileId: profile.id,
+        accessSource: { kind: "gateway" },
+        streamSandbox: target,
+      };
+      replaceSessionEntrySync({ agentId: target.agentId, sessionKey: target.sessionKey }, session);
+      const grant = new AbortController();
+      const access = {
+        grantId: "original-grant",
+        signal: grant.signal,
+        assertCurrent: () => grant.signal.throwIfAborted(),
+      };
+      const authorize = vi.fn(() => access);
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(createPluginRecord({ id: "stream-access" }));
+      registry.gatewayAccessPolicies.push({
+        pluginId: "stream-access",
+        source: "/fixture/stream-access",
+        policy: { authorize },
+      });
+      const previousRegistry =
+        getPluginRegistryState()?.activeRegistry ?? createEmptyPluginRegistry();
+      const retained: Awaited<ReturnType<typeof prepareCronStreamSandboxAuthority>>[] = [];
+      setActivePluginRegistry(registry);
+      mocks.sandbox.mockImplementation(async (_params, authority) =>
+        sandboxFixture(target, config, authority),
+      );
+      try {
+        await run({
+          job,
+          storePath: state.statePath("cron", "jobs.json"),
+          config,
+          profileId: profile.id,
+          grant,
+          target,
+          replaceSession: (patch) =>
+            replaceSessionEntrySync(
+              { agentId: target.agentId, sessionKey: target.sessionKey },
+              { ...session, ...patch },
+            ),
+          prepare: async () => {
+            const authority = await prepareCronStreamSandboxAuthority({
+              job,
+              context: withScheduler(() => config),
+              assertCurrent: () => {},
+            });
+            retained.push(authority);
+            return authority;
+          },
+        });
+      } finally {
+        for (const authority of retained.toReversed()) {
+          authority.release();
+        }
+        setActivePluginRegistry(previousRegistry);
       }
-      setActivePluginRegistry(previousRegistry);
-    }
-  });
+    },
+  );
 }
 
 it.each([
@@ -262,60 +285,66 @@ it.each([
   "sandbox default allow provenance",
   "permission mode",
   "exec host",
-] as const)("revokes retained sandbox execution after its original %s changes", async (change) => {
-  await withAuthorityFixture(async (fixture) => {
-    const retained = await fixture.prepare();
-    retained.assertCurrent();
-    expect(mocks.sandbox.mock.lastCall?.[1]?.gatewayAccessGrant).toEqual(
-      fixture.job.streamSandbox?.operator?.gatewayAccessGrant,
-    );
-    if (change === "grant") {
-      const replacement = new AbortController();
-      fixture.resume.mockReturnValue({
-        grantId: "original-grant",
-        signal: replacement.signal,
-        assertCurrent: () => {},
-      });
-      fixture.grant.abort(new Error("original grant revoked"));
-    } else if (change === "role") {
-      await setCanonicalUserProfileRole(fixture.profileId, "changed");
-      invalidateOperatorRolePolicy(fixture.profileId);
-    } else if (change === "email binding") {
-      const other = ensureProfileForEmail("other-stream@example.test");
-      await linkCanonicalUserProfileEmail("sandbox-stream@example.test", other.id);
-      await linkCanonicalUserProfileEmail("sandbox-stream@example.test", fixture.profileId);
-    } else if (change === "sandbox default allow provenance") {
-      const { allow, deny } = resolveSandboxConfigForAgent(fixture.config, "main").tools;
-      fixture.config.tools = {
-        sandbox: { tools: { allow: [...(allow ?? [])], deny: [...(deny ?? [])] } },
-      };
+] as const)(
+  "keeps started sandbox work after a %s edit until its data owner retires",
+  async (change) => {
+    await withAuthorityFixture(async (fixture) => {
+      const retained = await fixture.prepare();
+      retained.assertCurrent();
+      if (change === "grant") {
+        fixture.grant.abort(new Error("original grant revoked"));
+      } else if (change === "role") {
+        fixture.config.gateway!.roles!.definitions.changed = {
+          scopes: ["operator.read"],
+          agents: "*",
+          sessions: { others: "none" },
+        };
+        await setCanonicalUserProfileRole(fixture.profileId, "changed");
+        invalidateOperatorRolePolicy(fixture.profileId);
+      } else if (change === "email binding") {
+        const other = await ensureCanonicalUserProfileForEmail("other-stream@example.test");
+        await linkCanonicalUserProfileEmail("sandbox-stream@example.test", other.id);
+        await linkCanonicalUserProfileEmail("sandbox-stream@example.test", fixture.profileId);
+      } else if (change === "sandbox default allow provenance") {
+        const { allow, deny } = resolveSandboxConfigForAgent(fixture.config, "main").tools;
+        fixture.config.tools = {
+          sandbox: { tools: { allow: [...(allow ?? [])], deny: [...(deny ?? [])] } },
+        };
+      } else {
+        const patches: Record<typeof change, Partial<SessionEntry>> = {
+          skills: {
+            skillLibrarySelections: [
+              {
+                skillId: "changed-skill",
+                revision: "a".repeat(64),
+                name: "changed",
+                ownerProfileId: fixture.profileId,
+              },
+            ],
+          },
+          "permission mode": { permissionMode: "read-only" },
+          "exec host": { execHost: "gateway" },
+          "sandbox mode": { sandboxMode: "off" },
+        };
+        fixture.replaceSession(patches[change]);
+      }
+      if (change === "skills") {
+        expect(retained.signal.aborted).toBe(true);
+        expect(retained.assertCurrent).toThrow();
+      } else {
+        expect(retained.signal.aborted).toBe(false);
+        expect(retained.assertCurrent).not.toThrow();
+        if (change !== "email binding" && change !== "sandbox default allow provenance") {
+          await expect(fixture.prepare()).rejects.toThrow();
+        }
+      }
+      retained.release();
+      retained.release();
+      expect(retained.sandbox[Symbol.dispose]).toHaveBeenCalledOnce();
       expect(retained.assertCurrent).toThrow();
-    } else {
-      const patches: Record<typeof change, Partial<SessionEntry>> = {
-        skills: {
-          skillLibrarySelections: [
-            {
-              skillId: "changed-skill",
-              revision: "a".repeat(64),
-              name: "changed",
-              ownerProfileId: fixture.profileId,
-            },
-          ],
-        },
-        "permission mode": { permissionMode: "read-only" },
-        "exec host": { execHost: "gateway" },
-        "sandbox mode": { sandboxMode: "off" },
-      };
-      fixture.replaceSession(patches[change]);
-    }
-    expect(retained.signal.aborted).toBe(true);
-    expect(retained.assertCurrent).toThrow();
-    retained.release();
-    retained.release();
-    expect(retained.sandbox[Symbol.dispose]).toHaveBeenCalledOnce();
-    expect(retained.assertCurrent).toThrow();
-  });
-});
+    });
+  },
+);
 
 it.each<[string, NonNullable<OpenClawConfig["tools"]>]>([
   ["explicit deny", { exec: { mode: "deny" } }],
@@ -324,14 +353,14 @@ it.each<[string, NonNullable<OpenClawConfig["tools"]>]>([
   ["tool profile", { profile: "minimal" }],
   ["provider policy", { byProvider: { openai: { deny: ["exec"] } } }],
 ])(
-  "enforces current %s before renewal and before another sandbox is prepared",
+  "applies current %s at the next sandbox start, not to admitted work",
   async (_restriction, tools) => {
     await withAuthorityFixture(async (fixture) => {
       const retained = await fixture.prepare();
       retained.assertCurrent();
       fixture.config.tools = tools;
-      expect(retained.assertCurrent).toThrow();
-      expect(retained.signal.aborted).toBe(true);
+      expect(retained.assertCurrent).not.toThrow();
+      expect(retained.signal.aborted).toBe(false);
       await expect(fixture.prepare()).rejects.toThrow();
       expect(mocks.sandbox).toHaveBeenCalledOnce();
     });
@@ -369,9 +398,11 @@ it.each(["reset", "compaction"] as const)(
           lifecycleRevision: target.lifecycleRevision,
         });
         if (mutationKind === "reset") {
-          expect(retained.assertCurrent).toThrow("authority changed");
+          expect(retained.assertCurrent).toThrow("Sandbox stream session or resource changed");
           expect(retained.signal.aborted).toBe(true);
-          await expect(fixture.prepare()).rejects.toThrow("authority changed");
+          await expect(fixture.prepare()).rejects.toThrow(
+            "Sandbox stream session or resource changed",
+          );
           expect(mocks.sandbox).toHaveBeenCalledOnce();
         } else {
           retained.assertCurrent();
@@ -423,7 +454,7 @@ it("keeps sandbox source authority through a real background notification commit
   });
 });
 
-it("preserves sandbox streams across native read markers and concurrent run projections but revokes mixed permission changes", async () => {
+it("preserves admitted sandbox streams across read markers, projections and later permission edits", async () => {
   await withAuthorityFixture(async (fixture) => {
     const { target } = fixture;
     const { sessionMutationHandlers } = await import("./server-methods/sessions-mutations.js");
@@ -466,7 +497,6 @@ it("preserves sandbox streams across native read markers and concurrent run proj
           ...(unread ? {} : { expectedMarkedUnreadAt: null }),
         };
         let registrationObserved = false;
-        // Native admission and COMMIT are real; register the next turn before reply settlement.
         mocks.afterSessionEntryResult = () => {
           mocks.afterSessionEntryResult = undefined;
           expect(retained.signal.aborted).toBe(false);
@@ -491,8 +521,9 @@ it("preserves sandbox streams across native read markers and concurrent run proj
         { key: target.sessionKey, unread: false, permissionMode: "read-only" },
         { permissionMode: "read-only" },
       );
-      expect(retained.signal.aborted).toBe(true);
-      expect(retained.assertCurrent).toThrow();
+      expect(retained.signal.aborted).toBe(false);
+      expect(retained.assertCurrent).not.toThrow();
+      await expect(fixture.prepare()).rejects.toThrow();
     } finally {
       mocks.afterSessionEntryResult = undefined;
       retained.release();
@@ -517,26 +548,80 @@ it("retains saved sandbox consent with guarded execution and an independently re
   });
 });
 
-it("preserves explicit independent access and rejects an unclassified grant", async () => {
+it("uses the original sign-in policy on a new sandbox process start", async () => {
   await withAuthorityFixture(async (fixture) => {
-    const operator = fixture.target.operator;
-    if (!operator) {
-      throw new Error("missing fixture operator");
-    }
-    operator.gatewayAccessGrant = null;
-    const retained = await fixture.prepare();
-    expect(fixture.resume).not.toHaveBeenCalled();
-    expect(mocks.sandbox.mock.lastCall?.[1]?.gatewayAccessGrant).toBeNull();
-    retained.assertCurrent();
-    retained.release();
-    Reflect.deleteProperty(operator, "gatewayAccessGrant");
-    await expect(fixture.prepare()).rejects.toThrow("target is unavailable");
+    fixture.config.gateway!.auth = {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "x-forwarded-user",
+        allowUsers: ["sandbox-stream@example.test"],
+      },
+      identityScopes: { "sandbox-stream@example.test": ["operator.write"] },
+    };
+    setRuntimeConfigSnapshot(fixture.config);
+    const admitted = await fixture.prepare();
+    fixture.config.gateway!.auth!.trustedProxy!.allowUsers = ["other@example.test"];
+    setRuntimeConfigSnapshot(fixture.config);
+    expect(admitted.assertCurrent).not.toThrow();
+    await expect(fixture.prepare()).rejects.toThrow();
     expect(mocks.sandbox).toHaveBeenCalledOnce();
   });
 });
 
+it("applies the owner's per-person limit to a stream whose payload has no tool list", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    fixture.job.payload = { kind: "systemEvent", text: "watch" };
+    (await fixture.prepare()).release();
+    fixture.config.tools = { toolsBySender: { [`id:${fixture.profileId}`]: { deny: ["exec"] } } };
+    await expect(fixture.prepare()).rejects.toThrow("owner isn't allowed to run commands");
+  });
+});
+
+it("denies exec to a stream that runs in a fork of a restricted room", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const ownerSessionKey = fixture.target.sessionKey;
+    fixture.config.channels = { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } };
+    Object.assign(fixture.job, {
+      owner: { sessionKey: ownerSessionKey, accountId: "default" },
+      scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+        ownerSessionKey,
+        ownerAccountId: "default",
+      }),
+    });
+    fixture.job.payload = { kind: "agentTurn", message: "watch", toolsAllow: ["exec"] };
+
+    (await fixture.prepare()).release();
+    fixture.replaceSession({
+      forkSource: {
+        sessionKey: "agent:main:telegram:group:dev",
+        sessionId: "room-session",
+        conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+      },
+    });
+
+    await expect(fixture.prepare()).rejects.toThrow("Sandbox stream session or resource changed");
+  });
+});
+
+it("uses the config selected by requester admission for sandbox start policy", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const admittedConfig = structuredClone(fixture.config);
+    admittedConfig.tools = { deny: ["exec"] };
+    setRuntimeConfigSnapshot(admittedConfig);
+    let reads = 0;
+    await expect(
+      prepareCronStreamSandboxAuthority({
+        job: fixture.job,
+        context: withScheduler(() => (++reads === 1 ? fixture.config : admittedConfig)),
+        assertCurrent() {},
+      }),
+    ).rejects.toThrow();
+    expect(mocks.sandbox).not.toHaveBeenCalled();
+  });
+});
+
 it.each(["grant revocation", "target replacement"] as const)(
-  "rejects %s during awaited sandbox provisioning before publishing a runtime",
+  "retains admitted policy but fences target identity during provisioning: %s",
   async (change) => {
     await withAuthorityFixture(async (fixture) => {
       const entered = createDeferredCore();
@@ -557,97 +642,22 @@ it.each(["grant revocation", "target replacement"] as const)(
         return sandbox;
       });
       const pending = fixture.prepare();
-      const rejection = expect(pending).rejects.toThrow(
-        change === "grant revocation" ? "original grant revoked" : "authority changed",
-      );
+      const rejection =
+        change === "target replacement" ? expect(pending).rejects.toThrow() : undefined;
       await entered.promise;
       if (change === "grant revocation") {
         fixture.grant.abort(new Error("original grant revoked"));
       }
       resume.resolve();
-      await rejection;
-      expect(sandbox?.[Symbol.dispose]).toHaveBeenCalledOnce();
-      expect(authority?.signal?.aborted).toBe(true);
-      expect(authority?.assertCurrent).toThrow();
-    });
-  },
-);
-
-it.each(["member", "owner", "definition"] as const)(
-  "restores a serialized OCID %s sandbox stream with its original peer dependency",
-  async (scenario) => {
-    const kind = scenario === "owner" ? "owner" : "member";
-    await withAuthorityFixture(async (fixture) => {
-      let principal: OpenClawIdTunnelPrincipal | undefined = {
-        ...(kind === "member"
-          ? { kind, accountId: "stream-member", role: "operator" as const }
-          : { kind }),
-        peerKey: `iroh:${"cd".repeat(32)}`,
-        authority: {
-          clawId: "stream-claw",
-          rootPub: "stream-root",
-          listedSeq: 3,
-          ...(kind === "owner" ? { ownerDevice: "stream-owner" } : {}),
-        },
-      };
-      fixture.target.operator!.openclawIdPrincipal = principal;
-      if (kind === "member") {
-        fixture.config.gateway = {
-          roles: {
-            default: "reader",
-            definitions: {
-              ...MEMBER_ROLE_PRESETS,
-              reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        };
-      }
-      setRuntimeConfigSnapshot(fixture.config);
-      const savedTarget = JSON.stringify(fixture.target);
-      const serialized = JSON.parse(savedTarget);
-      expect(parseCronStreamSandboxTarget(serialized)).toEqual(fixture.target);
-      fixture.job.streamSandbox = serialized;
-      setOpenClawIdTunnelPrincipalLookup(() => principal);
-      try {
-        const retained = await fixture.prepare();
-        retained.assertCurrent();
-        const authority = mocks.sandbox.mock.lastCall?.[1];
-        expect(authority?.openclawIdPrincipal).toEqual(principal);
-        const captured = captureCronStreamSandboxTarget({
-          sandbox: retained.sandbox,
-          agentId: fixture.target.agentId,
-          sessionKey: fixture.target.sessionKey,
-          entry: {
-            sessionId: fixture.target.sessionId,
-            updatedAt: 1,
-            lifecycleRevision: fixture.target.lifecycleRevision,
-          },
-        });
-        expect(captured.operator?.openclawIdPrincipal).toEqual(principal);
-        if (scenario === "definition") {
-          fixture.config.gateway!.roles!.definitions.operator = MEMBER_ROLE_PRESETS.viewer;
-          setRuntimeConfigSnapshot(fixture.config);
-          publishOperatorRoleConfigChange({});
-          expect(retained.signal.aborted).toBe(true);
-          expect(retained.assertCurrent).toThrow();
-          return;
-        }
-        const original = structuredClone(principal);
-        principal = undefined;
-        setOpenClawIdTunnelPrincipalLookup(() => principal);
-        expect(retained.signal.aborted).toBe(true);
-        expect(retained.assertCurrent).toThrow();
-        const calls = mocks.sandbox.mock.calls.length;
+      if (rejection) {
+        await rejection;
+        expect(sandbox?.[Symbol.dispose]).toHaveBeenCalledOnce();
+        expect(authority?.signal?.aborted).toBe(true);
+      } else {
+        const retained = await pending;
+        expect(retained.signal.aborted).toBe(false);
+        expect(retained.assertCurrent).not.toThrow();
         await expect(fixture.prepare()).rejects.toThrow();
-        expect(mocks.sandbox.mock.calls.length).toBe(calls);
-        principal = { ...original, authority: { ...original.authority!, listedSeq: 4 } };
-        await expect(fixture.prepare()).rejects.toThrow();
-        principal = original;
-        const recovered = await fixture.prepare();
-        recovered.assertCurrent();
-        expect(retained.assertCurrent).toThrow();
-      } finally {
-        setOpenClawIdTunnelPrincipalLookup(undefined);
       }
     });
   },

@@ -57,7 +57,6 @@ it("treats a missing workspace as having no heartbeat source", async () => {
   await expect(f.findings()).resolves.toEqual([]);
 });
 
-// Windows and root do not enforce these POSIX directory-listing permissions.
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   "surfaces an unreadable claim inventory while preserving the interrupted source",
   async () => {

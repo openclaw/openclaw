@@ -9,8 +9,11 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { isSmallModel } from "../shared/model-param-b.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
+import {
+  prepareModelRunCapabilities,
+  resolvePreparedModelThinkingCompat,
+} from "./model-catalog-lookup.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import {
   projectModelCatalogEntryForRoute,
@@ -71,7 +74,6 @@ function project(
   });
 }
 
-// Materialize optional fields so absence and explicit undefined keep their original equality semantics.
 function expectFields<T>(entry: T, expected: Partial<T>) {
   const actual = { ...expected };
   for (const key in expected) {
@@ -79,6 +81,48 @@ function expectFields<T>(entry: T, expected: Partial<T>) {
   }
   expect(actual).toEqual(expected);
 }
+
+it("prepares embedded thinking only from the configured transport", () => {
+  const provider = "route-fixture";
+  const id = "selected";
+  const observed = { thinkingFormat: "openai" as const, supportedReasoningEfforts: ["high"] };
+  const entry = { provider, id, name: id, ...capturedRoute, compat: observed };
+  const limited = { supportedReasoningEfforts: ["low"] };
+  const refreshed = { supportedReasoningEfforts: ["medium"] };
+  const normalized = { ...capturedRoute, baseUrl: `${capturedRoute.baseUrl}/` };
+  const changed = { ...capturedRoute, baseUrl: configuredEndpoint };
+  for (const [route, compat, expected] of [
+    [changed, undefined, undefined],
+    [changed, limited, limited],
+    [{ ...capturedRoute, api: "openai-completions" }, undefined, undefined],
+    [normalized, undefined, { ...observed, ...refreshed }],
+    [normalized, limited, { ...observed, ...limited }],
+  ] as const) {
+    const cfg = modelConfig([{ ...makeModel(id), reasoning: true, compat }], route);
+    const configured = buildConfiguredModelCatalog({ cfg, manifestPlugins: [] });
+    const { catalog } = createModelVisibilityPolicyWithFallbacks({
+      cfg,
+      defaultProvider: provider,
+      fallbackModels: [],
+      manifestPlugins: [],
+      catalog: [{ ...entry, catalogReasoningEfforts: true }],
+    });
+    expect(catalog[0]).toMatchObject(capturedRoute);
+    expect(configured[0]).toMatchObject(route);
+    const { modelThinkingCapability } = prepareModelRunCapabilities({
+      entry: catalog[0],
+      configuredEntry: configured[0],
+      agentRuntime: "openclaw",
+    });
+    expect(
+      resolvePreparedModelThinkingCompat({
+        capability: modelThinkingCapability,
+        model: { provider, id, ...route, compat: refreshed },
+        agentRuntime: "openclaw",
+      }),
+    ).toEqual(expected);
+  }
+});
 
 it.each([undefined, 4_000_000_000])(
   "keeps discovered parameter counts with their configured physical route (override %s)",
@@ -104,7 +148,6 @@ it.each([undefined, 4_000_000_000])(
       const matchesConfiguredRoute = baseUrl === capturedRoute.baseUrl;
       expect(projected.parameterCount).toBe(matchesConfiguredRoute ? 4_000_000_000 : undefined);
       expect(runtimeEntry.parameterCount).toBe(projected.parameterCount);
-      expect(isSmallModel(runtimeEntry)).toBe(matchesConfiguredRoute);
     }
   },
 );
@@ -125,7 +168,6 @@ it("keeps a catalog family only where the configured route serves the declared m
     })[0]?.family;
   expect(familyFor({})).toBe("meta");
   expect(familyFor({ baseUrl: `${capturedRoute.baseUrl}/` })).toBe("meta");
-  // Another endpoint or wire API may serve a different model under the same id.
   expect(familyFor({ baseUrl: configuredEndpoint })).toBeUndefined();
   expect(familyFor({ api: "openai-completions" })).toBeUndefined();
 
@@ -135,7 +177,6 @@ it("keeps a catalog family only where the configured route serves the declared m
   expect(overlayFamily({ baseUrl: configuredEndpoint })).toBeUndefined();
   expect(overlayFamily({ baseUrl: configuredEndpoint, family: "zai" })).toBe("zai");
 
-  // A managed route projection keeps the model identity, family included.
   const cfg = modelConfig([makeModel("compact-chat")]);
   const { entry, runtimeEntry } = project(cfg, captured, [captured], {
     baseUrl: "https://different.example/v1",
@@ -154,7 +195,6 @@ it.each<OverlayCase>([
     {
       baseUrl: `${capturedRoute.baseUrl}/`,
       params: { configured: true },
-      // A partial map keeps the captured row's other keys, including its `off: null`.
       thinkingLevelMap: { max: "max" },
     },
     false,

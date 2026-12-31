@@ -1,12 +1,22 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import {
+  boundSessionTranscriptSearchSnippet,
+  compareSessionTranscriptSearchHits,
+} from "../../config/sessions/session-transcript-search-policy.js";
+import { sessionSearchTiming } from "../../config/sessions/session-transcript-search-timing.js";
+import {
+  snippetMatchRanges,
+  transcriptSearchPhrases,
+  type Phrase,
+} from "../../config/sessions/session-transcript-search-tokens.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
-import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import {
@@ -37,16 +47,17 @@ import {
   resolveDisplaySessionKey,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
 
 const SESSIONS_SEARCH_DEFAULT_LIMIT = 10;
 const SESSIONS_SEARCH_MAX_LIMIT = 25;
-// Bounds FTS token expansion on the synchronous gateway path while leaving ample query context.
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
+export const SESSIONS_SEARCH_NO_MATCH_WARNING =
+  "Whether the conversation happened: unknown. This search found no match and cannot see deleted chats. If asked whether it happened, answer “I can't tell from search,” not “no.”";
 const SESSIONS_SEARCH_INDEXING_WARNING =
   "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly.";
 
@@ -57,6 +68,7 @@ async function measureSessionsSearch<T>(
   run: (gatewayCall: GatewayCaller) => Promise<T>,
 ): Promise<T> {
   const started = performance.now();
+  const timing: NonNullable<ReturnType<typeof sessionSearchTiming.getStore>> = {};
   let searchMs = 0;
   const measuredCall: GatewayCaller = async (request) => {
     const before = performance.now();
@@ -70,7 +82,7 @@ async function measureSessionsSearch<T>(
     }
   };
   try {
-    return await run(measuredCall);
+    return await sessionSearchTiming.run(timing, run, measuredCall);
   } finally {
     const elapsedMs = performance.now() - started;
     if (elapsedMs >= 5_000) {
@@ -78,10 +90,12 @@ async function measureSessionsSearch<T>(
         log.warn("slow sessions search", {
           elapsedMs: Math.round(elapsedMs),
           searchMs: Math.round(searchMs),
+          visibilityMs: Math.round(timing.visibilityMs ?? 0),
+          admissionMs: Math.round(timing.admissionMs ?? 0),
+          workerMs: Math.round(timing.workerMs ?? 0),
+          indexStatusMs: Math.round(timing.indexStatusMs ?? 0),
         });
-      } catch {
-        // Diagnostics cannot replace the tool result or its original error.
-      }
+      } catch {}
     }
   }
 }
@@ -109,6 +123,15 @@ const SessionsSearchHitSchema = Type.Object(
     score: Type.Number(),
     sessionId: Type.Optional(Type.String()),
     messageId: Type.Optional(Type.String()),
+    otherForks: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { sessionKey: Type.String(), sessionId: Type.String() },
+          { additionalProperties: false },
+        ),
+        { description: "Other accessible forks that contain this same message." },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -152,32 +175,49 @@ function sanitizeHit(params: {
   ) {
     return undefined;
   }
-  const snippet =
-    hit.snippet.length > SESSIONS_SEARCH_SNIPPET_MAX_CHARS
-      ? `${truncateUtf16Safe(hit.snippet, SESSIONS_SEARCH_SNIPPET_MAX_CHARS)}…`
-      : hit.snippet;
+  const displayKey = (key: string) =>
+    resolveDisplaySessionKey({ key, alias: params.alias, mainKey: params.mainKey });
+  const otherForks = (Array.isArray(hit.otherForks) ? hit.otherForks : []).flatMap(
+    (fork: unknown) =>
+      isRecord(fork) &&
+      typeof fork.sessionKey === "string" &&
+      typeof fork.sessionId === "string" &&
+      !isIncognitoSessionKey(fork.sessionKey)
+        ? [{ sessionKey: displayKey(fork.sessionKey), sessionId: fork.sessionId }]
+        : [],
+  );
   return {
-    sessionKey: resolveDisplaySessionKey({
-      key: hit.sessionKey,
-      alias: params.alias,
-      mainKey: params.mainKey,
-    }),
+    sessionKey: displayKey(hit.sessionKey),
     timestamp: hit.timestamp,
     role: hit.role,
-    snippet,
+    snippet: hit.snippet,
     score: hit.score,
     ...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
     ...(typeof hit.messageId === "string" ? { messageId: hit.messageId } : {}),
+    ...(otherForks.length ? { otherForks } : {}),
   };
 }
 
-function capSearchHits(items: SanitizedSearchHit[]): {
+function capSearchHits(
+  items: SanitizedSearchHit[],
+  query: string,
+): {
   items: SanitizedSearchHit[];
   truncated: boolean;
 } {
   const selected: SanitizedSearchHit[] = [];
   let bytes = 2;
+  let phrases: Phrase[] | undefined;
   for (const item of items) {
+    if (item.snippet.length > SESSIONS_SEARCH_SNIPPET_MAX_CHARS) {
+      phrases ??= transcriptSearchPhrases(query);
+      item.snippet = boundSessionTranscriptSearchSnippet(
+        item.snippet,
+        { ranges: snippetMatchRanges(item.snippet, phrases) },
+        undefined,
+        SESSIONS_SEARCH_SNIPPET_MAX_CHARS,
+      ).snippet;
+    }
     const itemBytes = jsonUtf8Bytes(item);
     const separatorBytes = selected.length > 0 ? 1 : 0;
     if (bytes + separatorBytes + itemBytes > SESSIONS_SEARCH_MAX_BYTES) {
@@ -193,6 +233,7 @@ export function createSessionsSearchTool(opts?: {
   agentId?: string;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
+  sessionReadAgentOnly?: boolean;
   sandboxed?: boolean;
   config?: OpenClawConfig;
   callGateway?: GatewayCaller;
@@ -208,6 +249,12 @@ export function createSessionsSearchTool(opts?: {
     outputSchema: SessionsSearchOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) =>
       measureSessionsSearch(callGateway, async (gatewayCall) => {
+        if (opts?.sessionReadAgentOnly) {
+          return jsonResult({
+            status: "forbidden",
+            error: "Use sessions_list and sessions_history for this agent-scoped run.",
+          });
+        }
         const params = args as Record<string, unknown>;
         const query = readToolStringParam(params, "query") ?? "";
         if (!query) {
@@ -233,9 +280,8 @@ export function createSessionsSearchTool(opts?: {
           restrictToSpawned,
           sessionVisibility: visibility,
           a2aPolicy,
-        } = resolveSessionToolContext(opts);
-        // Host-bound and self scopes already identify the complete search universe.
-        // Reuse targeted authorization instead of enumerating unrelated sessions.
+          creatorReads,
+        } = await resolveSessionReadToolContext(opts, gatewayCall);
         const requestedSessionKey =
           readToolStringParam(params, "sessionKey") ||
           opts?.sessionReadScopeKey ||
@@ -323,6 +369,7 @@ export function createSessionsSearchTool(opts?: {
             requesterOwned,
             visibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           });
           if (!access.allowed) {
@@ -425,11 +472,31 @@ export function createSessionsSearchTool(opts?: {
         }
         visibleHits.sort(compareSessionTranscriptSearchHits);
         const limited = visibleHits.slice(0, limit);
-        const capped = capSearchHits(limited);
+        const capped = capSearchHits(limited, query);
+        const requesterDisplayKey = resolveDisplaySessionKey({
+          key: effectiveRequesterKey,
+          alias,
+          mainKey,
+        });
+        const requesterIsMain =
+          requesterDisplayKey === "main" || effectiveRequesterKey === mainSessionKey;
         const warnings = [
           indexing ? SESSIONS_SEARCH_INDEXING_WARNING : undefined,
+          visibleHits.length === 0 ? SESSIONS_SEARCH_NO_MATCH_WARNING : undefined,
           archivedTranscriptsExcluded > 0
             ? `Search excludes ${archivedTranscriptsExcluded} archived chats. Restore a chat to include it in search.`
+            : undefined,
+          !sessionTarget &&
+          capped.items.length > 0 &&
+          visibleHits.every(({ sessionKey }) =>
+            requesterIsMain
+              ? sessionKey === "main" || sessionKey === mainSessionKey
+              : sessionKey === requesterDisplayKey,
+          )
+            ? "These matches are all from the current session. They don't rule out earlier work. To find another session, retry with distinctive topic words instead of the whole question, or use sessions_list and sessions_history if available."
+            : undefined,
+          !sessionTarget && creatorReads?.privateAudience === false
+            ? renderCreatorReadAudienceRefusal("search")
             : undefined,
         ].filter(Boolean);
         return jsonResult({

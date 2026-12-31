@@ -14,6 +14,7 @@ import type {
   SessionEntryStream,
   SessionEntrySummary,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { estimateStringChars } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { chunkSessionContentAtResetBoundary } from "./manager-reset-chunk-boundary.js";
 import type { resolveMemoryPathClassification } from "./memory-path-provenance.js";
@@ -27,7 +28,6 @@ export type MemoryIndexEntry = {
   kind?: "markdown" | "multimodal";
   contentText?: string;
   sessionId?: string;
-  /** Session sources stream their export again while chunking, under this entry's state. */
   streamSessionExport?: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>;
 };
 
@@ -45,6 +45,10 @@ export type MemoryIndexPreparationInput = {
   hardMaxInputTokens: number;
 };
 
+function isHeadingOrBlank(line: string): boolean {
+  return !line.trim() || /^ {0,3}#{1,6}(?:\s|$)/u.test(line);
+}
+
 export function prepareMemoryIndexChunks({
   entry,
   source,
@@ -55,17 +59,17 @@ export function prepareMemoryIndexChunks({
   provider,
   hardMaxInputTokens,
 }: MemoryIndexPreparationInput): { contentHash: string | undefined; chunks: IndexedMemoryChunk[] } {
-  // Hash, chunk, and embed one immutable read; publication validates it again.
   const contentHash = source === "memory" ? hashText(content) : undefined;
   const normalizedEntryPath = entry.path.replaceAll("\\", "/");
   const perEntry =
     source === "memory" &&
     (normalizedEntryPath === "MEMORY.md" || normalizedEntryPath === "USER.md");
   const indexingContent = source === "memory" ? stripMemoryAnnotationCarriers(content) : content;
-  // All chunks share one source snapshot; splitting per chunk makes indexing quadratic.
   const sourceLines = source === "memory" ? content.replace(/\r\n/gu, "\n").split("\n") : [];
   const chunkOptions = { ...chunking, perEntry };
+  const maxMergedChunkEstimatedChars = Math.max(32, chunking.tokens * 4);
   const baseChunks: MemoryChunk[] = [];
+  let pendingHeadings: MemoryChunk | undefined;
   for (const chunk of source === "sessions"
     ? chunkSessionContentAtResetBoundary({
         content: indexingContent,
@@ -77,43 +81,41 @@ export function prepareMemoryIndexChunks({
     if (!chunk.text.trim()) {
       continue;
     }
-    const previous = baseChunks.at(-1);
-    if (
-      source === "memory" &&
-      previous &&
-      previous.entryStartLine === undefined &&
-      chunk.endLine > previous.endLine &&
-      // Annotated headings own their metadata; size-split headings also differ from source lines.
-      previous.text
-        .split("\n")
-        .every(
+    if (source === "memory") {
+      const previous =
+        pendingHeadings && chunk.endLine > pendingHeadings.endLine ? pendingHeadings : undefined;
+      const firstNewLine = Math.max(chunk.startLine, (previous?.endLine ?? 0) + 1);
+      const following = chunk.text.split("\n").slice(firstNewLine - chunk.startLine);
+      const headingsOnly = following.every(isHeadingOrBlank);
+      if (previous) {
+        const mergedText = [previous.text, ...following].join("\n");
+        if (!headingsOnly || estimateStringChars(mergedText) <= maxMergedChunkEstimatedChars) {
+          chunk.text = mergedText;
+          chunk.startLine = previous.startLine;
+          chunk.hash = hashText(chunk.text);
+          baseChunks.pop();
+        }
+      }
+      pendingHeadings =
+        headingsOnly &&
+        chunk.entryStartLine === undefined &&
+        following.every(
           (line, index) =>
-            (!line.trim() || /^ {0,3}#{1,6}(?:\s|$)/u.test(line)) &&
             !line.includes("<!--") &&
-            line.trimEnd() === (sourceLines[previous.startLine + index - 1] ?? "").trimEnd(),
+            line.trimEnd() === (sourceLines[firstNewLine + index - 1] ?? "").trimEnd(),
         )
-    ) {
-      // Keep the following entry's annotation span, and do not repeat overlapping headings.
-      const following = chunk.text
-        .split("\n")
-        .slice(Math.max(0, previous.endLine - chunk.startLine + 1));
-      chunk.text = [previous.text, ...following].join("\n");
-      chunk.startLine = previous.startLine;
-      chunk.hash = hashText(chunk.text);
-      baseChunks.pop();
+          ? chunk
+          : undefined;
     }
     chunk.provenance = resolveChunkProvenance(entry, source, chunk, pathClassification.originClass);
     baseChunks.push(chunk);
   }
-  // Fragments inherit one entry's metadata; parse each source span once,
-  // not once per fragment of a long line or oversized entry.
   const recallMetadata = new Map<string, ReturnType<typeof extractCuratedEntryRecallMetadata>>();
   const chunks = (
     provider !== undefined
       ? enforceEmbeddingMaxInputTokens(provider, baseChunks, hardMaxInputTokens)
       : baseChunks
   ).map((chunk): IndexedMemoryChunk => {
-    // Plain text already lives in chunk.text; repeating it doubles the worker payload.
     delete chunk.embeddingInput;
     const start = chunk.entryStartLine ?? chunk.startLine;
     const end = chunk.entryEndLine ?? chunk.endLine;
@@ -161,9 +163,6 @@ export function resolveChunkProvenance(
     };
   }
 
-  // Workspace memory files are inside the operator trust boundary: any
-  // filesystem writer already owns the host. Defaulting them untrusted would
-  // silently make handwritten persona memory ineligible for dreaming.
   return {
     originClass: pathOriginClass,
     sessionKind: "unknown",

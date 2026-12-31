@@ -30,6 +30,7 @@ import {
   setupSessionFixture,
 } from "./server-worker-placement-provision-cancellation.test-support.js";
 import {
+  PLACEMENT_CREATED_AT_MS,
   REQUEST as FIXTURE_REQUEST,
   seedActivePlacement,
 } from "./worker-environments/placement-dispatch-test-fixtures.js";
@@ -253,8 +254,6 @@ describe("dispatch Stop before provider allocation", () => {
           expect.soft(moved).toMatchObject({ state: "local", generation: local?.generation });
           expect.soft(await placements.getPlacementMoveAsync(REQUEST.sessionId)).toBeUndefined();
           if (outcome === "incarnation") {
-            // Move reports the old source's committed cleanup; Stop cannot use that
-            // completion as authority over the replacement session incarnation.
             expect(stopped).toMatchObject({ code: "invalid_state" });
             expect(sourceEntry.sessionId).toBe("replacement-session");
             expect(await placements.getAsync("replacement-session")).toBeUndefined();
@@ -497,7 +496,10 @@ describe("dispatch Stop before provider allocation", () => {
         }),
       );
       workspace.preflight.mockResolvedValue(undefined);
-      const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
+      const placements = createWorkerSessionPlacementStore({
+        database: support.testState.stateDb,
+        now: () => PLACEMENT_CREATED_AT_MS,
+      });
       const harness = await createHarness(support.testState.stateDb, placements);
       const environments = {
         ...support.createService(support.createProvider()),
@@ -521,8 +523,6 @@ describe("dispatch Stop before provider allocation", () => {
         "Placement operation ended before its lifecycle barrier",
       );
       const identity = sessionIdentity(target.storePath);
-      // A task kill acquires this mutation outside the admitted operation's ALS,
-      // then drains admissions while its own lifecycle mutation remains active.
       const mutation = runSessionMutation({
         ...identity,
         prepare: async () => {
@@ -548,7 +548,6 @@ describe("dispatch Stop before provider allocation", () => {
         interrupt.resolve();
         releaseMutation.resolve();
         await Promise.allSettled([operation, mutation]);
-        // Flush the canceled contender: it must never execute after its predecessor releases.
         await runSessionMutation({ ...identity, run: async () => {} });
       }
       expect(events).toEqual(["admission-released", "mutation-finished"]);

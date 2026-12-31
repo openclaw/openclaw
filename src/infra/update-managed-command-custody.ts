@@ -30,7 +30,6 @@ export type ManagedCommandProcessAuthority = {
   databaseIdentity: ManagedUpdateLeaseDatabaseIdentity;
 };
 
-/** A process born at reservation time remains; an unrelated short-lived one clears itself. */
 export class CommandReservationCandidatesError extends Error {
   constructor(key: string) {
     super(`A process started with native command reservation ${key} is still running`);
@@ -48,7 +47,6 @@ function commandBirthIdentity(identity: CommandProcessIdentity): string | undefi
       );
 }
 
-/** Adapt command-process settlement to the existing durable update lease owner. */
 export async function createManagedCommandProcessCustody(options: {
   roots: readonly string[];
   runId: string;
@@ -90,7 +88,6 @@ export async function createManagedCommandProcessCustody(options: {
   });
   options.assertCurrent?.();
   const anchorOwner = options.anchorOwner ?? `doctor:${randomUUID()}`;
-  // Legacy updaters supply Doctor custody without a run ID; retain its invocation identity.
   const commandOwner = options.runId === "" ? anchorOwner : options.runId;
   const parents = new Map(options.parents?.map((parent) => [parent.key, parent]));
   const anchors = new Map<string, ManagedHandoffLease>();
@@ -114,7 +111,6 @@ export async function createManagedCommandProcessCustody(options: {
             if (root.includes("/.openclaw-update-child-")) {
               throw new Error("Doctor command custody requires its delegated parent authority");
             }
-            // Shipped updaters inspect descendants only after finding a canonical root.
             const anchor = store.acquire(root, anchorOwner, { kind: "update" });
             if (anchor.kind !== "acquired") {
               throw new Error("Doctor root custody is busy");
@@ -136,7 +132,6 @@ export async function createManagedCommandProcessCustody(options: {
           leases.push(acquired.lease);
         }
       } catch (error) {
-        // No spawn has been requested while constructing the reservation.
         for (const lease of leases) {
           store.releaseCommandReservation(lease);
         }
@@ -146,8 +141,6 @@ export async function createManagedCommandProcessCustody(options: {
       return {
         spawned(identity) {
           options.assertCurrent?.();
-          // The original spawner still joins this child's close and group extinction.
-          // A terminal root needs no binding; its reservation stays held until that join.
           if (
             process.platform !== "win32" &&
             identity.startedAt === null &&
@@ -218,7 +211,6 @@ export async function createManagedCommandProcessCustody(options: {
       >();
       for (const lease of observed) {
         const identity = expected.get(lease.executor.pid);
-        // Installation roots are shared; another helper cannot settle this Doctor's receipt.
         if (lease.helper.pid !== helperPid && !identity) {
           foreignCustody.add(
             `Native command PID ${lease.executor.pid}: foreign custody, owned by Doctor ${lease.helper.pid}. Installation replacement remains blocked while that custody is live.`,
@@ -230,7 +222,6 @@ export async function createManagedCommandProcessCustody(options: {
             `Native command custody for PID ${lease.executor.pid} belongs to another Doctor`,
           );
         }
-        // A dead Doctor's reservation closes once no process born with it remains.
         if (
           managedCommandCustody(lease) === "reserved" &&
           store.processState(lease.helper) === "dead"
@@ -251,7 +242,6 @@ export async function createManagedCommandProcessCustody(options: {
         if (managedCommandCustody(lease) !== "bound" || !identity || !namespace) {
           throw new Error(`Unmatched native command reservation for PID ${lease.executor.pid}`);
         }
-        // Published Darwin lease identities retain epoch seconds; physical custody uses microseconds.
         const birth = commandBirthIdentity(identity);
         if (birth !== undefined && lease.executor.startIdentity !== birth) {
           throw new Error(`Native command birth identity changed for PID ${identity.pid}`);

@@ -35,7 +35,6 @@ it("bounds outstanding archive claims until their FIFO slots physically settle",
     expect(overflow).not.toHaveBeenCalled();
     controller.abort(new Error("request retired"));
     await settled;
-    // Cancellation removes execution, not the linked FIFO slot behind a native owner.
     canceledOverflow = enqueue(overflow);
     await expect(canceledOverflow).rejects.toMatchObject({ code: "overloaded" });
   } finally {

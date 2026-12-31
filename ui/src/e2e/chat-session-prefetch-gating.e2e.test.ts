@@ -59,12 +59,8 @@ suite.define(() => {
       match: { key: MAIN_SESSION_KEY },
     });
     await page.locator(".chat-bubble", { hasText: "Main transcript" }).first().waitFor();
-    const warmLink = page.locator(`openclaw-app-sidebar [data-session-key="${WARM_SESSION_KEY}"]`);
-    await warmLink.locator("a").first().hover();
     await expect.poll(() => historyRequestCount(WARM_SESSION_KEY)).toBe(1);
     expect(await getInitialHistoryRequests(gateway)).toHaveLength(1);
-    // Non-retryable rejection leaves only the prefetch cooldown responsible for retry.
-    await gateway.rejectDeferred("chat.history", { code: "UNAVAILABLE", message: "warm later" });
 
     await gateway.deferNext("chat.history", { sessionKey: MAIN_SESSION_KEY });
     await gateway.emitGatewayEvent("session.message", {
@@ -79,7 +75,7 @@ suite.define(() => {
       messageSeq: 5,
     });
     await expect.poll(() => historyRequestCount(MAIN_SESSION_KEY)).toBe(1);
-    // Hold the replacement foreground read after its 30-second deadline too.
+    await gateway.rejectDeferred("chat.history", { code: "UNAVAILABLE", message: "warm later" });
     await gateway.deferNext("chat.history", { sessionKey: MAIN_SESSION_KEY });
 
     await pauseVirtualClock(page);

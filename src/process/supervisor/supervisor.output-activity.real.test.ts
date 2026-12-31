@@ -17,7 +17,6 @@ describe("process supervisor byte activity", () => {
       argv: [process.execPath, "-e", "process.stdout.write(Buffer.from([0xe2]))"],
       stdinMode: "pipe-closed",
       noOutputTimeoutMs: 1_000,
-      // Delay observation of EOF without accepting a process timeout.
       onStdoutRaw: afterLastByte,
     });
     try {
@@ -70,7 +69,6 @@ describe("process supervisor byte activity", () => {
       for (const byte of bytes) {
         const received = createDeferred<Buffer>();
         onByte = received.resolve;
-        // Keep native I/O real, advancing both deadline clocks between observed bytes.
         nowMs += 500;
         await vi.advanceTimersByTimeAsync(500);
         run.stdin!.write("next");

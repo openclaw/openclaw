@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { getCliGatewayTrace } from "../gateway/cli-trace.js";
 
 const mocks = vi.hoisted(() => ({
   cache: { kind: "operation" as const },
-  retirePluginCache: vi.fn(async () => ({ cleanupCount: 0, failures: [] })),
+  retirePluginCache: vi.fn(async () => ({ failures: [] })),
 }));
 
 // mock-isolation: assert the CLI owner passes terminal settlement without loading real plugin state.
@@ -56,4 +57,19 @@ it("joins timed-out plugin settlement before a one-shot CLI inventory releases",
   expect(mocks.retirePluginCache).toHaveBeenCalledWith(mocks.cache, undefined, {
     waitForSettlement: true,
   });
+});
+
+it("scopes backend TTS trace propagation to one CLI command, not a Gateway service", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  vi.stubEnv("TRACEPARENT", traceparent);
+  try {
+    await withCliPluginInvocation(false, async () => {
+      await withCliPluginInvocation(true, () => expect(getCliGatewayTrace()).toBeUndefined());
+      expect(getCliGatewayTrace()?.("connect")).toBeUndefined();
+      expect(getCliGatewayTrace()?.("tts.convert")?.traceparent).toBe(traceparent);
+    });
+    expect(getCliGatewayTrace()).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

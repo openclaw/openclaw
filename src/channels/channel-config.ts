@@ -24,7 +24,6 @@ export function applyChannelMatchMeta<
   return result;
 }
 
-/** Resolves a matched entry and preserves the config key that selected it. */
 export function resolveChannelMatchConfig<
   TEntry,
   TResult extends { matchKey?: string; matchSource?: ChannelMatchSource },
@@ -46,7 +45,6 @@ export function buildChannelKeyCandidates(...keys: Array<string | undefined | nu
   return normalizeUniqueSingleOrTrimmedStringList(keys);
 }
 
-/** Finds a direct channel entry and separately carries a wildcard fallback candidate. */
 export function resolveChannelEntryMatch<T>(params: {
   entries?: Record<string, T>;
   keys: string[];
@@ -69,7 +67,6 @@ export function resolveChannelEntryMatch<T>(params: {
   return match;
 }
 
-/** Resolves config entry precedence: direct, normalized direct, parent, normalized parent, wildcard. */
 export function resolveChannelEntryMatchWithFallback<T>(params: {
   entries?: Record<string, T>;
   keys: string[];
@@ -122,7 +119,6 @@ export function resolveChannelEntryMatchWithFallback<T>(params: {
   return direct;
 }
 
-/** Resolves nested allowlists where an inner list only applies after the outer list matches. */
 export function resolveNestedAllowlistDecision(params: {
   outerConfigured: boolean;
   outerMatched: boolean;

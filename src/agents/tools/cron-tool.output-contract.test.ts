@@ -13,7 +13,7 @@ import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronJob } from "../../cron/types.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { projectCronListJobs } from "../../gateway/server-methods/cron-list-projection.js";
+import { projectCronListPage } from "../../gateway/server-methods/cron-list-projection.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
@@ -121,6 +121,69 @@ describe("automations output contract", () => {
     onTestFinished(clearRuntimeConfigSnapshot);
   });
 
+  it("composes a trusted plan and add receipt using real Code Mode bindings", async () => {
+    const saved = cronJobReadView(job);
+    const gatewayCall = vi.fn().mockResolvedValue(saved);
+    mockGateway(gatewayCall);
+    const tool = createCronTool({ requireCreationPlan: true });
+    const { createSubscribedCodeModeHarness } =
+      await import("../code-mode.bridge.lifecycle.test-support.js");
+    const { onAgentEventForRun } = await import("../../infra/agent-events.js");
+    const harness = createSubscribedCodeModeHarness({ name: "automation-create" });
+    onTestFinished(() => harness.dispose());
+    onTestFinished(resetCodeModeTestState);
+    const lifecycle: Array<Record<string, unknown>> = [];
+    onTestFinished(
+      onAgentEventForRun(harness.runId, (e) => {
+        if (e.stream === "tool" && e.data.name === tool.name) {
+          lifecycle.push(e.data);
+        }
+      }),
+    );
+    applyCodeModeCatalog({ ...harness, tools: [...harness.tools, tool] });
+    const run = (code: string) =>
+      runUntilCompleted({ execTool: harness.tools[0]!, waitTool: harness.tools[1]!, code });
+    const composed =
+      await run(`const plan = await automations({action:"plan",names:["Invoice check"]});
+      const result = await automations({action:"add",job:${JSON.stringify(createJob)}});
+      return {plan, receipt:result.automationCreation};`);
+    expect(composed).toMatchObject({
+      status: "completed",
+      value: {
+        plan: { type: "automation_creation_plan", planId: expect.any(String) },
+        receipt: {
+          type: "automation_creation_result",
+          slotId: "1",
+          jobId: job.id,
+          status: "created",
+        },
+      },
+    });
+    expect(gatewayCall).toHaveBeenCalledTimes(1);
+    const nested = await harness.readNestedActivities();
+    expect(nested.map((m) => m.details)).toMatchObject([
+      {
+        toolName: tool.name,
+        input: { action: "plan" },
+        isError: false,
+        result: { details: { type: "automation_creation_plan" } },
+      },
+      {
+        toolName: tool.name,
+        input: { action: "add", job: { name: job.name } },
+        isError: false,
+        result: { details: { automationCreation: { jobId: job.id, status: "created" } } },
+      },
+    ]);
+    expect(lifecycle.filter((e) => e.phase === "result")).toMatchObject([
+      { isError: false, result: { details: { type: "automation_creation_plan" } } },
+      {
+        isError: false,
+        result: { details: { automationCreation: { jobId: job.id, status: "created" } } },
+      },
+    ]);
+  });
+
   it("keeps older full inventories valid after compact fallback", async () => {
     const gatewayCall = vi
       .fn()
@@ -147,13 +210,25 @@ describe("automations output contract", () => {
     expectOutput(tool, result.details);
   });
 
-  it("accepts the reauthorization flags that Gateway projections emit", async () => {
+  it("accepts the ended and reauthorization flags that Gateway projections emit", async () => {
     const { storePath } = await makeStorePath();
     const cron = createCronService(storePath);
     onTestFinished(() => cron.stop());
     const ownerSessionKey = "agent:main:telegram:direct:creator";
     const blocked: CronJob = {
       ...job,
+      enabled: false,
+      lifetime: "temporary",
+      schedule: { kind: "at", at: new Date(1000).toISOString() },
+      state: {
+        retiredAtMs: 1100,
+        oneShotEnded: true,
+        review: {
+          reviewedAtMs: 1000,
+          configRevision: "reviewed",
+          offer: { kind: "prompt", message: "Check once.", reason: "Fewer reads." },
+        },
+      },
       id: "dm-capped-watcher",
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["read"] },
@@ -165,16 +240,22 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(blocked))],
       snapshotRevision: "blocked-inventory",
     };
-    const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
-    expect(compactList.jobs[0]).toMatchObject({ reauthorizationRequired: true });
+    expect(compactList.jobs[0]).toMatchObject({
+      lifetime: "temporary",
+      retiredAtMs: 1100,
+      oneShotEnded: true,
+      reauthorizationRequired: true,
+      review: blocked.state.review,
+    });
     expect(details).toMatchObject({ reauthorizationRequired: true });
     const gatewayCall = vi
       .fn()
       .mockResolvedValueOnce(await cron.status())
       .mockResolvedValueOnce(details)
       .mockResolvedValueOnce(compactList)
-      .mockResolvedValueOnce({ ...source, jobs: projectCronListJobs(cron, source, false) });
+      .mockResolvedValueOnce(projectCronListPage(cron, source, false));
     const gatewaySpy = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(gatewayCall);
     onTestFinished(() => gatewaySpy.mockRestore());
     const tool = createCronTool();
@@ -189,6 +270,24 @@ describe("automations output contract", () => {
       expect(Value.Errors(outputSchema, result.details), args.action).toEqual([]);
     }
     expect(gatewayCall).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps due as the default and explains how to run a future job manually", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true, ran: false, reason: "not-due" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    const result = await tool.execute("not-due", { action: "run", jobId: "job" });
+    expect(gatewayCall.mock.calls[0]?.[2]).toEqual({
+      id: "job",
+      mode: "due",
+      waitTimeoutMs: 60_000,
+    });
+    expect(result.details).toMatchObject({
+      ran: false,
+      reason: "not-due",
+      note: expect.stringContaining('runMode: "force"'),
+    });
+    expectOutput(tool, result.details);
   });
 
   it("still runs on a shipped Gateway that rejects the run wait", async () => {
@@ -254,7 +353,6 @@ describe("automations output contract", () => {
         });
       }
     }
-    // Similar error text cannot turn a validation failure into a native decision.
     gatewayCall.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -273,7 +371,7 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(compactSourceJob))],
       snapshotRevision: "inventory-revision",
     };
-    const list = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const list = projectCronListPage(cron, source, true);
     const replies: Record<string, unknown> = {
       "cron.list": list,
       "cron.status": { enabled: true, jobs: 1 },
@@ -319,8 +417,6 @@ describe("automations output contract", () => {
       update: { ...streamJob, streamExecutionApproval: receipt },
     };
     const execute = tool.execute;
-    // Approval integration owns receipt production. These accepted result samples
-    // exercise the strict model-facing schema and both result projections.
     tool.execute = async (...args) => {
       const input = args[1];
       if (isRecord(input) && input.action === "add") {
@@ -367,6 +463,15 @@ async function consume() {
 async function checkContracts(action: "list" | "runs", input: Parameters<typeof automations>[0]) {
   const listed = await automations({ action: "list" });
   const { includeDisabled, inventoryHint }: { includeDisabled: boolean; inventoryHint: string } = listed;
+  await automations({action:"plan",names:["Invoice check", "Follow-up"]});
+  await automations({action:"add",position:2,job:${JSON.stringify(createJob)}});
+  const scratch = await automations({action:"scratch_get"});
+  const checklist: string | undefined = scratch.scratch?.content;
+  const planned = await automations({action:"plan",slots:[{slotId:"invoice", name:"Invoice check"}]});
+  const bound = await automations({action:"add",planId:planned.planId,slotId:planned.slots[0].slotId,job:${JSON.stringify(createJob)}});
+  if (bound.automationCreation?.status === "created") {
+    const savedId: string = bound.automationCreation.jobId;
+  }
   // @ts-expect-error Invented invoice fields are not part of an automation.
   listed.jobs[0].invoiceTotal;
   const removed = await automations({ action: "remove", jobId: "invoice-check" });

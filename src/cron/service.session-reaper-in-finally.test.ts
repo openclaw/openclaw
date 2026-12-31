@@ -36,7 +36,7 @@ function dueJob(id: string): CronJob {
   });
 }
 
-async function fixture(jobs: CronJob[] = [], deps: Partial<CronServiceDeps> = {}) {
+async function fixture(jobs: CronJob[], deps: Partial<CronServiceDeps>) {
   const store = await makeStorePath();
   const sessionStorePath = path.join(path.dirname(store.storePath), "sessions", "sessions.json");
   await saveCronStore(store.storePath, { version: 1, jobs });
@@ -93,7 +93,6 @@ async function seedSessions(storePath: string, now = baseNow) {
 
 describe("CronService - session reaper runs in finally block (#31946)", () => {
   beforeEach(() => {
-    // Session maintenance workers use real time; only timer wakeups are fake.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     baseNow = Date.now();
     vi.clearAllMocks();
@@ -104,6 +103,35 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("expires only disabled, explicitly retired temporary jobs without deleting run sessions", async () => {
+    const retired = {
+      ...dueJob("failing-job"),
+      enabled: false,
+      lifetime: "temporary" as const,
+      state: { retiredAtMs: baseNow - 60_000 },
+    };
+    const survivors = [
+      { ...retired, id: "paused", state: {} },
+      { ...retired, id: "legacy", lifetime: undefined },
+      { ...retired, id: "lasting", lifetime: "lasting" as const },
+      {
+        ...retired,
+        id: "enabled",
+        enabled: true,
+        state: { ...retired.state, nextRunAtMs: baseNow + 60_000 },
+      },
+      { ...retired, id: "recent", state: { retiredAtMs: baseNow - 59_999 } },
+      { ...retired, id: "active", state: { ...retired.state, runningAtMs: baseNow } },
+    ];
+    await using context = await fixture([retired, ...survivors], {
+      cronConfig: { retiredJobRetention: "1m", sessionRetention: false },
+    });
+    await seedExpired(context.sessionStorePath, "main");
+    await context.tick(0, 1);
+    const saved = await loadCronStore(context.storePath);
+    expect(saved.jobs.map((entry) => entry.id)).toEqual(survivors.map((entry) => entry.id));
   });
 
   it("admits timer maintenance before checking availability, including re-enable", async () => {

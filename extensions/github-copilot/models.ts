@@ -44,7 +44,6 @@ export function resolveCopilotForwardCompatModel(
   }
 
   const staticOverride = resolveStaticCopilotModelOverride(lowerModelId);
-  // Unknown configured IDs remain usable; Copilot enforces account availability.
   const reasoning = staticOverride
     ? (staticOverride.reasoning ?? false)
     : /^o[13](\b|$)/.test(lowerModelId) || /(?:^|[-_.])codex(?:$|[-_.])/.test(lowerModelId);
@@ -55,13 +54,10 @@ export function resolveCopilotForwardCompatModel(
     provider: PROVIDER_ID,
     api: staticOverride?.api ?? resolveCopilotTransportApi(trimmedModelId),
     reasoning,
-    // Optimistic: most Copilot models support images, and the API rejects
-    // image payloads for text-only models rather than failing silently.
     input: staticOverride?.input ?? ["text", "image"],
     cost: staticOverride?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(staticOverride?.family ? { family: staticOverride.family } : {}),
     contextWindow: staticOverride?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-    // Only the unknown-model estimate is replaceable; curated static sizing stays authoritative.
     ...(staticOverride?.contextWindow === undefined ? { contextWindowSource: "synthetic" } : {}),
     ...(staticOverride?.contextTokens !== undefined
       ? { contextTokens: staticOverride.contextTokens }
@@ -210,7 +206,6 @@ function resolveCopilotApi(
           )
       : [],
   );
-  // Account discovery owns supported transports; naming is only a preference or missing-data fallback.
   return (
     ([preferred, "openai-responses", "openai-completions", "anthropic-messages"] as const).find(
       (api) => endpoints.has(COPILOT_TRANSPORT_ENDPOINTS[api]),
@@ -218,8 +213,6 @@ function resolveCopilotApi(
   );
 }
 
-// Copilot `/models` vendor labels for the developers OpenClaw catalogs. Azure OpenAI
-// serves OpenAI's models. Other labels leave the family to the manifest row, or unknown.
 const COPILOT_VENDOR_FAMILIES = new Map([
   ["anthropic", "anthropic"],
   ["azure openai", "openai"],
@@ -263,7 +256,6 @@ function mapCopilotApiModelToDefinition(
   if (!id) {
     return undefined;
   }
-  // Skip non-chat objects (embeddings, routers, etc.) and internal router ids.
   if (entry.object && entry.object !== "model") {
     return undefined;
   }
@@ -283,7 +275,6 @@ function mapCopilotApiModelToDefinition(
   const input: CopilotCatalogModel["input"] = supportsVision ? ["text", "image"] : ["text"];
 
   const nativeContextWindow = asPositiveSafeInteger(limits?.max_context_window_tokens);
-  // Catalogs retain provider facts; runtime construction supplies an estimate for omissions.
   const contextTokens = asPositiveSafeInteger(limits?.max_prompt_tokens);
   const maxTokens =
     asPositiveSafeInteger(limits?.max_output_tokens) ??
@@ -292,9 +283,6 @@ function mapCopilotApiModelToDefinition(
     );
   const api = resolveCopilotApi(entry);
   const compat = mergeCopilotCompat(resolveCopilotModelCompat(id, api), supports?.reasoning_effort);
-  // Copilot lists effort levels instead of Anthropic's capability tree. Only
-  // adaptive-thinking Claude models offer xhigh, so a listed Claude id that
-  // OpenClaw does not know yet still gets adaptive thinking, not manual budgets.
   const efforts = compat?.supportedReasoningEfforts;
   const params =
     api === "anthropic-messages" && efforts?.includes("xhigh")
@@ -342,19 +330,8 @@ function asCopilotApiModelEntry(value: unknown): CopilotApiModelEntry {
   return value as CopilotApiModelEntry;
 }
 
-/**
- * Fetch the live Copilot model catalog from `${baseUrl}/models` and project it
- * into `ModelDefinitionConfig[]`. Used by the plugin's discovery hook so the
- * runtime catalog tracks per-account entitlements + accurate context windows
- * without manifest churn.
- *
- * Filters out non-chat objects (embeddings, routers) and internal router ids.
- * Failures propagate so the catalog owner can publish a truthful outcome.
- */
 export async function fetchCopilotModelCatalog(params: {
-  /** GitHub source token accepted by the account's Copilot API endpoint. */
   copilotApiToken: string;
-  /** Resolved baseUrl from the same token-exchange response. */
   baseUrl: string;
   headers?: Record<string, string>;
 }): Promise<CopilotCatalogModel[]> {
@@ -386,7 +363,6 @@ export async function fetchCopilotModelCatalog(params: {
     release = guarded.release;
     const res = guarded.response;
     if (!res.ok) {
-      // Failed discovery never consumes this body, so release the transport before cleanup.
       await res.body?.cancel().catch(() => undefined);
       throw new LiveModelCatalogHttpError(PROVIDER_ID, res.status);
     }

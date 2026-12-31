@@ -16,7 +16,6 @@ import { createMcpOAuthClientProvider } from "./mcp-oauth-provider.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.js";
 import { replaceMcpOAuthStoreInDatabase, type McpOAuthDatabase } from "./mcp-oauth-store.kernel.js";
 
-/** Complete synthetic fixture records; never used while a test producer is running. */
 export function seedMcpOAuthStoreForTest(
   storeKey: string,
   store: McpOAuthStore,
@@ -59,7 +58,6 @@ export function withMcpOAuthTestLease<T>(
   );
 }
 
-/** A provider never escapes the callback that retains its real store lease. */
 export function withMcpOAuthProviderForTest<T>(
   params: Omit<Parameters<typeof createMcpOAuthClientProvider>[0], "lease" | "storeContext">,
   run: (provider: OAuthClientProvider) => Promise<T>,
@@ -74,6 +72,7 @@ export async function saveMcpOAuthAccessTokenForTest(
   identity: McpOAuthIdentity,
   accessToken: string,
   expiresIn = 3600,
+  issuer = "https://auth.example.test",
 ): Promise<void> {
   await withMcpOAuthProviderForTest({ identity }, async (provider) => {
     await provider.saveTokens({
@@ -81,6 +80,7 @@ export async function saveMcpOAuthAccessTokenForTest(
       refresh_token: "test-auth-token",
       token_type: "Bearer",
       expires_in: expiresIn,
+      issuer,
     });
   });
 }

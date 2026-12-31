@@ -1,6 +1,8 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   lifecycleTestRuntime,
   lifecycleRuntimeLogs,
@@ -53,6 +55,13 @@ const command = {
   environment: {},
 };
 
+const readAncestry = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/identity").readProcessAncestry>(),
+);
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessAncestry: readAncestry,
+}));
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: lifecycleTestRuntime,
@@ -135,10 +144,7 @@ beforeEach(() => {
   service.restart.mockRejectedValue(new Error("gateway port 18789 is still busy before restart"));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function expectChangedOwnerRefusal() {
   const { signalGatewayRestart } = await import("./lifecycle-unmanaged.js");
@@ -213,3 +219,64 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(request).toBeLessThan(after!);
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
 });
+
+it.each([
+  ["scheduled", "1"],
+  ["failed", "1"],
+  ["scheduled", ""],
+  ["scheduled", "", "child"],
+] as const)(
+  "hands the restart to the native service after its startup maintenance (%s, update=%s, holder=%s)",
+  async (outcome, updateMarker, holder: "child" | "service" = "service") => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
+    readAncestry.mockReturnValue({ chain: [], complete: false, stoppedBy: "through-pid" });
+    service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+    if (outcome === "scheduled") {
+      service.restart.mockResolvedValue({ outcome });
+    } else {
+      service.restart.mockRejectedValue(new Error("native restart failed"));
+    }
+    mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
+      throw new StateDatabaseOfflineMaintenanceError(
+        "gateway.sqlite",
+        "startup maintenance",
+        holder === "child" ? owner.pid + 1 : owner.pid,
+        true,
+      );
+    });
+
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    const restart = runDaemonRestart({ json: true });
+    if (outcome === "scheduled") {
+      await expect(restart).resolves.toBe(true);
+    } else {
+      await expect(restart).rejects.toThrow("__exit__:1");
+      expect(JSON.parse(lifecycleRuntimeLogs.at(-1) ?? "null")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("native restart failed"),
+      });
+    }
+    expect(mocks.readOwner).toHaveBeenCalledTimes(2);
+    expect(service.restart).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([null, { chain: [], complete: true, stoppedBy: "root" as const }])(
+  "refuses the restart while an unrelated process holds startup maintenance (%j)",
+  async (ancestry) => {
+    readAncestry.mockReturnValue(ancestry);
+    service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+    mocks.readOwner.mockImplementation(() => {
+      throw new StateDatabaseOfflineMaintenanceError(
+        "gateway.sqlite",
+        "offline maintenance",
+        owner.pid + 1,
+        true,
+      );
+    });
+
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    await expect(runDaemonRestart({ json: true })).rejects.toThrow("__exit__:1");
+    expect(service.restart).not.toHaveBeenCalled();
+  },
+);

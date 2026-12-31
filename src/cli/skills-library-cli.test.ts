@@ -205,7 +205,7 @@ describe("skills library CLI", () => {
     expect(mocks.writeJson).toHaveBeenLastCalledWith(read);
     const work = new AsyncWorkScope();
     mocks.call.mockImplementationOnce(async () => {
-      work.beginClose(); // the read settles after Ctrl+C
+      work.beginClose();
       return read;
     });
     await work.run(() => parse(["read", skillId, "--session", sessionKey, "--revision", revision]));
@@ -377,4 +377,35 @@ describe("skills library CLI", () => {
       undefined,
     );
   });
+
+  it.each([
+    [
+      "refresh --skill-id",
+      ["refresh", "--session", "agent:main:shared", "--skill-id", ""],
+      "--skill-id must not be blank",
+    ],
+    [
+      "attach --revision",
+      ["attach", "--session", "agent:main:shared", "--skill-id", skillId, "--revision", ""],
+      "--revision must not be blank",
+    ],
+    ["read --revision", ["read", skillId, "--revision", ""], "--revision must not be blank"],
+    [
+      "import --version local",
+      ["import", "./local-skill", "--slug", "checklist", "--version", ""],
+      "--version must not be blank",
+    ],
+    [
+      "import --version clawhub",
+      ["import", "owner/calendar", "--slug", "checklist", "--clawhub", "--version", "   "],
+      "--version must not be blank",
+    ],
+  ])(
+    "rejects an explicitly blank %s instead of dropping it to the omitted default",
+    async (_label, args, message) => {
+      await parse(args);
+      expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining(message));
+      expect(mocks.call).not.toHaveBeenCalled();
+    },
+  );
 });

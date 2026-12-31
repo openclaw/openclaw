@@ -50,7 +50,6 @@ function positiveRunAttempt(value) {
 }
 
 function resolveRemoteReleaseTag(tag) {
-  // Release tags may be signed annotated tags; prefer their peeled commit.
   const ref = `refs/tags/${tag}`;
   const refs = execFileSync("git", ["ls-remote", "--tags", "origin", ref, `${ref}^{}`], {
     encoding: "utf8",
@@ -164,8 +163,6 @@ if (approvalPath) {
       workflowRef: expectedBranch,
       workflowSha: expectedWorkflowSha,
     });
-    // Native qualification and parent authority must survive child queue/build
-    // time and every preceding target, tooling, and release-asset lookup.
     verifyAndroidNativeCi(approval);
     const currentRun = JSON.parse(
       runReleaseToolingGh([
@@ -175,8 +172,6 @@ if (approvalPath) {
         "GET",
       ]),
     );
-    // Apps may attach after npm and GitHub publication complete. Keep the exact
-    // approval binding valid for a successful parent without requiring it to wait.
     validateReleasePublishParentRun({
       identity,
       releasePublishFullRef: expectedWorkflowFullRef,
@@ -213,8 +208,6 @@ if (expectedWorkflowSha && run.headSha !== expectedWorkflowSha) {
     `Referenced release publish run ${releasePublishRunId} must use tooling SHA ${expectedWorkflowSha}, got ${run.headSha ?? "<missing>"}.`,
   );
 }
-// The Actions run name (also exposed as gh workflowName) can be the dynamic
-// run-name, not the workflow name. Bind authority to the exact workflow path.
 const [workflowPath, workflowFullRef] = String(run.path ?? "").split("@", 2);
 if (workflowPath !== ".github/workflows/openclaw-release-publish.yml") {
   fail(`Referenced release publish run ${releasePublishRunId} has untrusted workflow path.`);

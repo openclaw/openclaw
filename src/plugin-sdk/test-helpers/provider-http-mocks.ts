@@ -1,6 +1,3 @@
-/**
- * Shared HTTP fetch mock helpers for provider contract tests.
- */
 import { afterEach, vi, type Mock } from "vitest";
 import type {
   fetchWithTimeoutGuarded,
@@ -137,8 +134,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importActual) => {
   );
   const { resolveTransientProviderRetryOptions } =
     await import("../../provider-runtime/operation-retry.js");
-  // Earlier SDK imports can retain the actual transport namespace; bind it at each call
-  // so both those imports and tests that restore spies use the fixture transport.
   const installTransportMocks = () => {
     vi.spyOn(timeoutTransport, "fetchWithTimeout").mockImplementation((...args) =>
       providerHttpMocks.fetchWithTimeoutMock(...args),
@@ -154,7 +149,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importActual) => {
       release: async () => {},
     }));
   };
-  // Completed submissions can download directly without first installing polling mocks.
   installTransportMocks();
   providerHttpMocks.pollProviderOperationJsonMock.mockImplementation((params) => {
     installTransportMocks();

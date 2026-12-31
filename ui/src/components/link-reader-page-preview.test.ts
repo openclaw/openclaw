@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { createLinkHover } from "../test-helpers/link-reader.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { LinkReaderHovercardProvider as LinkHovercardProvider } from "./link-reader-hovercard.ts";
@@ -90,11 +91,7 @@ function focus(anchor: HTMLAnchorElement) {
   anchor.focus();
   anchor.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
 }
-async function hover(anchor: HTMLElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => {
   document.body.replaceChildren();

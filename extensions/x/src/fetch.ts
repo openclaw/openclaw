@@ -32,6 +32,5 @@ export async function fetchXService(
     maxRedirects: 0,
     fetchImpl: authorize(fetchWithRuntimeDispatcher),
   });
-  // Activity streams retain the pinned dispatcher until their bodies are consumed.
   return responseWithRelease(guarded.response, guarded.release);
 }

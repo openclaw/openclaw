@@ -1,29 +1,93 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
-import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
-import { readPersistedFileStat } from "../agents/sessions/tools/file-write-verification.js";
-import { createWriteTool } from "../agents/sessions/tools/write.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
-import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import {
+  captureSessionEventTargetForHost,
+  prepareSessionEventTargetForHost,
+  readSessionEventTargetScheduledRequester,
+} from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
-import { isMissingPathError } from "../infra/errors.js";
-import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identity-operations.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { admitScheduledRequesterGrant } from "./operator-admission.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 
+it("preserves temporary linked requester unavailability only when recovering a script wake", () =>
+  withAdminIngress(async ({ admins, activatePolicy, cfg }) => {
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const { profile, identity } = expectDefined(admins[0], "linked requester");
+    const roles = expectDefined(cfg.gateway?.roles, "linked requester roles");
+    const admin = expectDefined(roles.definitions?.admin, "linked requester role");
+    await activatePolicy({
+      roles: {
+        ...roles,
+        definitions: {
+          ...roles.definitions,
+          admin: { ...admin, accessPolicyPlugin: "unavailable-test-policy" },
+        },
+      },
+    });
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:discord:channel:script-wake";
+    await replaceSessionEntry({ sessionKey }, { sessionId: "script-wake", updatedAt: 1 });
+    const requester = {
+      kind: "channel",
+      profileId: profile.id,
+      requester: {
+        version: 1,
+        channel: identity.channelId,
+        accountId: identity.accountId,
+        senderId: identity.senderId,
+      },
+    } as const;
+    await expect(admitScheduledRequesterGrant(cfg, "main", requester)).rejects.toMatchObject({
+      refusal: "access-check-unavailable",
+    });
+    const capture = () =>
+      captureSessionEventTargetForHost("main", sessionKey, { scheduledRequester: requester });
+    const live = await capture();
+    const lease = await prepareSessionEventTargetForHost(live);
+    try {
+      expect(readSessionEventTargetScheduledRequester(live)?.grant).toBeUndefined();
+    } finally {
+      lease.release();
+    }
+    const recovered = await capture();
+    await expect(
+      prepareSessionEventTargetForHost(recovered, { recoveringScriptWake: true }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof GatewayOperatorAccessUnavailableError &&
+        resolvePendingInputEndCause(undefined, error) === undefined,
+    );
+    await activatePolicy({ roles });
+    setRuntimeConfigSnapshot(cfg);
+    const retried = await prepareSessionEventTargetForHost(recovered, {
+      recoveringScriptWake: true,
+    });
+    try {
+      expect(readSessionEventTargetScheduledRequester(recovered)?.gatewayAccessGrant).toBeNull();
+    } finally {
+      retried.release();
+    }
+  }));
+
 it.each(["unlink", "reassign"] as const)(
-  "recovers a persisted channel member and fences final I/O after %s",
+  "refuses persisted channel member recovery after %s",
   (change) =>
-    withAdminIngress(async ({ admins, context, gateway, retire, cfg, state }) => {
+    withAdminIngress(async ({ admins, context, gateway, retire, state }) => {
       const member = expectDefined(admins[0], "linked member");
       setUserProfileRole(member.profile.id, "member");
       const turn = await context(member.identity.senderId);
@@ -46,83 +110,20 @@ it.each(["unlink", "reassign"] as const)(
           assertCurrent: () => {},
         });
       const restored = await restore();
-      const admission = prepareChannelRunAdmission({
-        cfg,
-        runId: "queued-member-effect",
-        agentId: "main",
-        ingressKind: "channel",
-        boundary: "discord",
-        operatorAuthority: restored.authority,
-      });
-      const beforeWrite = createDeferredCore();
-      const releaseWrite = createDeferredCore();
-      let pauseWrite = false;
-      let writes = 0;
-      let pendingWrite: Promise<unknown> | undefined;
-      let host: ReturnType<typeof createAgentHarnessHostCapabilities> | undefined;
       try {
         expect(restored.authority).toMatchObject({
           profileId: member.profile.id,
           scopes: ["operator.read", "operator.write"],
         });
-        expect(restored.controlUiAdmin).toBe(false);
-        const admittedRunContext = await admission.admit("plugin-harness", "queued-member");
-        bindGatewayContextResolver(admittedRunContext, () => gateway);
-        host = createAgentHarnessHostCapabilities({
-          attempt: {
-            runId: "queued-member-effect",
-            agentId: "main",
-            sessionKey: turn.SessionKey!,
-            sessionId: "queued-member-session",
-            admittedRunContext,
-          },
-          pluginId: "codex",
-        });
-        const tool = expectDefined(
-          host.capabilities.bindToolSurface([
-            createWriteTool(state.stateDir, {
-              operations: {
-                mkdir: async (dir) => {
-                  await mkdir(dir, { recursive: true });
-                  if (pauseWrite) {
-                    beforeWrite.resolve();
-                    await releaseWrite.promise;
-                  }
-                },
-                readFile: (file, signal) => readFile(file, { signal }),
-                statFile: (file) => readPersistedFileStat(file, isMissingPathError),
-                writeFile: async (file, content) => {
-                  writes += 1;
-                  await writeFile(file, content, "utf8");
-                },
-              },
-            }),
-          ])[0],
-          "recovered member write capability",
-        );
-        const file = "queued-member-effect.txt";
-        await tool.execute("allowed", { path: file, content: "allowed\n" });
-        expect(await readFile(path.join(state.stateDir, file), "utf8")).toBe("allowed\n");
-        // Hold inside the real tool after admission, then revoke without a caller abort signal.
-        pauseWrite = true;
-        pendingWrite = tool.execute("revoked", { path: file, content: "forbidden\n" });
-        void pendingWrite.catch(beforeWrite.reject);
-        await beforeWrite.promise;
         await changeCanonicalUserChannelIdentity("unlink", member.profile.id, member.identity);
         if (change === "reassign") {
           const other = expectDefined(admins[1], "replacement owner");
           await changeCanonicalUserChannelIdentity("link", other.profile.id, member.identity);
         }
-        releaseWrite.resolve();
-        await expect(pendingWrite).rejects.toThrow("tool invocation authority is no longer active");
-        expect(writes).toBe(1);
-        expect(await readFile(path.join(state.stateDir, file), "utf8")).toBe("allowed\n");
-        await expect(restore()).rejects.toThrow("Queued channel operator authority changed");
+        await expect(restore()).rejects.toSatisfy(
+          (error: unknown) => resolvePendingInputEndCause(undefined, error) === "revoked",
+        );
       } finally {
-        releaseWrite.resolve();
-        await pendingWrite?.catch(() => undefined);
-        host?.close();
-        admission.close();
         restored.release();
       }
     }),

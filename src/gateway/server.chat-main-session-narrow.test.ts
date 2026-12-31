@@ -33,13 +33,11 @@ const role = (others: "none" | "view", scopes = READ_WRITE) => ({
   agents: "*" as const,
   scopes,
 });
-// The same scopes with a narrower session cap, and no scopes at all.
 const ROLES = {
   default: "view",
   definitions: { view: role("view"), none: role("none"), denied: role("none", []) },
 } satisfies GatewayOperatorRolesConfig;
 
-// A proxy that caps each browser to conversation access per route.
 async function connect(port: number, user: string, scope = "operator.sessions.write") {
   const ws = await openWs(port, {
     ...TRUSTED_BROWSER_HEADERS,
@@ -57,7 +55,6 @@ async function connect(port: number, user: string, scope = "operator.sessions.wr
   });
   expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
   expect(connected.payload).toMatchObject({ auth: { scopes: scope.split(",") } });
-  // Every frame this socket receives about main, in wire order.
   const frames: Array<{ event?: string }> = [];
   ws.on("message", (data) => {
     const text = rawDataToString(data);
@@ -83,7 +80,6 @@ async function configure(roles?: GatewayOperatorRolesConfig) {
   );
 }
 
-// A pong follows every frame the Gateway wrote to the socket before it.
 const flush = (ws: WebSocket) =>
   new Promise((resolve) => {
     ws.once("pong", resolve);
@@ -105,13 +101,11 @@ test("a session-scoped browser starts the main conversation without broader acce
         key: MAIN,
         initialHistory: { ok: true, payload: { messages: [] } },
       });
-      // No session ID: a successful read that proves the conversation does not exist yet.
       const history = (
         subscribed.payload as { initialHistory: { payload: { sessionId?: unknown } } }
       ).initialHistory.payload;
       expect(history.sessionId ?? null).toBeNull();
 
-      // Absence of any other conversation stays indistinguishable from a hidden one.
       const other = await rpcReq(ws, "sessions.messages.subscribe", { key: "agent:main:other" });
       expect(other).toMatchObject({
         ok: false,
@@ -125,7 +119,6 @@ test("a session-scoped browser starts the main conversation without broader acce
       });
       expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
 
-      // The connection keeps its cap: no configuration or approval access.
       expect(await rpcReq(ws, "config.get", {})).toMatchObject({
         ok: false,
         error: { code: "FORBIDDEN", details: { missingScope: "operator.read" } },
@@ -136,22 +129,22 @@ test("a session-scoped browser starts the main conversation without broader acce
   });
 });
 
-// The subscription is admitted while main is absent; each event is authorized when it is sent.
 test("an admitted subscriber to absent main receives only what it may currently read", async () => {
   await configure(ROLES);
   await withGatewayServer(async ({ port }) => {
     const member = await connect(port, MEMBER);
-    // The owner may also change sharing.
     const owner = await connect(port, OWNER, "operator.read,operator.write");
     let turns = 0;
-    // The member's main-session frames written while the owner runs one turn.
     const ownerTurn = async (open = true) => {
       member.frames.length = 0;
       const turn = { sessionKey: MAIN, message: "private", idempotencyKey: `turn-${++turns}` };
       const saw = onceMessage(owner.ws, (frame) => frame.event === "session.message");
-      const sent = await rpcReq(owner.ws, "chat.send", turn);
-      expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
-      await saw;
+      await Promise.all([
+        saw,
+        rpcReq(owner.ws, "chat.send", turn).then((sent) => {
+          expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+        }),
+      ]);
       if (open) {
         await flush(member.ws);
       }
@@ -163,21 +156,17 @@ test("an admitted subscriber to absent main receives only what it may currently 
       const draft = await rpcReq(owner.ws, "sessions.create", { key: MAIN, visibility: "draft" });
       expect(draft.ok, JSON.stringify(draft.error)).toBe(true);
       expect((await subscribe(owner.ws)).ok).toBe(true);
-      // Another creator's draft main stays hidden, and its turns stay the creator's.
       expect(await ownerTurn()).toEqual([]);
       const send = { sessionKey: MAIN, message: "hi", idempotencyKey: "member-turn" };
       expect((await rpcReq(member.ws, "chat.send", send)).ok).toBe(false);
-      // Control: once shared, the same subscription receives the conversation.
       const visibility = { sessionKey: MAIN, visibility: "shared" };
       const shared = await rpcReq(owner.ws, "session.visibility.set", visibility);
       expect(shared.ok, JSON.stringify(shared.error)).toBe(true);
       expect(await ownerTurn()).toContain("session.message");
-      // A narrower session cap keeps the socket but stops delivery at send time.
       const memberId = ensureProfileForEmail(MEMBER).id;
       setUserProfileRole(memberId, "none");
       expect(await waitForWsClose(member.ws, 200)).toBe(false);
       expect(await ownerTurn()).toEqual([]);
-      // Losing the connection's scopes closes it.
       setUserProfileRole(memberId, "denied");
       expect(await waitForWsClose(member.ws, 5_000)).toBe(true);
       expect(await ownerTurn(false)).toEqual([]);

@@ -18,6 +18,13 @@ import {
   type CompactionProofCase as ProofCase,
 } from "./gateway-compaction-provider.fixture.js";
 import {
+  createCompactionEnvironment,
+  loadCompactionRuntime,
+  requireCompactionEnvironment,
+  resolveCompactionPaths,
+  type CompactionRuntime as Runtime,
+} from "./gateway-compaction-runtime.fixture.js";
+import {
   assertCommittedCompactionHistory as assertCommittedHistory,
   assertOriginalCompactionRows as assertOriginalRows,
   assertReplacementWriterPreserved,
@@ -33,60 +40,6 @@ import {
 } from "./gateway-compaction-state.fixture.js";
 
 const SCENARIO_ID = "gateway-compaction-abort";
-
-async function requireOwnedEnvironment() {
-  const tmp = process.env.TMPDIR;
-  assert.ok(tmp && path.isAbsolute(tmp), "Outer launcher must own TMPDIR before imports");
-  const root = await fs.realpath(tmp);
-  for (const name of [
-    "HOME",
-    "OPENCLAW_HOME",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_OAUTH_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-  ]) {
-    const value = process.env[name];
-    assert.ok(value && path.isAbsolute(value), `Outer launcher must set ${name} before imports`);
-    const relative = path.relative(root, value);
-    assert.ok(
-      relative && !relative.startsWith("..") && !path.isAbsolute(relative),
-      `${name} must be inside the owned TMPDIR`,
-    );
-  }
-  assert.equal(process.env.OPENCLAW_HOME, process.env.HOME);
-  assert.equal(process.env.TMP, tmp);
-  assert.equal(process.env.TEMP, tmp);
-  return root;
-}
-
-async function loadRuntime() {
-  const [qa, sessions, store, transcript, guards, evidence, writer, hostStore] = await Promise.all([
-    import("../../../../extensions/qa-lab/api.js"),
-    import("openclaw/plugin-sdk/agent-sessions"),
-    import("openclaw/plugin-sdk/session-store-runtime"),
-    import("openclaw/plugin-sdk/session-transcript-runtime"),
-    import("openclaw/plugin-sdk/string-coerce-runtime"),
-    import("./script-evidence.js"),
-    import("../../../../src/agents/embedded-agent-runner/run/session-bootstrap.js"),
-    import("../../../../src/config/sessions/session-accessor.js"),
-  ]);
-  return {
-    qa,
-    sessions,
-    store,
-    transcript,
-    isRecord: guards.isRecord,
-    evidence,
-    claimAgentSessionWriter: writer.claimAgentSessionWriter,
-    loadSessionEntry: hostStore.loadSessionEntry,
-    resolveSessionTranscriptDatabasePath: hostStore.resolveSessionTranscriptDatabasePath,
-  };
-}
-
-type Runtime = Awaited<ReturnType<typeof loadRuntime>>;
 
 async function abortChat(
   runtime: Runtime,
@@ -188,7 +141,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              compaction: { mode: "default", memoryFlush: { enabled: false } },
+              compaction: { memoryFlush: { enabled: false } },
             },
           },
         };
@@ -327,8 +280,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
               compactionCount: abortedWhileHookHeld.compactionCount,
               afterHookPending: proof.afterHookPending,
             });
-            // The auxiliary compactor may outlive the outer lane. Its unfinished
-            // after hook must not hide a compaction that already committed.
             inspectInvariant(() => assertCommittedHistory(committedSnapshot, abortedWhileHookHeld));
           } finally {
             recordCompactionProofCheckpoint(proof, "release-after-hook");
@@ -370,8 +321,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
           assert.equal(ended.status, "ok", "Active recovery did not complete");
           await waitForCompactionReply(state, runId, proof.finalMarker);
         }
-        // Abort emits terminal state before recovery unwinds. A fresh turn's real
-        // provider request can only enter after the same session lane releases.
         const successorId = await startChat(runtime, gateway, proof, proof.recoveryMarker);
         evidence.successorId = successorId;
         await waitForCompactionProofCheckpoint(
@@ -386,8 +335,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         assert.equal(successorTerminal.status, "ok", "The same-session successor did not complete");
         await waitForCompactionReply(state, successorId, proof.recoveryMarker);
         if (mode === "cancelled-after-commit") {
-          // The held auxiliary compactor can outlive the original session lane.
-          // Join only this owned Gateway before the final no-late-write snapshot.
           const stopped = await owner.stop({ keepTemp: true });
           evidence.gatewayStop = stopped.process;
           assert.equal(stopped.process, "confirmed-stopped", "Gateway process tree did not settle");
@@ -524,8 +471,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         if (!retainedGateway || !gatewayStopped) {
           return;
         }
-        // Database paths stay in namespace-owned state until the producer exits.
-        // Only separately staged code is removed here, after the Gateway joins.
         const stagedRoot = retainedGateway.runtimeEnv.OPENCLAW_QA_STAGED_RUNTIME_ROOT;
         assert.ok(stagedRoot, "Retained Gateway omitted its owned staging root");
         assert.equal(
@@ -562,9 +507,10 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
 }
 
 export async function runGatewayCompactionAbort(argv: readonly string[]) {
-  // Only Node built-ins and inert proof fixtures load before this guard.
-  // The outer process owns these paths through shutdown, including import-time SQLite state.
-  const tmpRoot = await requireOwnedEnvironment();
+  const { tmpRoot, tmp } = await requireCompactionEnvironment();
+  assert.equal(process.env.OPENCLAW_HOME, process.env.HOME);
+  assert.equal(process.env.TMP, tmp);
+  assert.equal(process.env.TEMP, tmp);
   const { values } = parseArgs({
     args: [...argv],
     options: {
@@ -573,21 +519,8 @@ export async function runGatewayCompactionAbort(argv: readonly string[]) {
       "isolated-child": { type: "boolean" },
     },
   });
-  const repoRoot = path.resolve(
-    values["repo-root"] ?? fileURLToPath(new URL("../../../..", import.meta.url)),
-  );
-  const relativeArtifacts =
-    values["artifact-base"] ?? `.artifacts/qa-e2e/${SCENARIO_ID}-${randomUUID()}`;
-  const artifactBase = path.resolve(repoRoot, relativeArtifacts);
-  const artifactRelative = path.relative(repoRoot, artifactBase);
-  assert.ok(
-    artifactRelative && !artifactRelative.startsWith("..") && !path.isAbsolute(artifactRelative),
-    "Artifacts must be inside the repository",
-  );
-  await fs.access(path.join(repoRoot, "dist", "index.js"));
-  await fs.access(path.join(repoRoot, "dist", "plugin-sdk", "qa-lab.js"));
-  await fs.mkdir(artifactBase, { recursive: true });
-  const runtime = await loadRuntime();
+  const { repoRoot, artifactBase, artifactRelative } = resolveCompactionPaths(SCENARIO_ID, values);
+  const runtime = await loadCompactionRuntime(repoRoot, artifactBase);
   const writer = runtime.evidence.createQaScriptEvidenceWriter({
     artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -626,43 +559,11 @@ async function launch(argv: string[]) {
   if (argv.includes("--isolated-child")) {
     return await runGatewayCompactionAbort(argv);
   }
-  // The catalog can invoke this producer directly. Its outer process imports
-  // only process tooling and owns the child's namespace until verified shutdown.
   const { runManagedCommand } = await import("../../../../scripts/lib/managed-child-process.mts");
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-proof-")),
   );
-  const home = path.join(root, "home");
-  const state = path.join(root, "state");
-  const config = path.join(root, "openclaw.json");
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    CI: "1",
-    HOME: home,
-    OPENCLAW_HOME: home,
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
-    OPENCLAW_OAUTH_DIR: path.join(state, "credentials"),
-    OPENCLAW_BUILD_PRIVATE_QA: "1",
-    TMPDIR: root,
-    TMP: root,
-    TEMP: root,
-    XDG_CONFIG_HOME: path.join(root, "xdg-config"),
-    XDG_DATA_HOME: path.join(root, "xdg-data"),
-    XDG_CACHE_HOME: path.join(root, "xdg-cache"),
-  };
-  for (const directory of [
-    home,
-    state,
-    env.OPENCLAW_OAUTH_DIR,
-    env.XDG_CONFIG_HOME,
-    env.XDG_DATA_HOME,
-    env.XDG_CACHE_HOME,
-  ]) {
-    assert.ok(directory);
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  }
-  await fs.writeFile(config, "{}\n", { mode: 0o600 });
+  const env = await createCompactionEnvironment(root);
   let joined = false;
   try {
     const code = await runManagedCommand({

@@ -1,4 +1,4 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -7,6 +7,7 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function readSessionColdStorageInventory(database?: { db: EngineConnection; path: string }) {
   if (!database) {
@@ -15,14 +16,19 @@ export function readSessionColdStorageInventory(database?: { db: EngineConnectio
   return runSqliteReadSnapshotSync(
     database.db,
     () => {
-      const db = getNodeSqliteKysely<DB>(database.db);
+      const db = getTranscriptKysely<DB>(database.db);
       const cold = executeSqliteQueryTakeFirstSync(
         database.db,
         db
           .selectFrom("session_transcript_cold_archives")
           .select((eb) => [
             eb.fn.countAll<number>().as("count"),
-            eb.fn.sum<number>("archive_bytes").filterWhere("storage", "=", "sqlite").as("bytes"),
+            eb
+              .cast<number | null>(
+                eb.fn.sum("archive_bytes").filterWhere("storage", "=", "sqlite"),
+                "bigint",
+              )
+              .as("bytes"),
           ]),
       );
       return {

@@ -15,15 +15,16 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { createCliProgress } from "../progress.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import { resolveGatewayRestartProbeContext } from "./restart-health-probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js";
 import { waitForGatewayHealthyRestart, type GatewayRestartSnapshot } from "./restart-health.js";
 
-/** Returns undefined when the original diagnostic path should probe without a startup wait. */
 export async function waitForGatewayDiagnosticReadiness(opts: {
   config?: OpenClawConfig;
   timeoutMs?: number;
+  json?: boolean;
   deadlineMs?: number;
   url?: string;
   token?: string;
@@ -62,8 +63,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
   }
   const port = opts.localPortOverride ?? resolveGatewayPort(probeContext.config);
   const nativeService = resolveGatewayService();
-  // Isolated state cannot belong to the host's native service. Its
-  // inspection failures must not borrow startup grace from that service.
   const inspectNativeService =
     opts.serviceMode !== "external" && isDefaultInstallIdentity(process.env);
   let nativeCommand: Promise<GatewayServiceCommandConfig | null> | undefined;
@@ -77,6 +76,14 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         opts.deadlineMs === undefined ? Infinity : opts.deadlineMs - performance.now(),
       ),
     ),
+  });
+  const progress = createCliProgress({
+    label: `Waiting for Gateway on port ${port} (up to ${Math.ceil(deadline.remainingMs() / 1000)}s total)…`,
+    enabled:
+      opts.json === false &&
+      !(process.env.CI?.trim() || !process.stdout.isTTY || !process.stderr.isTTY),
+    delayMs: 5_000,
+    fallback: "line",
   });
   try {
     const snapshot = await withCommandProcessScope(
@@ -148,7 +155,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                 resolveStateDir(serviceEnv) !== resolveStateDir(env) ||
                 resolveConfigPath(serviceEnv) !== resolveConfigPath(env)
               ) {
-                // Published Gateways before owner leases still record their verified process lock.
                 const legacyOwner = await deadline.read("diagnostic:legacy-owner", () =>
                   readActiveGatewayLockIdentity({
                     env,
@@ -160,8 +166,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                 if (legacyOwner?.port === port) {
                   return { status: "running", pid: legacyOwner.pid };
                 }
-                // A strict command read can still omit a system-domain owner on macOS.
-                // The native runtime owns its missing-unit verdict.
                 return !inspectNativeService || nativeServiceAbsent || command !== null
                   ? { status: "unknown", missingUnit: true }
                   : readNativeRuntime();
@@ -177,5 +181,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
       : snapshot;
   } finally {
     deadline.dispose();
+    progress.done();
   }
 }

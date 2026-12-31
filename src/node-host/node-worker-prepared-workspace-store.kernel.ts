@@ -48,7 +48,6 @@ function requireUnchanged(
   return row;
 }
 
-/** A dedicated node may refresh its available baseline before its one session binding. */
 export class NodeWorkerPreparedWorkspaceKernel {
   constructor(private readonly options: OpenClawStateDatabaseOptions) {}
 

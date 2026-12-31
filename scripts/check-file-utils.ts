@@ -1,4 +1,3 @@
-// Check File Utils helper supports OpenClaw script workflows.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +13,6 @@ export const REPO_SCAN_SKIPPED_DIR_NAMES: ReadonlySet<string> = new Set([
   "node_modules",
   "vendor",
 ]);
-// Bound the Git lookup before falling back to direct filesystem traversal.
 const GIT_LS_FILES_TIMEOUT_MS = 30_000;
 const GIT_LS_FILES_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -79,7 +77,6 @@ export function collectFilesSync(
   return files;
 }
 
-/** Git inventories are authoritative only for their requested worktree root. */
 export function isGitWorktreeRoot(directory: string): boolean {
   try {
     return (
@@ -118,9 +115,7 @@ export function listRepoFilesSync(
         .map(toPosixPath)
         .filter(options.includeFile)
         .toSorted((left, right) => left.localeCompare(right));
-    } catch {
-      // Unavailable Git inventories use the same archive traversal below.
-    }
+    } catch {}
   }
   return roots
     .flatMap((root) => {

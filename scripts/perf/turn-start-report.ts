@@ -1,5 +1,3 @@
-// Client receipt offsets are per-turn measurements. Existing diagnostics.scope events
-// contain overlapping stage totals, not ordered spans or per-turn correlation IDs.
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
 export function observeTurnStartReceipt(
@@ -54,7 +52,6 @@ export function observeTurnStartReceipt(
   if (!assistantDelta && !toolStart) {
     return;
   }
-  // sessions.create can publish before its response provides the accepted run ID.
   turn.receivedRunId ??= payload.runId;
   if (assistantDelta) {
     turn.firstAssistantDeltaMs ??= elapsedMs;
@@ -154,7 +151,6 @@ export function summarizeTurnStarts({
       runId: turn.runId,
       startedAtEpochMs: turn.startedAtEpochMs,
       admissionMethod: turn.admissionMethod,
-      // agent.wait can finish before the separate subscriber socket drains its frames.
       milestones: [{ name: "admission.start", offsetMs: 0 }, ...milestones].toSorted(
         (a, b) => a.offsetMs - b.offsetMs,
       ),

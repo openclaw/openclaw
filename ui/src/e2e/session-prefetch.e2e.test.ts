@@ -55,7 +55,6 @@ suite.define(() => {
       const reportLink = page
         .locator(`openclaw-app-sidebar [data-session-key="${reportKey}"] a`)
         .first();
-      await reportLink.hover();
       await expect.poll(async () => (await requests("chat.history", reportTarget)).length).toBe(1);
       expect(await requests("chat.startup")).toHaveLength(1);
       const before = (await requests("sessions.list")).length;
@@ -75,8 +74,6 @@ suite.define(() => {
           page.locator(`openclaw-app-sidebar [data-session-key="${workKey}"]`).textContent(),
         )
         .toContain("Workspace updated");
-      // Model a server honoring both limits. Either a smaller count or a smaller
-      // byte budget must reproduce a partial warm snapshot, not an always-full mock.
       const warmRequest = (await requests("chat.history", reportTarget))[0]!;
       const { limit, maxBytes } = warmRequest.params as { limit: number; maxBytes: number };
       const warmMessages: typeof reportMessages = [];
@@ -129,6 +126,91 @@ suite.define(() => {
       expect(
         await requests("chat.history", { ...reportTarget, cursor: "older-report" }),
       ).toHaveLength(0);
+    });
+  });
+
+  it("shows a reply that finished in another chat as soon as that chat opens", async () => {
+    const reportKey = "agent:main:weekly-report";
+    const workKey = "agent:main:workspace";
+    const workspace = createControlUiSessionRow(workKey, "Workspace", 2);
+    const report = {
+      ...createControlUiSessionRow(reportKey, "Weekly report", 1),
+      lastActivityAt: 1,
+    };
+    const entry = (seq: number, content: string) => ({
+      ...chatMessage(seq % 2 ? "user" : "assistant", content),
+      __openclaw: { id: `report-${seq}`, seq },
+    });
+    const savedHistory = {
+      sessionId: report.sessionId,
+      sessionInfo: report,
+      messages: [entry(1, "Saved question"), entry(2, "Saved answer")],
+      deltaCursor: "saved-cursor",
+      completeSnapshot: true,
+      hasMore: false,
+    };
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: workKey,
+        methodResponses: { "sessions.list": sessionsListResponse([workspace, report]) },
+        sessionTranscripts: {
+          [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
+          [reportKey]: savedHistory,
+        },
+      });
+      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+      const target = { sessionKey: reportKey };
+      const link = page.locator(`openclaw-app-sidebar [data-session-key="${reportKey}"] a`).first();
+      const reads = async () => (await gateway.getRequests("chat.history", target)).length;
+      const listReport = async (row: object) => {
+        const lists = (await gateway.getRequests("sessions.list")).length;
+        await gateway.setSessionsListResponse(sessionsListResponse([workspace, row]));
+        await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
+        await expect
+          .poll(async () => (await gateway.getRequests("sessions.list")).length)
+          .toBeGreaterThan(lists);
+      };
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
+      await pane.getByText("Workspace ready.").waitFor();
+      await expect.poll(reads).toBe(1);
+
+      const finished = { ...report, updatedAt: 5, lastActivityAt: 5 };
+      await gateway.setMethodResponse("chat.history", {
+        kind: "delta",
+        sessionInfo: finished,
+        deltaCursor: "finished-cursor",
+        messages: [entry(3, "New question"), entry(4, "Finished answer")].map((message) => ({
+          message,
+          messageId: message["__openclaw"].id,
+          messageSeq: message["__openclaw"].seq,
+        })),
+      });
+      await listReport({
+        ...finished,
+        hasActiveRun: true,
+        status: "running",
+        label: "Report busy",
+      });
+      await link.getByText("Report busy").waitFor();
+      expect(await reads()).toBe(1);
+
+      await listReport({ ...finished, label: "Report done" });
+      await expect.poll(reads).toBe(2);
+      const [, refresh] = await gateway.getRequests("chat.history", target);
+      expect(refresh!.params).toMatchObject({ cursor: "saved-cursor" });
+
+      for (const method of ["chat.history", "chat.startup", "sessions.messages.subscribe"]) {
+        await gateway.setMethodDelay(method, "forever");
+      }
+      await link.click();
+      await expect
+        .poll(async () =>
+          (await pane.locator(".chat-thread .chat-text").allTextContents()).map((text) =>
+            text.trim(),
+          ),
+        )
+        .toEqual(["Saved question", "Saved answer", "New question", "Finished answer"]);
+      expect(await reads()).toBe(2);
     });
   });
 });

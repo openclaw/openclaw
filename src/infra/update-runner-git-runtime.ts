@@ -8,7 +8,6 @@ import { settleWithCleanup, throwSettledAggregate } from "./error-graph-internal
 import { formatErrorMessage } from "./errors.js";
 import type { PackageUpdateTransaction } from "./package-update-swap-contract.js";
 import { isPathInside } from "./path-guards.js";
-import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import type { CommandRunner } from "./update-runner-types.js";
 import {
   readRuntimeModulesManifest,
@@ -70,7 +69,6 @@ async function collectRuntimeDirectories(
   if (result.code !== 0) {
     throw new Error("Cannot enumerate update runtime outputs");
   }
-  // Tracked siblings make Git descend instead of collapsing an ignored output directory.
   const directories = result.stdout
     .split("\0")
     .filter(Boolean)
@@ -96,8 +94,6 @@ async function collectDisposableRuntimeCaches(
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);
   for (const modulesDir of modulesDirs) {
-    // Only these tool-owned defaults are rebuildable. Package-internal caches
-    // and pnpm's virtual store can contain required runtime code.
     for (const relative of [".cache/jiti", ".vite", ".vite-temp"]) {
       const cache = path.join(modulesDir, relative);
       try {
@@ -108,13 +104,9 @@ async function collectDisposableRuntimeCaches(
         ) {
           caches.add(cache);
         }
-      } catch {
-        // An absent or unresolved tool path is not evidence of a disposable cache.
-      }
+      } catch {}
     }
   }
-  // Decide before fs.cp prunes directories: dependency links may appear after
-  // their targets. A retained cache can itself reference another cache.
   const pending = [...runtimeRoots];
   const visited = new Set<string>();
   while (caches.size > 0 && pending.length > 0) {
@@ -130,8 +122,6 @@ async function collectDisposableRuntimeCaches(
       try {
         targets.push(await fs.realpath(entry));
       } catch {
-        // Verbatim promotion accepts unresolved links. Retain caches when their
-        // dependency ownership cannot be established rather than reject an update.
         caches.clear();
         break;
       }
@@ -152,7 +142,6 @@ async function collectDisposableRuntimeCaches(
   return caches;
 }
 
-/** Stage on the destination filesystem; activation only renames the already validated runtime. */
 export async function prepareGitRuntimePromotion(
   root: string,
   candidateRoot: string,
@@ -188,8 +177,6 @@ export async function prepareGitRuntimePromotion(
       continue;
     }
     const store = path.resolve(modulesDir, virtualStoreDir);
-    // Own the directory entry, not a symlink's external payload. A sibling store
-    // can be outside the worktree but still inside its disposable preflight tree.
     const sourceRoot = path.join(await fs.realpath(path.dirname(store)), path.basename(store));
     const owned = isPathInside(ownedRoot, sourceRoot);
     const storeRelocation = {
@@ -216,8 +203,6 @@ export async function prepareGitRuntimePromotion(
       copiedRoots.set(sourceRoot, storeRelocation);
     }
   }
-  // A store reached through a symlinked parent retains its physical external owner;
-  // resolve that specific mapping before the encompassing checkout mapping.
   const relocations = [...stores.values(), relocation];
   const roots = [...copiedRoots.values()].filter(
     (entry) =>
@@ -231,8 +216,6 @@ export async function prepareGitRuntimePromotion(
       path.basename(destinationRoot),
     ),
   );
-  // External payloads may survive a moved symlink, but stores inside renamed
-  // directory entries disappear from the candidate's retained dependency links.
   const storeRoots = [...stores.keys()];
   for (const store of stores.keys()) {
     const payload = await fs.realpath(store);
@@ -270,10 +253,7 @@ export async function prepareGitRuntimePromotion(
   const promoted: typeof staged = [];
   let restoreStarted = false;
   const cleanup = async (assertCurrent = () => {}) => {
-    // Failed restoration must retain pending originals; successfully restored
-    // entries leave the promoted list before cleanup or another restore attempt.
     const retiring = staged.filter((entry) => !restoreStarted || !promoted.includes(entry));
-    // Reject the whole retirement before parallel removal can discard any original.
     for (const entry of retiring) {
       assertDestination?.(entry.destination);
     }
@@ -293,7 +273,6 @@ export async function prepareGitRuntimePromotion(
       fsSync.lstatSync(source).isSymbolicLink() &&
       fsSync.statSync(source).isDirectory()
     ) {
-      // Windows junctions avoid native copy recursion and privileged directory symlinks.
       const target = path.resolve(path.dirname(source), fsSync.readlinkSync(source));
       fsSync.symlinkSync(target, destination, "junction");
       return false;
@@ -302,8 +281,6 @@ export async function prepareGitRuntimePromotion(
   };
   try {
     for (const { sourceRoot, destinationRoot: destination } of roots) {
-      // .artifacts may point at another volume. A sibling of each destination
-      // guarantees rename-only activation, including nested workspace outputs.
       assertDestination?.(destination);
       const temporary = gitRuntimeStagingPath(destination);
       const entry = { destination, temporary, previous: false, activated: false };
@@ -376,18 +353,13 @@ export async function prepareGitRuntimePromotion(
       );
     }
     if (entry.previous) {
-      // The transaction reserves this name. Refuse observed replacements; this
-      // guarded rename does not provide atomic exclusion of external races.
       await fs.rename(path.join(entry.temporary, "previous"), entry.destination);
     }
-    // A completed effect must leave rollback custody before a later guard can fail.
     promoted.pop();
     assertCurrent();
   };
   return {
     backupRoot: staged[0]?.temporary ?? root,
-    // Source fences may hide only transaction-owned staging. The same exact
-    // paths preserve pending originals while rollback cleans unrelated files.
     sourceTreeStagingPaths: staged.flatMap(({ temporary }) => {
       const relative = path.relative(relocation.destinationRoot, temporary);
       return relative &&
@@ -464,11 +436,8 @@ export function createGitRuntimeTransaction({
   promotion,
   assertRollbackSafe,
   restoreRuntime,
-  activation,
 }: {
   root: string;
-  /** The checked-out candidate commit and the build it replaced. */
-  activation?: { sha: string; previousBuildId: string | null };
   promotion: Pick<Awaited<ReturnType<typeof prepareGitRuntimePromotion>>, "backupRoot"> & {
     cleanup: (assertCurrent?: () => void) => Promise<UpdateStepResult | void>;
   };
@@ -486,15 +455,8 @@ export function createGitRuntimeTransaction({
     stderrTail: message,
     ...(warning ? { advisory: { kind: "recoverable-maintenance" as const, message } } : {}),
   });
-  const transaction: PackageUpdateTransaction = {
+  return {
     backupRoot: promotion.backupRoot,
-    ...(activation && {
-      // Activation copies the candidate's build-info unchanged: this is the validated build.
-      readGitActivation: async () => {
-        const buildId = await readBuiltGatewayBuildId(root);
-        return buildId ? { ...activation, buildId } : undefined;
-      },
-    }),
     assertRollbackSafe,
     rollback: (assertCurrent) => {
       assertCurrent();
@@ -515,9 +477,8 @@ export function createGitRuntimeTransaction({
             `Git recovery is unverified; previous runtime retained at ${promotion.backupRoot}.`,
           );
         }
-        let retired: UpdateStepResult | void;
         try {
-          retired = await promotion.cleanup(assertCurrent);
+          return await promotion.cleanup(assertCurrent);
         } catch (error) {
           assertCurrent();
           if (
@@ -531,38 +492,7 @@ export function createGitRuntimeTransaction({
             true,
           );
         }
-        // Verified activation ends automatic database restoration, as for package
-        // updates. Capture and late refusals clear this root to keep manual recovery.
-        if (!outcome.activationVerified || !transaction.databaseBackupRoot) {
-          return retired;
-        }
-        const snapshots = `${transaction.databaseBackupRoot}.databases`;
-        assertCurrent();
-        try {
-          // Server-side captures go first; their manifests stay until the drop succeeds.
-          await transaction.discardDatabaseCaptures?.();
-        } catch (error) {
-          assertCurrent();
-          return retention(
-            `Git verification succeeded; PostgreSQL capture cleanup remains pending at ${snapshots}: ${formatErrorMessage(error)}`,
-            true,
-          );
-        }
-        assertCurrent();
-        try {
-          await fs.rm(snapshots, { recursive: true, force: true });
-        } catch (error) {
-          if (!isErrno(error)) {
-            throw error;
-          }
-          return retention(
-            `Git verification succeeded; database snapshot cleanup remains pending at ${snapshots}: ${formatErrorMessage(error)}`,
-            true,
-          );
-        }
-        return retired;
       })());
     },
   };
-  return transaction;
 }

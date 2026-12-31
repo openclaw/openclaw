@@ -64,12 +64,6 @@ it("waits for indirect artifact topology without waiting for unrelated row enric
   const unavailable = new Error("session projection is unavailable");
   const projection = {
     sharingRevision: undefined,
-    sharingTarget: vi.fn(),
-    sharingTargetState: vi.fn(),
-    readSource: vi.fn(),
-    readMembership: vi.fn(),
-    needsMembershipPreparation: vi.fn(),
-    prepareMembership: vi.fn(),
     ensureMaterialized: vi.fn<Projection["ensureMaterialized"]>().mockRejectedValue(unavailable),
     findBySessionId: vi.fn<Projection["findBySessionId"]>(),
   } satisfies Projection;

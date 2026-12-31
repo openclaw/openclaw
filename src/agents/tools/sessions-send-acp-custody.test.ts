@@ -1,24 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
-import {
-  loadTranscriptEventsSync,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
-import { listSessionPendingInputs } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAgentTurnTestContext } from "../../gateway/agent-turn/agent-run-dispatch.test-support.js";
 import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
 } from "../../gateway/device-revocation.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { loadSessionEntryAsync } from "../../gateway/session-entry-load.test-support.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -27,6 +22,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
@@ -49,9 +45,15 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-it.each(["allowed", "revoked", "replaced"] as const)(
-  "admits a delayed ACP result only under current parent custody: %s",
-  async (boundary) => {
+it.each(
+  (["oneshot", "persistent"] as const).flatMap((mode) =>
+    (["allowed", "revoked", "replaced", "blocking"] as const).map(
+      (boundary) => [mode, boundary] as const,
+    ),
+  ),
+)(
+  "finishes delayed %s ACP results under admitted policy and fences replaced requesters: %s",
+  async (mode, boundary) => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
       async (state) => {
@@ -129,7 +131,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             backend: "acpx",
             agent: "fixture",
             runtimeSessionName: "completed-child",
-            mode: "oneshot",
+            mode,
             state: "idle",
             lastActivityAt: 1,
           }),
@@ -155,7 +157,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
           undefined,
           { isCurrent: () => true, subscribe: () => () => {} },
         );
-        const source = await captureGatewayOperatorRunAuthority({
+        const source = await prepareGatewayOperatorRunAuthority({
           client,
           context,
           hasCurrentClientAuthority: device.isCurrent,
@@ -167,24 +169,25 @@ it.each(["allowed", "revoked", "replaced"] as const)(
         if (!source || !origin) {
           throw new Error("Expected parent operator authority");
         }
-        const childStarted = createDeferredCore();
-        const releaseChild = createDeferredCore();
+        const childGate = createEnteredGate();
         const finished = createDeferredCore();
         const admissions: string[] = [];
         let completion: FollowupCompletionOwner | undefined;
         let invocationOpen = true;
         const resultText = "Synthetic completed ACP follow-up result";
+        const blocking = boundary === "blocking";
         inference.mockImplementation(async (options) => {
           options.abortSignal?.throwIfAborted();
           if (options.sessionKey === childKey) {
             const request = readFollowupRequest(options.runId ?? "", childKey);
             completion = request?.completion;
-            if (!completion) {
+            if (!completion && !blocking) {
               throw new Error("ACP follow-up has no production completion custody");
             }
-            completion.signal.addEventListener("abort", () => finished.resolve(), { once: true });
-            childStarted.resolve();
-            await releaseChild.promise;
+            completion?.signal.addEventListener("abort", () => finished.resolve(), {
+              once: true,
+            });
+            await childGate.hold();
           } else {
             expect(options.sessionKey).toBe(parentKey);
             admissions.push(options.message ?? "");
@@ -195,6 +198,9 @@ it.each(["allowed", "revoked", "replaced"] as const)(
           };
         });
         try {
+          if (blocking) {
+            childGate.release();
+          }
           const sent = await withPluginRuntimeGatewayRequestScope(
             {
               client,
@@ -213,7 +219,11 @@ it.each(["allowed", "revoked", "replaced"] as const)(
                     operatorAuthority: source.authority,
                     operationalRunInstance:
                       createOperationalRunInstanceRef("acp-custody-invocation"),
-                    receiptAuthority: () => invocationOpen,
+                    receiptAuthority: () => {
+                      if (!invocationOpen) {
+                        throw new Error("agent tool caller authority is no longer active");
+                      }
+                    },
                   },
                   () =>
                     createSessionsSendTool({
@@ -223,16 +233,24 @@ it.each(["allowed", "revoked", "replaced"] as const)(
                     }).execute("acp-followup", {
                       sessionKey: childKey,
                       message: "Continue the completed run",
-                      timeoutSeconds: 0,
+                      timeoutSeconds: blocking ? 30 : 0,
                     }),
                 ),
               ),
           );
+          if (blocking) {
+            // A blocking follow-up returns its reply inline and sends no second completion.
+            expect(sent.details, JSON.stringify(sent.details)).toMatchObject({ status: "ok" });
+            expect(JSON.stringify(sent.details)).toContain(resultText);
+            await work.drain();
+            expect(admissions).toEqual([]);
+            return;
+          }
           expect(sent.details, JSON.stringify(sent.details)).toMatchObject({
             status: "accepted",
             delivery: { status: "pending" },
           });
-          await childStarted.promise;
+          await childGate.entered;
           invocationOpen = false;
           source.release();
           device.release();
@@ -244,39 +262,16 @@ it.each(["allowed", "revoked", "replaced"] as const)(
               { ...parent, lifecycleRevision: "parent-v2" },
             );
           }
-          releaseChild.resolve();
+          childGate.release();
           await finished.promise;
           await work.drain();
-          if (boundary === "allowed") {
+          if (boundary !== "replaced") {
             expect(admissions).toEqual([expect.stringContaining(resultText)]);
           } else {
             expect(admissions).toEqual([]);
           }
-          if (boundary === "revoked") {
-            const target = {
-              agentId: "main",
-              sessionKey: parentKey,
-              sessionId: parent.sessionId,
-              storePath: (await loadSessionEntryAsync(parentKey, { agentId: "main" })).storePath,
-            };
-            expect(
-              loadTranscriptEventsSync(target).filter((event) =>
-                JSON.stringify(event).includes("withheld:"),
-              ),
-            ).toHaveLength(1);
-            expect((await listSessionPendingInputs(target)).items).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  state: "cancelled",
-                  message: expect.objectContaining({
-                    content: expect.stringContaining(resultText),
-                  }),
-                }),
-              ]),
-            );
-          }
         } finally {
-          releaseChild.resolve();
+          childGate.release();
           completion?.close();
           await work.drain();
           source.release();

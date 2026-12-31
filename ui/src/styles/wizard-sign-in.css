@@ -100,8 +100,7 @@
   color: var(--text);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .wizard-sign-in__ring {
-    animation: none;
-  }
+.wizard-sign-in__badge--compact {
+  margin: 0;
+  zoom: 0.69;
 }

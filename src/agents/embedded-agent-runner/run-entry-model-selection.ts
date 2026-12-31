@@ -16,7 +16,6 @@ import type {
 import { buildBeforeModelResolveAttachments, resolveHookModelSelection } from "./run/setup.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
-/** Resolve run routing in the retained plugin generation, before candidate preparation. */
 export async function resolveRunEntryModelSelection(
   params: Pick<
     EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,

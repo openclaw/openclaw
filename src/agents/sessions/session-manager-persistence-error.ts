@@ -14,7 +14,6 @@ type AcknowledgedMetadataReply = {
 };
 
 export class SessionManagerActorCommittedError extends Error {
-  // A rewrite receipt can contain transcript content; ordinary diagnostics must not print it.
   readonly #committedReply: AcknowledgedMetadataReply;
 
   constructor(
@@ -33,7 +32,6 @@ export class SessionManagerActorCommittedError extends Error {
   }
 }
 
-/** Acknowledgment survives publication failure; callers must finish their existing receipt owner. */
 export async function receiveSessionManagerCommit<Key extends keyof SessionMetadataOperations>(
   command: Key,
   operation: () => Promise<SessionMetadataOperations[Key]["output"]>,

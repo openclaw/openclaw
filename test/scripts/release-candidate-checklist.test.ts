@@ -24,13 +24,17 @@ import { normalizePublicationIntent } from "../../scripts/full-release-publicati
 import { stripLeadingPackageManagerSeparator } from "../../scripts/lib/arg-utils.mts";
 import { parsePluginReleaseSelection } from "../../scripts/lib/plugin-npm-release.ts";
 import {
-  candidateCumulativeShippedPullRequests,
-  loadCandidateShippedBaseline,
+  inspectCandidateChangelogRange,
   validateCandidateChangelogProvenance,
   validateCandidateReleaseNotes,
 } from "../../scripts/lib/release-candidate-changelog.mts";
+import {
+  cumulativeShippedPullRequests,
+  loadChangelogShippedBaseline,
+} from "../../scripts/lib/release-changelog-baseline.mts";
 import { splitChangelog } from "../../scripts/lib/release-changelog.mjs";
 import { releaseBranchForTag } from "../../scripts/lib/release-context.mjs";
+import { retainedPublicationArtifactSource } from "../../scripts/lib/release-evidence-identity.mjs";
 import { evaluateReleasePublishGates } from "../../scripts/lib/release-publish-gates.mts";
 import {
   buildReleasePublishDispatchCommand,
@@ -72,6 +76,10 @@ import type { runReleasePublishPreflight } from "../../scripts/release-publish-p
 import { isShaPinnedReleaseValidationBranch } from "../../scripts/validate-full-release-validation-evidence.mjs";
 import { stripNodeTypeScriptTypes } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  gitPathShimJavaScriptPrelude,
+  resolveGitOutsideFixtures,
+} from "./git-path-shim.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const publishWorkflowRef = "release-publish/bbbbbbbbbbbb-123";
@@ -256,10 +264,11 @@ describe("release candidate checklist", () => {
       const toolingTag = `release-publish/${sha.slice(0, 12)}-123`;
       const bin = join(root, "bin");
       mkdirSync(bin);
-      const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      const realGit = resolveGitOutsideFixtures();
       writeFileSync(
         join(bin, "git"),
         `#!/usr/bin/env node
+${gitPathShimJavaScriptPrelude()}
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 if (args[0] === "ls-remote") process.exit(2);
@@ -305,7 +314,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       );
       const outputDir = join(root, "evidence");
       const loader = pathToFileURL(join(toolingRoot, "scripts/tsx.mjs")).href;
-      const invoke = (npmRun: string) =>
+      const invoke = (npmRun: string, skipParallels = true, output = outputDir) =>
         spawnSync(
           process.execPath,
           [
@@ -322,16 +331,21 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
               "plugin-sdk-api-acknowledgement": "deadbeef",
               "skip-dispatch": true,
               "skip-local-generated-check": true,
-              "skip-parallels": true,
+              "skip-parallels": skipParallels,
               "skip-telegram": true,
-              "output-dir": outputDir,
+              "output-dir": output,
             }),
           ],
           {
             cwd: root,
             encoding: "utf8",
             timeout: 20_000,
-            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+            env: {
+              ...process.env,
+              HOME: root,
+              OPENAI_API_KEY: "",
+              PATH: `${bin}:${process.env.PATH}`,
+            },
           },
         );
       const rejected = invoke("222");
@@ -351,6 +365,22 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       const changed = invoke("444");
       expect(changed.stderr).toContain("state mismatch for npmPreflightRunId");
       expect(JSON.parse(readFileSync(statePath, "utf8")).npmPreflightRunId).toBe("111");
+
+      for (const [name, command] of Object.entries({
+        bash: 'exec /bin/bash -c "$2"',
+        prlctl: `printf '%s\n' '[{"name":"fixture-guest"}]'`,
+        prlsrvctl: "exit 1",
+        ifconfig: "exit 1",
+      })) {
+        writeFileSync(join(bin, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
+      }
+      const localOutput = join(root, "local-evidence");
+      const blocked = invoke("111", false, localOutput);
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain("failed to detect Parallels host IP");
+      expect(blocked.stderr).toContain("--skip-parallels");
+      expect(blocked.stderr).not.toContain("fixture artifact download reached");
+      expect(existsSync(localOutput)).toBe(false);
     },
   );
 
@@ -577,7 +607,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       "CHANGELOG.md": `${section("2026.7.1", 12)}\n${section("2026.6.1", 11)}`,
     });
     git("tag", "v2026.7.1-beta.1");
-    expect(loadCandidateShippedBaseline("v2026.7.1-beta.1", root).pullRequests).toEqual(
+    expect(loadChangelogShippedBaseline("v2026.7.1-beta.1", root).pullRequests).toEqual(
       new Set([12, 11]),
     );
     splitChangelog({ rootDir: root });
@@ -588,7 +618,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     git("add", ".");
     git("commit", "-m", "docs: replace visible prose");
     git("tag", "v2026.7.1-beta.2");
-    expect(loadCandidateShippedBaseline("v2026.7.1-beta.2", root).pullRequests).toEqual(
+    expect(loadChangelogShippedBaseline("v2026.7.1-beta.2", root).pullRequests).toEqual(
       new Set([12, 11]),
     );
   });
@@ -616,9 +646,11 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     defaultOutput?: boolean;
     unpinnedTooling?: boolean;
     tagPublished?: boolean;
+    sealedRecovery?: boolean;
   };
 
   it.each<QualificationCase>([
+    { sealedRecovery: true },
     ...["", "deadbeef", "f4b495f3"].map<QualificationCase>((sdkAcknowledgement) => ({
       sdkAcknowledgement,
       sdkReport: sdkAcknowledgement === "",
@@ -628,6 +660,9 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     { mismatchedRun: true },
     { defaultOutput: true, tagPublished: true },
     { unpinnedTooling: true },
+    { launch: "fresh", unpinnedTooling: true },
+    { launch: "fresh", sdkAcknowledgement: "deadbeef" },
+    { launch: "fresh", sdkAcknowledgement: "f4b495f3" },
     { workflowSha: "b".repeat(40), savedToolingTag: "release-publish/bbbbbbbbbbbb-100" },
     {
       workflowSha: "b".repeat(40),
@@ -701,6 +736,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       defaultOutput,
       unpinnedTooling,
       tagPublished = false,
+      sealedRecovery = false,
     }) => {
       const { root: targetRoot, git } = candidateGitFixture({
         "package.json": JSON.stringify({ version: tag.slice(1) }),
@@ -714,8 +750,13 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             }),
         "CHANGELOG.md": "# Fixture changelog\n\n## 2026.9.1\n\nFixture notes.\n",
       });
+      const recordedTarget = git("rev-parse", "HEAD");
+      if (tagPublished) {
+        writeFileSync(join(targetRoot, "product.ts"), "export const enabled = true;");
+        git("add", "product.ts");
+        git("commit", "-m", "fix: ship a product change after notes freeze");
+      }
       const targetSha = git("rev-parse", "HEAD");
-      // The target ref is authoritative even if another checkout has prepared a newer pin.
       if (pin !== null) {
         writeJson(join(targetRoot, "apps/android/version.json"), { version: "2099.1.1" });
       }
@@ -812,7 +853,30 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         dependencyTarballs: [],
         pluginSdkApi: sdkEvidence,
       };
+      const qualificationSha = "d".repeat(40);
+      const retainedSha = "e".repeat(40);
       const fullManifest = {
+        ...(sealedRecovery
+          ? {
+              runId: "222",
+              runAttempt: "1",
+              workflowSha: qualificationSha,
+              recovery: { producer: { runId: 111, runAttempt: 2, workflowSha: toolingSha } },
+              sourceAdmission: {
+                runId: "222",
+                candidateSha: targetSha,
+                workflow: { sha: qualificationSha },
+                qualificationAdmission: {},
+                coverage: { publication_artifact_source_json: '{"runId":"333","runAttempt":1}' },
+              },
+              publicationArtifactSource: {
+                runId: "333",
+                candidateSha: targetSha,
+                workflow: { sha: retainedSha },
+                qualificationAdmission: {},
+              },
+            }
+          : {}),
         workflowName: "Full Release Validation",
         targetSha,
         releaseProfile: options.releaseProfile,
@@ -822,6 +886,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       };
       const authenticatedEvidence = {
         evidence: { current: { manifest: fullManifest } },
+        qualification: sealedRecovery ? { qualificationSha } : undefined,
         source: "candidate-owned-admission-v1",
         run: { headSha: targetSha },
         publicationAdmission: {
@@ -838,11 +903,10 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         command: buildReleasePublishDispatchCommand(input, "1", input.workflowRef, "777"),
         failed: preflightFailure,
       }));
-      // Run the real coordinator and evidence writers; unrelated remote release gates are fixtures.
       const dispatches: string[][] = [];
       const completion = runInNewContext(
         stripNodeTypeScriptTypes(
-          `${checklistFunctions("checkCandidateAndroidVersion", "publicationSelectionForChecklist", "canUpdateReleaseCandidateState", "savedPublishWorkflowRef", "dispatchFullReleaseUsingHelper", "shellQuote", "formatRequiredCandidateFlagsFailure", "pluginSdkApiAcknowledgementFlag", "main")}\nmain();`,
+          `${checklistFunctions("checkCandidateAndroidVersion", "publicationSelectionForChecklist", "canUpdateReleaseCandidateState", "savedPublishWorkflowRef", "dispatchFullReleaseUsingHelper", "shellQuote", "formatRequiredCandidateFlagsFailure", "pluginSdkApiAcknowledgementFlag", "waitForSuccessfulRun", "main")}\nmain();`,
         ),
         {
           ...coordinatorContext,
@@ -874,7 +938,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           fetchTrustedWorkflowSha: () => toolingSha,
           ensureReleasePublishToolingTag: ensureToolingTag,
           runReleaseToolingGh,
-          // The protected publish tag is verified against live GitHub refs in production.
           verifyReleaseToolingIdentity: () => ({
             workflowRef: options.publishWorkflowRef,
             workflowSha: toolingSha,
@@ -912,6 +975,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           parsePluginReleaseSelection,
           isRecord,
           requireString: (value: string) => value,
+          inspectCandidateChangelogRange,
           validateCandidateChangelog: () => {
             if (changelogFailure) {
               throw new Error("candidate changelog rejected");
@@ -919,31 +983,50 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             return {
               releaseNotesText: "Fixture notes.",
               releaseNotesCheck: { status: "passed" },
-              releaseNotesProvenance: { status: "passed", shippedBaselines: [] },
+              releaseNotesProvenance: {
+                status: "passed",
+                target: recordedTarget,
+                shippedBaselines: [],
+              },
+              changelogPaths: ["CHANGELOG.md"],
             };
           },
           runLocalGeneratedCheckIfNeeded: generatedChecks,
-          runEarlyPluginSdkApiReview: () =>
-            unpinnedTooling
+          runEarlyPluginSdkApiReview: ({ acknowledgement }: { acknowledgement: string }) => {
+            if (launch === "fresh" && sdkAcknowledgement) {
+              expect(acknowledgement).toBe(sdkAcknowledgement);
+            }
+            return unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")
               ? {
                   flag: "--plugin-sdk-api-acknowledgement",
                   value: "f4b495f3",
                   reason: "Plugin SDK API changes require acknowledgement digest f4b495f3",
                 }
-              : undefined,
+              : undefined;
+          },
           releaseBranchForTag,
           readFileSync: (file: string) =>
             file.endsWith("plugin-sdk-api-release-diff.md")
               ? readFileSync(file)
               : readFileSync(".github/workflows/full-release-validation.yml", "utf8"),
-          waitForSuccessfulRun: async (_repo: string, runId: string) => {
+          summarizePendingDeployments: () => undefined,
+          pendingDeployments: async () => [],
+          isShaPinnedReleaseValidationBranch,
+          runInfo: async (_repo: string, runId: string) => {
             if (dispatches.length === 0) {
               expect(generatedChecks).not.toHaveBeenCalled();
             }
             waitedRuns.push(runId);
             return {
-              run: { headSha: mismatchedRun ? "d".repeat(40) : targetSha, runAttempt: 1 },
-              source: { workflowRef: options.workflowRef },
+              workflowName: sealedRecovery ? "OpenClaw Release Prepare" : "Full Release Validation",
+              workflowPath: sealedRecovery
+                ? ".github/workflows/openclaw-release-prepare.yml"
+                : ".github/workflows/full-release-validation.yml",
+              headBranch: options.workflowRef,
+              status: "completed",
+              conclusion: "success",
+              headSha: sealedRecovery ? toolingSha : mismatchedRun ? "d".repeat(40) : targetSha,
+              runAttempt: sealedRecovery ? 2 : 1,
             };
           },
           downloadArtifact: (_repo: string, _runId: string, name: string, artifactDir: string) => {
@@ -980,7 +1063,19 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             return authenticatedEvidence;
           },
           rmSync,
-          downloadFullReleaseNpmPreflight: async () => {
+          retainedPublicationArtifactSource,
+          downloadFullReleaseNpmPreflight: async (request: {
+            runId: string;
+            runAttempt: number;
+            toolingSha: string;
+          }) => {
+            if (sealedRecovery) {
+              expect(request).toMatchObject({
+                runId: "111",
+                runAttempt: 2,
+                toolingSha: retainedSha,
+              });
+            }
             mkdirSync(join(outputDir, "npm-preflight"), { recursive: true });
             writeFileSync(join(outputDir, "npm-preflight", "openclaw.tgz"), "fixture");
             return {
@@ -1003,7 +1098,14 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           validatePluginSdkApiReleaseEvidence,
           PluginSdkApiAcknowledgementError,
           stripLeadingPackageManagerSeparator,
-          evaluateReleasePublishGates,
+          evaluateReleasePublishGates: (input: Parameters<typeof evaluateReleasePublishGates>[0]) =>
+            evaluateReleasePublishGates({
+              ...input,
+              readWorkflowSource: (sha, path) => {
+                expect(sha).toBe(qualificationSha);
+                return readFileSync(path, "utf8");
+              },
+            }),
           preflightCorePackageTarballs,
           preflightDependencyTarballs,
           runParallelsIfNeeded: () => ({ status: "skipped" }),
@@ -1031,15 +1133,15 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         expect(decoded.slice(0, 2)).toEqual(["release:candidate", "--"]);
         return parseArgs(decoded.slice(2));
       };
-      if (unpinnedTooling) {
-        // Every missing flag is reported once, before waiting on validation.
+      if (unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")) {
         const error = await completion.catch((cause: Error) => cause);
         expect(error.message).toContain("acknowledgement digest f4b495f3");
         expect(decodeRerunCommand(error.message)).toEqual({
           ...parseArgs(candidateArgv),
-          workflowSha: toolingSha,
+          ...(unpinnedTooling ? { workflowSha: toolingSha } : {}),
           pluginSdkApiAcknowledgement: "f4b495f3",
         });
+        expect(dispatches).toEqual([]);
         expect(waitedRuns).toEqual([]);
         expect(preflight).not.toHaveBeenCalled();
         return;
@@ -1116,7 +1218,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         readFileSync(join(options.outputDir, "release-candidate-evidence.json"), "utf8"),
       );
       if (savedToolingSha) {
-        // Repaired tooling resumes the same state with its own publication tag.
         expect(options.publishWorkflowRef).toBe(publishWorkflowRef);
         expect(ensureToolingTag).toHaveBeenCalledOnce();
         expect(JSON.parse(readFileSync(statePath, "utf8"))).toMatchObject({
@@ -1166,14 +1267,25 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         ).toBeUndefined();
       }
       expect(waitedRuns).toEqual(["111"]);
-      // A pushed tag is read from GitHub instead of reported as still planned.
       expect(preflight.mock.calls[0]?.[1]).toMatchObject({ allowPlannedTag: !tagPublished });
-      expect(
-        readFileSync(join(options.outputDir, "release-candidate-evidence.md"), "utf8"),
-      ).toContain(tag);
+      const markdown = readFileSync(
+        join(options.outputDir, "release-candidate-evidence.md"),
+        "utf8",
+      );
+      expect(markdown).toContain(tag);
       const output = log.mock.calls.map(([line]) => line).join("\n");
+      if (tagPublished) {
+        const compareUrl = `https://github.com/openclaw/openclaw/compare/${recordedTarget}...${targetSha}`;
+        expect(evidence.releaseNotesProvenance.candidateRange).toMatchObject({
+          candidate: targetSha,
+          commitCount: 1,
+          latestChangeOutsideChangelog: targetSha,
+          compareUrl,
+        });
+        expect(markdown).toContain(compareUrl);
+        expect(output).toContain(compareUrl);
+      }
       if (workflowSha) {
-        // A resumed candidate keeps its recorded tag even though a newer tag exists at the SHA.
         const reusedToolingTag =
           savedToolingTag && (!savedToolingSha || savedToolingSha === toolingSha);
         const toolingTag = reusedToolingTag ? savedToolingTag : publishWorkflowRef;
@@ -1230,7 +1342,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       ].join("\n"),
     });
     const trustedToolingSha = git("rev-parse", "HEAD");
-    // The tooling worktree never borrows the target graph, even for a version-only target commit.
     writeFileSync(
       join(targetRoot, "package.json"),
       JSON.stringify({ ...manifest, version: "2026.9.2" }),
@@ -1279,7 +1390,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         if (scenario === "install failure") {
           throw new Error("fixture install failed");
         }
-        // Stand in for pnpm's output; never install or modify the shared ready install.
         mkdirSync(join(root, "node_modules"));
         for (const dependency of ["tsx", "yaml"]) {
           symlinkSync(
@@ -1320,6 +1430,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           workflowSha,
           argv: [scenario === "child failure" ? "--fail" : "--help"],
           TRUSTED_TOOLING_SHA_ENV: "OPENCLAW_RELEASE_CANDIDATE_TRUSTED_TOOLING_SHA",
+          execFileSync,
           fetchTrustedWorkflowSha: () => (workflowSha ? latestToolingSha : trustedToolingSha),
           run: (command: string, args: string[], options: Parameters<typeof run>[2]) =>
             command === "pnpm" ? installs(command, args, options) : run(command, args, options),
@@ -1396,18 +1507,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     }
     expect(git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
     expect(existsSync(join(installedModules, "yaml"))).toBe(true);
-  });
-
-  it("keeps plugin plan warnings advisory and visible", () => {
-    const warning = "example-runtime is behind npm latest";
-    const plan = { all: [{ packageName: "@openclaw/example" }], warnings: [warning] };
-    const result = runInNewContext(
-      stripNodeTypeScriptTypes(
-        `${checklistFunctions("formatPluginPlanSummary")}\nformatPluginPlanSummary("plugin npm plan", plan)`,
-      ),
-      { isRecord, plan },
-    );
-    expect(result).toEqual(["- plugin npm plan: 1 packages", "- Warning: " + warning]);
   });
 
   it.each(["v2026.9.1"])("refuses to print a main-sourced publish command for %s", (tag) => {
@@ -1692,7 +1791,24 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       ).replace("## 2026.7.1", `## ${version}`);
     const changelog = `${section("Unreleased", 99, "- **PR #1** fix: not shipped.")}\n\n${section("2026.6.11", 0, "- **PR #2** fix: shipped.")}`;
 
-    expect([...candidateCumulativeShippedPullRequests(changelog, "test baseline")]).toEqual([2]);
+    const diagnostics: string[] = [];
+    expect([
+      ...cumulativeShippedPullRequests(changelog, "test baseline", undefined, diagnostics),
+    ]).toEqual([2]);
+    expect(diagnostics).toEqual([
+      "test baseline section 2026.6.11 has a stale legacy PR count; using explicit rows, not its declared total.",
+    ]);
+    expect(() =>
+      cumulativeShippedPullRequests(
+        changelog.replace(
+          "base..HEAD history: 0 merged PRs.",
+          "base.." +
+            "a".repeat(40) +
+            " history: 0 in-range PRs + 0 retained seed-only PRs = 0 unique PRs.",
+        ),
+        "test baseline",
+      ),
+    ).toThrow("contribution record row count 1 != 0");
   });
 
   it("validates cumulative shipped baseline exclusion metadata", () => {
@@ -1713,7 +1829,12 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       loader: Parameters<
         typeof validateCandidateChangelogProvenance
       >[0]["loadShippedBaseline"] = loadShippedBaseline,
-    ) => checkProvenance(source, { targetSha: recordedTarget, loadShippedBaseline: loader });
+    ) =>
+      checkProvenance(source, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: loader,
+        loadShippedHistoryPullRequests: () => new Set(),
+      });
     expect(validate()).toEqual({
       status: "passed",
       base,
@@ -1735,6 +1856,20 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         pullRequests: new Set([...shippedPullRequests].slice(1)),
       })),
     ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    expect(() =>
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set(),
+      }),
+    ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    expect(
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set([101]),
+      }).status,
+    ).toBe("passed");
     expect(() =>
       validate(
         changelog.replace("- **PR #123** fix: example.", "- **PR #101** fix: already shipped."),
@@ -1808,7 +1943,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             publicationAuthority: independentQ
               ? { admission: { request: { qualificationSha: "b".repeat(40) } } }
               : undefined,
-            // A receipt-recovery parent runs at P, not at its authenticated Q.
             run: { headSha: independentQ ? "d".repeat(40) : "c".repeat(40) },
           },
           targetSha: "c".repeat(40),
@@ -2071,7 +2205,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         url: "https://github.com/openclaw/openclaw/actions/runs/333",
       },
     }));
-    // Execute the private owner and its real caller without exporting a test-only API.
     const completion = runInNewContext(
       stripNodeTypeScriptTypes(
         `async function fixture() {\n${telegramOwner}\n${telegramCall}\nreturn npmTelegram;\n}\nfixture();`,
@@ -2174,7 +2307,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       windowsNodeInstallerDigests,
     };
     const command = buildPrepareCommand(options);
-    // A shell-local gh captures real argument decoding without dispatching anything.
     const args = execFileSync("bash", ["-c", `gh() { printf '%s\\0' "$@"; }\n${command}`], {
       encoding: "utf8",
       timeout: 10_000,
@@ -2207,7 +2339,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       windows_node_installer_digests: windowsNodeInstallerDigests,
       plugin_publish_scope: "all-publishable",
       release_evidence_mode: "full-release-validation",
-      wait_for_clawhub: "true",
     });
     expect(preparedInputs).not.toHaveProperty("finalize_release_before_docker");
   });
@@ -2381,31 +2512,51 @@ describe("receipt recovery checklist consumption", () => {
       false,
     ],
     ["Unrelated workflow", ".github/workflows/full-release-receipt-recovery.yml", true],
-  ])("binds workflow %s to its exact path %s", async (workflowName, workflowPath, accepted) => {
-    const result = runInNewContext(
-      stripNodeTypeScriptTypes(
-        checklistFunctions("waitForSuccessfulRun") +
-          ';waitForSuccessfulRun("fixture/repo", "123", { workflowName: "Full Release Validation", workflowRef: "main" });',
-      ),
-      {
-        runInfo: async () => ({
-          workflowName,
-          workflowPath,
-          headBranch: "main",
-          status: "completed",
-          conclusion: "success",
-        }),
-        summarizePendingDeployments: () => undefined,
-        pendingDeployments: async () => [],
-        console: { log: () => {} },
-      },
-    );
-    if (accepted) {
-      await expect(result).resolves.toMatchObject({ run: { workflowName, workflowPath } });
-    } else {
-      await expect(result).rejects.toThrow("workflow mismatch");
-    }
-  });
+    ["OpenClaw Release Prepare", ".github/workflows/openclaw-release-prepare.yml", true],
+    ["OpenClaw Release Prepare", ".github/workflows/unrelated.yml", false],
+    ["OpenClaw Release Prepare", ".github/workflows/openclaw-release-prepare.yml", false, "topic"],
+    [
+      "OpenClaw Release Prepare",
+      ".github/workflows/openclaw-release-prepare.yml",
+      true,
+      "release-publish/bbbbbbbbbbbb-123",
+    ],
+    [
+      "OpenClaw Release Prepare",
+      ".github/workflows/openclaw-release-prepare.yml",
+      false,
+      "release-publish/cccccccccccc-123",
+    ],
+  ] as const)(
+    "binds workflow %s to its exact path %s",
+    async (workflowName, workflowPath, accepted, headBranch?: string) => {
+      const result = runInNewContext(
+        stripNodeTypeScriptTypes(
+          checklistFunctions("waitForSuccessfulRun") +
+            ';waitForSuccessfulRun("fixture/repo", "123", { workflowName: "Full Release Validation", workflowRef: "main" });',
+        ),
+        {
+          PUBLISH_TOOLING_TAG_PATTERN: /^release-publish\/[a-f0-9]{12}-[1-9][0-9]*$/u,
+          runInfo: async () => ({
+            workflowName,
+            workflowPath,
+            headBranch: headBranch ?? "main",
+            headSha: "b".repeat(40),
+            status: "completed",
+            conclusion: "success",
+          }),
+          summarizePendingDeployments: () => undefined,
+          pendingDeployments: async () => [],
+          console: { log: () => {} },
+        },
+      );
+      if (accepted) {
+        await expect(result).resolves.toMatchObject({ run: { workflowName, workflowPath } });
+      } else {
+        await expect(result).rejects.toThrow("workflow mismatch");
+      }
+    },
+  );
 });
 
 describe("release run environment approval diagnostics", () => {

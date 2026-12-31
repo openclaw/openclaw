@@ -71,4 +71,48 @@ describe("LruCache", () => {
     cache.set("next", "abc");
     expect(cache.get("next")).toBe("abc");
   });
+
+  it("replaces an existing entry without promoting it or inserting a missing key", () => {
+    const cache = new LruCache<string | undefined>(2);
+    cache.set("first", undefined);
+    cache.set("second", "old");
+    expect(cache.replaceExisting("missing", "new")).toBe(false);
+    expect(cache.replaceExisting("first", "updated")).toBe(true);
+    expect([...cache.keys()]).toEqual(["first", "second"]);
+    cache.set("third", "new");
+    expect([...cache.keys()]).toEqual(["second", "third"]);
+  });
+
+  it("charges cached undefined values through reads, replacement and deletion", () => {
+    const cache = new LruCache<string | undefined>(3, {
+      maxBytes: 3,
+      sizeOf: (value) => value?.length ?? 2,
+    });
+    cache.set("empty", undefined);
+    cache.set("second", "b");
+    expect(cache.get("empty")).toBeUndefined();
+    expect([...cache.keys()]).toEqual(["second", "empty"]);
+    expect(cache.replaceExisting("empty", "a")).toBe(true);
+    cache.set("third", "c");
+    expect([...cache.keys()]).toEqual(["second", "empty", "third"]);
+    cache.replaceExisting("empty", undefined);
+    expect([...cache.keys()]).toEqual(["empty", "third"]);
+    cache.delete("empty");
+    cache.set("last", "dd");
+    expect([...cache.keys()]).toEqual(["third", "last"]);
+  });
+
+  it("accounts for replacement growth and shrinkage in the original eviction order", () => {
+    const cache = new LruCache<string>(10, { maxBytes: 5, sizeOf: (value) => value.length });
+    cache.set("first", "aaa");
+    cache.set("second", "bb");
+    cache.replaceExisting("first", "a");
+    cache.set("third", "cc");
+    expect([...cache.keys()]).toEqual(["first", "second", "third"]);
+
+    cache.replaceExisting("second", "bbbb");
+    expect([...cache.keys()]).toEqual(["third"]);
+    cache.set("fourth", "ddd");
+    expect([...cache.keys()]).toEqual(["third", "fourth"]);
+  });
 });

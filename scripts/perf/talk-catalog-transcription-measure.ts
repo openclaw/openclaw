@@ -1,4 +1,3 @@
-// Synthetic owner measurement; this does not measure WebSocket or production latency.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -62,7 +61,6 @@ for (const file of files) {
     base: digest(source),
     candidate: digest(await readFile(path.join(root, file), "utf8")),
   };
-  // Freeze affected owners; both arms deliberately share unchanged dependencies.
   const rewritten = source.replace(/(?:from |import\()"(\.[^"]+)"/g, (match, specifier: string) => {
     const absolute = path.resolve(root, path.dirname(file), specifier);
     return match.replace(specifier, destinations.get(absolute.replace(/\.js$/, ".ts")) ?? absolute);
@@ -176,7 +174,6 @@ try {
           let ok = false;
           let json = "";
           const start = performance.now();
-          // The real embedded context exercises the unscoped operator-read branch.
           await handler({
             params: {},
             req: { type: "req", id: "fixture", method: "talk.catalog" },

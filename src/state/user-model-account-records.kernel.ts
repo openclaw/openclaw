@@ -82,7 +82,6 @@ function readUserModelAccountRecords(
       .select(["name", "value", "kind", "allowed_hosts"])
       .where("scope_kind", "=", "identity")
       .where("deleted_at_ms", "is", null)
-      // The one-hop owner must be live; orphaned tombstones never yield secrets.
       .where((eb) =>
         eb.or([
           eb("source.merged_into", "is", null),
@@ -111,7 +110,6 @@ export function readUserModelAccountLinksRecord(
   return row ? userModelAccountRecordValue(row) : undefined;
 }
 
-/** Read only selected records through their current one-hop owners, preserving selection order. */
 export function readSelectedUserModelAccountRecords(
   db: EngineConnection,
   profileIds: readonly string[],

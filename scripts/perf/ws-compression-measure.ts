@@ -1,30 +1,9 @@
-/**
- * Real broadcast fanout, with byte-for-byte decoded output verification.
- * node --import ./scripts/tsx.mjs scripts/perf/ws-compression-measure.ts \
- *   --clients 60 --profiles 1 --batches 3000 --size 16384 --port 41649
- * Repeat at 1/10/60 clients, alternating base/candidate order. --codec loads an
- * alternate codec module; --transport loads an alternate transport module.
- * --allocations runs a separate sampled-allocation pass including collected
- * objects. Timing/GC gates use untraced passes only.
- * Accept reduced allocation/send CPU per broadcast with identical wire bytes;
- * unique profiles (--profiles 60) bound the no-whole-frame-sharing overhead.
- * --streaming --clients 20 --audiences 17,1,2 grows assistant text through
- * --size bytes across 32 updates. --cpu-profile <file> captures only measurement.
- * --windows 15,10 alternates negotiated windows independently of audiences.
- * --heap-mib 2560 --expose-gc (Node flag) retains a pointer-rich synthetic heap.
- * --heap-objects uses distinct message objects instead of repeated references.
- * --buffers counts native buffer requests and correlates slow allocations with GC;
- * unlike --allocations it does not enable the sampled V8 allocation profiler.
- * --sizes 512,16384,262144,4194304 interleaves payload sizes in one resident heap.
- * --burst 32 queues multiple broadcasts before yielding to socket completions.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import type { Socket } from "node:net";
 import { loadavg } from "node:os";
@@ -37,6 +16,7 @@ import {
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { createDeflateRaw } from "node:zlib";
 import { type WebSocket, WebSocketServer } from "ws";
 import { createGatewayBroadcaster } from "../../src/gateway/server-broadcast.js";
 import { GatewayClientRegistry } from "../../src/gateway/server/client-registry.js";
@@ -45,11 +25,10 @@ import {
   installGatewayDeflateCodec,
 } from "../../src/gateway/server/ws-compression.js";
 import { createGatewayWebSocketTransport } from "../../src/gateway/server/ws-transport.js";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
-// Real broadcaster/transport, synthetic admitted recipients. Receivers run in a
-// separate process so their inflated buffers cannot trigger GC in the sender.
 const { values } = parseArgs({
   options: {
     batches: { type: "string" },
@@ -116,7 +95,6 @@ const windows = values.windows.split(",").map(Number);
 assert(
   windows.length > 0 && windows.every((bits) => Number.isInteger(bits) && bits >= 9 && bits <= 15),
 );
-// Model resident references, not disk size: the compression owner performs no I/O.
 const resident: { sessionKey: string }[][] = Array.from(
   { length: values["heap-objects"] ? 0 : heapMiB * 2 },
   (_, session) => {
@@ -144,7 +122,6 @@ if (heapMiB) {
 const event = values.event ?? (values.streaming ? "session.message" : "tick");
 const fixtureSizes: number[] = [];
 const fixtures = Array.from({ length: 32 }, (_, index) => {
-  // Streaming grows a stable transcript prefix; the default corpus mixes sizes.
   const size = sizes
     ? sizes[index % sizes.length]!
     : values.streaming
@@ -177,13 +154,24 @@ const fixtures = Array.from({ length: 32 }, (_, index) => {
               ],
         },
       }
-    : event === "agent"
+    : event === "sessions.changed"
       ? {
-          runId: `synthetic-${index}`,
-          stream: "tool",
-          data: { phase: "result", result: { content: [{ type: "text", text }] } },
+          sessionKey: "agent:synthetic:sidebar",
+          phase: "message",
+          ts: 1700000000000 + index,
+          session: {
+            key: "agent:synthetic:sidebar",
+            displayName: "Synthetic session",
+            lastMessagePreview: text,
+          },
         }
-      : { fixture: index, text };
+      : event === "agent"
+        ? {
+            runId: `synthetic-${index}`,
+            stream: "tool",
+            data: { phase: "result", result: { content: [{ type: "text", text }] } },
+          }
+        : { fixture: index, text };
 });
 const fixtureJson = fixtures.map((payload) => JSON.stringify(payload));
 const clients = new GatewayClientRegistry();
@@ -233,13 +221,25 @@ const bySize = new Map<number, { wallMs: number[]; cpuUs: number; bytes: number;
 let externalPeak = 0;
 let ownedBufferBytes = 0;
 let ownedBufferCalls = 0;
+let compressCalls = 0;
+let deflateWrites = 0;
 const countBuffers = values.allocations || values.buffers;
 const allocUnsafe = Buffer.allocUnsafe.bind(Buffer);
 const allocUnsafeSlow = Buffer.allocUnsafeSlow.bind(Buffer);
 const concat = Buffer.concat.bind(Buffer);
-// Count explicit backing requests only during synchronous broadcast work.
-// This complements V8 sampling, which does not include native Buffer storage.
+const probe = createDeflateRaw();
+const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
+  writeSync: (...args: unknown[]) => void;
+};
+const writeSync = handle.writeSync;
+probe.close();
 if (countBuffers) {
+  handle.writeSync = function (...args) {
+    if (measuring && sending) {
+      deflateWrites++;
+    }
+    return writeSync.apply(this, args);
+  };
   const count = (allocate: typeof Buffer.allocUnsafe, owned: boolean) => (size: number) => {
     if (measuring && sending) {
       explicitBufferBytes += size;
@@ -260,7 +260,6 @@ if (countBuffers) {
   };
   Buffer.allocUnsafe = count(allocUnsafe, false);
   Buffer.allocUnsafeSlow = count(allocUnsafeSlow, true);
-  // Supported Node versions allocate concat results internally, bypassing these hooks.
   Buffer.concat = (list, length) => {
     const start = performance.now();
     const result = concat(list, length);
@@ -300,7 +299,6 @@ async function run(count: number, offset: number, latencies?: number[]) {
         const before = process.threadCpuUsage();
         const beforeBytes = explicitBufferBytes;
         const beforeCalls = explicitBufferCalls;
-        // Production serialization creates a fresh frame for every publication.
         sending = true;
         const start = performance.now();
         broadcaster.broadcastToConnIds(event, fixtures[fixtureIndex], connIds);
@@ -357,10 +355,20 @@ try {
     assert.equal(socket.extensions, "permessage-deflate");
     socket.on("error", fail);
     streams.push(request.socket);
+    const codec = installCodec(socket);
+    if (countBuffers && codec) {
+      const compress = codec.compress;
+      codec.compress = (frame) => {
+        if (measuring && sending) {
+          compressCalls++;
+        }
+        return compress(frame);
+      };
+    }
     clients.add({
       connId: `synthetic-${index}`,
       preparedRecipientProfileId: `profile-${profileIds[index]}`,
-      socket: createTransport(socket, request.socket, installCodec(socket)),
+      socket: createTransport(socket, request.socket, codec),
       usesSharedGatewayAuth: false,
       connect: {
         minProtocol: 3,
@@ -427,11 +435,7 @@ try {
     await inspector.post("Profiler.start");
   }
   if (values.allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   loop.reset();
@@ -461,9 +465,7 @@ try {
   let allocatedBytes: number | undefined;
   if (values.allocations) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   if (values["cpu-profile"]) {
     const { profile } = await inspector.post("Profiler.stop");
@@ -473,8 +475,6 @@ try {
   const completed = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
   receiver.send("finish");
   const [report] = (await completed) as [CompressionPeerReport];
-  // Verify every decoded byte, sequence and recipient after timing. No parsing
-  // or large expected-output generation is included in the measured work.
   const expectedHashes = Array.from({ length: profiles }, (_, profile) => {
     const hash = createHash("sha256");
     for (let batch = 0; batch < batches; batch++) {
@@ -524,6 +524,8 @@ try {
       memory,
       ownedBufferBytesPerBroadcast: countBuffers ? ownedBufferBytes / batches : undefined,
       ownedBufferCallsPerBroadcast: countBuffers ? ownedBufferCalls / batches : undefined,
+      compressCallsPerBroadcast: countBuffers ? compressCalls / batches : undefined,
+      deflateWritesPerBroadcast: countBuffers ? deflateWrites / batches : undefined,
       sendWall: tails(sendWallMs),
       bySize: Object.fromEntries(
         [...bySize].map(([size, stats]) => [
@@ -567,6 +569,7 @@ try {
       wireBytesPerBroadcast: wireBytes / batches,
       hashCorrectness: true,
       hashes: expectedHashes,
+      wireHashes: report.wireHashes,
       latency: tails(latencies),
       latencyUnit: burst === 1 ? "broadcast" : "burst",
       eventLoopDelay: {
@@ -594,6 +597,7 @@ try {
     }),
   );
 } finally {
+  handle.writeSync = writeSync;
   Buffer.allocUnsafe = allocUnsafe;
   Buffer.allocUnsafeSlow = allocUnsafeSlow;
   Buffer.concat = concat;

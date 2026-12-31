@@ -12,7 +12,6 @@ import { resolvePluginSetupAutoEnableReasons } from "./setup-registry.js";
 it.each([false, true])(
   "prepares cold setup before resolving effective plugin ids (metadata snapshot: %s)",
   async (prepared) => {
-    // Thread workers skip the production preparation guard.
     expect(isMainThread, "setup preparation requires the plugins fork lane").toBe(true);
     await withOpenClawTestState(
       { label: "effective-plugin-setup", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
@@ -50,7 +49,7 @@ it.each([false, true])(
             plugins: {
               enabled: true,
               allow: [id],
-              entries: { [id]: { enabled: true, config: {} } },
+              entries: { [id]: { config: {} } },
               load: { paths: [rootDir] },
             },
           },

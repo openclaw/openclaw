@@ -4,9 +4,13 @@ type GuardedFetchResult = Awaited<ReturnType<typeof fetchWithTimeoutGuarded>>;
 type FetchGuardOptions = NonNullable<Parameters<typeof fetchWithTimeoutGuarded>[4]>;
 export type OpenRouterVideoDispatcherPolicy = FetchGuardOptions["dispatcherPolicy"];
 
-function headersForOpenRouterGet(url: string, baseUrl: string, requestHeaders: Headers): Headers {
+export function usesOpenRouterVideoAuth(url: string, baseUrl: string): boolean {
   const origin = URL.parse(url)?.origin;
-  if (origin === undefined || origin !== URL.parse(baseUrl)?.origin) {
+  return origin !== undefined && origin === URL.parse(baseUrl)?.origin;
+}
+
+function headersForOpenRouterGet(url: string, baseUrl: string, requestHeaders: Headers): Headers {
+  if (!usesOpenRouterVideoAuth(url, baseUrl)) {
     return new Headers();
   }
   const headers = new Headers(requestHeaders);

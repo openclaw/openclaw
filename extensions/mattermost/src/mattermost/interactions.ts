@@ -9,7 +9,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { requestBodyErrorToText } from "openclaw/plugin-sdk/webhook-request-guards";
-import { getMattermostRuntime } from "../runtime.js";
 import { resolveCallbackHost } from "./callback-host.js";
 import { updateMattermostPost, type MattermostClient, type MattermostPost } from "./client.js";
 import {
@@ -25,11 +24,6 @@ const INTERACTION_MAX_BODY_BYTES = 64 * 1024;
 const INTERACTION_BODY_TIMEOUT_MS = 10_000;
 const SIGNED_CHANNEL_ID_CONTEXT_KEY = "__openclaw_channel_id";
 
-/**
- * Mattermost interactive message callback payload.
- * Sent by Mattermost when a user clicks an action button.
- * See: https://developers.mattermost.com/integrate/plugins/interactive-messages/
- */
 type MattermostInteractionPayload = {
   user_id: string;
   user_name?: string;
@@ -50,8 +44,8 @@ export type MattermostInteractionResponse = {
   ephemeral_text?: string;
 };
 
-type MattermostInteractionAuthorizationResult =
-  | { ok: true }
+type MattermostInteractionAuthorizationResult<TAdmitted> =
+  | { ok: true; admitted?: TAdmitted }
   | { ok: false; statusCode?: number; response?: MattermostInteractionResponse };
 
 export type MattermostInteractiveButtonInput = {
@@ -108,17 +102,11 @@ function isAllowedInteractionSource(params: {
   return isTrustedProxyAddress(clientIp, allowedSourceIps);
 }
 
-/**
- * Resolve the interaction callback URL for an account.
- * Falls back to computing it from interactions.callbackBaseUrl or gateway host config.
- */
 export function computeInteractionCallbackUrl(
   accountId: string,
   cfg?: InteractionCallbackConfig,
 ): string {
   const path = resolveInteractionCallbackPath(accountId);
-  // Prefer merged per-account config when available, but keep the top-level path for
-  // callers/tests that still pass the root Mattermost config shape directly.
   const callbackBaseUrl =
     normalizeOptionalString(cfg?.interactions?.callbackBaseUrl) ??
     normalizeOptionalString(cfg?.channels?.mattermost?.interactions?.callbackBaseUrl);
@@ -131,11 +119,6 @@ export function computeInteractionCallbackUrl(
   return `http://${host}:${port}${path}`;
 }
 
-/**
- * Resolve the interaction callback URL for an account.
- * Prefers the in-memory registered URL (set by the gateway monitor) so callers outside the
- * monitor lifecycle can reuse the runtime-validated callback destination.
- */
 export function resolveInteractionCallbackUrl(
   accountId: string,
   cfg?: InteractionCallbackConfig,
@@ -146,8 +129,6 @@ export function resolveInteractionCallbackUrl(
   }
   return computeInteractionCallbackUrl(accountId, cfg);
 }
-
-// Secret is derived from the bot token so it's stable across CLI and gateway processes.
 
 const interactionSecrets = new Map<string, string>();
 
@@ -164,7 +145,6 @@ function getInteractionSecret(accountId?: string): string {
   if (scoped) {
     return scoped;
   }
-  // Fallback for single-account runtimes that only registered scoped secrets.
   if (interactionSecrets.size === 1) {
     const first = interactionSecrets.values().next().value;
     if (typeof first === "string") {
@@ -196,14 +176,11 @@ function generateInteractionToken(context: Record<string, unknown>, accountId?: 
   return createHmac("sha256", secret).update(payload).digest("hex");
 }
 
-/**
- * Sanitize a button ID so Mattermost's action router can match it.
- * Mattermost uses the action ID in the URL path `/api/v4/posts/{id}/actions/{actionId}`
- * and IDs containing hyphens or underscores break the server-side routing.
- * See: https://github.com/mattermost/mattermost/issues/25747
- */
-function sanitizeActionId(id: string): string {
-  return id.replace(/[-_]/g, "");
+function toMattermostActionId(id: string, index: number): string {
+  if (/^[A-Za-z0-9]+$/.test(id)) {
+    return id;
+  }
+  return `${id.replace(/[^A-Za-z0-9]/g, "").slice(0, 16)}x${index}`;
 }
 
 export function buildButtonAttachments(params: {
@@ -217,8 +194,8 @@ export function buildButtonAttachments(params: {
   }>;
   text?: string;
 }) {
-  const actions = params.buttons.map((btn) => {
-    const safeId = sanitizeActionId(btn.id);
+  const actions = params.buttons.map((btn, index) => {
+    const safeId = toMattermostActionId(btn.id, index);
     const context: Record<string, unknown> = {
       action_id: safeId,
       ...btn.context,
@@ -287,17 +264,12 @@ export function buildButtonProps(params: {
   };
 }
 
-export function createMattermostInteractionHandler(params: {
+export function createMattermostInteractionHandler<TAdmitted = undefined>(params: {
   client: MattermostClient;
   accountId: string;
   allowedSourceIps?: string[];
   trustedProxies?: string[];
   allowRealIpFallback?: boolean;
-  resolveSessionKey?: (params: {
-    channelId: string;
-    userId: string;
-    post: MattermostPost;
-  }) => Promise<string>;
   handleInteraction?: (opts: {
     payload: MattermostInteractionPayload;
     userName: string;
@@ -310,7 +282,8 @@ export function createMattermostInteractionHandler(params: {
   authorizeButtonClick?: (opts: {
     payload: MattermostInteractionPayload;
     post: MattermostPost;
-  }) => Promise<MattermostInteractionAuthorizationResult>;
+    actionId: string;
+  }) => Promise<MattermostInteractionAuthorizationResult<TAdmitted>>;
   dispatchButtonClick?: (opts: {
     channelId: string;
     userId: string;
@@ -320,11 +293,11 @@ export function createMattermostInteractionHandler(params: {
     callbackData?: unknown;
     postId: string;
     post: MattermostPost;
+    admitted?: TAdmitted;
   }) => Promise<void>;
   log?: (message: string) => void;
 }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const { client, accountId, log } = params;
-  const core = getMattermostRuntime();
 
   function parseInteractionPayload(raw: string): MattermostInteractionPayload {
     const payload = safeParseJson<MattermostInteractionPayload>(raw);
@@ -361,7 +334,6 @@ export function createMattermostInteractionHandler(params: {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: INTERACTION_MAX_BODY_BYTES,
         timeoutMs: INTERACTION_BODY_TIMEOUT_MS,
-        // Defer destruction so the rejection below reaches Mattermost before the close.
         destroyOnLimit: false,
       });
       payload = parseInteractionPayload(raw);
@@ -397,7 +369,6 @@ export function createMattermostInteractionHandler(params: {
       return;
     }
 
-    // Strip _token before verification (it wasn't in the original context)
     const { _token, ...contextWithoutToken } = context;
     if (!safeEqualSecret(generateInteractionToken(contextWithoutToken, accountId), token)) {
       log?.("mattermost interaction: invalid _token");
@@ -439,7 +410,6 @@ export function createMattermostInteractionHandler(params: {
       }
       originalMessage = originalPost.message ?? "";
 
-      // Ensure the callback can only target an action that exists on the original post.
       const postAttachments = Array.isArray(originalPost?.props?.attachments)
         ? (originalPost.props.attachments as Array<{
             actions?: Array<{ id?: string; name?: string }>;
@@ -468,11 +438,13 @@ export function createMattermostInteractionHandler(params: {
         `post=${payload.post_id} channel=${payload.channel_id}`,
     );
 
+    let admitted: TAdmitted | undefined;
     if (params.authorizeButtonClick) {
       try {
         const authorization = await params.authorizeButtonClick({
           payload,
           post: originalPost,
+          actionId,
         });
         if (!authorization.ok) {
           sendInteractionResponse(
@@ -484,6 +456,7 @@ export function createMattermostInteractionHandler(params: {
           );
           return;
         }
+        admitted = authorization.admitted;
       } catch (err) {
         log?.(`mattermost interaction: authorization failed: ${String(err)}`);
         sendInteractionResponse(res, 500, { error: "Interaction authorization failed" });
@@ -511,30 +484,6 @@ export function createMattermostInteractionHandler(params: {
         sendInteractionResponse(res, 500, { error: "Interaction handler failed" });
         return;
       }
-    }
-
-    // Wrapped in try/catch — the post update below must still run even if
-    // system event dispatch fails (e.g. missing sessionKey or channel lookup).
-    try {
-      const eventLabel =
-        `Mattermost button click: action="${actionId}" ` +
-        `by ${payload.user_name ?? payload.user_id} ` +
-        `in channel ${payload.channel_id}`;
-
-      const sessionKey = params.resolveSessionKey
-        ? await params.resolveSessionKey({
-            channelId: payload.channel_id,
-            userId: payload.user_id,
-            post: originalPost,
-          })
-        : `agent:main:mattermost:${accountId}:${payload.channel_id}`;
-
-      core.system.enqueueSystemEvent(eventLabel, {
-        sessionKey,
-        contextKey: `mattermost:interaction:${payload.post_id}:${actionId}`,
-      });
-    } catch (err) {
-      log?.(`mattermost interaction: system event dispatch failed: ${String(err)}`);
     }
 
     try {
@@ -565,6 +514,7 @@ export function createMattermostInteractionHandler(params: {
           callbackData: contextWithoutToken.callback_data,
           postId: payload.post_id,
           post: originalPost,
+          admitted,
         });
       } catch (err) {
         log?.(`mattermost interaction: dispatchButtonClick failed: ${String(err)}`);

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexEffectiveConfig } from "./config-layer-policy.js";
@@ -29,8 +30,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// The loopback model selects commands; the pinned binary owns shell execution.
-// Snapshots can run login commands via -c, so assert lookup instead of argv shape.
 describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
   it.for([
     { configured: false, loginAllowed: true, snapshots: true, filters: false },
@@ -42,7 +41,12 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
     { timeout: 90_000 },
     async ({ configured, loginAllowed, snapshots, filters }, context) => {
       const expectPrefix = configured && (snapshots || !loginAllowed);
-      const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+      const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+        context.onTestFinished(async () => {
+          await closeOpenClawStateDatabaseAsync();
+          cleanup();
+        }),
+      );
       const root = await fs.realpath(tempDirs.make("codex-tool-path-"));
       const native = await createCodexNativeTestState(root);
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -76,10 +80,9 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
                     call_id: `path-probe-${requests.length}`,
                     name: "exec_command",
                     arguments: JSON.stringify({
-                      // Restrictive filters can remove HOME; never fall back to operator Git config.
                       cmd:
                         "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; " +
-                        `${expectPrefix ? "tool-path-probe && native-path-probe && " : ""}if shopt -q login_shell; then echo LOGIN=yes; else echo LOGIN=no; fi; printf 'GIT_NAME='; git config --get user.name || printf '\\n'; git config --get maintenance.auto; git config --get gc.auto`,
+                        `${expectPrefix ? "tool-path-probe && native-path-probe && " : ""}if shopt -q login_shell; then echo LOGIN=yes; else echo LOGIN=no; fi; printf 'GIT_NAME='; git config --get user.name || printf '\\n'; git config --get maintenance.auto; git config --get gc.auto; printf 'TEMP_ROOT=%s\\n' "$TMPDIR"; mktemp -d "$TMPDIR/probe.XXXXXXXX"`,
                       shell: "/bin/bash",
                       ...(loginAllowed ? { login: true } : {}),
                       max_output_tokens: 1000,
@@ -111,7 +114,6 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
           "path-fixture",
           port,
           [
-            // This fixture tests lookup, not Linux namespace availability.
             'sandbox_mode="danger-full-access"',
             ...(!loginAllowed ? ["allow_login_shell=false"] : []),
             ...(configured
@@ -176,7 +178,13 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
         try {
           expect(client.getRuntimeIdentity()?.serverVersion).toBe(CODEX_APP_SERVER_VERSION);
           const params = createParams(path.join(root, "session.jsonl"), native.cwd);
-          const shellEnvironment = prepared?.localToolEnv;
+          const scratchEnv = await host.hostCapabilities.prepareLocalExecScratch?.({
+            cwd: native.cwd,
+          });
+          if (!scratchEnv) {
+            throw new Error("Expected local exec scratch capability");
+          }
+          const shellEnvironment = { ...prepared?.localToolEnv, ...scratchEnv };
           const effective = await readCodexEffectiveConfig(client, native.cwd, {
             timeoutMs: 20_000,
           });
@@ -231,6 +239,7 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
           const output = outputs.at(-1);
           for (const text of [
             "Process exited with code 0",
+            `${scratchEnv.TMPDIR}/`,
             `GIT_NAME=${filters ? "" : configured ? "Native Git" : "Inherited Git"}\nfalse\n0`,
             ...(expectPrefix ? [`SELECTED=${phase}`, "NATIVE=preserved"] : []),
             ...(!loginAllowed || !snapshots ? [`LOGIN=${loginAllowed ? "yes" : "no"}`] : []),

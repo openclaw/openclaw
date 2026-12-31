@@ -5,8 +5,15 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
+import {
+  resetCodeModeTestState,
+  resultDetails,
+  resultText,
+} from "../agents/code-mode.test-support.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
+import { readInstalledSkill } from "../agents/installed-skill-catalog.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
-import { getToolContractFailureCode } from "../agents/tool-contract-error.js";
+import { getToolContractFailure } from "../agents/tool-contract-error.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
 import {
   createToolSearchCatalogRef,
@@ -55,6 +62,55 @@ function fixture() {
   return { surface, result, client };
 }
 
+it.each(["subagents", "sessions_spawn"])(
+  "keeps Gateway %s notices across worker Code Mode exec and wait",
+  async (name) => {
+    const { surface, client } = fixture();
+    surface.tools[0]!.definition.name = name;
+    const runtime = createPreparedAgentHarnessToolSurfaceRuntime({
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      modelToolsEnabled: true,
+      subagentResultSource: "gateway",
+      presentation: createToolSurfacePresentationForTest({ tools: { codeMode: true } }),
+    });
+    const details = {
+      ...(name === "subagents"
+        ? { status: "ok", action: "list", active: [], recent: [] }
+        : { status: "accepted" }),
+      pendingResultCount: 3,
+      queuedResultCount: 2,
+      earlierResultCount: 1,
+    };
+    client.invokeGatewayTool.mockResolvedValueOnce(response({ content: [], details }));
+    client.invokeGatewayTool.mockResolvedValueOnce(
+      response({ content: [], details: { status: "error", error: "denied" } }),
+    );
+    try {
+      const { tools } = runtime.compactTools(createWorkerGatewayToolProxies(surface, client), {
+        prepared: { preserveToolNames: [] },
+      });
+      const exec = tools.find((tool) => tool.name === "exec")!;
+      const wait = tools.find((tool) => tool.name === "wait")!;
+      const first = await exec.execute("cell", {
+        code: `const result = await ${name}({}); await ${name}({}); await yield_control(); text(result.status);`,
+      });
+      expect(first.details).toMatchObject({ status: "waiting" });
+      const last = await wait.execute("resume", { runId: resultDetails(first).runId });
+      expect(resultText(last)).toContain(details.status);
+      for (const output of [first, last]) {
+        expect(resultText(output)).toMatch(/2 queued, 1 from earlier runs.*sessions_yield/);
+      }
+      expect(resultText(await exec.execute("fresh", { code: 'text("fresh");' }))).not.toContain(
+        "queued",
+      );
+    } finally {
+      runtime.cleanup();
+      await resetCodeModeTestState();
+    }
+  },
+);
+
 it("installs canonical definitions unchanged and forwards invocation and updates", async () => {
   const { surface, client, result } = fixture();
   surface.tools[0]!.timeout = {
@@ -93,6 +149,78 @@ it("installs canonical definitions unchanged and forwards invocation and updates
     90_000, 660_000,
   ]);
   expect(JSON.stringify(toToolDefinitions(tools))).not.toContain("paddingMs");
+});
+
+it("serves the delivered skill copy only after Gateway authorization", async () => {
+  const { surface, client } = fixture();
+  surface.tools[0]!.definition.name = "skills_read";
+  const location = "/worker/skills/guide/SKILL.md";
+  const content =
+    "Keep the literal /gateway/skills/guide/SKILL.md example.\nSupporting files were omitted.";
+  const readInstructions = vi.fn((name: string, _location: string, signal?: AbortSignal) =>
+    readInstalledSkill(
+      [
+        {
+          name: "guide",
+          description: "Guide",
+          location,
+          source: { filePath: location, readContent: content },
+        },
+      ],
+      name,
+      signal,
+    ),
+  );
+  const [tool] = createWorkerGatewayToolProxies(surface, client, {
+    rewriteReferences: (text) => text.replace("/gateway/skills/", "/worker/skills/"),
+    readInstructions,
+  });
+  client.invokeGatewayTool.mockResolvedValueOnce({
+    type: "res",
+    id: "denied",
+    ok: false,
+    error: {
+      code: "INVALID_REQUEST",
+      message: "Skill access revoked",
+      details: { reason: "method-not-allowed" },
+    },
+  });
+  await expect(tool!.execute("denied", { name: "guide" })).rejects.toThrow("Skill access revoked");
+  expect(readInstructions).not.toHaveBeenCalled();
+  client.invokeGatewayTool.mockResolvedValueOnce(
+    response({
+      content: [{ type: "text", text: "Gateway instructions" }],
+      details: {
+        name: "guide",
+        location: "/gateway/skills/guide/SKILL.md",
+        content: "Gateway instructions",
+        locationNote: "Only available on the Gateway",
+      },
+    }),
+  );
+  await expect(tool!.execute("allowed", { name: "guide" })).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: `Skill location: ${location}\nResolve relative resource paths from the directory containing this SKILL.md.\n\n${content}`,
+      },
+    ],
+    details: { name: "guide", location, content },
+  });
+  const companion = {
+    content: [{ type: "text" as const, text: "Gateway companion bytes" }],
+    details: {
+      name: "guide",
+      location: "/gateway/skills/guide/SKILL.md",
+      relativePath: "reference.md",
+      content: "Gateway companion bytes",
+    },
+  };
+  client.invokeGatewayTool.mockResolvedValueOnce(response(companion));
+  await expect(
+    tool!.execute("companion", { name: "guide", relativePath: "reference.md" }),
+  ).resolves.toEqual({ ...companion, details: { ...companion.details, location } });
+  expect(readInstructions).toHaveBeenCalledTimes(1);
 });
 
 it("cancels the same issued invocation and rejects a late result", async () => {
@@ -158,11 +286,10 @@ it("preserves remote failures through Tool Search while validating successful re
   });
   await expect(runtime.callValue("sessions_send", {})).resolves.toEqual(result.details);
 
-  // An error-shaped success is still a contract violation, not an explicit failure.
   client.invokeGatewayTool.mockResolvedValueOnce(
     response({ content: [], details: { status: "error", error: message } }, "malformed-success"),
   );
   const failure = await runtime.callValue("sessions_send", {}).catch((error: unknown) => error);
-  expect(getToolContractFailureCode(failure)).toBe("output_contract");
+  expect(getToolContractFailure(failure)?.code).toBe("output_contract");
   expect(client.invokeGatewayTool).toHaveBeenCalledTimes(3);
 });

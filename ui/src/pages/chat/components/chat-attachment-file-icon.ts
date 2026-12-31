@@ -1,31 +1,26 @@
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { getMediaFileExtension } from "../../../lib/media-file-extension.ts";
-// The icon owns its CSS so composer and transcript call sites cannot render it unstyled.
 import "../../../styles/chat/attachments.css";
 
 export type AttachmentFileVisualMode = "preview-with-favicon" | "large-placeholder";
 
 type CompactFileIcon =
+  | "circuit"
   | "css"
-  | "csv"
   | "docx"
-  | "gif"
   | "html"
-  | "jpg"
   | "js"
   | "json"
   | "md"
-  | "mp3"
+  | "model"
   | "mp4"
   | "pdf"
   | "png"
   | "py"
-  | "rtf"
   | "svg"
   | "txt"
   | "wav"
   | "xlsx"
-  | "xml"
   | "yaml"
   | "zip";
 
@@ -66,7 +61,6 @@ const FILE_ICON_FAMILIES = [
       "application/vnd.oasis.opendocument.text",
     ],
     compact: "docx",
-    compactByExtension: { rtf: "rtf" },
   },
   {
     family: "spreadsheet",
@@ -79,7 +73,6 @@ const FILE_ICON_FAMILIES = [
       "application/vnd.oasis.opendocument.spreadsheet",
     ],
     compact: "xlsx",
-    compactByExtension: { csv: "csv" },
   },
   {
     family: "image",
@@ -87,7 +80,6 @@ const FILE_ICON_FAMILIES = [
     extensions: ["gif", "jpg", "jpeg", "png", "webp", "avif", "heic"],
     mimeTypes: ["image/gif", "image/jpeg", "image/png", "image/webp", "image/avif", "image/heic"],
     compact: "png",
-    compactByExtension: { gif: "gif", jpg: "jpg", jpeg: "jpg" },
   },
   {
     family: "video",
@@ -110,7 +102,6 @@ const FILE_ICON_FAMILIES = [
       "audio/ogg",
     ],
     compact: "wav",
-    compactByExtension: { mp3: "mp3" },
   },
   {
     family: "archive",
@@ -154,7 +145,7 @@ const FILE_ICON_FAMILIES = [
       "text/x-shellscript",
     ],
     compact: "html",
-    compactByExtension: { css: "css", xml: "xml" },
+    compactByExtension: { css: "css", xml: "svg" },
   },
   {
     family: "javascript",
@@ -195,6 +186,20 @@ const FILE_ICON_FAMILIES = [
     extensions: ["yaml", "yml"],
     mimeTypes: ["application/yaml", "text/yaml", "application/x-yaml", "text/x-yaml"],
     compact: "yaml",
+  },
+  {
+    family: "model",
+    accent: "#38BDF8",
+    extensions: ["glb", "stl", "obj", "step", "stp"],
+    mimeTypes: ["model/gltf-binary", "model/stl", "model/obj", "model/step"],
+    compact: "model",
+  },
+  {
+    family: "circuit",
+    accent: "#3FA66B",
+    extensions: ["kicad_pcb", "kicad_sch"],
+    mimeTypes: ["application/x-kicad-pcb", "application/x-kicad-schematic"],
+    compact: "circuit",
   },
 ] as const;
 
