@@ -102,8 +102,14 @@ export function submitFinalProviderToolResult(params: {
     return pending;
   }
   const cancelled = asOptionalRecord(params.result);
+  const { forcedConsults } = params.session.harness;
+  const questionId =
+    forcedConsults
+      .handles()
+      .find((handle) => forcedConsults.nativeCallIds(handle).includes(params.callId))?.id ??
+    params.callId;
   const result =
-    cancelled?.status === "cancelled" && params.session.toolCalls.isUpdated(params.callId)
+    cancelled?.status === "cancelled" && params.session.toolCalls.isUpdated(questionId)
       ? { ...cancelled, reason: "steered_follow_up" }
       : params.result;
   const submit = () =>

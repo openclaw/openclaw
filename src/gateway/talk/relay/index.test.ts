@@ -1681,11 +1681,13 @@ describe("talk realtime gateway relay", () => {
             expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
           );
         },
-        ask: async (id: string, question: string) => {
+        ask: async (id: string, question: string, nativeCall = true) => {
           request?.onTranscript?.("user", question, true);
           await vi.advanceTimersByTimeAsync(250);
           const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
-          consultCall(request, id, id, question);
+          if (nativeCall) {
+            consultCall(request, id, id, question);
+          }
           request?.onResponseDone?.({ status: "completed" });
           await registerRun(fixture.session, forcedId);
           followSteeredRelayRun(
@@ -2002,13 +2004,25 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
-    it.each(["the run fails", "the user says stop", "the turn is cancelled"])(
-      "closes a forced follow-up silently after an update when %s",
-      async (end) => {
+    it.each([
+      ["the run fails", true],
+      ["the run fails", false],
+      ["the user says stop", true],
+      ["the user says stop", false],
+      ["the turn is cancelled", true],
+      ["the turn is cancelled", false],
+    ])(
+      "closes a forced follow-up silently after an update when %s (provider call before it=%s)",
+      async (end, callFirst) => {
         const submitToolResult = vi.fn();
         const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
-        await fixture.ask("older-native", "What is the guest network called?");
+        const question = "What is the guest network called?";
+        await fixture.ask("older-native", question, callFirst);
         fixture.reply("Checking the disks");
+        if (!callFirst) {
+          await vi.advanceTimersByTimeAsync(0);
+          consultCall(fixture.request, "older-native", "older-native", question);
+        }
         await fixture.ask("newest-native", "Which printer is online?");
         submitToolResult.mockClear();
         if (end === "the run fails") {
