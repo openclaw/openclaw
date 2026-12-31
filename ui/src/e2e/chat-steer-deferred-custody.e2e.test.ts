@@ -65,7 +65,8 @@ async function verifyCustody(page: Page) {
   expect(sent.params).toMatchObject({ queueMode: "steer" });
   const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
   await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
-  await expectCount(bubble, 1);
+  await expectCount(queued, 1);
+  await expectCount(bubble, 0);
   await gateway.setMethodResponse("chat.history", {
     ...history,
     inputReceipts: [{ runId: pendingRunId, state: "pending", queued: true }],

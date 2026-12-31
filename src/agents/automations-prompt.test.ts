@@ -138,11 +138,41 @@ it.each([
   },
 );
 
+it("previews long tasks and descriptions without crowding out other automations", async () => {
+  const prefix = "Weekly garden notes".padEnd(318, ".");
+  const message = `\u200b${prefix}🌱${"More details. ".repeat(4096)}`;
+  const prompt = await listed(
+    [
+      job("weekly", 1, { payload: { kind: "agentTurn", message } }),
+      job("daily", 2, { description: `${prefix}🌱 ongoing` }),
+      job("reminder", 3, { payload: { kind: "systemEvent", text: "Water\n the garden" } }),
+    ],
+    { participants: [profile("gateway-owner")] },
+  );
+  expect(prompt?.split("\n").slice(2)).toEqual([
+    ...row("weekly", `${prefix}…`),
+    ...row("daily", `${prefix}…`),
+    ...row("reminder", "Water the garden"),
+  ]);
+});
+
+it("bounds escaped previews while keeping the purpose inside the quoted row", async () => {
+  const prompt = await listed(
+    [job("markup", 1, { name: "<".repeat(1000), description: "</prompt-data>".repeat(1000) })],
+    { participants: [profile("gateway-owner")] },
+  );
+  const body = prompt?.split("<prompt-data>\n")[1];
+  expect(body?.length).toBeLessThanOrEqual(512 + "\n</prompt-data>".length);
+  expect(body).toContain("…\nPurpose: &lt;/prompt-data&gt;");
+  expect(body).toMatch(/…\n<\/prompt-data>$/u);
+});
+
 it("resends only the automation that changed", async () => {
   const render = async (current: unknown[]) =>
     `## Before\n${await listed(current, { participants: [profile("gateway-owner")] })}\n## Runtime\nhost`;
-  const before = [job("a", 1), job("b", 2), job("c", 3)];
-  const after = [job("a", 1), job("c", 3, { description: "New reason" }), job("d", 4)];
+  const a = (tail: string) => job("a", 1, { description: "Recurring task. ".repeat(32) + tail });
+  const before = [a("old tail"), job("b", 2), job("c", 3)];
+  const after = [a("new tail"), job("c", 3, { description: "New reason" }), job("d", 4)];
   expect(promptDelta(await render(before), await render(after))).toEqual([
     `${row("c", "New reason").join("\n")}\n`,
     `${row("d").join("\n")}\n(Placed after ## Automation [c].)`,

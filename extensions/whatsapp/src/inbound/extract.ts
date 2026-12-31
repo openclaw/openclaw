@@ -149,6 +149,10 @@ export function extractContextInfo(
   return undefined;
 }
 
+export function isForwardedMessage(message: WhatsAppInboundMessageSource): boolean {
+  return extractContextInfo(message)?.isForwarded === true;
+}
+
 export function extractMentionedJids(message: WhatsAppInboundMessageSource): string[] | undefined {
   const mentionedJids = extractContextInfo(message)?.mentionedJid?.filter(Boolean);
   if (!mentionedJids?.length) {

@@ -15,6 +15,7 @@ import {
   toCodexDynamicToolProgressResponse,
   toCodexDynamicToolProtocolResponse,
 } from "./dynamic-tool-execution.js";
+import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.js";
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
@@ -72,6 +73,7 @@ export function createCodexAttemptServerRequestController(
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
   } = lifecycle;
+  const executionDeadlines = new WeakMap<Promise<CodexDynamicToolRuntimeResponse>, number | null>();
   let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
   let refreshStopping = false;
   const settlePluginRuntimeRefresh = async (turnId: string) => {
@@ -177,13 +179,10 @@ export function createCodexAttemptServerRequestController(
       }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
-        if (call.tool === "autoreview") {
+        const deadline = executionDeadlines.get(replayedExecution);
+        if (deadline !== undefined) {
           setExecutionTimeoutMs?.(
-            resolveDynamicToolCallTimeoutMs({
-              call,
-              config: params.config,
-              parentTimeoutMs: params.timeoutMs,
-            }),
+            deadline === null ? null : Math.max(1, deadline - performance.now()),
           );
         }
         markCurrentTurnRequestProgress();
@@ -249,6 +248,8 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
+      const executionDeadline =
+        dynamicToolTimeoutMs === null ? null : performance.now() + dynamicToolTimeoutMs;
       setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
@@ -315,6 +316,7 @@ export function createCodexAttemptServerRequestController(
           await projector?.transcriptCheckpoint.flush();
           return response;
         });
+        executionDeadlines.set(execution, executionDeadline);
         const response = await execution;
         const protocolResponse = toCodexDynamicToolProtocolResponse(response);
         if (!protocolResponse.success && toolCallOrdinal !== undefined) {

@@ -1,9 +1,11 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
-import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
+import { resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 
@@ -16,6 +18,28 @@ export function resolveExecDefaultBackgroundMs(backgroundMs?: number) {
     10,
     MAX_EXEC_YIELD_MS,
   );
+}
+
+export function resolveExecWait(
+  params: Record<string, unknown>,
+  host: ExecToolDefaults["host"],
+  defaults: Pick<ExecToolDefaults, "allowBackground" | "processToolAvailabilityRef"> | undefined,
+  defaultBackgroundMs: number,
+) {
+  const processAvailable = defaults?.processToolAvailabilityRef?.value !== false;
+  const backgroundAvailable = defaults?.allowBackground !== false && processAvailable;
+  const startsService = params.background === true && host !== "node" && processAvailable;
+  const required = params.awaitResults === true;
+  const requestedYieldMs =
+    !required && typeof params.yieldMs === "number" ? params.yieldMs : undefined;
+  const yieldWindow = startsService
+    ? 0
+    : !backgroundAvailable
+      ? null
+      : required
+        ? MAX_EXEC_YIELD_MS
+        : clampWithDefault(requestedYieldMs, defaultBackgroundMs, 10, MAX_EXEC_YIELD_MS);
+  return { backgroundAvailable, startsService, required, requestedYieldMs, yieldWindow };
 }
 
 function resolveExecDefaultTimeoutSec(timeoutSec?: number): number {
@@ -66,20 +90,34 @@ export function resolveExecLifetime<D extends number | null>(
   return { killAfterSec: timeoutSec };
 }
 
+export function resolveNodePrepareTimeoutMs(): number {
+  return resolveTimeoutMs("exec.node-prepare", 15_000);
+}
+
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
   execHost?: "app",
-): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
+  companionProbeMs = 0,
+): {
+  runTimeoutMs: number;
+  invokeDeadlineMs: number;
+  invokeWaitMs: number;
+  companionInvokeReserveMs?: number;
+} {
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
   const invokeGraceMs =
-    5_000 + (execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0);
-  const invokeDeadlineMs =
+    execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_INVOKE_GRACE_MS : NODE_INVOKE_GRACE_MS;
+  const baseInvokeMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000
       : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
+  const recheck = execHost === "app" && companionProbeMs > 0;
+  const invokeDeadlineMs = recheck
+    ? addSafeTimeoutDelayGraceMs(baseInvokeMs, companionProbeMs)
+    : baseInvokeMs;
   return {
     runTimeoutMs:
       Number.isFinite(runTimeoutSec) && runTimeoutSec > 0
@@ -87,50 +125,50 @@ export function resolveNodeExecTimeouts(
         : 0,
     invokeDeadlineMs,
     invokeWaitMs: addSafeTimeoutDelayGraceMs(invokeDeadlineMs, 5_000),
+    ...(recheck && runTimeoutSec <= 0 ? { companionInvokeReserveMs: baseInvokeMs } : {}),
   };
 }
 
 export function createExecToolExecutionTimeoutResolver(
-  defaults?: Pick<
-    ExecToolDefaults,
-    "host" | "backgroundMs" | "timeoutSec" | "allowBackground" | "processToolAvailabilityRef"
-  >,
+  defaults?: ExecToolDefaults,
 ): (args: unknown) => number | undefined {
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(defaults?.timeoutSec);
-  const defaultHost = defaults?.host;
   const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   return (args) => {
     const params = asNonArrayRecord(args);
-    const requestedHost = resolveRequestedExecTarget(params);
-    const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
+    let host;
+    try {
+      host = resolveExecHost(params, defaults);
+    } catch {
+      return undefined;
+    }
     if (host !== "node") {
       if (params.timeoutSeconds != null || params.timeoutMs != null) {
         return undefined;
       }
-      const processAvailable = defaults?.processToolAvailabilityRef?.value !== false;
-      if (params.background === true && processAvailable) {
+      const { required, yieldWindow } = resolveExecWait(
+        params,
+        host,
+        defaults,
+        defaultBackgroundMs,
+      );
+      const timeoutMs = defaultTimeoutSec * 1_000;
+      if (!required && yieldWindow !== null && yieldWindow <= DEFAULT_EXEC_YIELD_MS) {
         return undefined;
       }
-      const timeoutMs = defaultTimeoutSec * 1_000;
-      if (
-        !processAvailable ||
-        params.awaitResults === true ||
-        defaults?.allowBackground === false
-      ) {
-        return timeoutMs;
-      }
-      const yieldMs = clampWithDefault(
-        typeof params.yieldMs === "number" ? params.yieldMs : undefined,
-        defaultBackgroundMs,
-        10,
-        MAX_EXEC_YIELD_MS,
-      );
-      return yieldMs > DEFAULT_EXEC_YIELD_MS ? Math.min(timeoutMs, yieldMs) : undefined;
+      const waitMs =
+        required || yieldWindow === null ? timeoutMs : Math.min(timeoutMs, yieldWindow);
+      return host === "gateway"
+        ? addSafeTimeoutDelayGraceMs(waitMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS)
+        : waitMs;
     }
-    return resolveNodeExecTimeouts(
+    const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
+    const { invokeWaitMs } = resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,
       defaultTimeoutSec,
       "app",
-    ).invokeWaitMs;
+      prepareTimeoutMs,
+    );
+    return addSafeTimeoutDelayGraceMs(invokeWaitMs, prepareTimeoutMs);
   };
 }

@@ -39,11 +39,7 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
-import {
-  buildExecRuntimeErrorOutcome,
-  hasExitWake,
-  MAX_EXEC_YIELD_MS,
-} from "./bash-tools.exec-output.js";
+import { buildExecRuntimeErrorOutcome, hasExitWake } from "./bash-tools.exec-output.js";
 import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import {
   assertSupportedExecParams,
@@ -76,13 +72,13 @@ import {
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
-import { clampWithDefault } from "./bash-tools.shared.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import {
   createExecToolExecutionTimeoutResolver,
   resolveExecDefaultBackgroundMs,
   resolveExecLifetime,
   resolveExecTimeoutDefaults,
+  resolveExecWait,
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
@@ -143,8 +139,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     return storeEnvPromise;
   };
   const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
-  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
-  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -228,18 +222,15 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const sshNodes = defaults?.participationRoot
         ? undefined
         : resolveAgentSshNodes(defaults?.config, agentId);
-      const required = params.awaitResults === true;
-      const requestedYieldMs = required ? undefined : params.yieldMs;
-      const explicitDetachedBackground =
-        params.background === true && host !== "node" && processToolAvailable;
-      const launchesBackground = backgroundAvailable || explicitDetachedBackground;
+      const { backgroundAvailable, startsService, required, requestedYieldMs, yieldWindow } =
+        resolveExecWait(params, host, defaults, defaultBackgroundMs);
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
-      const hookContext = requestPreparation.getExecHookContext(params);
+      const { hookContext, note } = requestPreparation.getExecCallState(params) ?? {};
       const preparedWorkdirState = requestPreparation.getResolvedExecWorkdirPreparedState(params);
 
-      const warnings: string[] = [];
+      const warnings: string[] = note ? [note] : [];
       const getWarningText = () => (warnings.length ? `${warnings.join("\n")}\n\n` : "");
       const approvalWarningText = normalizeOptionalString(defaults?.approvalWarningText);
       if (approvalWarningText) {
@@ -249,13 +240,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = launchesBackground
-        ? params.background === true
-          ? 0
-          : required
-            ? MAX_EXEC_YIELD_MS
-            : clampWithDefault(requestedYieldMs, defaultBackgroundMs, 10, MAX_EXEC_YIELD_MS)
-        : null;
       const elevatedDefaults = defaults?.elevated;
       const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
       const elevatedRequested = elevatedMode !== "off";
@@ -288,10 +272,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             .join("\n"),
         );
       }
-      const startsService = launchesBackground && params.background === true && host !== "node";
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
+        (host === "node" || yieldWindow === null) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."

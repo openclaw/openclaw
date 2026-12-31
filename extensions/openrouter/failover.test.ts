@@ -24,6 +24,11 @@ describe("OpenRouter failover classification", () => {
     ["API key budget limit reached", "billing"],
     ["API key budget limit hit", "billing"],
     ["Provider returned error", "timeout"],
+    [
+      "404 No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy",
+      "route_unavailable",
+    ],
+    ["404 No endpoints found for example/missing.", undefined],
   ] as const)("maps %s to %s", (errorMessage, expected) => {
     expect(classifyOpenRouterFailure(errorMessage, "openrouter")).toBe(expected);
   });

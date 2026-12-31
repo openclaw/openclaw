@@ -19,7 +19,7 @@ async function historyFixture(
   append = true,
   options: { rename?: boolean; unchangedRange?: boolean; merge?: boolean } = {},
 ) {
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -40,7 +40,8 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  await installAgentGitShim(root, process.env.PATH ?? "");
+  env.PATH = [git(root, ["--exec-path"]).trim(), process.env.PATH].join(path.delimiter);
+  await installAgentGitShim(root, env.PATH);
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
@@ -164,7 +165,7 @@ async function historyFixture(
     };
     return { base, linked, invoke, newPacks, requests };
   };
-  return { root, origin: oracle, file, git, reader, shim, env };
+  return { root, origin: oracle, seed, file, git, reader, shim, env };
 }
 
 const historyLock = process.platform === "darwin" ? "lockf" : "flock";
@@ -795,33 +796,83 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
 );
 
 it.skipIf(process.platform === "win32")(
-  "bounds zero-context show patches for one full object ID in shared blobless clones",
+  "bounds two-object diff stats in shared blobless clones without repeating probes",
   () =>
     withHistoryFixture(async ({ root, origin, file, git, reader }) => {
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      const older = git(origin, ["rev-parse", `${tip}~3`]).trim();
+      const statArgs = ["diff", "--stat", older, tip];
+      const traceStat = async (name: string, command: string[], cwd = linked, offline = false) => {
+        const trace = path.join(root, `stat-${name}.trace`);
+        const result = await invoke(command, cwd, {
+          GIT_TRACE2_EVENT: trace,
+          GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe(git(origin, command));
+        const starts = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; sid: string; argv?: string[] })
+          .filter(({ event, sid }) => event === "start" && !sid.includes("/"))
+          .map(({ argv }) => argv ?? []);
+        const diff = starts.find((args) => args.includes("diff") && args.includes("--stat"));
+        expect(diff).toBeDefined();
+        return {
+          settings: diff?.filter((arg) => arg.startsWith("core.packedGit")),
+          probes: starts.filter((args) => args.some((arg) => arg.includes("partialclonefilter")))
+            .length,
+        };
+      };
+      const bounded = {
+        settings: ["core.packedGitLimit=256m", "core.packedGitWindowSize=32m"],
+        probes: 1,
+      };
+      expect(await traceStat("first", statArgs)).toEqual(bounded);
+      expect(await traceStat("warm", statArgs)).toEqual(bounded);
+      expect(await traceStat("offline", statArgs, linked, true)).toEqual(bounded);
+      expect((await traceStat("path", [...statArgs, "--", file])).settings).toEqual([]);
+      expect((await traceStat("ordinary", statArgs, origin)).settings).toEqual([]);
+      git(base, ["config", "core.packedGitLimit", "96m"]);
+      expect((await traceStat("local", statArgs)).settings).toEqual([
+        "core.packedGitWindowSize=32m",
+      ]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "bounds zero-context show patches for one full object ID in shared blobless clones",
+  () =>
+    withHistoryFixture(async ({ root, origin, seed, file, git, reader }) => {
+      const { base, linked, invoke } = await reader();
+      const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
+      const sibling = path.join(root, "nested", "sibling");
+      git(base, ["worktree", "add", "--detach", "--no-checkout", sibling]);
+      git(base, ["remote", "set-url", "origin", path.relative(linked, origin)]);
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
+          GIT_EXEC_PATH: root,
           GIT_TRACE2_EVENT: trace,
           GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
         });
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(cwd, args));
-        const commands = (await fs.readFile(trace, "utf8"))
+        const direct = (await fs.readFile(trace, "utf8"))
           .trim()
           .split("\n")
-          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
-          .filter(({ event }) => event === "start")
+          .map((line) => JSON.parse(line) as { event: string; sid: string; argv?: string[] })
+          // The fixture clears inherited Trace2 IDs. A lazy fetch can re-enter the shim
+          // and probe config again. Git gives those descendants a slash in their ID.
+          .filter(({ event, sid }) => event === "start" && !sid.includes("/"))
           .map(({ argv }) => argv ?? []);
-        const show = commands.find((argv) => argv.includes("show"));
+        const show = direct.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
-          // Fetch helpers can also read config. Count the shim's partial-clone
-          // lookup without charging unrelated queries to the show command.
-          probes: commands.filter((argv) =>
+          probes: direct.filter((argv) =>
             argv.some(
               (arg, index) =>
                 arg === "--get-regexp" && argv[index + 1]?.includes("partialclonefilter"),
@@ -834,6 +885,8 @@ it.skipIf(process.platform === "win32")(
         probes: 1,
       };
       expect(await traceShow("missing", patch)).toEqual(bounded);
+      const older = git(origin, ["rev-parse", `${tip}~3`]).trim();
+      expect(await traceShow("sibling", [...patch.slice(0, -1), older], sibling)).toEqual(bounded);
       expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
         bounded,
       );
@@ -858,6 +911,19 @@ it.skipIf(process.platform === "win32")(
         settings: [],
         probes: 0,
       });
+
+      const submodule = path.join(linked, "dep");
+      await fs.cp(seed, submodule, { recursive: true });
+      git(linked, ["submodule", "add", origin, "dep"]);
+      git(linked, [...fixtureAuthor, "commit", "-m", "add submodule"]);
+      git(linked, ["update-index", "--cacheinfo", `160000,${tip},dep`]);
+      git(linked, [...fixtureAuthor, "commit", "-m", "advance submodule"]);
+      const relative = path.relative(linked, origin);
+      git(submodule, ["remote", "set-url", "origin", relative]);
+      git(linked, ["config", "diff.submodule", "log"]);
+      const advance = git(linked, ["rev-parse", "HEAD"]).trim();
+      await traceShow("submodule", ["show", "--format=", "-U0", advance]);
+      expect(git(submodule, ["config", "--local", "remote.origin.url"]).trim()).toBe(relative);
     }),
 );
 

@@ -13,6 +13,7 @@ import type { SessionEntry } from "../../src/config/sessions/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { createMeasureRecipient } from "./gateway-measure-recipient.ts";
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
@@ -104,28 +105,7 @@ const profiles = Array.from({ length: 20 }, (_, i) =>
 );
 await prepareUserProfileCatalog();
 const clients = profiles.map((profile, i): GatewayClient => {
-  const client: GatewayClient = {
-    connId: `connection-${i}`,
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: {
-        id: "openclaw-control-ui",
-        version: "synthetic",
-        platform: "node",
-        mode: "webchat",
-      },
-      role: "operator",
-      scopes: ["operator.read", "operator.write"],
-    },
-    authenticatedUserId: profile.id,
-    authenticatedUserProfile: {
-      profileId: profile.id,
-      displayName: null,
-      hasAvatar: false,
-      updatedAt: 1,
-    },
-  };
+  const client = createMeasureRecipient(`connection-${i}`, profile.id);
   prepareGatewayRecipientProfile(client);
   return client;
 });

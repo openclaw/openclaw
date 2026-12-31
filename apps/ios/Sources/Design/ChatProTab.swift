@@ -35,9 +35,35 @@ private struct ChatUncoveredAction: ViewModifier {
     let action: () -> Void
 
     func body(content: Content) -> some View {
-        content.onChange(of: self.isReady && !self.isObscured) { _, canAct in
+        content.onChange(of: self.isReady && !self.isObscured, initial: true) { _, canAct in
             if canAct { self.action() }
         }
+    }
+}
+
+@MainActor
+struct ChatDesktopPresentations {
+    private var shown = Set<OpenClawQuestionDesktopHandoff>()
+
+    func automatic(in model: OpenClawChatViewModel) -> OpenClawQuestionDesktopHandoff? {
+        // A submitting card is still active. A later card can become pending
+        // again on failure, but it must not jump the queue after Back.
+        guard let first = model.activeDesktopHandoffs.first,
+              first == model.pendingDesktopHandoffs.first, !self.shown.contains(first)
+        else { return nil }
+        return first
+    }
+
+    mutating func record(_ handoff: OpenClawQuestionDesktopHandoff, cards: [OpenClawQuestionCardModel]) {
+        // A reconnect can suspend a handoff without resolving its card. Remember
+        // both manual and automatic opens until the corresponding request ends.
+        let unresolved = Set(cards.filter { [.pending, .submitting].contains($0.status()) }.map(\.id))
+        self.shown = self.shown.filter { unresolved.contains($0.requestID) && $0.id != handoff.id }
+        self.shown.insert(handoff)
+    }
+
+    mutating func interrupt(_ handoff: OpenClawQuestionDesktopHandoff) {
+        self.shown.remove(handoff)
     }
 }
 
@@ -73,14 +99,19 @@ struct ChatProTab: View {
             reasoningVisible: reasoningVisible)
     }
 
+    private var isWaitingForAlertChat: Bool {
+        guard let launch = self.appModel.completionLaunch else { return false }
+        return launch != .deferred
+    }
+
     private var viewModel: OpenClawChatViewModel? {
-        self.appModel.chatPresentation.viewModel
+        self.isWaitingForAlertChat ? nil : self.appModel.chatPresentation.viewModel
     }
 
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
     @State private var desktopOwnerID: UUID?
     @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
-    @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
+    @State private var desktopPresentations = ChatDesktopPresentations()
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
     @State private var compactToolbarInset: CGFloat = 0
@@ -132,13 +163,14 @@ struct ChatProTab: View {
         }
     }
 
+    @State private var transcriptLinks = TranscriptLinkOpener()
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
     var onDesktopVisibilityChange: ((Bool) -> Void)?
-    @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
+    @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges?)?
     @State private var changesAvailable: ChatChangesAvailability?
 
     private var changesAvailability: ChatChangesAvailability? {
@@ -150,6 +182,10 @@ struct ChatProTab: View {
             target: model.currentSessionTarget,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
             presentationID: self.appModel.chatPresentation.presentationID)
+    }
+
+    private var checkoutHasActiveRun: Bool {
+        self.appModel.chatPresentation.activeSessionPresentation?.checkout?.hasActiveRun == true
     }
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -214,14 +250,11 @@ struct ChatProTab: View {
                 self.hasOpenedVideoCall = false
             }
         }
-        .onAppear {
-            self.isChatVisible = true
-            self.presentPendingDesktopIfNeeded()
-        }
+        .onAppear { self.isChatVisible = true }
         .onDisappear { self.isChatVisible = false }
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
-                if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = nil }
+                if self.showsQuestionDesktop { self.desktopPresentations.interrupt(desktopHandoff) }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
             }
@@ -254,7 +287,7 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .modifier(ChatUncoveredAction(isReady: self.isReadyForQuestionDesktop) {
+        .modifier(ChatUncoveredAction(isReady: self.automaticDesktopHandoff != nil) {
             self.presentPendingDesktopIfNeeded()
         })
         .task {
@@ -286,8 +319,16 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
     }
 
-    private var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.viewModel?.pendingDesktopHandoffs ?? []
+    private var eligibleDesktopModel: OpenClawChatViewModel? {
+        guard self.isReadyForQuestionDesktop, let model = self.viewModel,
+              self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+        else { return nil }
+        return model
+    }
+
+    private var automaticDesktopHandoff: OpenClawQuestionDesktopHandoff? {
+        guard let model = self.eligibleDesktopModel else { return nil }
+        return self.desktopPresentations.automatic(in: model)
     }
 
     private var canPresentQuestionDesktop: Bool {
@@ -306,24 +347,27 @@ struct ChatProTab: View {
         self.desktopCommand = nil
         self.desktopHandoff = nil
         self.hideQuestionDesktop()
-        self.lastAutomaticallyPresentedDesktop = nil
+        self.desktopPresentations = ChatDesktopPresentations()
         self.presentPendingDesktopIfNeeded()
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
-              let handoff = self.pendingDesktopHandoffs.first,
-              handoff != self.lastAutomaticallyPresentedDesktop
+        guard !self.isChatObscured, !self.isQuestionDesktopVisible,
+              let handoff = self.automaticDesktopHandoff
         else { return }
-        self.openQuestionDesktop(handoff)
-        if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = handoff }
+        self.showQuestionDesktop(handoff)
     }
 
     private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
-        guard self.canPresentQuestionDesktop,
-              self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
-              self.pendingDesktopHandoffs.contains(handoff)
+        guard !self.isChatObscured,
+              self.eligibleDesktopModel?.pendingDesktopHandoffs.contains(handoff) == true
         else { return }
+        self.showQuestionDesktop(handoff)
+    }
+
+    private func showQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
+        // An expired command may leave the visibility flag set. Record only accepted opens.
+        self.desktopPresentations.record(handoff, cards: self.viewModel?.visibleQuestionCards ?? [])
         self.desktopCommand = nil
         self.desktopHandoff = handoff
         self.desktopOwnerID = self.appModel.chatPresentation.presentationID
@@ -460,7 +504,8 @@ struct ChatProTab: View {
 
     /// Beside the system's vertical bar, the navigation bar draws the title and the agent's avatar leads it.
     private var showsTitleInNavigationBar: Bool {
-        self.usesVerticalToolbar && self.childKey == nil && self.viewModel?.isNewChatDraft != true
+        !self.isWaitingForAlertChat && self.usesVerticalToolbar && self.childKey == nil &&
+            self.viewModel?.isNewChatDraft != true
     }
 
     /// The floating header centers the main chat's agent. System bars show every chat's agent beside its title.
@@ -468,10 +513,10 @@ struct ChatProTab: View {
         self.isMainChat && !self.usesNativeToolbar
     }
 
-    private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
+    private var sessionLinkAvailability: OpenClawChatSessionLinkAvailability? {
         guard self.selectLinkedSession != nil else { return nil }
-        return { url in
-            self.appModel.transcriptSessionLink(url).map { !self.unavailableSessionLinks.contains($0) }
+        return .init(unavailable: self.unavailableSessionLinks) { [unavailable = self.unavailableSessionLinks] url in
+            self.appModel.transcriptSessionLink(url).map { !unavailable.contains($0) }
         }
     }
 
@@ -557,17 +602,10 @@ struct ChatProTab: View {
                 \.openClawForwardedSession,
                 self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })
             .environment(\.openClawChatSessionLinkAvailable, self.sessionLinkAvailability)
-            .environment(\.openURL, OpenURLAction { url in
-                if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
-                    self.linkedSession = link
-                    return .handled
-                }
-                guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
-                self.linkedAutomation = AutomationLinkTarget(
-                    id: job,
-                    gatewayID: self.appModel.chatTranscriptCacheGatewayID)
-                return .handled
-            })
+            .environment(\.openURL, self.transcriptLinks.action(
+                app: self.appModel,
+                session: self.selectLinkedSession == nil ? nil : self.$linkedSession,
+                automation: self.$linkedAutomation))
             .task(id: self.linkedSession) { await self.openLinkedSession() }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
@@ -597,11 +635,12 @@ struct ChatProTab: View {
                 try? await Task.sleep(for: .seconds(3))
                 self.viewModel?.input = arguments[flag + 1]
             }
-            .task(id: self.checkoutRead) {
-                self.checkoutChanges = nil
-                guard let read = self.checkoutRead, let changes = await read.changes(in: self.appModel),
-                      !Task.isCancelled else { return }
-                self.checkoutChanges = (read, changes)
+            .task(id: ChatInfoCheckoutRefresh(read: self.checkoutRead, hasActiveRun: self.checkoutHasActiveRun)) {
+                let read = self.checkoutRead
+                if self.checkoutChanges?.read != read { self.checkoutChanges = nil }
+                guard let read, self.checkoutChanges == nil || !self.checkoutHasActiveRun else { return }
+                guard let summary = await read.summary(in: self.appModel), !Task.isCancelled else { return }
+                self.checkoutChanges = (read, ChatInfoCheckoutChanges(summary: summary))
             }
             .task(id: self.changesAvailability) {
                 self.changesAvailable = nil
@@ -639,9 +678,11 @@ struct ChatProTab: View {
                     assistantName: self.agentDisplayName,
                     userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
-                    .environment(\.openClawChatSessionLinkAvailable) { url in
-                        self.sessionLinkAvailability?(url) == false ? false : nil
-                    }
+                    .environment(
+                        \.openClawChatSessionLinkAvailable,
+                        .init(unavailable: self.unavailableSessionLinks) { url in
+                            self.sessionLinkAvailability?(url) == false ? false : nil
+                        })
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
@@ -750,12 +791,16 @@ struct ChatProTab: View {
                             height: OpenClawProMetric.compactControlSize)
                         .accessibilityHidden(true)
                 }
-                self.headerAgentIdentity
-                    .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
-                    // Over the identity's frame, so the main chat's agent stays centered.
-                    .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
-                if !self.isMainChat { self.peoplePill }
-                if self.offersChatActions { self.chatActionsMenu }
+                if self.isWaitingForAlertChat {
+                    Spacer()
+                } else {
+                    self.headerAgentIdentity
+                        .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
+                        // Over the identity's frame, so the main chat's agent stays centered.
+                        .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
+                    if !self.isMainChat { self.peoplePill }
+                    if self.offersChatActions { self.chatActionsMenu }
+                }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
             .padding(.vertical, 4)
@@ -768,23 +813,25 @@ struct ChatProTab: View {
         if let headerSidebarAction {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
-        ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
-            self.headerAgentIdentity.modifier(self.coveredBarItem)
-        }
-        .axisBehavior(.horizontalOnly)
-        .sharedBackgroundVisibility(.hidden)
-        if self.viewModel?.sessionViewers.isEmpty == false {
-            ToolbarItem(placement: .topBarTrailing) {
-                self.peoplePill.modifier(self.coveredBarItem)
+        if !self.isWaitingForAlertChat {
+            ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
+                self.headerAgentIdentity.modifier(self.coveredBarItem)
             }
+            .axisBehavior(.horizontalOnly)
             .sharedBackgroundVisibility(.hidden)
-        }
-        if self.offersChatActions {
-            ToolbarItem(placement: .topBarTrailing) {
-                self.chatActionsMenu.modifier(self.coveredBarItem)
+            if self.viewModel?.sessionViewers.isEmpty == false {
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.peoplePill.modifier(self.coveredBarItem)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
-            .axisBehavior(.verticalPreferred)
-            .sharedBackgroundVisibility(.hidden)
+            if self.offersChatActions {
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.chatActionsMenu.modifier(self.coveredBarItem)
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
+            }
         }
     }
 
@@ -827,7 +874,7 @@ struct ChatProTab: View {
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
-                isAttachmentInputEnabled: self.gatewayConnected || self.canQueueOffline,
+                allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -857,9 +904,9 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
-                .environment(\.openClawChatPluginTile) { id, name in
+                .environment(\.openClawChatPluginTile, OpenClawChatPluginTile { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
-                }
+                })
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :
@@ -894,12 +941,17 @@ struct ChatProTab: View {
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
-            OpenClawProBackground()
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    if !self.usesNativeToolbar {
-                        self.chatHeader.toastTopBar().padding(.top, OpenClawChatView.headerTopPadding)
-                    }
+            VStack(spacing: 0) {
+                if !self.usesNativeToolbar {
+                    self.chatHeader.toastTopBar().padding(.top, OpenClawChatView.headerTopPadding)
                 }
+                if self.isWaitingForAlertChat {
+                    OpenClawChatView.loadingTranscript.padding(.top, self.compactToolbarInset)
+                } else {
+                    Color.clear
+                }
+            }
+            .background(OpenClawProBackground())
         }
     }
 
@@ -1240,7 +1292,8 @@ struct ChatProTab: View {
         ChatActionsMenu(
             viewModel: self.viewModel,
             isMainChat: self.isMainChat,
-            hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
+            // The button that opens the page needs a horizontal bar.
+            hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false && !self.usesVerticalToolbar,
             isDisabled: self.areSessionActionsDisabled,
             canStartNewChat: self.canStartNewChat,
             newChat: {
