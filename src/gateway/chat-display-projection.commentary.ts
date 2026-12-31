@@ -14,6 +14,14 @@ import {
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
+const commentaryMediaTypes = new Set<unknown>([
+  "image",
+  "audio",
+  "video",
+  "attachment",
+  "attachment_error",
+]);
+
 export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
   const hasExplicitPhasedText = content.some((block) => {
     const entry = readObjectRecord(block);
@@ -24,13 +32,15 @@ export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknow
   if (!hasExplicitPhasedText) {
     return content;
   }
+  let inCommentary = false;
   const filtered = content.filter((block) => {
     const entry = readObjectRecord(block);
-    return (
-      !entry ||
-      !isAssistantTextContentType(entry.type) ||
-      parseAssistantTextSignature(entry)?.phase === "final_answer"
-    );
+    if (!entry || !isAssistantTextContentType(entry.type)) {
+      return !inCommentary || !commentaryMediaTypes.has(entry?.type);
+    }
+    const phase = parseAssistantTextSignature(entry)?.phase;
+    inCommentary = phase === "commentary";
+    return phase === "final_answer";
   });
   return filtered.length === content.length ? content : filtered;
 }
@@ -78,10 +88,7 @@ export function projectAssistantCommentaryFallbacks(
       continue;
     }
     if (!isAssistantTextContentType(content.type)) {
-      if (
-        group &&
-        ["image", "audio", "video", "attachment", "attachment_error"].includes(String(content.type))
-      ) {
+      if (group && commentaryMediaTypes.has(content.type)) {
         group.content.push(content);
         group.sourceBlocks.push(block);
       }

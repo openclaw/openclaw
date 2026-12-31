@@ -9,6 +9,20 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import {
+  type AssistantPhase,
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+  resolveAssistantContentPhase,
+} from "./assistant-text-signature.js";
+
+export {
+  type AssistantPhase,
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+};
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
@@ -21,57 +35,11 @@ export function extractFirstTextBlock(message: unknown): string | undefined {
     : undefined;
 }
 
-export type AssistantPhase = "commentary" | "final_answer";
-type AssistantTextBlock = AssistantTextSignatureBlock &
-  Record<string, unknown> & { type: string; text: string };
-
-type AssistantTextSignature = { id?: string; phase?: AssistantPhase } | null;
-type AssistantTextSignatureBlock = { textSignature?: unknown };
-
-const assistantTextSignatureCache = new WeakMap<
-  object,
-  { text: unknown; result: AssistantTextSignature }
->();
-
-export function isAssistantTextContentBlockType(value: unknown): boolean {
-  return value === "text" || value === "input_text" || value === "output_text";
-}
-
-export function normalizeAssistantPhase(value: unknown): AssistantPhase | undefined {
-  return value === "commentary" || value === "final_answer" ? value : undefined;
-}
-
-export function parseAssistantTextSignature(
-  block: AssistantTextSignatureBlock,
-): AssistantTextSignature {
-  const value = block.textSignature;
-  const cached = assistantTextSignatureCache.get(block);
-  if (cached && cached.text === value) {
-    return cached.result;
-  }
-  let result: AssistantTextSignature;
-  if (typeof value !== "string" || value.trim().length === 0) {
-    result = null;
-  } else if (!value.startsWith("{")) {
-    result = { id: value };
-  } else {
-    try {
-      const parsed = JSON.parse(value) as { id?: unknown; phase?: unknown; v?: unknown };
-      const phase = normalizeAssistantPhase(parsed.phase);
-      result =
-        parsed.v === 1
-          ? {
-              ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
-              ...(phase ? { phase } : {}),
-            }
-          : null;
-    } catch {
-      result = null;
-    }
-  }
-  assistantTextSignatureCache.set(block, { text: value, result });
-  return result;
-}
+type AssistantTextBlock = Record<string, unknown> & {
+  type: string;
+  text: string;
+  textSignature?: unknown;
+};
 
 export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {
   const entry = asOptionalObjectRecord(message);
@@ -85,21 +53,7 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   if (!Array.isArray(entry.content)) {
     return undefined;
   }
-  let explicitPhase: AssistantPhase | undefined;
-  for (const block of entry.content) {
-    const record = asOptionalObjectRecord(block);
-    if (!record || !isAssistantTextContentBlockType(record.type)) {
-      continue;
-    }
-    const phase = parseAssistantTextSignature(record)?.phase;
-    if (phase) {
-      if (explicitPhase && explicitPhase !== phase) {
-        return undefined;
-      }
-      explicitPhase = phase;
-    }
-  }
-  return explicitPhase;
+  return resolveAssistantContentPhase(entry.content);
 }
 
 export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {
