@@ -527,6 +527,52 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
           "memory/2026-01-12.md",
         ]);
+        await manager.sync({ reason: "cli" });
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps indexed notes of a subfolder that becomes unreadable while indexing its readable siblings",
+  async () => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, "entry.md"), "Alpha locked note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [shared],
+    });
+    await publishIndex(cfg);
+    await fs.chmod(locked, 0o000);
+    try {
+      await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+      const manager = await fixture.getFreshManager(cfg, "cli");
+      try {
+        await manager.sync({ reason: "cli" });
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
+        ]);
+        await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
+          "shared/locked/entry.md is indexed but its folder cannot be read",
+        );
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
+        ]);
       } finally {
         await closeManager(manager);
       }

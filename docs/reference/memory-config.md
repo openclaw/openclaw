@@ -457,6 +457,7 @@ OpenClaw can add up to three short memories to an interactive turn when they mat
 - Paths can be absolute or workspace-relative. Directories are scanned recursively.
 - `pattern` is a glob relative to that directory, with `/` separators. Dotfiles need an explicit pattern such as `.*.md` or `.notes/**/*.md`.
 - Symlinks are skipped. Configure the real absolute path instead. `openclaw memory status` names a configured root that is a symlink.
+- A subfolder OpenClaw cannot open is skipped, and the rest of the directory is still indexed. Notes already indexed from that subfolder stay in the index as last indexed, and `openclaw memory status` names it. A full rebuild stops instead of dropping those notes: make the subfolder readable, or remove it from the memory paths, then rebuild.
 - For notes shared between workspaces, keep each workspace's `memory/` directory local and add the shared directory's real path to `extraPaths`.
 
 **`evergreen: true`** stops matching files from losing rank as they age. It does not affect `memory/YYYY-MM-DD*.md` daily notes and needs no reindex.

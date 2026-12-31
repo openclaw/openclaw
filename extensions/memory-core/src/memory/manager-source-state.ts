@@ -34,6 +34,22 @@ type MemorySourceDatabase = {
   };
 };
 
+export function isUnderUnreadableMemoryDirectory(
+  rowPath: string,
+  unreadableDirectories: ReadonlySet<string>,
+): boolean {
+  for (const directory of unreadableDirectories) {
+    if (directory === "" || rowPath === directory || rowPath.startsWith(`${directory}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function describeUnreadableMemoryDirectory(directory: string): string {
+  return `memory folder "${directory || "."}" cannot be read; its notes stay as last indexed until it is readable again`;
+}
+
 type MemorySourceInspection = {
   source: MemorySource;
   dirty: boolean;
@@ -49,6 +65,7 @@ export async function resolveMemorySourceFileEntries(params: {
   concurrency: number;
   signal?: AbortSignal;
   onSkippedSymlinkRoot?: (root: string) => void;
+  onUnreadableDirectory?: (relativePath: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemoryFileEntry[]> {
   params.signal?.throwIfAborted();
@@ -58,6 +75,8 @@ export async function resolveMemorySourceFileEntries(params: {
     params.settings.multimodal,
     params.onSkippedSymlinkRoot,
     params.settings.excludePaths,
+    undefined,
+    params.onUnreadableDirectory,
   );
   const entries = await runWithConcurrency(
     files.map((file) => async () => {
@@ -85,27 +104,35 @@ export async function inspectMemorySourceState(params: {
   files?: MemoryWorkspaceFiles;
 }): Promise<MemorySourceInspection> {
   const skippedRoots = new Set<string>();
+  const unreadableDirectories = new Set<string>();
   const entries = await resolveMemorySourceFileEntries({
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
+    onUnreadableDirectory: (directory) => unreadableDirectories.add(directory),
   });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
-  const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
+  const indexedByPath = new Map(
+    indexedRows
+      .filter((row) => !isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories))
+      .map((row) => [row.path, row]),
+  );
+  const eligible = entries.length + indexedRows.length - indexedByPath.size;
   return {
     source: "memory",
     dirty:
       indexedByPath.size !== entries.length ||
       entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
-    eligible: entries.length,
+    eligible,
     issues: [
-      ...(entries.length === 0 ? ["no eligible memory files found"] : []),
+      ...(eligible === 0 ? ["no eligible memory files found"] : []),
       ...Array.from(
         skippedRoots,
         (root) =>
           `extra path "${root}" is a symlink root; symlinked roots are not traversed, so configure its resolved absolute directory instead`,
       ),
+      ...Array.from(unreadableDirectories, describeUnreadableMemoryDirectory),
     ],
   };
 }
