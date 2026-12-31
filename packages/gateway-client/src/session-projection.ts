@@ -218,7 +218,7 @@ function readSnapshotThinking(message: unknown): string | undefined {
 function entryMatches(
   left: SessionProjectionEntry,
   right: SessionProjectionEntry,
-  allowSnapshotPromotion = false,
+  snapshot?: { run: SessionProjectionRun | undefined },
 ): boolean {
   const leftSegment = readAssistantStreamSegmentIdentity(left.message);
   const rightSegment = readAssistantStreamSegmentIdentity(right.message);
@@ -289,10 +289,16 @@ function entryMatches(
     ) {
       if (!isToolUsePersistedFinalRow(durableEntry.message)) {
         const thinking =
-          allowSnapshotPromotion && !hasDisplayableSessionMessage(provisionalEntry.message)
+          snapshot?.run &&
+          snapshot.run.status !== "streaming" &&
+          !hasDisplayableSessionMessage(provisionalEntry.message)
             ? readSnapshotThinking(provisionalEntry.message)
             : undefined;
-        return thinking === undefined || thinking === readSnapshotThinking(durableEntry.message);
+        return (
+          thinking === undefined ||
+          (!hasDisplayableSessionMessage(durableEntry.message) &&
+            thinking === readSnapshotThinking(durableEntry.message))
+        );
       }
       const durableContent = readFinalContentIdentity(durableEntry.message);
       if (
@@ -306,7 +312,7 @@ function entryMatches(
   const persisted = left.identity;
   const observed = right.identity;
   if (
-    allowSnapshotPromotion &&
+    snapshot &&
     right.live &&
     persisted &&
     observed &&
@@ -450,9 +456,9 @@ export function reconcileSessionProjectionSnapshot(
     ) {
       continue;
     }
-    const matches = entries.filter((entry) => entryMatches(entry, current, true));
-    const uniqueMatch = matches.length === 1 ? matches[0] : undefined;
     const run = current.identity?.runId ? runs[current.identity.runId] : undefined;
+    const matches = entries.filter((entry) => entryMatches(entry, current, { run }));
+    const uniqueMatch = matches.length === 1 ? matches[0] : undefined;
     const terminalMatch = findUniqueSnapshotTerminalMatch(current, matches, run, entries);
     if (
       (uniqueMatch &&
@@ -487,7 +493,7 @@ export function reconcileSessionProjectionSnapshot(
       sameTranscriptIdentity(entry.identity, inferred.matchedIdentity),
     );
     const visible = options.shouldIncludeMessage?.(inferred.entry.message) !== false;
-    const matches = entries.filter((entry) => entryMatches(entry, inferred.entry, true));
+    const matches = entries.filter((entry) => entryMatches(entry, inferred.entry, { run }));
     const terminalMatch = findUniqueSnapshotTerminalMatch(inferred.entry, matches, run, entries);
     if (candidateRemains && visible && terminalMatch?.inferred) {
       continue;
