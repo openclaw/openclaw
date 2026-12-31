@@ -522,8 +522,15 @@ describe("A2A task reads", () => {
         : reply(rpc.id, { task: result });
     });
     const reassigned = { id: "task-1", contextId: "ctx-oc-alpha" };
+    const answerTo = (message: string) =>
+      vi.waitFor(() => {
+        const answer = answers.get(message);
+        expect(answer).toBeDefined();
+        return answer!;
+      });
     return {
       reassigned,
+      answerTo,
       send: async (message: string, sessionId: string) => {
         const sent = handleA2aTaskAction({
           ...f.context,
@@ -531,8 +538,8 @@ describe("A2A task reads", () => {
           params: { to: "alpha", message },
         });
         sent.catch(() => undefined);
-        await vi.waitFor(() => expect(answers.has(message)).toBe(true));
-        return { sent, answer: (result: object | Error) => answers.get(message)!.resolve(result) };
+        const answer = await answerTo(message);
+        return { sent, answer: (result: object | Error) => answer.resolve(result) };
       },
     };
   }
@@ -576,14 +583,64 @@ describe("A2A task reads", () => {
     },
   );
 
-  it("rejects a payload without text before it reaches the peer", async () => {
+  it("leaves voice, media and unsupported fields to core's text fallback", async () => {
     const f = fixture();
-    const send = a2aChannelPlugin.message!.send!.payload!;
-    const payload = { mediaUrl: "file:///voice.ogg", audioAsVoice: true };
-    await expect(
-      Promise.resolve().then(() => send({ cfg: f.cfg, to: "alpha", text: "", payload })),
-    ).rejects.toThrow("A2A sends only text");
-    expect(f.fetchMock).not.toHaveBeenCalled();
+    const normalize = (payload: ReplyPayload) =>
+      a2aChannelPlugin.outbound!.normalizePayload!({ payload, cfg: f.cfg });
+    const media = { mediaUrl: "file:///voice.ogg", text: "Listen" };
+    const channelData = { a2a: { sendId: "prepared" } };
+    expect(normalize({ ...media, audioAsVoice: true })).toEqual(media);
+    expect(normalize({ ...media, channelData })).toEqual(media);
+    expect(normalize({ text: "Hi", videoAsNote: true, channelData: { other: {} } })).toEqual({
+      text: "Hi",
+    });
+  });
+
+  it("checks the receipt again when a send starts before the read reaches the peer", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    const held = heldAnswers(f);
+    f.methods.length = 0;
+    let send: Promise<unknown> | undefined;
+    f.assertCurrent.mockImplementationOnce(() => {
+      const request = { cfg: f.cfg, to: "alpha", text: "second" };
+      send = Promise.resolve(a2aChannelPlugin.message!.send!.text!(request));
+    });
+    const refused = expect(f.read()).rejects.toThrow("requires the readId");
+    (await held.answerTo("second")).resolve(held.reassigned);
+    await Promise.all([refused, send]);
+    expect(f.methods).toEqual(["SendMessage"]);
+  });
+
+  it("bounds the disputed tasks it remembers while sends overlap", async () => {
+    const f = fixture();
+    const held = heldAnswers(f);
+    const open = await held.send("open", "incarnation-1");
+    for (let index = 0; index <= 1001; index += 1) {
+      const sent = await held.send(`send-${index}`, `other-${index}`);
+      sent.answer({ id: `task-${index + 10}`, contextId: "ctx-oc-alpha" });
+      await sent.sent;
+    }
+    open.answer(held.reassigned);
+    expect((await open.sent).details).toMatchObject({ readAvailable: false });
+    const fresh = await held.send("fresh", "incarnation-1");
+    fresh.answer(held.reassigned);
+    expect((await fresh.sent).details).toMatchObject({ readAvailable: true });
+  });
+
+  it.each([
+    ["ECONNREFUSED", true],
+    ["ECONNRESET", false],
+  ])("after a send fails with %s, earlier read IDs work: %s", async (code, readable) => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    const cause = Object.assign(new Error(code), { code });
+    f.fetchMock.mockRejectedValueOnce(new TypeError("fetch failed", { cause }));
+    await expect(handleA2aTaskAction(f.context)).rejects.toThrow();
+    const read = f.read();
+    await (readable
+      ? expect(read).resolves.toMatchObject({ details: { taskId: "task-1" } })
+      : expect(read).rejects.toThrow("requires the readId"));
   });
 
   it("runs reads beside the read IDs, where no Gateway result can be replayed", () => {
@@ -890,7 +947,7 @@ describe("A2A task reads", () => {
     },
   );
 
-  it("checks the caller once per read and keeps the transport error", async () => {
+  it("checks the caller up to the request and keeps the transport error", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.assertCurrent.mockClear();
@@ -900,7 +957,7 @@ describe("A2A task reads", () => {
     });
 
     await expect(f.read()).rejects.toThrow("fixture peer unavailable");
-    expect(f.assertCurrent).toHaveBeenCalledOnce();
+    expect(f.assertCurrent).toHaveBeenCalledTimes(2);
 
     await expect(f.read()).rejects.toThrow("authority revoked");
     expect(f.fetchMock).toHaveBeenCalledOnce();

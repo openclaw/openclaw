@@ -14,7 +14,6 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isTrustedProxyAddress } from "openclaw/plugin-sdk/core";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as writeJsonResponse } from "openclaw/plugin-sdk/http-response-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
@@ -52,7 +51,7 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
-import { dropEmptyTaskSend, filterA2aReplyPayload } from "./reply-payload.js";
+import { limitToA2aDelivery, filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
 import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
@@ -162,22 +161,15 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
   send: {
     text: ({ cfg, accountId, to, text, assertDirectAdapterHandoff }) =>
       sendA2aMessage({ cfg, accountId, to, text, assertDirectAdapterHandoff }),
-    payload: async ({ cfg, accountId, to, text, assertDirectAdapterHandoff, payload }) => {
-      if (!text.trim()) {
-        throw new PlatformMessageNotDispatchedError(
-          "A2A sends only text, and this message has none.",
-          { cause: undefined, retryable: false },
-        );
-      }
-      return await sendA2aMessage({
+    payload: ({ cfg, accountId, to, text, assertDirectAdapterHandoff, payload }) =>
+      sendA2aMessage({
         cfg,
         accountId,
         to,
         text,
         assertDirectAdapterHandoff,
         sendId: asOptionalRecord(payload.channelData?.a2a)?.sendId,
-      });
-    },
+      }),
   },
 });
 
@@ -617,7 +609,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
   outbound: {
     base: {
       deliveryMode: "direct",
-      normalizePayload: ({ payload }) => dropEmptyTaskSend(payload),
+      normalizePayload: ({ payload }) => limitToA2aDelivery(payload),
     },
     attachedResults: {
       channel: A2A_CHANNEL_ID,

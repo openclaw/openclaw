@@ -35,7 +35,19 @@ function isExpired({ createdAt }: { createdAt: number }): boolean {
 
 function dropReceipt(readId: string, { peerScope, taskId }: TaskReceipt): void {
   receipts.delete(readId);
-  unsettledPeers.get(peerScope)?.closedTasks.add(taskId);
+  closeTask(peerScope, taskId);
+}
+
+function closeTask(peerScope: string, taskId: string): void {
+  const peer = unsettledPeers.get(peerScope);
+  if (!peer || peer.closed || !isStorablePeerId(taskId)) {
+    return;
+  }
+  peer.closedTasks.add(taskId);
+  if (peer.closedTasks.size > MAX_ENTRIES) {
+    peer.closedTasks.clear();
+    peer.closed = true;
+  }
 }
 
 function dropOldest<T>(
@@ -157,9 +169,7 @@ export function revokeTaskReceipts(peerScope: string, taskId: string): void {
       dropReceipt(readId, receipt);
     }
   }
-  if (isStorablePeerId(taskId)) {
-    unsettledPeers.get(peerScope)?.closedTasks.add(taskId);
-  }
+  closeTask(peerScope, taskId);
 }
 
 export function revokePeerReceipts(peerScope: string): void {
@@ -188,6 +198,14 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
       unsettledPeers.delete(peerScope);
     }
   });
+}
+
+export function isSettledReceipt(readId: string, receipt: TaskReceipt | undefined): boolean {
+  return (
+    receipt !== undefined &&
+    receipts.get(readId) === receipt &&
+    !unsettledPeers.has(receipt.peerScope)
+  );
 }
 
 export async function settleTaskReceipt(

@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import {
   readProviderJsonResponse,
   readProviderTextResponse,
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -132,6 +137,16 @@ async function reconcileHttpError(params: {
   }
 }
 
+function neverConnected(error: unknown): boolean {
+  const kinds = new Set(
+    collectErrorGraphCandidates(error, ({ cause, errors }) => [
+      cause,
+      ...(Array.isArray(errors) ? errors : []),
+    ]).map((candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate))),
+  );
+  return kinds.has("pre-connect") && !kinds.has("ambiguous");
+}
+
 export async function requestA2aPeer(params: {
   peer: ReturnType<typeof resolveA2aOutboundPeer>;
   method: "SendMessage" | "GetTask";
@@ -159,6 +174,7 @@ export async function requestA2aPeer(params: {
   const timeoutMs = params.timeoutMs ?? A2A_OUTBOUND_TIMEOUT_MS;
   const signal = params.signal ?? AbortSignal.timeout(timeoutMs);
 
+  let dispatched = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
@@ -167,12 +183,20 @@ export async function requestA2aPeer(params: {
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
       auditContext: reading ? "a2a.outbound_read" : "a2a.outbound_send",
       maxRedirects: 0,
-      beforeRequest: params.beforeRequest,
+      beforeRequest: () => {
+        params.beforeRequest?.();
+        dispatched = true;
+      },
       init: {
         method: "POST",
         headers: request.method === "GetTask" ? { ...headers, "A2A-Version": "1.0" } : headers,
         body: JSON.stringify(request),
       },
+    }).catch((error: unknown) => {
+      if (dispatched && !neverConnected(error)) {
+        params.report?.onUnreadResult();
+      }
+      throw error;
     });
     let releaseInBackground = false;
     try {

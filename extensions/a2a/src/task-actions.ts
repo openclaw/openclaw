@@ -15,7 +15,12 @@ import {
   resolveA2aOutboundPeer,
 } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { getTaskReceipt, isTaskOwner, settleTaskReceipt } from "./task-receipts.js";
+import {
+  getTaskReceipt,
+  isSettledReceipt,
+  isTaskOwner,
+  settleTaskReceipt,
+} from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -72,39 +77,63 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
-  let issued = getTaskReceipt(messageId);
-  if (!directOperator) {
+  const admit = async () => {
+    let issued = getTaskReceipt(messageId);
+    if (!directOperator) {
+      try {
+        issued = await settleTaskReceipt(peer.scope, messageId, signal);
+      } catch (error) {
+        throw readFailure(error, ctx.abortSignal);
+      }
+    }
+    assertAuthority?.();
+    ctx.assertDirectAdapterHandoff?.();
+    const receipt =
+      issued?.peerScope === peer.scope && isTaskOwner(issued.owner, ctx) ? issued : undefined;
+    if (!directOperator && (!assertAuthority || !receipt)) {
+      throw new Error(
+        "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
+      );
+    }
+    return receipt;
+  };
+  let receipt = await admit();
+  if (ctx.dryRun) {
+    return jsonResult({ to, taskId: receipt?.taskId ?? messageId, dryRun: true });
+  }
+  let started = false;
+  let response: Awaited<ReturnType<typeof requestA2aPeer>> | undefined;
+  while (!response) {
+    const admitted = receipt;
+    let outdated = false;
     try {
-      issued = await settleTaskReceipt(peer.scope, messageId, signal);
+      response = await requestA2aPeer({
+        peer,
+        method: "GetTask",
+        rpcParams: { id: admitted?.taskId ?? messageId, historyLength: 0 },
+        beforeRequest: () => {
+          if (started) {
+            return;
+          }
+          assertAuthority?.();
+          ctx.assertDirectAdapterHandoff?.();
+          outdated = !directOperator && !isSettledReceipt(messageId, admitted);
+          if (outdated) {
+            throw new Error("A2A task ownership changed before the read started");
+          }
+          started = true;
+        },
+        timeoutMs,
+        signal,
+      });
     } catch (error) {
-      throw readFailure(error, ctx.abortSignal);
+      if (!outdated) {
+        throw readFailure(error, ctx.abortSignal);
+      }
+      receipt = await admit();
     }
   }
-  assertAuthority?.();
-  ctx.assertDirectAdapterHandoff?.();
-  const receipt =
-    issued?.peerScope === peer.scope && isTaskOwner(issued.owner, ctx) ? issued : undefined;
-  if (!directOperator && (!assertAuthority || !receipt)) {
-    throw new Error(
-      "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when an answer from the peer breaks off. Ask an operator to check the task; do not resend it.",
-    );
-  }
   const taskId = receipt?.taskId ?? messageId;
-  if (ctx.dryRun) {
-    return jsonResult({ to, taskId, dryRun: true });
-  }
-  let response: Awaited<ReturnType<typeof requestA2aPeer>>;
-  try {
-    response = await requestA2aPeer({
-      peer,
-      method: "GetTask",
-      rpcParams: { id: taskId, historyLength: 0 },
-      timeoutMs,
-      signal,
-    });
-  } catch (error) {
-    throw readFailure(error, ctx.abortSignal);
-  }
   const task = TaskSchema.safeParse(response.result);
   if (
     !task.success ||
