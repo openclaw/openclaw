@@ -139,6 +139,13 @@ it("extracts guarded upstream status", () => {
   expect(extractErrorHttpStatus("unexpected status 503 from upstream")?.code).toBe(503);
 });
 
+it("extracts versioned HTTP status lines (#197710)", () => {
+  expect(extractErrorHttpStatus("HTTP/2 502")?.code).toBe(502);
+  expect(extractErrorHttpStatus("HTTP/1.1 503 Service Unavailable")?.code).toBe(503);
+  expect(extractErrorHttpStatus("HTTP/2 5030")).toBeNull();
+  expect(extractErrorHttpStatus("HTTP/2502")).toBeNull();
+});
+
 it.each([
   [{ error: "missing model" }, { message: "missing model", type: undefined }],
   [
