@@ -4,7 +4,6 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
-  filterStringEntries,
   normalizeStringEntries,
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
@@ -32,6 +31,7 @@ import {
   SCHEMA_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS,
 } from "./tool-schema-refs.js";
+import { requiredObjectKeys } from "./tool-schema-required-keys.js";
 
 export type ToolSchemaModelCompat = {
   toolSchemaProfile?: string;
@@ -285,186 +285,6 @@ export function normalizeToolParameterSchema(
     : defaultToolParameterNormalizer(schema, options?.toolName);
 }
 
-type ObjectBounds = {
-  required: Set<string>;
-  allowed?: Set<string>;
-  forbidden: Set<string>;
-  minimum: number;
-  maximum: number;
-};
-
-function commonObjectKeys(sets: (Set<string> | undefined)[]): Set<string> | undefined {
-  const [first, ...rest] = sets.filter((keys) => keys !== undefined);
-  if (!first || !rest.length) {
-    return first;
-  }
-  return new Set([...first].filter((key) => rest.every((keys) => keys.has(key))));
-}
-
-function admitsObjectType(schema: unknown): schema is true | Record<string, unknown> {
-  if (!isSchemaRecord(schema)) {
-    return schema === true;
-  }
-  const { type } = schema;
-  return (
-    type === undefined || type === "object" || (Array.isArray(type) && type.includes("object"))
-  );
-}
-
-function isUnrestricted(schema: unknown): boolean {
-  return schema === true || (isSchemaRecord(schema) && !Object.keys(schema).length);
-}
-
-function negatedObjectConstraint(schema: unknown): unknown {
-  if (!isSchemaRecord(schema)) {
-    return schema !== true;
-  }
-  if (!admitsObjectType(schema)) {
-    return true;
-  }
-  const alternatives: unknown[] = [];
-  for (const [key, value] of Object.entries(schema)) {
-    if (["type", "title", "description", "default", "examples", "$comment"].includes(key)) {
-      continue;
-    }
-    if (key === "not") {
-      alternatives.push(value);
-    } else if (key === "required" && Array.isArray(value)) {
-      for (const name of filterStringEntries(value)) {
-        alternatives.push({ properties: { [name]: false } });
-      }
-    } else if (key === "minProperties" && typeof value === "number") {
-      alternatives.push({ maxProperties: value - 1 });
-    } else if (key === "maxProperties" && typeof value === "number") {
-      alternatives.push({ minProperties: value + 1 });
-    } else if (key === "additionalProperties") {
-      if (!isUnrestricted(value)) {
-        alternatives.push({ minProperties: 1 });
-      }
-    } else if ((key === "properties" || key === "patternProperties") && isSchemaRecord(value)) {
-      const names = Object.keys(value).filter((name) => !isUnrestricted(value[name]));
-      if (names.length) {
-        alternatives.push(
-          key === "properties" && names.length === 1 ? { required: names } : { minProperties: 1 },
-        );
-      }
-    } else if ((key === "allOf" || key === "anyOf") && Array.isArray(value)) {
-      alternatives.push({ [key === "allOf" ? "anyOf" : "allOf"]: value.map((not) => ({ not })) });
-    } else if (key === "oneOf" && Array.isArray(value)) {
-      const objects = value.filter(admitsObjectType);
-      if (objects.length !== 1) {
-        return true;
-      }
-      alternatives.push({ not: objects[0] });
-    } else {
-      return true;
-    }
-  }
-  if (!alternatives.length) {
-    return false;
-  }
-  return alternatives.length === 1 ? alternatives[0] : { anyOf: alternatives };
-}
-
-function closedObjectKeys(schema: Record<string, unknown>): Set<string> | undefined {
-  if (schema.additionalProperties !== false) {
-    return undefined;
-  }
-  const keys = new Set(isSchemaRecord(schema.properties) ? Object.keys(schema.properties) : []);
-  if (isSchemaRecord(schema.patternProperties)) {
-    for (const [pattern, rule] of Object.entries(schema.patternProperties)) {
-      if (rule === false) {
-        continue;
-      }
-      const name = /^\^([\w-]+)\$$/u.exec(pattern)?.[1];
-      if (!name) {
-        return undefined;
-      }
-      keys.add(name);
-    }
-  }
-  return keys;
-}
-
-function objectBounds(schema: unknown, parent?: ObjectBounds): ObjectBounds | undefined {
-  const required = new Set(parent?.required);
-  const forbidden = new Set(parent?.forbidden);
-  const keyLimits = [parent?.allowed];
-  let minimum = parent?.minimum ?? 0;
-  let maximum = parent?.maximum ?? Infinity;
-  const choices: unknown[][] = [];
-  const parts = [schema];
-  for (const part of parts) {
-    if (!admitsObjectType(part)) {
-      return undefined;
-    }
-    if (part === true) {
-      continue;
-    }
-    if (Array.isArray(part.allOf)) {
-      for (const entry of part.allOf) {
-        parts.push(entry);
-      }
-    }
-    if ("not" in part) {
-      parts.push(negatedObjectConstraint(part.not));
-    }
-    for (const key of filterStringEntries(part.required)) {
-      required.add(key);
-    }
-    if (isSchemaRecord(part.properties)) {
-      for (const key of Object.keys(part.properties)) {
-        if (part.properties[key] === false) {
-          forbidden.add(key);
-        }
-      }
-    }
-    if (typeof part.minProperties === "number") {
-      minimum = Math.max(minimum, part.minProperties);
-    }
-    if (typeof part.maxProperties === "number") {
-      maximum = Math.min(maximum, part.maxProperties);
-    }
-    keyLimits.push(closedObjectKeys(part));
-    if ("const" in part) {
-      if (!isSchemaRecord(part.const)) {
-        return undefined;
-      }
-      const keys = new Set(Object.keys(part.const));
-      keyLimits.push(keys);
-      minimum = Math.max(minimum, keys.size);
-    }
-    if (Array.isArray(part.enum)) {
-      choices.push(part.enum.filter(isSchemaRecord).map((value) => ({ const: value })));
-    }
-    for (const variants of [part.anyOf, part.oneOf]) {
-      if (Array.isArray(variants)) {
-        choices.push(variants);
-      }
-    }
-  }
-  const names = commonObjectKeys(keyLimits);
-  const allowed =
-    names && forbidden.size ? new Set([...names].filter((k) => !forbidden.has(k))) : names;
-  const bounds = { required, allowed, forbidden, minimum, maximum };
-  for (const variants of choices) {
-    const keys = commonObjectKeys(variants.map((entry) => objectBounds(entry, bounds)?.required));
-    if (!keys) {
-      return undefined;
-    }
-    for (const key of keys) {
-      required.add(key);
-    }
-  }
-  if (Math.max(minimum, required.size) > maximum || (allowed && minimum > allowed.size)) {
-    return undefined;
-  }
-  if ([...required].some((key) => forbidden.has(key) || (allowed && !allowed.has(key)))) {
-    return undefined;
-  }
-  return allowed && minimum === allowed.size ? { ...bounds, required: allowed } : bounds;
-}
-
 function normalizeToolParameterSchemaForPolicy(
   schema: unknown,
   toolName: string | undefined,
@@ -567,17 +387,8 @@ function normalizeToolParameterSchemaForPolicy(
   const rootProperties = isSchemaRecord(schemaRecord.properties) ? schemaRecord.properties : {};
   const mergedProperties: Record<string, unknown> = { ...rootProperties };
   const propertyAlternatives = new Map<string, unknown[]>();
-  const requiredByVariant: Set<string>[] = [];
-  const root = { ...schemaRecord };
-  delete root[flattenableVariantKey];
-  const bounds = objectBounds(root);
 
   for (const entry of variants) {
-    const keys = objectBounds(entry, bounds)?.required;
-    if (!keys) {
-      continue;
-    }
-    requiredByVariant.push(keys);
     if (!isSchemaRecord(entry) || !isSchemaRecord(entry.properties)) {
       continue;
     }
@@ -606,10 +417,7 @@ function normalizeToolParameterSchemaForPolicy(
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const mergedRequired = uniqueValues([
-    ...(bounds?.required ?? filterStringEntries(schemaRecord.required)),
-    ...(commonObjectKeys(requiredByVariant) ?? []),
-  ]);
+  const mergedRequired = Array.from(requiredObjectKeys(schemaRecord));
 
   const flattenedSchema = {
     type: "object",
