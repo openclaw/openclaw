@@ -31,12 +31,13 @@ internal fun WorkspaceTextReader(
   text: String?,
   onShare: () -> Unit,
   onDismiss: () -> Unit,
+  shareFailure: (@Composable () -> Unit)?,
   content: @Composable () -> Unit,
 ) {
   ClawReaderSheet(
     title = name,
     onDismissRequest = onDismiss,
-    footer = text?.let { { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } },
+    footer = shareFailure ?: text?.let { { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } },
   ) {
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.TopCenter) {
       if (text.isNullOrEmpty()) {
