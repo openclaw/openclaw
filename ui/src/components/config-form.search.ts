@@ -230,20 +230,24 @@ type NodeMatchMemoEntry = {
   result: boolean;
 };
 
-const defaultCriteriaNodeMatchCache = new WeakMap<
+const nodeMatchCache = new WeakMap<
   ConfigSearchCriteria,
-  WeakMap<ConfigUiHints, WeakMap<JsonSchema, Map<string, NodeMatchMemoEntry>>>
+  WeakMap<
+    ConfigSearchTextMatcher,
+    WeakMap<ConfigUiHints, WeakMap<JsonSchema, Map<string, NodeMatchMemoEntry>>>
+  >
 >();
 
 function readNodeMatchMemo(
   criteria: ConfigSearchCriteria,
+  matcher: ConfigSearchTextMatcher,
   hints: ConfigUiHints,
   schema: JsonSchema,
   key: string,
   localeKey: string,
   value: unknown,
 ): boolean | undefined {
-  const entry = defaultCriteriaNodeMatchCache.get(criteria)?.get(hints)?.get(schema)?.get(key);
+  const entry = nodeMatchCache.get(criteria)?.get(matcher)?.get(hints)?.get(schema)?.get(key);
   if (entry && entry.localeKey === localeKey && Object.is(entry.value, value)) {
     return entry.result;
   }
@@ -252,6 +256,7 @@ function readNodeMatchMemo(
 
 function writeNodeMatchMemo(
   criteria: ConfigSearchCriteria,
+  matcher: ConfigSearchTextMatcher,
   hints: ConfigUiHints,
   schema: JsonSchema,
   key: string,
@@ -259,10 +264,15 @@ function writeNodeMatchMemo(
   value: unknown,
   result: boolean,
 ): void {
-  let byHints = defaultCriteriaNodeMatchCache.get(criteria);
+  let byMatcher = nodeMatchCache.get(criteria);
+  if (!byMatcher) {
+    byMatcher = new WeakMap();
+    nodeMatchCache.set(criteria, byMatcher);
+  }
+  let byHints = byMatcher.get(matcher);
   if (!byHints) {
     byHints = new WeakMap();
-    defaultCriteriaNodeMatchCache.set(criteria, byHints);
+    byMatcher.set(matcher, byHints);
   }
   let bySchema = byHints.get(hints);
   if (!bySchema) {
@@ -286,11 +296,20 @@ export function matchesNodeSearch(params: {
   textMatcher?: ConfigSearchTextMatcher;
 }): boolean {
   const { schema, value, path, hints, criteria, textMatcher } = params;
-  const useMemo = !textMatcher || textMatcher === defaultTextMatcher;
+  const matcher: ConfigSearchTextMatcher = textMatcher ?? defaultTextMatcher;
+  const useMemo = matcher === defaultTextMatcher || typeof matcher.matchNormalized === "function";
   const localeKey = useMemo ? activeLocaleKey() : "";
   const memoPathKey = useMemo ? searchPathKey(path) : "";
   if (useMemo) {
-    const cached = readNodeMatchMemo(criteria, hints, schema, memoPathKey, localeKey, value);
+    const cached = readNodeMatchMemo(
+      criteria,
+      matcher,
+      hints,
+      schema,
+      memoPathKey,
+      localeKey,
+      value,
+    );
     if (cached !== undefined) {
       return cached;
     }
@@ -348,7 +367,7 @@ export function matchesNodeSearch(params: {
   };
   const result = compute();
   if (useMemo) {
-    writeNodeMatchMemo(criteria, hints, schema, memoPathKey, localeKey, value, result);
+    writeNodeMatchMemo(criteria, matcher, hints, schema, memoPathKey, localeKey, value, result);
   }
   return result;
 }
