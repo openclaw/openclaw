@@ -31,6 +31,7 @@ export const conversationReadActivity = new WeakMap<
     activity: number | null;
     restarted?: boolean;
     bounded?: boolean;
+    timestamps?: number[];
     history?: ConversationHistoryPage;
     next?: ConversationHistoryPage;
   }
