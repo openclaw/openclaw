@@ -250,9 +250,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         error.method === "sessions.patch" &&
         error.requestSent
       ) {
-        chatLog.addSystem(
-          "Timed out waiting for the Gateway. The change may still be saved. You can run the command again.",
-        );
+        chatLog.addSystem("Timed out waiting for the Gateway. The change may still be saved.");
         return;
       }
       chatLog.addSystem(`${failure}: ${formatTuiErrorMessage(error)}`);

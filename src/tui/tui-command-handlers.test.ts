@@ -958,7 +958,7 @@ describe("tui command handlers", () => {
       await h.handleCommand("/fast on");
       expect(h.addSystem).toHaveBeenCalledExactlyOnceWith(
         requestSent
-          ? "Timed out waiting for the Gateway. The change may still be saved. You can run the command again."
+          ? "Timed out waiting for the Gateway. The change may still be saved."
           : "fast failed: gateway request timeout for sessions.patch",
       );
       expect(h.patchSession).toHaveBeenCalledTimes(1);
