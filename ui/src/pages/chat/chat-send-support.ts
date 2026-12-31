@@ -215,6 +215,7 @@ export function retireDeliveredQueuedUserTurn(
   runId: string | undefined,
   scope: StoredChatOutboxScope,
   options?: {
+    terminalError?: boolean;
     retainUntilConsumed?: boolean;
     inputConsumed?: boolean;
     routingSessionKey?: string;
@@ -233,6 +234,9 @@ export function retireDeliveredQueuedUserTurn(
       : readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (stored === "storage-failed") {
     return stored;
+  }
+  if (options?.terminalError && stored?.sendState === "held") {
+    return "retained";
   }
   const routingSessionKey =
     options?.routingSessionKey ??

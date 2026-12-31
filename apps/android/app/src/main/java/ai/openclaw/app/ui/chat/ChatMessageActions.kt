@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,6 +91,7 @@ internal fun ChatMessageActionHost(
   }
 
   val context = LocalContext.current
+  val keyboard = LocalSoftwareKeyboardController.current
   var menuExpanded by remember { mutableStateOf(false) }
   var selectText by remember { mutableStateOf(false) }
   var pressedAt by remember { mutableStateOf(Offset.Zero) }
@@ -102,7 +104,7 @@ internal fun ChatMessageActionHost(
             pressedAt = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position
           }
         }.combinedClickable(
-          onClick = {},
+          onClick = { keyboard?.hide() },
           onLongClick = { menuExpanded = true },
           onLongClickLabel = nativeString("Message actions"),
         ),

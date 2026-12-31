@@ -11,6 +11,13 @@ import Testing
 
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .connected)
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .disconnected)
+        let stableID = "bonjour|connected"
+        appModel.connectedGatewayID = stableID
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: stableID, expectedGeneration: generation)
+        let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        #expect(status.displayState == .connected)
+        #expect(status.offersReconnect(operatorConnected: appModel.isOperatorGatewayConnected))
     }
 
     @Test @MainActor func `a dropped node socket reconnects, and chat follows it without an operator`() async throws {
@@ -18,6 +25,9 @@ import Testing
             try await TestWait.observed("node connected") { appModel.gatewayConnected }
             // The fixture issues no operator credential, so no operator loop runs, as in bootstrap pairing.
             #expect(appModel.connection.operator == .idle)
+            let stableID = try #require(appModel.connectedGatewayID)
+            #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                .displayState == .connected)
             #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .disconnected)
 
             server.closeConnection(at: 0)
@@ -48,7 +58,12 @@ import Testing
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
 
+        let stableID = "manual|gateway.example.com|443"
+        appModel.connectedGatewayID = stableID
         let problem = appModel._test_applyNodeGatewayConnectionError(URLError(.badServerResponse))
+        let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        #expect(status.statusText == "Invalid Gateway response")
+        #expect(problem.localizedMessage == "Check the saved Gateway address and try again.")
 
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .error)
         #expect(GatewayConnectionIssue.detect(problem: appModel.lastGatewayProblem) != .none)
@@ -67,6 +82,21 @@ import Testing
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .connected)
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
         #expect(appModel.connection.operator == .connecting(reconnect: true))
+        let stableID = "manual|gateway.example.com|443"
+        appModel.connectedGatewayID = stableID
+        func status() -> GatewayStatusSource {
+            GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        }
+        #expect(status().displayState == .connecting)
+        let problem = GatewayConnectionProblem.handshakeFailure(NSError(domain: "Gateway", code: 1))
+        appModel.apply(.failed(problem), to: .operator, route: nil)
+        appModel.apply(.attemptStarted, to: .operator, route: nil)
+        #expect(status().statusText == "Invalid Gateway response")
+        #expect(problem.localizedMessage == "Check the saved Gateway address and try again.")
+        #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+        appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(status().displayState == .connected)
+        #expect(!status().offersReconnect(operatorConnected: appModel.isOperatorGatewayConnected))
     }
 
     @Test func `an action notice stays readable while the node is connected`() {

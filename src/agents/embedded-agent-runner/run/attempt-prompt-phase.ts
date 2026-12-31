@@ -28,6 +28,7 @@ import {
 } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
+import { createUtilityCheckpointWriter } from "../../utility-checkpoint.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
@@ -61,6 +62,7 @@ import {
   estimateLlmBoundaryTokenPressure,
   resolvePersistedRequestAnchor,
 } from "./preemptive-compaction.js";
+import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -560,15 +562,23 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const readCurrentSpeed = () =>
+        typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
+      let lastRequestSpeed: ReturnType<typeof readCurrentSpeed>;
+      const readRequestSpeed = () => lastRequestSpeed ?? readCurrentSpeed();
       const beforeBoundaryCompaction = useRequestBoundary
         ? buildAttemptMemoryCheckpoint(
             attempt,
             promptContext.contextTokenBudget,
             runAbortController.signal,
+            readRequestSpeed,
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
         beforePrompt: prepareNotice,
+        onForegroundRequest: () => {
+          lastRequestSpeed = readCurrentSpeed();
+        },
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,
@@ -595,6 +605,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                imageSessionKey: promptImageSessionKey(attempt),
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
                 modelSwitch: preparedStreamRuntime.history.modelSwitch,
                 shortenedHistory:
@@ -603,6 +614,19 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
+                createLateSummaryWriter: () =>
+                  createUtilityCheckpointWriter({
+                    config: attempt.config,
+                    agentId: sessionAgentId,
+                    route: {
+                      provider: attempt.provider,
+                      model: attempt.modelId,
+                      authProfileId: attempt.authProfileId,
+                    },
+                    timeoutMs: input.sessionLock.compactionTimeoutMs,
+                    operatorAuthority: readRunOperatorAuthority(attempt),
+                    assertCurrent: promptAssembly.assertHostActive,
+                  }),
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
                 ...(attempt.sessionKey
@@ -745,6 +769,7 @@ export async function runEmbeddedAttemptPromptPhase(
           {
             provider: attempt.provider,
             model: attempt.modelId,
+            fastMode: readRequestSpeed(),
             ...readAttemptAccount(attempt),
           },
           Date.now(),

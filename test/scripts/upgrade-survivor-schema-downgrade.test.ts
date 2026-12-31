@@ -276,6 +276,41 @@ describe("schema downgrade controller classification", () => {
   });
 
   it.each([
+    { role: "global", from: 43, to: 42, final: 43, result: "passed" },
+    { role: "global", from: 43, to: 42, final: 42, result: "failed" },
+    { role: "global", from: 43, to: 41, final: 43, result: "failed" },
+    { role: "global", from: 44, to: 42, final: 44, result: "failed" },
+    { role: "agent", from: 43, to: 42, final: 43, result: "failed" },
+  ] as const)(
+    "reports $result when a $role store goes from $from to $to and back to $final",
+    ({ role, from, to, final, result }) => {
+      const root = tempDirs.make("schema-withdrawn-");
+      const [before, after, rolledBack] = [from, to, final].map((version, step) => {
+        const state = join(root, String(step));
+        writeStore(
+          join(state, "state", "openclaw.sqlite"),
+          "global",
+          role === "global" ? version : 42,
+        );
+        writeStore(
+          join(state, "agents", "ops", "agent", "openclaw-agent.sqlite"),
+          "agent",
+          role === "agent" ? version : 42,
+        );
+        return inspectFixtureStores(state, join(root, `inspection-${step}`));
+      });
+      const receipt = classifySchemaDowngrade({
+        before: before!,
+        after: after!,
+        rolledBack,
+        schemaVersions: { state: 42, agent: 42 },
+        smoke: { status: "passed" },
+      });
+      expect(receipt.gate.result).toBe(result);
+    },
+  );
+
+  it.each([
     { store: "ops", field: "version", value: 7 },
     { store: "ops", field: "minReader", value: 5 },
     { store: "ops", field: "role", value: "shared" },

@@ -1,4 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isHiddenSessionEventInput,
+  normalizeInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { SessionTranscriptActiveFacts } from "./session-transcript-active-facts.js";
 import type { PreparedTranscriptPayload, TranscriptPayloadRecord } from "./transcript-payload.js";
@@ -84,6 +88,12 @@ export function extractTranscriptIndexEntry(
   const role = message?.role;
   const id = event.id.trim();
   if (!message || !id || (role !== "user" && role !== "assistant")) {
+    return undefined;
+  }
+  if (
+    (role === "assistant" && message.display === false) ||
+    (role === "user" && isHiddenSessionEventInput(normalizeInputProvenance(message.provenance)))
+  ) {
     return undefined;
   }
   const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");

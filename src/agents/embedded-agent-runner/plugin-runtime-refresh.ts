@@ -47,7 +47,7 @@ import {
   mergeAttemptToolMediaPayloads,
 } from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { toNormalizedUsage } from "./usage-accumulator.js";
+import { buildRunToolSummary, toNormalizedUsage } from "./usage-accumulator.js";
 
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
@@ -142,6 +142,38 @@ function captureInputSends(receipts: InputDelivery) {
     sentMediaUrls: receipts.messagingToolSentMediaUrls,
     sentTexts: receipts.messagingToolSentTexts,
   };
+}
+
+export function attachInputSends(payloads: ReplyPayload[], attempt: InputDelivery) {
+  const segments = attempt.answerSegments;
+  if (!segments?.length) {
+    return;
+  }
+  const { previous, current } = splitInputSends(attempt);
+  for (const payload of payloads) {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputSends) {
+      continue;
+    }
+    const input = metadata?.precedingInputAnswer
+      ? segments.findIndex(({ messageEnd }) => (metadata.assistantMessageIndex ?? 0) <= messageEnd)
+      : segments.length;
+    setReplyPayloadMetadata(payload, {
+      precedingInputSends: captureInputSends(previous[input] ?? current),
+      ...(attempt.toolMediaUrls?.length
+        ? {
+            carriedMediaSends: [
+              ...(metadata?.carriedMediaSends ?? []),
+              {
+                sources: attempt.toolMediaUrls,
+                messagingToolSentTargets: attempt.messagingToolSentTargets,
+                messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
+              },
+            ],
+          }
+        : {}),
+    });
+  }
 }
 
 function splitInputMedia(state: {
@@ -367,10 +399,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
     };
+    const toolSummary = buildRunToolSummary(usage, undefined);
     return {
       meta: {
         durationMs: Date.now() - runInput.startedAtMs,
         terminalReply: { disposition: "empty" },
+        ...(toolSummary ? { toolSummary } : {}),
         agentMeta: {
           sessionId: session.sessionId,
           provider: input.provider,

@@ -124,10 +124,45 @@ struct AgentFinishedNotificationTests {
         }
     }
 
-    @Test func `resolves only an existing chat from an opaque session ID`() throws {
+    @Test @MainActor func `resolves only an existing chat from an opaque session ID`() throws {
         let id = UUID().uuidString
         var payload = ["kind": "agent.finished", "gatewayDeviceId": "gateway", "sessionId": id]
         let push = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
+        let defaults = UserDefaults.standard
+        let keys = [NotificationServingPreference.storageKey, AgentFinishedNotification.storageKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        for key in keys {
+            defaults.set(true, forKey: key)
+        }
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        model.handleAgentFinishedTap(push)
+        model.cancelCompletionLaunch()
+        #expect(model.completionLaunch == nil)
+        model.handleAgentFinishedTap(push)
+        let launch = try #require(model.completionLaunch)
+        #expect(launch == .resolving)
+        model.setScenePhase(.active)
+        #expect(model.completionLaunchResult(for: launch) == .offline)
+        model.apply(.attemptStarted, to: .operator, route: nil)
+        #expect(model.completionLaunchResult(for: launch) == nil)
+        model.apply(.failed(nil), to: .operator, route: nil)
+        #expect(model.completionLaunch == .offline)
+        model.finishCompletionLaunch(.offline)
+        #expect(model.completionLaunch == .deferred)
+        payload["sessionId"] = UUID().uuidString
+        let replacement = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
+        model.handleAgentFinishedTap(replacement)
+        #expect(model.completionLaunch == .deferred)
+        model.requestNewChat()
+        #expect(model.completionLaunch == nil)
+        model.setScenePhase(.background)
+        model.handleAgentFinishedTap(push)
+        #expect(model.completionLaunch == nil)
         #expect(push.gatewayDeviceID == "gateway")
         #expect(push.lookupJSON == #"{"sessionId":"\#(id)","allowMissing":true}"#)
         #expect(AgentFinishedNotification.resolvedKey(Data(#"{"ok":true,"key":"agent:main:target"}"#.utf8)) ==

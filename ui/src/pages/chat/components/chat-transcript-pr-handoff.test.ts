@@ -178,7 +178,7 @@ describe("tool media and operation receipts", () => {
             row.item.kind === "agent-run-frame" &&
             row.item.runId === "media-run",
         );
-        expect(rows).toHaveLength(earlierTurns ? 3 : 1);
+        expect(rows).toHaveLength(3);
       }
     },
   );

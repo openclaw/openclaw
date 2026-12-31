@@ -228,6 +228,42 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toBe('["update","status"]\n');
   });
 
+  it.runIf(process.platform === "linux").each([
+    { name: "limits memory arenas for a systemd service", arenas: "2" },
+    { name: "keeps the service value for memory arenas", value: "4", arenas: "4" },
+    {
+      name: "leaves memory arenas alone when a terminal names the unit",
+      invocation: undefined,
+      arenas: "undefined",
+    },
+    {
+      name: "leaves memory arenas alone on macOS",
+      platform: "darwin",
+      arenas: "undefined",
+    },
+    {
+      name: "leaves memory arenas alone on Windows",
+      platform: "win32",
+      arenas: "undefined",
+    },
+  ])("$name", async ({ arenas, value, platform = "linux", ...service }) => {
+    const { state, launcher } = await fixture(
+      "",
+      "console.log(`ARENAS ${process.env.MALLOC_ARENA_MAX}`); ready();",
+    );
+    const host = path.join(state, "platform.mjs");
+    await fs.writeFile(
+      host,
+      `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });`,
+    );
+    const running = start(launcher, undefined, host, {
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway",
+      INVOCATION_ID: "invocation" in service ? service.invocation : "service-start",
+      MALLOC_ARENA_MAX: value,
+    });
+    await output(running.child, `ARENAS ${arenas}\n`, running.stdout);
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
@@ -920,5 +956,69 @@ it("refreshes old format-4 content once without downgrading a newer launcher", a
     await writeLauncher(prefix);
     await writeGitReleaseLauncher(prefix);
     expect(await fs.readFile(launcher, "utf8")).toBe(content);
+  }
+});
+
+it.each([
+  ["starts the release when no other account can write to it", 0, "releases/new/openclaw", true],
+  [
+    "leaves the release alone when another account can write to it",
+    1,
+    "releases/new/openclaw",
+    false,
+  ],
+  ["refuses a folder outside releases", 0, "elsewhere/openclaw", false],
+  ["refuses a missing release", 0, "releases/missing/openclaw", false],
+  ["refuses a second link inside the path", 0, "releases/linked/openclaw", false],
+  ["refuses a deeper folder", 0, "releases/new/openclaw/dist/openclaw", false],
+] as const)("when Windows refuses the release link: %s", async (_name, status, target, starts) => {
+  const { state, prefix, launcher } = await fixture("ready();");
+  const slot = path.join(prefix, "openclaw");
+  for (const folder of ["elsewhere/openclaw/dist", "releases/new/openclaw/dist/openclaw/dist"]) {
+    await fs.mkdir(path.join(prefix, folder), { recursive: true });
+  }
+  await fs.symlink(
+    path.join(prefix, "releases", "new"),
+    path.join(prefix, "releases", "linked"),
+    "junction",
+  );
+  await fs.rm(slot);
+  await fs.symlink(path.join(prefix, target), slot, "junction");
+  const refuse = path.join(state, "refuse.mjs");
+  await fs.writeFile(
+    refuse,
+    `import fs from "node:fs"; import childProcess from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (file, ...rest) => {
+        if (file === ${JSON.stringify(path.join(slot, "dist"))}) throw Object.assign(new Error("refused"), { code: "UNKNOWN", errno: -4094 });
+        return lstat(file, ...rest);
+      };
+      process.on("exit", () => console.log("ROOT " + process.argv[1]));
+      childProcess.spawnSync = (_shell, args) => { console.log("CHECKED " + Buffer.from(args.at(-1).split("'")[1], "base64")); return { status: ${status} }; };
+      syncBuiltinESMExports();`,
+  );
+  const run = start(launcher, ["--version"], refuse);
+  await run.exited;
+  const printed = run.stdout();
+  const selected = path.join(prefix, target);
+  expect(printed.includes("CHECKED")).toBe(target === "releases/new/openclaw");
+  if (target === "releases/new/openclaw") {
+    expect(printed).toContain(
+      "CHECKED " +
+        [
+          prefix,
+          path.dirname(path.dirname(selected)),
+          path.dirname(selected),
+          selected,
+          path.join(selected, "dist"),
+        ].join("|"),
+    );
+  }
+  expect(printed.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
+  for (const command of ["update", "--update"]) {
+    const update = start(launcher, [command, "--yes"], refuse);
+    await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
+    expect(update.stdout()).not.toContain("CHECKED");
+    expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
   }
 });

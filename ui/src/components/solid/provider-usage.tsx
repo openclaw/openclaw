@@ -8,9 +8,10 @@ import type {
 import { registerProviderUsageEnglish } from "../../i18n/locales/en-provider-usage.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
-import { resetText } from "../../lib/provider-usage-format.ts";
+import { resetText, runsOutText } from "../../lib/provider-usage-format.ts";
 import { formatNumber } from "../../lib/reactive/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/provider-usage.css";
 
@@ -18,7 +19,7 @@ registerEnglishCatalog(registerProviderUsageEnglish);
 
 export type ProviderUsageDetails = Pick<
   ProviderUsageSnapshot,
-  "windows" | "billing" | "costHistory" | "summary" | "error"
+  "windows" | "billing" | "costHistory" | "summary" | "error" | "updatedAt"
 >;
 
 type BillingEntry = NonNullable<ProviderUsageDetails["billing"]>[number];
@@ -305,6 +306,14 @@ function resetDetail(window: UsageWindow) {
     : undefined;
 }
 
+function windowDetail(window: UsageWindow, updatedAt: number | undefined) {
+  const runsOut = runsOutText(window, updatedAt, readVisibleTime(60_000));
+  const reset = resetDetail(window);
+  return runsOut
+    ? [t("usage.providerUsage.runsOut", { time: runsOut }), reset].filter(Boolean).join(" · ")
+    : reset;
+}
+
 export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact?: boolean }) {
   const groups = createMemo(() => [...groupUsageWindows(props.usage.windows)]);
   const history = () =>
@@ -332,7 +341,7 @@ export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact
                   })}
                   tone={remainingTone(window())}
                   mark={<UsageWindowMeter window={window()} />}
-                  detail={resetDetail(window())}
+                  detail={windowDetail(window(), props.usage.updatedAt)}
                 />
               )}
             </For>

@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, type Accessor } from "solid-js";
+import { createMemo, For, Show, type Accessor } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { ForwardedAvatar } from "../chat-avatar.ts";
@@ -15,9 +16,13 @@ import "./chat-inter-session.css";
 
 function ChatInterSessionMessages(props: SessionActivityProps) {
   const peer = () => props.group.recipientSession ?? props.group.senderSession;
+  const sent = createMemo(() => readSentTo(props.group.messages[0]?.message));
   return (
     <div
-      class="chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session"
+      class={[
+        "chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session",
+        { "chat-group--sent-message": sent() !== undefined },
+      ]}
       style={
         peer()?.sessionKey
           ? participantPalette.read()?.style(resolveIdentityHue({ id: peer()!.sessionKey! }))
@@ -26,10 +31,12 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
       data-chat-row-key={props.group.key}
       data-file-session-key={props.group.senderSession?.sessionKey}
     >
-      <ForwardedAvatar
-        agentId={props.group.senderSession?.agentId ?? props.options.agentId}
-        options={props.options}
-      />
+      <Show when={!sent()}>
+        <ForwardedAvatar
+          agentId={props.group.senderSession?.agentId ?? props.options.agentId}
+          options={props.options}
+        />
+      </Show>
       <div class="chat-group-messages">
         <ForwardedAttribution
           group={props.group}
@@ -41,6 +48,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
             return (
               <div class="chat-inter-session-message">
                 {entry.content}
+                <Show when={sent()?.reason}>{(reason) => <div class="muted">{reason()}</div>}</Show>
                 <div class="chat-session-activity__meta">
                   <ChatTimestamp
                     timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}

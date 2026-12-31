@@ -171,8 +171,9 @@ export function resolveOpenAIClientBaseUrl(
   model: Pick<Model, "provider" | "baseUrl">,
   baseUrl: string | undefined = model.baseUrl,
 ): string | undefined {
-  if (baseUrl?.trim()) {
-    return baseUrl;
+  const trimmedBaseUrl = baseUrl?.trim();
+  if (trimmedBaseUrl) {
+    return trimmedBaseUrl;
   }
   if (model.provider.trim().toLowerCase() === "openai") {
     return undefined;
