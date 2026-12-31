@@ -108,6 +108,8 @@ const catalog = {
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
+        runsOut: "Runs out ~{time}",
+        runsOutHint: "Runs out around {time} at this pace. Resets {reset}.",
         usageCredits: "Usage credits",
         budgetValue: "{used} of {limit}",
         limitFiveHour: "5-hour",
