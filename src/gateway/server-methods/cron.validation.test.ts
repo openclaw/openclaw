@@ -2477,6 +2477,70 @@ describe("cron method validation", () => {
     expectResponseError(respond, failureAlertChannelError);
   });
 
+  it.each(["global", "agent", "creator"] as const)(
+    "keeps the implicit announce mode when re-enabling alerts with a %s report default",
+    async (scope) => {
+      const delivery = { channel: "telegram", to: "123" };
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        cron:
+          scope === "global"
+            ? { delivery }
+            : scope === "agent"
+              ? { agents: { main: { delivery } } }
+              : { creators: { alice: { delivery } } },
+      });
+      const current: CronStoredJob = {
+        ...createCronJob({ agentId: "main", delivery: undefined, failureAlert: false }),
+        ...(scope === "creator"
+          ? { createdActor: { type: "human", source: "profile", id: "alice" } as const }
+          : {}),
+      };
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { failureAlert: { threadId: 41 } } },
+        current,
+      );
+      expect(context.cron.update).toHaveBeenCalledWith(
+        "cron-1",
+        expect.objectContaining({ failureAlert: { threadId: 41 } }),
+      );
+      expectCronSuccess(respond);
+    },
+  );
+
+  describe.each(["add", "update"] as const)("failure route validation on %s", (method) => {
+    it.each([
+      [{ threadId: 41 }, undefined, false],
+      [{ accountId: "alerts" }, undefined, false],
+      [{ threadId: 41 }, "agent:main:telegram:direct:123", true],
+      [{ accountId: "alerts" }, "agent:main:telegram:direct:123", true],
+      [{ threadId: 41, to: "telegram:123" }, undefined, true],
+      [{ accountId: "alerts", to: "telegram:123" }, undefined, true],
+    ] as const)(
+      "validates %j using saved session %s",
+      async (failureAlert, sessionKey, accepted) => {
+        setRuntimeConfig(telegramSlackConfig());
+        const definition = { agentId: "main", sessionKey, delivery: { mode: "none" as const } };
+        const { context, respond } =
+          method === "add"
+            ? await invokeCronAdd(
+                agentTurnCronParams({ ...definition, failureAlert: { after: 2, ...failureAlert } }),
+              )
+            : await invokeCronUpdate(
+                { id: "cron-1", patch: { failureAlert } },
+                createCronJob({ ...definition, failureAlert: { after: 2 } }),
+              );
+        if (accepted) {
+          expect(context.cron[method]).toHaveBeenCalled();
+          expectCronSuccess(respond);
+        } else {
+          expect(context.cron[method]).not.toHaveBeenCalled();
+          expectResponseError(respond, failureAlertChannelError);
+        }
+      },
+    );
+  });
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

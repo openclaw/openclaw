@@ -38,10 +38,7 @@ import {
   retargetFailureDelivery,
 } from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
-import {
-  assertFailureDestinationSupport,
-  cronPatchTouchesDeliveryResolution,
-} from "../../cron/service/jobs-validation.js";
+import { assertFailureDestinationSupport } from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -249,13 +246,9 @@ export async function assertValidCronUpdatePatch(params: {
     currentAlert?.channel !== nextAlert?.channel ||
     currentAlert?.to !== nextAlert?.to ||
     currentAlert?.accountId !== nextAlert?.accountId ||
-    currentAlert?.threadId !== nextAlert?.threadId;
-  if (
-    failureAlertRoutingPatched ||
-    alertNewlyEnabled ||
-    (alertRouteChanged &&
-      (cronPatchTouchesDeliveryResolution(params.patch) || failureAlertPatch === null))
-  ) {
+    currentAlert?.threadId !== nextAlert?.threadId ||
+    currentAlert?.alternateRoute !== nextAlert?.alternateRoute;
+  if (failureAlertRoutingPatched || alertNewlyEnabled || alertRouteChanged) {
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,

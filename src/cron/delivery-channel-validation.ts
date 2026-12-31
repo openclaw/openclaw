@@ -118,26 +118,16 @@ type CronDeliveryValidation = {
   delivery?: CronDelivery;
   failureAlert?: CronFailureAlert | false;
   owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
-    Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation" | "owner">>;
+    Partial<
+      Pick<CronStoredJob, "createdActor" | "sourceConversation" | "owner" | "payload" | "schedule">
+    >;
   defaultAgentId?: string;
 };
-
-function failureAlertValidationJob(params: CronDeliveryValidation) {
-  return {
-    agentId: params.owner?.agentId,
-    sessionKey: params.owner?.sessionKey,
-    sessionTarget: params.owner?.sessionTarget,
-    createdActor: params.owner?.createdActor,
-    owner: params.owner?.owner,
-    delivery: params.delivery,
-    failureAlert: params.failureAlert,
-  };
-}
 
 export function resolveCronFailureValidationRoute(params: CronDeliveryValidation) {
   const route = resolveFailureAlertRoute(
     { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    failureAlertValidationJob(params),
+    { ...params.owner, delivery: params.delivery, failureAlert: params.failureAlert },
   );
   if (route?.mode !== "announce" || route.channel !== undefined) {
     return route;
