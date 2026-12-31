@@ -901,9 +901,6 @@ extension OpenClawChatViewModel {
         } else {
             nil
         }
-        if self.allowsDraftSubmission != nil || self.allowsSessionSubmission != nil {
-            guard self.isCurrentSession(session), self.isDraftSubmissionAllowed else { return false }
-        }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {

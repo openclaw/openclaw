@@ -328,67 +328,6 @@ final class ChatTypingFocusTests: XCTestCase {
         try Self.checkComposerReadiness(disabledByAncestor: true)
     }
 
-    func testSelectedExcerptFocusFollowsTheDraftAfterAgentReplacement() throws {
-        let app = NodeAppModel()
-        app.enterScreenshotFixtureMode()
-        let gatewayID = "excerpt-focus-" + UUID().uuidString
-        app.connectedGatewayID = gatewayID
-        defer { GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayID, sessionKey: nil) }
-        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic")
-        app.gatewayDefaultAgentId = "alpha"
-        app.gatewayAgents = [AgentSummary(id: "bravo")]
-        app.openChat(sessionKey: "agent:alpha:shared")
-        let owner = app.chatPresentation
-        owner.sync(appModel: app, restoring: [])
-        defer { owner.viewModel?.detachTransport() }
-        let source = try XCTUnwrap(owner.viewModel)
-        let focus = ChatExcerptFocus()
-        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Chosen words", senderLabel: "Writer")
-        XCTAssertTrue(focus.startNewChat(in: source))
-        source.replyTarget = excerpt
-        owner.sync(appModel: app)
-        let draft = try XCTUnwrap(owner.viewModel)
-        XCTAssertFalse(draft === source)
-        XCTAssertEqual(OpenClawChatSessionKey.agentID(from: draft.sessionKey), "bravo")
-
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
-        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
-        let readiness = ChatTypingReadinessState()
-        readiness.composerEnabled = true
-        let probe = ChatTypingRenderProbe()
-        let controller = UIHostingController(rootView: ChatTypingRenderedComposer(
-            viewModel: draft, readiness: readiness, probe: probe))
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.screen.bounds
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer {
-            window.endEditing(true)
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKeyWindow?.makeKeyAndVisible()
-        }
-        controller.view.layoutIfNeeded()
-        Self.settleRender(probe, phase: readiness.renderedState)
-        let editor = try XCTUnwrap(Self.composer(in: controller.view))
-        XCTAssertFalse(editor.isFirstResponder)
-        XCTAssertEqual(draft.newChatDraft?.requestsComposerFocus, true)
-
-        readiness.ancestorDisabled = true
-        focus.isSelecting = false
-        Self.settleRender(probe, phase: readiness.renderedState)
-        XCTAssertFalse(editor.isFirstResponder)
-        XCTAssertEqual(draft.newChatDraft?.requestsComposerFocus, true)
-
-        readiness.ancestorDisabled = false
-        ChatTypingMainRunLoop.settle { editor.isFirstResponder }
-        XCTAssertEqual(draft.newChatDraft?.requestsComposerFocus, false)
-        editor.insertText("Explain")
-        XCTAssertEqual(draft.input, "Explain")
-        XCTAssertEqual(draft.replyTarget, excerpt)
-    }
-
     func testSettleWaitsAtStackBaseForReplacedEditor() {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         let retiredEditor = UITextView()

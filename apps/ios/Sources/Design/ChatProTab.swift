@@ -111,7 +111,6 @@ struct ChatProTab: View {
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
     @State private var desktopOwnerID: UUID?
     @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
-    @State private var showsDraftAgents = false
     @State private var desktopPresentations = ChatDesktopPresentations()
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
@@ -203,8 +202,8 @@ struct ChatProTab: View {
             if !row.isIncognitoSession, let owner = self.sideChatOwner,
                let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
             {
-                if let visit = self.sideChatDraft?.resumedVisit(parent: target, appModel: self.appModel) {
-                    self.presentSideChat(visit)
+                if let draft = self.sideChatDraft, draft.resumes(parent: target, owner: owner) {
+                    self.presentSideChat(draft.visit)
                 } else {
                     self.discardSideChatDraft()
                     self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
@@ -794,9 +793,7 @@ struct ChatProTab: View {
             .sheet(item: self.$sideChat) { visit in
                 ChatSideChatSheet(
                     visit: visit,
-                    assistantName: ChatSideChatVisit.agentID(for: visit.model)
-                        .map(self.appModel.chatAgentDisplayName) ??
-                        self.agentDisplayName,
+                    assistantName: self.agentDisplayName,
                     userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
                     dictationControl: self.parentHoldsDictation ? nil : Self.dictationControl(appModel: self.appModel),
@@ -849,17 +846,12 @@ struct ChatProTab: View {
                       self.viewModel?.gatewayHasMultiplePeople == true else { return }
                 self.showsShare = true
             }
-            .onChange(of: self.appModel.chatViewModelOwnerID) { _, _ in
-                self.sideChat = nil
-            }
-            .onChange(of: self.viewModel?.currentSessionTarget) { previous, target in
+            .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-                if self.sideChat?.survivesParentChange(from: previous, to: target) != true {
-                    self.discardSideChatDraft()
-                    self.sideChat = nil
-                }
+                self.discardSideChatDraft()
+                self.sideChat = nil
                 self.sideChatRequest = nil
             }
     }
@@ -1006,13 +998,6 @@ struct ChatProTab: View {
         if let viewModel {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
-            let allowsSubmission = self.appModel.allowsChatSubmission(in: viewModel)
-            let allowsComposer = (self.gatewayConnected || self.canQueueOffline) && allowsSubmission
-            let awaitingAgent = self.gatewayConnected && owner.isCurrent(appModel: self.appModel) &&
-                !viewModel.isQuestionAuthorityRetired && !viewModel.isNewChatDraft &&
-                self.appModel.isVerifyingChatRoster
-            let needsDraftAgent = !allowsSubmission && self.appModel.needsDraftAgent(in: viewModel)
-            let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus(needsDraftAgent: needsDraftAgent)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -1030,9 +1015,8 @@ struct ChatProTab: View {
                 assistantAvatarImage: self.agentAvatarImage,
                 showsAssistantAvatars: false,
                 composerChrome: .clean,
-                isComposerEnabled: allowsComposer || awaitingAgent || needsDraftAgent,
+                isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
                 allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
-                isAttachmentInputEnabled: allowsComposer,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -1094,30 +1078,7 @@ struct ChatProTab: View {
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }
-                .environment(
-                    \.openClawChatSendEnabled,
-                    allowsComposer || (needsDraftAgent && self.appModel.canStartNewChat))
                 .openClawChatComposerPanels(viewModel: viewModel)
-                .confirmationDialog("Choose an agent", isPresented: self.$showsDraftAgents) {
-                    if needsDraftAgent {
-                        ForEach(self.appModel.displayAgents, id: \.id) { agent in
-                            Button {
-                                IOSChatViewModelOwner.startNewChat(
-                                    in: viewModel, appModel: self.appModel, selecting: agent.id)
-                            } label: {
-                                Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                                    .font(OpenClawType.body)
-                            }
-                        }
-                    }
-                }
-                .onChange(of: rosterStatus, initial: true) { _, status in
-                    if let status {
-                        viewModel.statusStrip.post(status)
-                    } else {
-                        viewModel.statusStrip.clear("agent-roster")
-                    }
-                }
                 .modifier(ChatConnectionStrip(strip: viewModel.statusStrip, input: self.connectionStripInput))
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1177,19 +1138,18 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.chatPickerAgents
         let selectedAgent = agents.first { $0.id == self.currentAgentID }
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 || (!agents.isEmpty && selectedAgent == nil) {
+            if agents.count > 1 {
                 Menu {
                     Picker(selection: Binding(
-                        get: { selectedAgent?.id },
+                        get: { self.currentAgentID },
                         set: { agentID in
-                            guard let agentID, agentID != self.currentAgentID else { return }
-                            IOSChatViewModelOwner.startNewChat(
-                                in: viewModel, appModel: self.appModel, selecting: agentID)
+                            guard agentID != self.currentAgentID else { return }
+                            viewModel.startNewChatDraft(agentID: agentID)
                         })) {
                             ForEach(agents, id: \.id) { agent in
                                 AgentMenuLabel(agent: agent)
@@ -1203,7 +1163,7 @@ struct ChatProTab: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: selectedAgent.map(AgentIdentityPresentation.displayName(for:))
-                            ?? String(localized: "Choose an agent"))
+                            ?? self.agentDisplayName)
                             .font(OpenClawType.title3SemiBold)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
@@ -1404,7 +1364,7 @@ struct ChatProTab: View {
                     return
                 }
                 if !appModel.talkMode.isEnabled {
-                    appModel.focusLiveVoiceChat(sessionKey)
+                    appModel.focusChatSession(sessionKey)
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
@@ -1525,57 +1485,6 @@ struct ChatProTab: View {
     private var messagePlaceholder: String {
         if self.childKey != nil { return String(localized: "Message subagent") }
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
-    }
-
-    static func linkedHomeStatus(appModel: NodeAppModel, chat: OpenClawChatViewModel) -> OpenClawChatStatus? {
-        guard appModel.canReturnToMain(from: chat) else { return nil }
-        return OpenClawChatStatus(
-            id: "agent-roster",
-            priority: OpenClawChatStatusPriority.composerReplacement,
-            text: String(localized: "You can’t send to this agent here"),
-            tone: .info,
-            action: .init(title: String(localized: "Main chat")) { [weak appModel, weak chat] in
-                guard let appModel, let chat, appModel.canReturnToMain(from: chat) else { return }
-                appModel.openChat(sessionKey: nil)
-            },
-            scope: .app)
-    }
-
-    private func agentRosterStatus(needsDraftAgent: Bool) -> OpenClawChatStatus? {
-        guard self.gatewayConnected else { return nil }
-        if needsDraftAgent, !self.appModel.displayAgents.isEmpty {
-            return OpenClawChatStatus(
-                id: "agent-roster",
-                priority: OpenClawChatStatusPriority.composerReplacement,
-                text: String(localized: "Agent unavailable"),
-                tone: .info,
-                action: .init(title: String(localized: "Choose agent")) {
-                    self.showsDraftAgents = true
-                },
-                scope: .app)
-        }
-        if let viewModel, let status = Self.linkedHomeStatus(appModel: self.appModel, chat: viewModel) {
-            return status
-        }
-        if self.appModel.isVerifyingChatRoster {
-            return OpenClawChatStatus(
-                id: "agent-roster",
-                priority: OpenClawChatStatusPriority.preparingSession,
-                text: String(localized: "Loading agents…"),
-                tone: .progress,
-                scope: .app)
-        }
-        let failed = self.appModel.showsGatewayAgentRosterRetry
-        guard failed || self.appModel.hasEmptyGatewayAgentRoster else { return nil }
-        return OpenClawChatStatus(
-            id: "agent-roster",
-            priority: OpenClawChatStatusPriority.composerReplacement,
-            text: failed ? String(localized: "Couldn’t load agents") : String(localized: "No agents available"),
-            tone: .info,
-            action: .init(title: String(localized: "Try again")) { [weak appModel] in
-                await appModel?.refreshSidebarAgentRoster()
-            },
-            scope: .app)
     }
 
     private var connectionStripInput: ChatConnectionStatus.Input {

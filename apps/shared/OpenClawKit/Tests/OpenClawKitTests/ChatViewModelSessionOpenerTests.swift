@@ -182,30 +182,6 @@ struct ChatViewModelSessionOpenerTests {
             preview: nil)
     }
 
-    @Test func `a first fork turn with a photo is not a local new command`() async throws {
-        let (_, vm) = Self.unopenedChat(SessionOpenerRecorder())
-        defer { vm.detachTransport() }
-        var turns: [OpenClawChatOpeningTurn] = []
-        var local = false
-        vm.openNewChatDraft = { _ in
-            local = true
-            return false
-        }
-        vm.opensSessionOnFirstSend { turn in
-            turns.append(turn)
-            return OpenClawChatSendResponse(runId: "server-run", status: "started")
-        }
-        vm.load()
-        vm.input = "/new"
-        vm.attachments = [Self.photo()]
-        let send = try #require(vm.send())
-        await send.value
-        #expect(!local)
-        #expect(turns.count == 1)
-        #expect(turns.first?.message == "/new")
-        #expect(turns.first?.attachments.count == 1)
-    }
-
     @Test func `an unopened chat reads nothing until its first send creates the session`() async throws {
         let recorder = SessionOpenerRecorder()
         let (transport, vm) = Self.unopenedChat(recorder)

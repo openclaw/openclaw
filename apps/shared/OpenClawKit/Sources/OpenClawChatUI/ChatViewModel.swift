@@ -56,22 +56,8 @@ public final class OpenClawChatViewModel {
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
-    public var openNewChatDraft: (@MainActor (_ focusComposer: Bool) -> Bool)?
-    public var usesIncognitoDrafts = false
-    public var allowsDraftSubmission: (@MainActor (_ key: String) -> Bool)?
-    public var allowsSessionSubmission: (@MainActor () -> Bool)?
-    @ObservationIgnored var newChatCommandRevision: UInt64?
-
-    var isPendingIncognitoDraft: Bool {
-        self.newChatDraft?.key == self.sessionKey && self.newChatDraft?.requiresIncognitoCreation == true
-    }
-
-    public var isDraftSubmissionAllowed: Bool {
-        if self.newChatDraft?.key == self.sessionKey {
-            return self.allowsDraftSubmission?(self.sessionKey) ?? true
-        }
-        return self.allowsSessionSubmission?() ?? true
-    }
+    public var openNewChat: (@MainActor () -> Void)?
+    public var newChatAgentIDs: (@MainActor () -> [String]?)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -1007,35 +993,21 @@ public final class OpenClawChatViewModel {
 
     @discardableResult
     public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
-        if agentID == nil, let openNewChatDraft { return openNewChatDraft(focusComposer) }
-        return self.startNewChatDraft(agentID: agentID, fallbackAgentID: nil, focusComposer: focusComposer)
-    }
-
-    @discardableResult
-    public func startNewChatDraft(
-        agentID: String? = nil,
-        fallbackAgentID: String?,
-        focusComposer: Bool = false) -> Bool
-    {
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
         guard !self.isCreatingSession,
               composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
-        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? fallbackAgentID ?? self.selectedAgentID
-        let key: String
-        if self.usesIncognitoDrafts {
-            guard let agentID, self.outbox == nil, self.composerDraftStore == nil else { return false }
-            key = "agent:\(agentID):dashboard:incognito-\(UUID().uuidString.lowercased())"
-            guard OpenClawChatSessionEntry(key: key).isIncognitoSession else { return false }
+        let requested = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
+        let agentID: String?
+        if let agents = self.newChatAgentIDs?() {
+            let current = self.selectedAgentID.flatMap { agents.contains($0) ? $0 : nil }
+            guard let target = requested ?? current ?? agents.first, agents.contains(target) else { return false }
+            agentID = target
         } else {
-            key = self.generatedNewSessionKey(agentID: agentID)
+            agentID = requested ?? self.selectedAgentID
         }
+        let key = self.generatedNewSessionKey(agentID: agentID)
         if composer?.excerpt != nil { self.clearReplyTarget() }
-        let draft = NewChatDraft(
-            key: key,
-            agentID: agentID,
-            requiresIncognitoCreation: self.usesIncognitoDrafts,
-            requestsComposerFocus: focusComposer)
+        let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
         self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
         return self.sessionKey == key
     }
@@ -1299,10 +1271,6 @@ extension OpenClawChatViewModel {
         self.clearStreamingActivity()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         if self.historyDeltaCursor == nil { self.sessionId = nil }
-        if self.isPendingIncognitoDraft {
-            self.isLoading = false
-            return
-        }
         // Session, route, and branch owners reset cursors; a same-session refresh retains its accepted tip.
         let historyRequest = self.beginHistoryRequest(captureLatestUserTurn: requestedSessionKey == nil)
         let context = BootstrapContext(
@@ -1676,7 +1644,6 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        self.consumeNewChatCommandIfAccepted(newChat?.draft)
         self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, newChat: newChat)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)

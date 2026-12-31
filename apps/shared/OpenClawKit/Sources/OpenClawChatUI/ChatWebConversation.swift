@@ -238,9 +238,7 @@ extension OpenClawChatViewModel {
         requestingOpeningPage: Bool,
         cursor: String? = nil) async throws -> OpenClawChatOpeningPage?
     {
-        guard sessionKey == self.sessionKey, !self.usesWebConversation, !self.isPendingIncognitoDraft else {
-            return nil
-        }
+        guard sessionKey == self.sessionKey, !self.usesWebConversation else { return nil }
         var requestPage = requestingOpeningPage
         var target = self.currentSessionSnapshot()
         var transport = self.transport
@@ -265,7 +263,7 @@ extension OpenClawChatViewModel {
             {
                 liveUpdatesError = error
             }
-            if self.usesWebConversation || self.isTransportDetached || self.isPendingIncognitoDraft {
+            if self.usesWebConversation || self.isTransportDetached {
                 await transport.releaseActiveSessionSubscription()
                 return nil
             }

@@ -205,7 +205,7 @@ struct RootTabs: View {
                 if let viewModel = self.appModel.chatPresentation.viewModel,
                    self.appModel.consumeNewChatRequest(self.appModel.newChatRequestID)
                 {
-                    IOSChatViewModelOwner.startNewChat(in: viewModel, appModel: self.appModel)
+                    viewModel.startNewChatDraft(focusComposer: UIDevice.current.userInterfaceIdiom == .phone)
                 }
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
@@ -961,15 +961,9 @@ extension RootTabs {
         }
     }
 
-    private func openSearchResult(_ target: RootSearchTarget) -> Bool {
-        if target == .newChat {
-            guard IOSChatViewModelOwner.startNewChat(
-                in: self.appModel.chatPresentation.viewModel,
-                appModel: self.appModel) else { return false }
-        }
+    private func openSearchResult(_ target: RootSearchTarget) {
         self.pendingSearchTarget = target
         self.setSearchPresented(false)
-        return true
     }
 
     private func openPendingSearchTarget() {
@@ -981,6 +975,8 @@ extension RootTabs {
         case let .settings(route, query):
             self.showSettings(path: [route], toolQuery: query)
         case .newChat:
+            guard self.appModel.canStartNewChat else { return }
+            self.appModel.requestNewChat()
             self.selectSidebarDestination(.chat)
         case let .session(session):
             self.selectSidebarSession(session)

@@ -100,47 +100,11 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
-    @discardableResult
-    static func startNewChat(
-        in chat: OpenClawChatViewModel?,
-        appModel: NodeAppModel?,
-        selecting agentID: String? = nil,
-        focusComposer: Bool = false) -> Bool
-    {
-        guard let appModel else { return false }
-        if let chat, appModel.startNewChatDraft(
-            in: chat,
-            selecting: agentID,
-            focusComposer: focusComposer || (agentID == nil && UIDevice.current.userInterfaceIdiom == .phone))
-        {
-            return true
-        }
-        self.reportNewChatFailure(in: chat, appModel: appModel)
-        return false
-    }
-
-    static func reportNewChatFailure(in chat: OpenClawChatViewModel?, appModel: NodeAppModel) {
-        let message = if chat?.isAttachmentOwnerPinned == true {
-            String(
-                localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")
-        } else if !appModel.canStartNewChat, appModel.showsGatewayAgentRosterRetry {
-            String(localized: "Couldn’t load agents. Open the sidebar and retry.")
-        } else if appModel.hasEmptyGatewayAgentRoster {
-            String(localized: "No agents available. Ask your administrator for access.")
-        } else if appModel.isOperatorGatewayConnected, !appModel.canStartNewChat {
-            String(localized: "Agents are loading. Wait a moment and try again.")
-        } else {
-            String(localized: "Couldn’t start a new chat. Try again.")
-        }
-        appModel.toasts.post(.failure(message))
-    }
-
     func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
-        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId ?? appModel.selectedAgentId ??
-            appModel.gatewayDefaultAgentId)
+        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId)
         let routingContract = appModel.chatSessionRoutingContract ?? ""
         let connected = appModel.isOperatorGatewayConnected
         let controlUIInputs = appModel.activeGatewayConnectConfig?.controlUIInputs
@@ -215,7 +179,7 @@ final class IOSChatViewModelOwner {
         let viewModel = OpenClawChatViewModel(
             sessionKey: appModel.chatSessionKey,
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
-            activeAgentId: agentID,
+            activeAgentId: appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
                 guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
@@ -246,14 +210,9 @@ final class IOSChatViewModelOwner {
         viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
         viewModel.agentPresentation = appModel.chatAgentPresentation()
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.allowsSessionSubmission = { [weak appModel, weak viewModel] in
-            viewModel.flatMap { appModel?.allowsChatSubmission(in: $0) } ?? false
-        }
-        viewModel.allowsDraftSubmission = { [weak appModel, weak viewModel] _ in
-            viewModel.flatMap { appModel?.allowsChatSubmission(in: $0, forDraft: true) } ?? false
-        }
-        viewModel.openNewChatDraft = { [weak appModel, weak viewModel] focusComposer in
-            Self.startNewChat(in: viewModel, appModel: appModel, focusComposer: focusComposer)
+        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.newChatAgentIDs = { [weak appModel] in
+            Self.newChatAgentIDs(appModel: appModel, ownerID: ownerID)
         }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
@@ -265,6 +224,11 @@ final class IOSChatViewModelOwner {
         } else {
             viewModel.load()
         }
+    }
+
+    private static func newChatAgentIDs(appModel: NodeAppModel?, ownerID: String) -> [String]? {
+        guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return [] }
+        return appModel.connectedNewChatAgents?.map(\.id)
     }
 
     /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the

@@ -85,26 +85,10 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         let isGatewaySelected = self.selectedDestination == .gateway
-        let selectedAgent = self.selectedAgent
         return HStack(spacing: 8) {
-            if let selectedAgent {
+            if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
-            }
-            if self.appModel.showsGatewayAgentRosterRetry {
-                Button {
-                    Task { await self.appModel.refreshSidebarAgentRoster() }
-                } label: {
-                    let label = Label(String(localized: "Retry loading agents"), systemImage: "arrow.clockwise")
-                        .font(OpenClawType.subheadSemiBold)
-                        .frame(minWidth: 44, minHeight: 44)
-                    if selectedAgent == nil {
-                        label
-                    } else {
-                        label.labelStyle(.iconOnly)
-                    }
-                }
-                .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
-            } else if selectedAgent == nil {
+            } else {
                 Image("OpenClawHorizontal")
                     .resizable()
                     .scaledToFit()
@@ -126,9 +110,18 @@ struct RootSidebar: View {
     }
 
     private var selectedAgent: AgentSummary? {
-        let agents = self.appModel.displayAgents
-        let activeID = self.appModel.activeAgentID ?? self.appModel.cachedAgentIdentities.defaultAgentID
-        return agents.first { $0.id == activeID } ?? agents.first
+        if let agents = self.appModel.connectedNewChatAgents { return agents.first }
+        return self.appModel.displayAgents.first(where: { $0.id == self.currentAgentID })
+    }
+
+    private var currentAgentID: String {
+        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !selected.isEmpty {
+            return selected
+        }
+        // A cold start draws the sidebar before the routing identity restores the default agent.
+        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -350,7 +343,7 @@ struct RootSidebar: View {
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
-                self.appModel.openChat(sessionKey: nil)
+                self.appModel.openChat(sessionKey: mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
                 HStack(alignment: .sidebarTitleCenter, spacing: 10) {
@@ -391,12 +384,10 @@ struct RootSidebar: View {
     }
 
     private var resolvedMainSessionKey: String {
-        let home = self.appModel.mainSessionKey
-        if OpenClawChatSessionKey.agentID(from: home) != nil { return home }
-        return self.model.resolvedSessionKey(
+        self.model.resolvedSessionKey(
             current: "main",
-            mainSessionKey: home,
-            activeAgentID: self.appModel.activeAgentID,
+            mainSessionKey: self.appModel.mainSessionKey,
+            activeAgentID: self.appModel.chatAgentId,
             sessionRoutingContract: self.appModel.chatSessionRoutingContract)
     }
 
@@ -692,23 +683,25 @@ private struct RootSidebarAgentIdentity: View {
 
     var body: some View {
         let selectedAgent = self.selectedAgent
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.chatPickerAgents
         if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(
                     get: { selectedAgent.id },
-                    set: self.appModel.selectSidebarAgent))
-                {
-                    ForEach(agents, id: \.id) { agent in
-                        AgentMenuLabel(agent: agent)
+                    set: { id in
+                        guard self.appModel.chatPickerAgents.contains(where: { $0.id == id }) else { return }
+                        self.appModel.setSelectedAgentId(id)
+                    })) {
+                        ForEach(agents, id: \.id) { agent in
+                            AgentMenuLabel(agent: agent)
+                                .font(OpenClawType.subheadSemiBold)
+                                .tag(agent.id)
+                        }
+                    } label: {
+                        Text(String(localized: "Agent"))
                             .font(OpenClawType.subheadSemiBold)
-                            .tag(agent.id)
                     }
-                } label: {
-                    Text(String(localized: "Agent"))
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .pickerStyle(.inline)
+                    .pickerStyle(.inline)
             } label: {
                 self.agentSelectorLabel(selectedAgent, showsPicker: true)
             }

@@ -111,17 +111,6 @@ extension OpenClawChatComposer {
     }
 }
 
-@MainActor @Observable
-final class ChatExcerptFocus {
-    var isSelecting = true
-
-    func startNewChat(in model: OpenClawChatViewModel) -> Bool {
-        guard model.startNewChatDraft(focusComposer: true) else { return false }
-        model.newChatDraft?.excerptFocus = self
-        return true
-    }
-}
-
 /// Only an explicitly requested draft takes focus, after the covering drawer finishes closing.
 struct ChatNewDraftFocus: ViewModifier {
     @OpenClawChatObscured private var isObscured
@@ -129,13 +118,10 @@ struct ChatNewDraftFocus: ViewModifier {
 
     func body(content: Content) -> some View {
         let model = self.composer.viewModel
-        let requested = model.newChatDraft?.requestsComposerFocus == true && model.isNewChatDraft &&
-            model.newChatDraft?.excerptFocus?.isSelecting != true && !self.isObscured &&
-            self.composer.isComposerEnabled && self.composer.interactionEnabled
+        let requested = model.newChatDraft?.requestsComposerFocus == true && model.isNewChatDraft && !self.isObscured
         content.onChange(of: requested, initial: true) { _, requested in
-            guard requested, !model.isTransportDetached else { return }
+            guard requested else { return }
             model.newChatDraft?.requestsComposerFocus = false
-            model.newChatDraft?.excerptFocus = nil
             self.composer.focusDraft()
         }
     }

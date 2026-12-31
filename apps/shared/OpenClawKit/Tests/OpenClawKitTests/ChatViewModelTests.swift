@@ -8546,8 +8546,7 @@ struct ChatViewModelTests {
             "Tool changes apply to the next reply.")
     }
 
-    @Test(arguments: [false, true])
-    func `restrictive composer patch serializes ahead of immediate send`(revokeAccess: Bool) async throws {
+    @Test func `restrictive composer patch serializes ahead of immediate send`() async throws {
         let patchCalls = AsyncCounter()
         let releasePatch = AsyncGate()
         let catalog = permissionPatchCatalog()
@@ -8565,18 +8564,12 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectComposerPermissionMode(.guarded) }
         await patchCalls.wait { $0 >= 1 }
         #expect(await patchCalls.current() == 1)
-        let send = try await MainActor.run {
+        let send = await MainActor.run {
             vm.input = "wait for restrictions"
-            return try #require(vm.send(queueMode: nil) { Issue.record("Unexpected composer acceptance") })
+            return vm.send(queueMode: nil) { Issue.record("An earlier send must not dismiss a newer draft") }
         }
-        await waitForObservedState { vm.pendingRunCount == 1 }
-        await MainActor.run {
-            if revokeAccess {
-                vm.allowsSessionSubmission = { false }
-            } else {
-                vm.input = "next draft"
-            }
-        }
+        try await Task.sleep(for: .milliseconds(50))
+        await MainActor.run { vm.input = "next draft" }
 
         #expect(await transport.calls.sentRunIds.isEmpty)
         #expect(await transport.calls.sessionSettingsTargets.map(\.sessionKey) == ["main"])
@@ -8584,12 +8577,7 @@ struct ChatViewModelTests {
         #expect(await transport.calls.sessionSettingsPatches.map(\.expectedSessionID) == ["sess-main"])
 
         await releasePatch.open()
-        await send.value
-        if revokeAccess {
-            #expect(await transport.calls.sentRunIds.isEmpty)
-            #expect(await MainActor.run { vm.input == "wait for restrictions" && vm.pendingRunCount == 0 })
-            return
-        }
+        await send?.value
         #expect(await MainActor.run { vm.input } == "next draft")
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await transport.calls.sentRunIds.count == 1)
@@ -9822,7 +9810,7 @@ struct ChatViewModelTests {
             ("auth-failed", "Authentication failed. Review the provider credential or sign-in, then retry."),
         ] {
             let selected = opusChoice(available: false, unavailableReason: reason)
-            let (transport, vm) = try await bootstrapped(makeViewModel(
+            let (_, vm) = try await bootstrapped(makeViewModel(
                 sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
                 modelAvailabilityIsSessionScoped: true))
@@ -9830,26 +9818,6 @@ struct ChatViewModelTests {
 
             #expect(vm.composerModelAvailabilityMessage == message)
             #expect(!vm.canSend)
-            vm.input = "/new"
-            #expect(!vm.canSend)
-
-            vm.openNewChatDraft = { [weak vm] focus in
-                vm?.startNewChatDraft(agentID: "charlie", fallbackAgentID: "charlie", focusComposer: focus) == true
-            }
-            vm.input = "/new with text"
-            #expect(!vm.canSend)
-            vm.input = "/new"
-            vm.attachments = [OpenClawPendingAttachment(
-                url: nil, data: Data("fixture".utf8), fileName: "fixture.txt", mimeType: "text/plain", preview: nil)]
-            #expect(!vm.canSend)
-            vm.attachments = []
-            try #require(vm.canSend)
-            await vm.send()?.value
-            #expect(vm.isNewChatDraft)
-            #expect(vm.sessionKey.hasPrefix("agent:charlie:"))
-            #expect(vm.input.isEmpty)
-            #expect(await transport.calls.createdSessionKeys.isEmpty)
-            #expect(await transport.calls.sentRunIds.isEmpty)
         }
     }
 

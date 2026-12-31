@@ -6,7 +6,7 @@ import SwiftUI
 struct RootSearchScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     let sidebarModel: RootSidebarModel
-    let open: (RootSearchTarget) -> Bool
+    let open: (RootSearchTarget) -> Void
     let close: () -> Void
 
     @State private var model = RootSearchModel()
@@ -192,20 +192,20 @@ struct RootSearchScreen: View {
                     kind: .page,
                     target: .destination(destination))
             }
-        return pages + [
-            RootSearchPage(
-                id: "page:settings",
-                title: String(localized: "Settings"),
-                systemImage: "gearshape",
-                kind: .page,
-                target: .destination(.settings)),
-            RootSearchPage(
-                id: "command:new-chat",
-                title: String(localized: "New Chat"),
-                systemImage: "plus",
-                kind: .page,
-                target: .newChat),
-        ]
+        let settings = RootSearchPage(
+            id: "page:settings",
+            title: String(localized: "Settings"),
+            systemImage: "gearshape",
+            kind: .page,
+            target: .destination(.settings))
+        guard self.appModel.canStartNewChat else { return pages + [settings] }
+        let newChat = RootSearchPage(
+            id: "command:new-chat",
+            title: String(localized: "New Chat"),
+            systemImage: "plus",
+            kind: .page,
+            target: .newChat)
+        return pages + [settings, newChat]
     }
 
     /// The Settings screens the hub links to, by their own names.
@@ -461,7 +461,8 @@ struct RootSearchScreen: View {
         @ViewBuilder label: () -> some View) -> some View
     {
         Button {
-            if self.open(target) { self.isFieldFocused = false }
+            self.isFieldFocused = false
+            self.open(target)
         } label: {
             label()
         }

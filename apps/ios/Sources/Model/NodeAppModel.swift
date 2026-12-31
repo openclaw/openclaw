@@ -608,7 +608,6 @@ final class NodeAppModel {
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
-    private var sidebarAttachmentPresentationID: UUID?
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
@@ -616,69 +615,9 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
-    private enum AgentRosterState { case pending, loading, ready, failed }
-    private var agentRosterState = AgentRosterState.pending
-    @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
-    private var rosterAuthority: UInt64?
-    private var rosterOwnerID: String?
-    private var confirmedRoster: (owner: String, agents: [String])?
-    private struct RestoredHome {
-        let owner: String
-        let profileID: String?
-        let target: OpenClawChatLaunchSnapshot.Target?
-    }
-
-    private var restoredHome: RestoredHome?
-
-    private var currentRestoredHome: RestoredHome? {
-        guard let home = self.restoredHome, home.owner == self.chatViewModelOwnerID,
-              !self.operatorConnected || home.profileID == self.sidebarProfileID else { return nil }
-        return home
-    }
-
-    private var warmHome: (presentationID: UUID, target: OpenClawChatSessionTarget)?
+    private var agentRosterGeneration: UInt64?
     var gatewayAgents: [AgentSummary] = [] {
-        didSet {
-            if self.operatorConnected {
-                self.restoredHome = nil
-                self.warmHome = nil
-                self.confirmedRoster = (
-                    self.chatViewModelOwnerID,
-                    self.gatewayAgents.filter(\.isSelectableAgent).map(\.id))
-            }
-            self.rosterAuthority = self.operatorAuthorityGeneration
-            self.rosterOwnerID = self.chatViewModelOwnerID
-            self.agentRosterState = .ready
-        }
-    }
-
-    private var hasCurrentAgentRoster: Bool {
-        self.rosterAuthority == self.operatorAuthorityGeneration && self.rosterOwnerID == self.chatViewModelOwnerID
-    }
-
-    var isVerifyingChatRoster: Bool {
-        !self.hasCurrentAgentRoster && self.agentRosterState != .failed
-    }
-
-    private var confirmedAgentIDs: [String]? {
-        if let home = self.currentRestoredHome, home.target == nil { return [] }
-        guard let roster = self.confirmedRoster, roster.owner == self.chatViewModelOwnerID else { return nil }
-        return roster.agents
-    }
-
-    var hasEmptyGatewayAgentRoster: Bool {
-        self.confirmedAgentIDs?.isEmpty == true
-    }
-
-    var showsGatewayAgentRosterRetry: Bool {
-        self.operatorConnected && self.agentRosterState == .failed
-    }
-
-    var selectableGatewayAgents: [AgentSummary]? {
-        if self.operatorConnected, !self.hasCurrentAgentRoster { return [] }
-        if self.hasEmptyGatewayAgentRoster { return [] }
-        if !self.operatorConnected, self.gatewayAgents.isEmpty { return nil }
-        return self.gatewayAgents.filter(\.isSelectableAgent)
+        didSet { self.agentRosterGeneration = self.operatorAuthorityGeneration }
     }
 
     var openChatRequestID: Int = 0
@@ -1230,24 +1169,27 @@ final class NodeAppModel {
             self.chatSessionRoutingContract != nil
     }
 
-    private func preferredAgentID(in agents: [String]) -> String? {
+    var connectedNewChatAgents: [AgentSummary]? {
+        guard self.isOperatorGatewayConnected else { return nil }
+        guard self.agentRosterGeneration == self.operatorAuthorityGeneration else { return [] }
+        var agents = self.gatewayAgents.filter(\.isSelectableAgent)
         let selected = Self.trimmedOrNil(self.selectedAgentId)
-        let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        return agents.first { $0 == selected } ?? agents.first { $0 == canonical } ?? agents.first
+        let defaultID = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        if let index = agents.firstIndex(where: { $0.id == selected })
+            ?? agents.firstIndex(where: { $0.id == defaultID }), index != 0
+        {
+            agents.insert(agents.remove(at: index), at: 0)
+        }
+        return agents
     }
 
-    private var offlineNewChatAgentID: String? {
-        guard let agents = self.confirmedAgentIDs else { return self.chatDeliveryAgentId }
-        return self.preferredAgentID(in: agents)
-    }
-
-    private var usesNewChatRoster: Bool {
-        self.operatorConnected || self.isLocalChatFixtureEnabled
+    var chatPickerAgents: [AgentSummary] {
+        self.connectedNewChatAgents ?? self.displayAgents
     }
 
     var canStartNewChat: Bool {
-        self.usesNewChatRoster ? !self.displayAgents.isEmpty :
-            self.hasVerifiedChatOfflineRoutingIdentity && self.offlineNewChatAgentID != nil
+        if let agents = self.connectedNewChatAgents { return !agents.isEmpty }
+        return self.hasVerifiedChatOfflineRoutingIdentity
     }
 
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
@@ -1321,13 +1263,6 @@ final class NodeAppModel {
         self.mainSessionBaseKey = identity.mainSessionKey
         self.gatewayDefaultAgentId = identity.defaultAgentID
         self.chatSessionRoutingGatewayKey = gatewayKey
-        let last = GatewaySettingsStore.lastHome(stableID: gatewayKey.rawValue)
-        let target = Self.launchTarget(
-            routing: identity, selectedAgentID: self.selectedAgentId ?? last?.agentID)
-        self.restoredHome = RestoredHome(
-            owner: self.chatViewModelOwnerID,
-            profileID: last?.profileID ?? self.cachedSidebarOwner?.profileID,
-            target: last == nil || (last?.contract == identity.contract && last?.agentID != nil) ? target : nil)
         self.synchronizeTalkSessionKey()
     }
 
@@ -1628,14 +1563,12 @@ final class NodeAppModel {
               let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
         let restore = ChatLaunchRestore()
         let selectedAgentID = self.selectedAgentId
-        let last = GatewaySettingsStore.lastHome(stableID: gatewayID)
         let preparation = self.startClientDatabasePreparation()
         restore.snapshotTask = Task.detached(priority: .userInitiated) {
             guard let databases = await preparation.task.value else { return restore.finish(nil) }
             await beforeSnapshot()
             let snapshot = await databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
-                let automatic = last?.contract == routing.contract ? last?.agentID : nil
-                return Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID ?? automatic)
+                Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
             }
             let agentID = snapshot?.target.agentID ?? snapshot?.routing.defaultAgentID.lowercased()
             let agent = snapshot?.agents.first { $0.agentID.lowercased() == agentID }
@@ -1720,15 +1653,11 @@ final class NodeAppModel {
             }
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
                 self.chatPresentation.viewModel?.resetSessionPullRequests()
-                if oldValue != nil { self.restoredHome = nil }
-                self.warmHome = nil
-                self.confirmedRoster = nil
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
                 if self.cachedSidebarOwner != nil,
                    self.cachedSidebarCredentialBinding != self.sidebarCredentialBinding
                 {
-                    self.restoredHome = nil
                     self.cachedSidebarOwner = nil
                 }
                 if self.cachedSidebarOwner == nil { self.personalSidebarPins = IOSSidebarPins() }
@@ -2452,35 +2381,13 @@ final class NodeAppModel {
         }
     }
 
-    func refreshSidebarAgentRoster() async {
-        guard self.operatorConnected, !self.isLocalGatewayFixtureEnabled,
-              self.agentRosterState == .ready || self.agentRosterState == .failed else { return }
-        await self.refreshAgentsFromGateway()
-    }
-
-    private func refreshAgentsFromGateway(
-        refreshShare: Bool = true,
-        shouldApply: () -> Bool = { true }) async
-    {
-        guard self.operatorConnected, shouldApply() else { return }
-        self.rosterRefreshGeneration &+= 1
-        let generation = self.rosterRefreshGeneration
-        let authority = self.operatorAuthorityGeneration
-        self.agentRosterState = .loading
-        func isCurrent() -> Bool {
-            generation == self.rosterRefreshGeneration && authority == self.operatorAuthorityGeneration &&
-                self.operatorConnected && shouldApply() && !Task.isCancelled
-        }
-        defer {
-            if generation == self.rosterRefreshGeneration, self.agentRosterState == .loading {
-                self.agentRosterState = .failed
-            }
-        }
+    private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
+        let generation = self.operatorAuthorityGeneration
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
                   let sourceStore = await self.prepareChatOfflineStore(),
                   GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
-                  let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID), isCurrent()
+                  let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
             else { return }
             let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: 8000)
             let res = try await operatorGateway.request(
@@ -2491,11 +2398,9 @@ final class NodeAppModel {
                 scope: decoded.scope.value as? String,
                 mainSessionKey: decoded.mainkey,
                 defaultAgentID: decoded.defaultid)
-            guard await self.operatorGateway.currentRoute() == sourceRoute, isCurrent(),
+            guard shouldApply(), generation == self.operatorAuthorityGeneration,
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
             else { return }
-            let previousHome = (self.activeAgentID, self.mainSessionKey)
-            let previousSelection = self.selectedAgentId
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
@@ -2505,35 +2410,11 @@ final class NodeAppModel {
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
             self.synchronizeTalkSessionKey()
-            let homeChanged = previousSelection == self.selectedAgentId &&
-                previousHome != (self.activeAgentID, self.mainSessionKey)
-            if homeChanged { self.invalidateShareDelivery() }
             if let routingIdentity {
-                GatewaySettingsStore.saveLastHome(
-                    .init(
-                        contract: routingIdentity.contract,
-                        profileID: self.sidebarProfileID,
-                        agentID: self.hasEmptyGatewayAgentRoster ? nil : self.activeAgentID),
-                    stableID: sourceGatewayID)
                 await sourceStore.storeSessionRoutingIdentity(routingIdentity)
             }
-            if homeChanged, refreshShare, self.operatorAuthorityGeneration == authority, shouldApply(),
-               await self.operatorGateway.currentRoute() == sourceRoute
-            {
-                await self.refreshShareRouteFromGateway(shouldApply: shouldApply)
-            }
-        } catch let error as GatewayResponseError where error.code == "FORBIDDEN" || error.missingScope != nil {
-            guard isCurrent() else { return }
-            self.gatewayAgents = []
-            self.agentRosterState = .failed
-            self.invalidateShareDelivery()
-            if let gatewayID = self.chatTranscriptCacheGatewayID, let contract = self.chatSessionRoutingContract {
-                GatewaySettingsStore.saveLastHome(
-                    .init(contract: contract, profileID: self.sidebarProfileID, agentID: nil),
-                    stableID: gatewayID)
-            }
         } catch {
-            return
+            // Best-effort only.
         }
     }
 
@@ -2565,24 +2446,10 @@ final class NodeAppModel {
         guard !selected.isEmpty,
               !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
         else { return }
-        let qualified = self.focusedChatSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) }
-        let focused = qualified ?? self.focusedRowAgentID
-        let keepsRoute = self.operatorConnected && self.hasCurrentAgentRoster &&
-            (qualified != nil || self.focusedChatSessionKey == nil)
-        let preservesFocus = keepsRoute || (focused != nil && focused != selected) ||
-            self.chatPresentation.viewModel?.isNewChatDraft == true
-        self.setSelectedAgentId(nil, preservingFocusedChatSession: preservesFocus)
+        self.setSelectedAgentId(nil)
     }
 
-    func selectSidebarAgent(_ id: String) {
-        guard self.displayAgents.contains(where: { $0.id == id }) else { return }
-        let owner = self.chatPresentation
-        self.sidebarAttachmentPresentationID = owner.viewModel?.isAttachmentOwnerPinned == true
-            ? owner.presentationID : nil
-        self.setSelectedAgentId(id)
-    }
-
-    func setSelectedAgentId(_ agentId: String?, preservingFocusedChatSession: Bool = false) {
+    func setSelectedAgentId(_ agentId: String?) {
         let trimmed = (agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let nextSelectedAgentId = trimmed.isEmpty ? nil : trimmed
         let currentSelectedAgentId = self.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2600,21 +2467,21 @@ final class NodeAppModel {
                 agentId: self.selectedAgentId)
         }
         if selectedAgentChanged {
-            if !preservingFocusedChatSession {
-                self.focusedChatSessionKey = nil
-                if let stableID {
-                    GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
-                }
+            self.focusedChatSessionKey = nil
+            if let stableID {
+                GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
             }
+            self.shareDeliveryChannel = nil
+            self.shareDeliveryTo = nil
         }
         self.synchronizeTalkSessionKey()
+        self.updateShareRelayRouteIfConfigured()
         if selectedAgentChanged {
-            self.invalidateShareDelivery()
+            // Delivery metadata belongs to the selected agent. Rehydrate it
+            // after the selection commit; request-time identity fences stale replies.
             Task { [weak self] in
                 await self?.refreshShareRouteFromGateway()
             }
-        } else {
-            self.updateShareRelayRouteIfConfigured()
         }
     }
 
@@ -2714,15 +2581,10 @@ final class NodeAppModel {
             struct Changed: Decodable { let changedPaths: [String] }
             // Logging verbosity cannot change the accent or the session route. For other
             // paths (including indirect changes and older gateways), read the snapshot.
-            let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths ?? []
-            if !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" }) {
+            if let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths,
+               !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
+            {
                 return
-            }
-            if paths.contains(where: {
-                $0 == "agents" || $0.hasPrefix("agents.") || $0 == "gateway.roles" || $0.hasPrefix("gateway.roles.")
-            }) {
-                await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
-                guard shouldContinue() else { return }
             }
             self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
@@ -4037,7 +3899,7 @@ extension NodeAppModel {
     var mainSessionKey: String {
         Self.mainSessionKey(
             baseKey: self.mainSessionBaseKey,
-            selectedAgentID: self.activeAgentID,
+            selectedAgentID: self.selectedAgentId,
             defaultAgentID: self.gatewayDefaultAgentId)
     }
 
@@ -4053,23 +3915,8 @@ extension NodeAppModel {
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
 
-    private var sidebarAttachmentTarget: OpenClawChatSessionTarget? {
-        let owner = self.chatPresentation
-        guard let id = self.sidebarAttachmentPresentationID, owner.presentationID == id,
-              owner.isCurrent(appModel: self), let chat = owner.viewModel, !chat.isQuestionAuthorityRetired,
-              chat.isAttachmentOwnerPinned || !chat.attachments.isEmpty else { return nil }
-        return chat.currentSessionTarget
-    }
-
     var chatSessionKey: String {
-        if let target = self.sidebarAttachmentTarget { return target.sessionKey }
-        guard let focus = self.focusedChatSessionKey, !self.isBareMainAlias(focus) else { return self.mainSessionKey }
-        return focus
-    }
-
-    private func isBareMainAlias(_ key: String) -> Bool {
-        let key = OpenClawChatSessionKey.comparisonKey(key)
-        return key == "main" || key == self.mainSessionBaseKey.lowercased()
+        Self.trimmedOrNil(self.focusedChatSessionKey) ?? self.mainSessionKey
     }
 
     /// `preview` is the list row that was tapped. The chat header shows its title until the
@@ -4108,14 +3955,6 @@ extension NodeAppModel {
         return true
     }
 
-    func focusLiveVoiceChat(_ sessionKey: String) {
-        if sessionKey == self.chatSessionKey {
-            self.synchronizeTalkSessionKey()
-        } else {
-            self.focusChatSession(sessionKey)
-        }
-    }
-
     func requestLiveVoiceStart() {
         self.pendingLiveVoiceStart = true
     }
@@ -4135,8 +3974,7 @@ extension NodeAppModel {
                 kind: .warning))
             return
         }
-        self.synchronizeTalkSessionKey()
-        self.openChatRequestID &+= 1
+        self.openChat(sessionKey: self.chatSessionKey)
         guard !self.talkMode.isEnabled else { return }
         self.setTalkEnabled(true)
         if !self.talkMode.isEnabled {
@@ -4147,86 +3985,6 @@ extension NodeAppModel {
                 kind: .error,
                 action: .tryAgain { [weak self] in self?.requestLiveVoiceStart() }))
         }
-    }
-
-    @discardableResult
-    func startNewChatDraft(
-        in chat: OpenClawChatViewModel,
-        selecting agentID: String? = nil,
-        focusComposer: Bool = false) -> Bool
-    {
-        guard !chat.isAttachmentOwnerPinned, self.canStartNewChat, self.chatPresentation.viewModel === chat,
-              self.chatPresentation.isCurrent(appModel: self), chat.sessionKey == self.chatSessionKey
-        else { return false }
-        let target = agentID ?? (self.usesNewChatRoster ? self.activeAgentID : self.offlineNewChatAgentID)
-        if self.usesNewChatRoster, !self.displayAgents.contains(where: { $0.id == target }) { return false }
-        if let agents = self.confirmedAgentIDs, target.map(agents.contains) != true { return false }
-        guard chat.startNewChatDraft(agentID: agentID, fallbackAgentID: target, focusComposer: focusComposer)
-        else { return false }
-        if let agentID { self.setSelectedAgentId(agentID, preservingFocusedChatSession: true) }
-        return true
-    }
-
-    private func isChatHome(_ sessionKey: String, agentID: String?) -> Bool {
-        let key = OpenClawChatSessionKey.comparisonKey(sessionKey)
-        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
-        return key == "main" || key == base ||
-            (key == "global" && self.gatewaySessionScope == "global") ||
-            agentID.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
-    }
-
-    func canReturnToMain(from chat: OpenClawChatViewModel) -> Bool {
-        let owner = self.chatPresentation
-        guard self.operatorConnected, self.hasCurrentAgentRoster, self.agentRosterState == .ready,
-              owner.viewModel === chat, owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired,
-              !chat.isNewChatDraft, chat.sessionKey == self.chatSessionKey,
-              let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey),
-              self.isChatHome(chat.sessionKey, agentID: agent),
-              let agents = self.confirmedAgentIDs, !agents.isEmpty else { return false }
-        return !agents.contains(agent)
-    }
-
-    func needsDraftAgent(in chat: OpenClawChatViewModel) -> Bool {
-        let owner = self.chatPresentation
-        guard chat.isNewChatDraft, owner.viewModel === chat,
-              owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired,
-              chat.sessionKey == self.chatSessionKey else { return false }
-        guard let agents = self.confirmedAgentIDs,
-              let agent = self.chatDeliveryAgentId else { return false }
-        return !agents.contains(agent)
-    }
-
-    func isHomeReroute(from old: OpenClawChatSessionTarget?, to new: OpenClawChatSessionTarget?) -> Bool {
-        guard let old, let new, new.sessionKey == self.mainSessionKey else { return false }
-        let previousAgent = OpenClawChatSessionKey.agentID(from: old.sessionKey) ?? old.agentID
-        return self.isChatHome(old.sessionKey, agentID: previousAgent)
-    }
-
-    func allowsChatSubmission(in chat: OpenClawChatViewModel, forDraft: Bool = false) -> Bool {
-        let owner = self.chatPresentation
-        guard owner.viewModel === chat, owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired
-        else { return false }
-        let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID
-        let needsAgent = forDraft || chat.isNewChatDraft || self.isChatHome(chat.sessionKey, agentID: agent)
-        if !self.operatorConnected {
-            guard needsAgent, let agents = self.confirmedAgentIDs else { return true }
-            return agent.map(agents.contains) == true
-        }
-        guard chat.sessionKey == self.chatSessionKey else { return false }
-        guard needsAgent else { return true }
-        if agent == nil, !chat.isNewChatDraft, self.gatewayDefaultAgentId == nil { return self.canStartNewChat }
-        guard self.hasCurrentAgentRoster else {
-            guard !forDraft, !chat.isNewChatDraft, self.agentRosterState == .failed else { return false }
-            if let target = self.currentRestoredHome?.target, self.hasVerifiedChatOfflineRoutingIdentity,
-               target.sessionKey == chat.sessionKey, target.agentID == agent
-            {
-                return true
-            }
-            return self.warmHome?.presentationID == owner.presentationID &&
-                self.warmHome?.target == chat.currentSessionTarget
-        }
-        guard self.agentRosterState != .pending else { return false }
-        return self.gatewayAgents.contains { $0.id == agent && $0.isSelectableAgent }
     }
 
     func requestNewChat() {
@@ -4255,7 +4013,6 @@ extension NodeAppModel {
     @discardableResult
     func focusChatSession(_ sessionKey: String?) -> Bool {
         let previousSessionKey = self.chatSessionKey
-        self.sidebarAttachmentPresentationID = nil
         let nextSessionKey = Self.trimmedOrNil(sessionKey)
         // Talk can temporarily target a Watch-selected chat. Wake still belongs
         // to phone focus, even when Talk already has the destination key.
@@ -4286,7 +4043,7 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId
         }
-        return self.bareChatAgentID ?? ""
+        return self.selectedOrDefaultAgentId
     }
 
     /// Verified routing owner for sends. Unlike `chatAgentId`, this has no
@@ -4296,21 +4053,7 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId.lowercased()
         }
-        return self.bareChatAgentID?.lowercased()
-    }
-
-    private var focusedRowAgentID: String? {
-        guard let focus = self.focusedChatSessionKey else { return nil }
-        let key = OpenClawChatSessionKey.comparisonKey(focus)
-        guard key != "global", !self.isBareMainAlias(key) else { return nil }
-        return self.chatSessionPreview(for: focus)?.agentId?.trimmedNonEmpty
-    }
-
-    private var bareChatAgentID: String? {
-        if let target = self.sidebarAttachmentTarget { return target.agentID }
-        guard let focus = self.focusedChatSessionKey, !self.isBareMainAlias(focus) else { return self.activeAgentID }
-        return self.focusedRowAgentID ?? Self.trimmedOrNil(self.selectedAgentId) ??
-            Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        return Self.trimmedOrNil(self.selectedOrDefaultAgentId)?.lowercased()
     }
 
     var chatSessionRoutingContract: String? {
@@ -4347,18 +4090,11 @@ extension NodeAppModel {
     }
 
     var activeAgentName: String {
-        self.agentDisplayName(for: self.activeAgentID ?? "")
+        self.agentDisplayName(for: self.selectedOrDefaultAgentId)
     }
 
-    var activeAgentID: String? {
-        if let restored = self.currentRestoredHome?.target { return self.selectedAgentId ?? restored.agentID }
-        if let agents = self.confirmedAgentIDs, !agents.isEmpty {
-            return self.preferredAgentID(in: agents)
-        }
-        let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        guard self.operatorConnected, canonical != nil, !self.gatewayAgents.isEmpty || self.agentRosterState == .ready
-        else { return Self.trimmedOrNil(self.selectedAgentId) ?? canonical }
-        return self.preferredAgentID(in: self.gatewayAgents.filter(\.isSelectableAgent).map(\.id))
+    private var selectedOrDefaultAgentId: String {
+        Self.trimmedOrNil(self.selectedAgentId) ?? Self.trimmedOrNil(self.gatewayDefaultAgentId) ?? ""
     }
 
     func agentDisplayName(for agentId: String) -> String {
@@ -4726,7 +4462,6 @@ extension NodeAppModel {
         }
         self.gatewayAccentColorHex = nil
         self.gatewayAgents = []
-        self.agentRosterState = .pending
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
@@ -5347,7 +5082,7 @@ extension NodeAppModel {
         self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
-        await self.refreshAgentsFromGateway(refreshShare: false, shouldApply: shouldContinue)
+        await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.talkMode.reloadConfig(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
@@ -6094,34 +5829,11 @@ extension NodeAppModel {
             deviceAuthGatewayID: deviceAuthGatewayID)
     }
 
-    private func retainVerifiedHomeOnDrop() {
-        self.warmHome = nil
-        let owner = self.chatPresentation
-        guard owner.isCurrent(appModel: self), let chat = owner.viewModel,
-              !chat.isNewChatDraft, !chat.isQuestionAuthorityRetired,
-              let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID,
-              self.isChatHome(chat.sessionKey, agentID: agent),
-              self.gatewayAgents.contains(where: { $0.id == agent && $0.isSelectableAgent })
-        else { return }
-        self.warmHome = (owner.presentationID, chat.currentSessionTarget)
-    }
-
     /// Runs after every `connection` write; only an operator authority change has effects.
     private func operatorConnectionDidChange(from previous: GatewaySessionInfo?) {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
-        let cachedProfile = self.cachedSidebarOwner?.profileID
-        if previous != nil || (cachedProfile != nil && cachedProfile != current?.profileID) {
-            self.restoredHome = nil
-        }
-        if current == nil, self.hasCurrentAgentRoster {
-            self.retainVerifiedHomeOnDrop()
-        } else if let current, self.sidebarProfileID != current.profileID {
-            self.warmHome = nil
-            self.confirmedRoster = nil
-        }
         self.operatorAuthorityGeneration &+= 1
-        self.agentRosterState = .pending
         self.pendingDesktopCommand = nil
         if let current {
             self.pendingForegroundRecovery = nil
@@ -6265,12 +5977,6 @@ extension NodeAppModel {
         var actions: [PendingForegroundNodeAction]
     }
 
-    private func invalidateShareDelivery() {
-        self.shareDeliveryChannel = nil
-        self.shareDeliveryTo = nil
-        self.updateShareRelayRouteIfConfigured()
-    }
-
     private func refreshShareRouteFromGateway(shouldApply: () -> Bool = { true }) async {
         struct SessionRow: Decodable {
             var key: String
@@ -6285,12 +5991,8 @@ extension NodeAppModel {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
             else { return }
-            guard !self.hasEmptyGatewayAgentRoster else { return }
-            let sourceAgentID = self.activeAgentID
+            let sourceAgentID = self.chatDeliveryAgentId
             let sourceMainSessionKey = self.mainSessionKey
-            let qualifiedHome = sourceAgentID.map {
-                SessionKey.makeAgentSessionKey(agentId: $0, baseKey: self.mainSessionBaseKey)
-            }
             let response = try await operatorGateway.request(
                 .init(
                     method: "sessions.describe",
@@ -6298,9 +6000,7 @@ extension NodeAppModel {
                     timeoutMs: 10000),
                 ifCurrentRoute: sourceRoute)
             let described = try JSONDecoder().decode(Descriptor.self, from: response).session
-            let session = described.flatMap { row in
-                row.key == sourceMainSessionKey || row.key == qualifiedHome ? row : nil
-            }
+            let session = described?.key == sourceMainSessionKey ? described : nil
             let lastChannel = Self.trimmedOrNil(session?.lastChannel)
             let lastTo = Self.trimmedOrNil(session?.lastTo)
             let channel = lastTo == nil ? nil : lastChannel
@@ -6308,8 +6008,7 @@ extension NodeAppModel {
 
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
-                  self.activeAgentID == sourceAgentID,
-                  !self.hasEmptyGatewayAgentRoster,
+                  self.chatDeliveryAgentId == sourceAgentID,
                   self.mainSessionKey == sourceMainSessionKey
             else { return }
             self.shareDeliveryChannel = channel
@@ -6338,7 +6037,7 @@ extension NodeAppModel {
               let gatewayID = self.chatTranscriptCacheGatewayID,
               GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
         else { return }
-        let agentID = Self.trimmedOrNil(self.activeAgentID)
+        let agentID = Self.trimmedOrNil(self.chatDeliveryAgentId)
         let mainSessionKey = self.mainSessionKey
         let look = agentID.map { self.shareAgentLook(for: $0) }
         let destinations = ShareRecentDestinations(

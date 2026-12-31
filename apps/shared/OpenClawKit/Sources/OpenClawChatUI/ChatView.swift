@@ -76,16 +76,7 @@ public struct OpenClawChatView: View {
     #if os(iOS)
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
-
-    private struct TextSelection: Identifiable {
-        let content: ChatMessageActionText
-        let focus: ChatExcerptFocus
-        var id: UUID {
-            self.content.id
-        }
-    }
-
-    @State private var selectedText: TextSelection?
+    @State private var selectedText: ChatMessageActionText?
     @State private var focusAfterTextSelection = false
     @State private var selectedWork: ChatToolSheetSelection?
     #else
@@ -263,9 +254,8 @@ public struct OpenClawChatView: View {
                 self.viewModel.switchSession(to: key)
             }
         }
-        .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { selection in
-            ChatSelectableTextSheet(text: selection.content.text, onSelect: self.excerptAction(for: selection))
-                .onDisappear { selection.focus.isSelecting = false }
+        .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { content in
+            ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message))
         }
         #endif
         .environment(self.viewModel)
@@ -2211,23 +2201,19 @@ extension OpenClawChatView {
         self.composerFocusRequest += 1
     }
 
-    private func excerptAction(for selection: TextSelection) -> ((String, ChatExcerptDestination) -> Void)? {
+    private func excerptAction(for message: OpenClawChatMessage) -> ((String, ChatExcerptDestination) -> Void)? {
         guard self.showsComposer, self.isComposerEnabled, !self.interactionsDisabled,
               !self.viewModel.usesSuggestionComposer else { return nil }
-        let message = selection.content.message
         return { excerpt, destination in
             var target = OpenClawChatReplyTarget(
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
-            if destination == .newChat {
-                guard selection.focus.startNewChat(in: self.viewModel) else { return }
-            } else {
-                target.avatar = ChatReplyAvatarSource(message)
-                self.focusAfterTextSelection = true
-            }
-            self.viewModel.replyTarget = target
+            if destination != .newChat { target.avatar = ChatReplyAvatarSource(message) }
+            if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
             self.selectedText = nil
+            self.viewModel.replyTarget = target
+            self.focusAfterTextSelection = true
         }
     }
 
@@ -2235,7 +2221,7 @@ extension OpenClawChatView {
     private func selectTextButton(for message: ChatMessageActionText) -> some View {
         if !message.text.isEmpty {
             Button {
-                self.selectedText = TextSelection(content: message, focus: ChatExcerptFocus())
+                self.selectedText = message
             } label: {
                 chatActionLabel(Text("Select Text"), systemImage: "text.cursor")
             }

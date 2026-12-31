@@ -150,7 +150,6 @@ extension OpenClawChatViewModel {
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]?))? = nil) async
         -> RunHistoryRefreshResult
     {
-        guard !self.isPendingIncognitoDraft else { return .failed }
         var request = original
         while !Task.isCancelled, !self.isTransportDetached, self.isCurrentSession(original.session),
               original.cursorGeneration == self.historyCursorGeneration
