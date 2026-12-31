@@ -1,6 +1,8 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import {
   appendTranscriptMessage,
@@ -9,7 +11,8 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { resolveCronJobsStorePath, saveCronJobsStore } from "../cron/store.js";
+import { resolveCronJobsStorePath, saveCronJobsStore, noteCronJobsStoreCommit } from "../cron/store.js";
+import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { projectForwardedMessages } from "./chat-display-projection.history.js";
@@ -214,4 +217,54 @@ it("batches automation names across history reads after rename and deletion with
       const ordinary = [{ role: "user", content: "No automation." }];
       expect(projectForwardedMessages(ordinary)).toBe(ordinary);
     }, /./su);
+  }));
+
+it("keeps the Automation label when names are invalidated during lookup preparation", () =>
+  withOpenClawTestState({ label: "cron-name-invalidated-preparation" }, async (state) => {
+    const storePath = state.statePath("cron", "jobs.json");
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [makeCronJob({ id: "daily-report", name: "Daily report" })],
+    });
+    const message = {
+      role: "user",
+      content: "The queue is clear.",
+      provenance: {
+        kind: "internal_system",
+        sourceTool: "cron",
+        jobId: "daily-report",
+        runId: "completed-run",
+        sourceSessionKey: "agent:main:cron:daily-report:run:completed-run",
+      },
+    };
+    const read = stateReads.executeExistingOpenClawStateRead;
+    const observed = createTestCheckpoint();
+    const release = createDeferred();
+    vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
+      async (...args) => {
+        const reply = await read(...args);
+        observed.resolve();
+        await release.promise;
+        return reply;
+      },
+    );
+    const pending = prepareForwardedMessageCronJobNameResolver([message], storePath);
+    try {
+      await observed.waitBefore(pending, "Name read did not reach publication");
+      noteCronJobsStoreCommit(storePath);
+      release.resolve();
+      const resolveCronJobName = await pending;
+      expect(projectForwardedMessages([structuredClone(message)], resolveCronJobName)).toMatchObject([
+        {
+          senderSession: {
+            sessionKey: "agent:main:cron:daily-report:run:completed-run",
+            agentId: "main",
+            label: "Automation",
+          },
+        },
+      ]);
+    } finally {
+      release.resolve();
+      await pending.catch(() => undefined);
+    }
   }));

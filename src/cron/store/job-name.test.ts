@@ -100,3 +100,33 @@ it("does not overwrite committed names with a delayed worker read", async () => 
     }
   });
 });
+
+it("omits names invalidated during preparation without hiding unprepared ids", async () => {
+  await withOpenClawTestState({ label: "cron-name-invalidation-race" }, async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    await saveCronJobsStore(storePath, namedStore("Original"));
+    const read = stateReads.executeExistingOpenClawStateRead;
+    const observed = createTestCheckpoint();
+    const release = createDeferred();
+    vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
+      async (...args) => {
+        const reply = await read(...args);
+        observed.resolve();
+        await release.promise;
+        return reply;
+      },
+    );
+    const pending = prepareNames(["report"], storePath, { onInvalidation: "omit" });
+    try {
+      await observed.waitBefore(pending, "Name read did not reach publication");
+      noteCronJobsStoreCommit(storePath);
+      release.resolve();
+      const resolveName = await pending;
+      expect(resolveName("report")).toBeUndefined();
+      expect(() => resolveName("unprepared")).toThrow(/refresh/u);
+    } finally {
+      release.resolve();
+      await pending.catch(() => undefined);
+    }
+  });
+});
