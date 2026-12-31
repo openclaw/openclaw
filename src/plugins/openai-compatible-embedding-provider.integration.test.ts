@@ -18,6 +18,10 @@ import {
   writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../agents/auth-profiles/types.js";
+import {
+  createConfiguredProviderLocalServiceAcquirer,
+  stopManagedProviderLocalServices,
+} from "../agents/provider-local-service.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { UnresolvedSecretInputError } from "../config/types.secrets.js";
 import { closeOpenClawAgentDatabases } from "../state/openclaw-agent-db-lifecycle.js";
@@ -200,6 +204,37 @@ it.each([
     }
   },
 );
+
+it("normalizes padded embedding headers before same-origin readiness and text dispatch", async () => {
+  const options = providerOptions({
+    headers: { " X-Tenant ": " acme ", " ": "ignored" },
+    localService: { command: process.execPath, args: ["--version"] },
+  });
+  const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(() => options.config);
+  try {
+    await expect(embed({ ...options, acquireLocalService })).resolves.toEqual(vector);
+    expect(requests.map(({ url, headers }) => [url, headers["x-tenant"]])).toEqual([
+      ["/v1/models", "acme"],
+      ["/v1/embeddings", "acme"],
+    ]);
+  } finally {
+    await stopManagedProviderLocalServices();
+  }
+});
+
+it("does not mask a managed API key header with synthetic bearer auth", async () => {
+  const options = providerOptions(
+    {
+      apiKey: "llama-cpp-local",
+      headers: { " X-Api-Key ": "native-key" },
+      localService: { command: "/fixture/server" },
+    },
+    "llama-cpp",
+  );
+  await expect(embed(options)).resolves.toEqual(vector);
+  expect(requests[0]?.headers["x-api-key"]).toBe("native-key");
+  expect(requests[0]?.headers.authorization).toBeUndefined();
+});
 
 it("uses a literal provider key without selecting an agent owner", async () => {
   const options = createOptions();

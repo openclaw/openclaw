@@ -381,22 +381,18 @@ If you point an Ollama alias at a different model, OpenClaw normally notices aft
     | ----------------- | -------- | --------------- | ----------------------- |
     | `local.modelPath` | `string` | auto-downloaded | Path to GGUF model file |
 
-    1. Install the official [llama.cpp provider](/plugins/llama-cpp).
-    2. Choose llama.cpp in interactive setup. OpenClaw installs a verified
-       `llama-server` and writes its loopback `localService` configuration. A new
-       setup uses `embeddinggemma-2-Q8_0.gguf` (~0.3 GB, auto-downloaded, text-only).
-    3. Verify and index:
+    Interactive [llama.cpp setup](/plugins/llama-cpp) installs a verified
+    `llama-server`, configures loopback `localService` and defaults to
+    `embeddinggemma-2-Q8_0.gguf` (~0.3 GB). For a new index:
 
     ```bash
     openclaw memory status --deep --agent main
     openclaw memory index --force --agent main
     ```
 
-    `provider: "local"` must be set explicitly. `local.modelPath` also accepts full
-    `hf:` file references and HTTPS GGUF URLs that carry integrity data.
-
-    Upgrades keep EmbeddingGemma 300M or your explicit model. To move to the new
-    model, see [upgrading local embeddings](/plugins/llama-cpp#upgrading-local-embeddings).
+    Set `provider: "local"` explicitly. `local.modelPath` accepts full `hf:` references
+    and HTTPS GGUF URLs with integrity data. [Upgrades](/plugins/llama-cpp#upgrading-local-embeddings)
+    keep your model, including 300M.
 
   </Accordion>
 </AccordionGroup>
@@ -486,7 +482,7 @@ If Doctor warns that `events.jsonl.migrated` changed, keep that file: its edited
 
 ## Multimodal memory
 
-Index images and audio with an embedding model that supports them, such as `gemini-embedding-2`. Other providers are text-only unless their plugin supports media.
+Use a media-capable model such as `gemini-embedding-2` or [managed EmbeddingGemma 2](/plugins/llama-cpp#upgrading-local-embeddings).
 
 | Key                       | Type       | Default    | Description                            |
 | ------------------------- | ---------- | ---------- | -------------------------------------- |
@@ -499,14 +495,16 @@ Index images and audio with an embedding model that supports them, such as `gemi
 Applies only to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
 </Note>
 
-If the model cannot embed every configured type, memory search rejects the setting and keeps the existing index. With `multimodal.allowPartial: true` it indexes what the model supports, and `openclaw memory status` lists the rest under **Skipped media**. Your files are not changed.
+Unsupported modalities block indexing unless `multimodal.allowPartial: true`. Rejected files trigger warnings, not deletion. Repair or shorten them and rerun `openclaw memory index`. Use `openclaw memory status --deep` for exact format checks.
 
 | Media  | Formats                                                          |
 | ------ | ---------------------------------------------------------------- |
 | Images | `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`       |
 | Audio  | `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac` |
 
-The provider may reject some of these formats.
+Managed EmbeddingGemma 2: `allowPartial: true` means text only. With media enabled and `allowPartial: false`, JPEG/PNG/GIF/MP3/WAV/FLAC work. Text and media embeddings send readiness headers only to `baseUrl`’s origin. A separate `localService.healthUrl` must accept anonymous checks.
+
+Managed llama.cpp rebuilds unverified text indexes on media opt-in and after preset or launch changes. Keep paths; append media patterns like `**/*.{wav,mp3}`.
 
 ## Embedding cache
 

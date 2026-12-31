@@ -1,5 +1,8 @@
+import path from "node:path";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   buildFileEntry,
   listMemoryFiles,
@@ -41,16 +44,22 @@ type MemorySourceInspection = {
   issues: string[];
 };
 
+function mediaMimeHint(file: string) {
+  return mimeTypeFromFilePath(`media-${path.basename(file).trimEnd()}`);
+}
+
 export async function resolveMemorySourceFileEntries(params: {
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;
   signal?: AbortSignal;
+  mediaMimeTypes?: readonly string[];
+  indexedPaths?: ReadonlyMap<string, MemorySourceFileStateRow>;
   onSkippedSymlinkRoot?: (root: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
-}): Promise<MemoryFileEntry[]> {
+}): Promise<{ entries: MemoryFileEntry[]; skippedMedia: string[] }> {
   params.signal?.throwIfAborted();
   const files = await (params.files?.listFiles ?? listMemoryFiles)(
     params.workspaceDir,
@@ -59,8 +68,30 @@ export async function resolveMemorySourceFileEntries(params: {
     params.onSkippedSymlinkRoot,
     params.settings.excludePaths,
   );
+  const mediaMimeTypes = params.mediaMimeTypes ?? params.settings.mediaMimeTypes;
+  const skippedMedia: string[] = [];
+  const skipFormat = (file: string, mimeType?: string) => {
+    skippedMedia.push(`Skipped ${file} (unsupported media format: ${mimeType ?? "unknown"}).`);
+  };
+  const candidates = mediaMimeTypes
+    ? files.filter((file) => {
+        if (!classifyMemoryMultimodalPath(file, params.settings.multimodal)) {
+          return true;
+        }
+        const mimeType = mediaMimeHint(file);
+        if (!mimeType || mediaMimeTypes.includes(mimeType)) {
+          return true;
+        }
+        const relativePath = path.relative(params.workspaceDir, file).split(path.sep).join("/");
+        if (params.indexedPaths?.has(relativePath)) {
+          return true;
+        }
+        skipFormat(relativePath, mimeType);
+        return false;
+      })
+    : files;
   const entries = await runWithConcurrency(
-    files.map((file) => async () => {
+    candidates.map((file) => async () => {
       params.signal?.throwIfAborted();
       return await (params.files?.inspectFile ?? buildFileEntry)(
         file,
@@ -71,36 +102,86 @@ export async function resolveMemorySourceFileEntries(params: {
     params.concurrency,
   );
   params.signal?.throwIfAborted();
-  return entries.filter((entry): entry is MemoryFileEntry => entry !== null);
+  const eligible = entries.filter((entry): entry is MemoryFileEntry => {
+    if (
+      entry?.kind === "multimodal" &&
+      mediaMimeTypes &&
+      !params.indexedPaths?.has(entry.path) &&
+      (!entry.mimeType || !mediaMimeTypes.includes(entry.mimeType))
+    ) {
+      skipFormat(entry.path, entry.mimeType);
+      return false;
+    }
+    return entry !== null;
+  });
+  return { entries: eligible, skippedMedia };
 }
 
 export async function inspectMemorySourceState(params: {
   readIndexedRows: () => Promise<MemorySourceFileStateRow[]>;
+  providerPrepared?: boolean;
+  mediaMimeTypes?: readonly string[];
   signal?: AbortSignal;
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;
-  files?: MemoryWorkspaceFiles;
+  files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemorySourceInspection> {
-  const skippedRoots = new Set<string>();
-  const entries = await resolveMemorySourceFileEntries({
-    ...params,
-    onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
-  });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
   const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
+  const providerPrepared = params.providerPrepared ?? params.mediaMimeTypes !== undefined;
+  const coldMedia =
+    params.settings.multimodal.enabled &&
+    !providerPrepared &&
+    params.settings.mediaMimeTypes !== null;
+  const indexedFormatHints = new Set<string>();
+  if (coldMedia) {
+    for (const row of indexedRows) {
+      if (classifyMemoryMultimodalPath(row.path, params.settings.multimodal)) {
+        const mime = mediaMimeHint(row.path);
+        if (mime) {
+          indexedFormatHints.add(mime);
+        }
+      }
+    }
+  }
+  const skippedRoots = new Set<string>();
+  const { entries, skippedMedia } = await resolveMemorySourceFileEntries({
+    ...params,
+    indexedPaths: coldMedia ? indexedByPath : undefined,
+    onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
+  });
+  let dirty = false;
+  let unverifiedMedia = coldMedia && skippedMedia.length > 0;
+  for (const entry of entries) {
+    const row = indexedByPath.get(entry.path);
+    if (!row && coldMedia && entry.kind === "multimodal") {
+      unverifiedMedia = true;
+      const hint = mediaMimeHint(entry.path);
+      if (
+        !entry.mimeType ||
+        !indexedFormatHints.has(entry.mimeType) ||
+        (hint && !indexedFormatHints.has(hint))
+      ) {
+        continue;
+      }
+    }
+    dirty ||= row?.hash !== entry.hash;
+    indexedByPath.delete(entry.path);
+  }
   return {
     source: "memory",
-    dirty:
-      indexedByPath.size !== entries.length ||
-      entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
-    eligible: entries.length,
+    dirty: dirty || indexedByPath.size > 0,
+    eligible: unverifiedMedia ? null : entries.length,
     issues: [
-      ...(entries.length === 0 ? ["no eligible memory files found"] : []),
+      ...(unverifiedMedia
+        ? ["Run memory status --deep to verify which media formats the provider accepts."]
+        : skippedMedia),
+      ...(entries.length === 0 && !skippedMedia.length ? ["no eligible memory files found"] : []),
       ...Array.from(
         skippedRoots,
         (root) =>

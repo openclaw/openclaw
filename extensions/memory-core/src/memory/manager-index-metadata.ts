@@ -60,6 +60,29 @@ export function writeMemoryEmbeddingRefusal(
   );
 }
 
+function compareAndSwapIndexIdentity(
+  database: EngineConnection,
+  meta: MemoryIndexMeta,
+  change: { providerKey: string } | { scopeHash: string },
+): boolean {
+  const updated = executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<MetadataDatabase>(database)
+      .updateTable("memory_index_meta")
+      .set({ value: JSON.stringify({ ...meta, ...change }) })
+      .where("key", "=", MEMORY_INDEX_META_KEY)
+      .where("value", "=", JSON.stringify(meta)),
+  );
+  return Number(updated.numAffectedRows) > 0;
+}
+
+export function expandMemoryIndexMediaScope(
+  database: EngineConnection,
+  { meta, scopeHash }: { meta: MemoryIndexMeta; scopeHash: string },
+): boolean {
+  return compareAndSwapIndexIdentity(database, meta, { scopeHash });
+}
+
 export function upgradeMemoryIndexProviderKey(
   database: EngineConnection,
   { meta, providerKey }: { meta: MemoryIndexMeta; providerKey: string },
@@ -67,15 +90,7 @@ export function upgradeMemoryIndexProviderKey(
   if (!meta.providerKey || meta.providerKey === providerKey) {
     return false;
   }
-  const updated = executeSqliteQuerySync(
-    database,
-    getNodeSqliteKysely<MetadataDatabase>(database)
-      .updateTable("memory_index_meta")
-      .set({ value: JSON.stringify({ ...meta, providerKey }) })
-      .where("key", "=", MEMORY_INDEX_META_KEY)
-      .where("value", "=", JSON.stringify(meta)),
-  );
-  if (!Number(updated.numAffectedRows)) {
+  if (!compareAndSwapIndexIdentity(database, meta, { providerKey })) {
     return false;
   }
   if (tableExists(database, "memory_embedding_cache")) {

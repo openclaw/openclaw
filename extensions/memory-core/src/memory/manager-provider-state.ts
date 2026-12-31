@@ -83,6 +83,9 @@ export function resolveMemoryPrimaryProviderRequest(params: {
     outputDimensionality: params.settings.outputDimensionality,
     fallback: params.settings.fallback,
     local: params.settings.local,
+    ...(params.settings.multimodal?.enabled && params.settings.multimodal.modalities.length
+      ? { mediaModalities: params.settings.multimodal.modalities }
+      : {}),
   };
 }
 

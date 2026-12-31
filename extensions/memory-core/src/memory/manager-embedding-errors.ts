@@ -29,6 +29,25 @@ function hasBillingInactiveClassification(value: unknown): boolean {
   );
 }
 
+export function isEmbeddingInputRejection(error: unknown, media = false): boolean {
+  const fields = asOptionalRecord(error);
+  const code = fields?.code;
+  if (code === "EMBEDDING_INPUT_TOO_LARGE" || code === "EMBEDDING_INPUT_UNDECODABLE") {
+    return true;
+  }
+  if (!media || code === MEMORY_EMBEDDING_OPERATION_ERROR_CODE) {
+    return false;
+  }
+  const status = fields?.status ?? fields?.statusCode;
+  return (
+    status === 413 ||
+    ((status === undefined || status === 400) &&
+      /\b(?:HTTP 413|payload too large|request too large|input too large|too many tokens in input|input limit exceeded|request size exceeds)\b/i.test(
+        formatErrorMessage(error),
+      ))
+  );
+}
+
 export function isMemoryEmbeddingBillingInactiveError(err: unknown): boolean {
   if (hasBillingInactiveClassification(err)) {
     return true;

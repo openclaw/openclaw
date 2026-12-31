@@ -64,6 +64,8 @@ function createSourceSyncYield(total: number): () => Promise<void> {
 }
 
 export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyncOps {
+  protected skippedMediaFiles: string[] = [];
+
   protected async deleteIndexedFile(
     pathname: string,
     source: MemorySource,
@@ -125,13 +127,21 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
   }): Promise<MemorySourceSyncPlan | undefined> {
     this.clearMemoryRetryState();
 
-    const fileEntries = await resolveMemorySourceFileEntries({
+    const generation = this.syncProviderGeneration;
+    const { entries: fileEntries, skippedMedia } = await resolveMemorySourceFileEntries({
+      mediaMimeTypes:
+        generation?.kind === "semantic" ? generation.runtime?.inlineMedia?.mimeTypes : undefined,
       signal: this.cliSignal,
       files: this.memoryFiles,
       workspaceDir: this.workspaceDir,
       settings: this.settings,
       concurrency: this.getIndexConcurrency(),
     });
+    this.skippedMediaFiles = skippedMedia;
+    const inspection = this.sourceInspections.get("memory");
+    if (inspection) {
+      inspection.eligible = fileEntries.length;
+    }
     log.debug("memory sync: indexing memory files", {
       files: fileEntries.length,
       needsFullReindex: params.needsFullReindex,
@@ -245,7 +255,13 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         this.advanceSyncProgress(params.progress);
         continue;
       }
-      indexItems.push({ entry, source: "memory" });
+      indexItems.push({
+        entry:
+          entry.kind === "multimodal" && existing
+            ? { ...entry, indexedHash: existing.hash }
+            : entry,
+        source: "memory",
+      });
     }
     if (this.batch.enabled) {
       if (params.deferIndex) {

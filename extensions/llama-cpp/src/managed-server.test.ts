@@ -22,11 +22,13 @@ vi.mock("./llama-server-assets.js", async (importOriginal) => ({
 }));
 
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import {
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
 } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import * as llamaServerInstall from "./llama-server-install.js";
@@ -385,6 +387,367 @@ it.each(["127.0.0.1", "localhost"])("tracks revisions for %s origins", async (ho
   expect([first.state.reloads, second.state.reloads]).toEqual([1, 1]);
 });
 
+it("follows a canonical reload path on the same origin before acknowledging the preset", async () => {
+  await createPresetFixture("reload-redirect");
+  const { state, port, baseUrl } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  await prepareEmbedding(port);
+  await reconcileManagedLlamaServer({ baseUrl });
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect([state.reloads, state.inspections]).toEqual([1, 1]);
+});
+
+it("rejects foreign reload redirects without forwarding the configured header", async () => {
+  await createPresetFixture("reload-foreign");
+  const foreign = await createReloadServer();
+  const { port, baseUrl } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(302, { location: new URL("/models", foreign.baseUrl).href }).end();
+  });
+  await prepareEmbedding(port);
+  await expect(
+    reconcileManagedLlamaServer({ baseUrl, configuredHeaders: { "X-Access": "configured" } }),
+  ).rejects.toThrow(/redirect/i);
+  expect(foreign.state.inspections).toBe(0);
+});
+
+it("keeps a redirected media revision pending until the reload operation reaches the router", async () => {
+  await createPresetFixture("reload-operation");
+  let drop = true;
+  let visible = false;
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/models?reload=1") {
+      attempts++;
+      res.writeHead(307, { location: drop ? "/models/" : "/models/?reload=1" }).end();
+      return;
+    }
+    if (req.url === "/models/?reload=1") {
+      visible = true;
+    }
+    res.end(JSON.stringify({ data: visible ? [{ id: "embeddinggemma-2-media" }] : [] }));
+  });
+  servers.push(server);
+  const port = await listen(server, 0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    embeddingModelPath: "/models/embedding.gguf",
+    embeddingProjectorPath: "/models/projector.gguf",
+    port,
+  });
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  expect(visible).toBe(false);
+  drop = false;
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(visible).toBe(true);
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(attempts).toBe(2);
+});
+
+it("refuses a replacement media identity until the warm router stops", async () => {
+  const { presetPath } = await createPresetFixture("warm-generation");
+  const server = http.createServer((_req, res) => res.end("{}"));
+  onTestFinished(async () => {
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+  const port = await listen(server, 0, "127.0.0.1");
+  const prepare = (embeddingLaunchSha256: string) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      embeddingLaunchSha256,
+      port,
+    });
+  await prepare("mean");
+  const before = await fs.readFile(presetPath, "utf8");
+  await prepare("mean");
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  expect(await fs.readFile(presetPath, "utf8")).toBe(before);
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
+  expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+});
+
+it("settles the warm text worker again on first strict opt-in with the same GGUF", async () => {
+  const { tempRoot } = await createPresetFixture("first-strict");
+  const { port, baseUrl, state } = await createReloadServer();
+  const file = path.join(tempRoot, "model.gguf");
+  await fs.writeFile(file, "model");
+  const text = await prepareEmbedding(port, baseUrl, file);
+  await reconcileManagedLlamaServer({ baseUrl }, text.embeddingWeightsChanged);
+  expect(state.unloads).toBe(1);
+  state.loaded = true;
+  const strict = await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    port,
+    embeddingModelPath: file,
+    embeddingSha256: await llamaServerInstall.sha256File(file),
+    embeddingLaunchSha256: "strict",
+    embeddingProjectorPath: "/models/projector.gguf",
+  });
+  await reconcileManagedLlamaServer({ baseUrl }, strict.embeddingWeightsChanged);
+  expect(state.loaded).toBe(false);
+  state.loaded = true;
+  await reconcileManagedLlamaServer({ baseUrl }, strict.embeddingWeightsChanged);
+  expect(state.unloads).toBe(2);
+});
+
+it("checks the previous backend listener instead of a persistent API proxy", async () => {
+  const { presetPath } = await createPresetFixture("proxy-backend");
+  const proxy = await createReloadServer();
+  const backend = http.createServer((_req, res) => res.end());
+  onTestFinished(async () => {
+    if (backend.listening) {
+      await backend[Symbol.asyncDispose]();
+    }
+  });
+  const port = await listen(backend, 0);
+  const prepare = (embeddingLaunchSha256: string) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      port: proxy.port,
+      reconcileBaseUrl: proxy.baseUrl,
+      embeddingLaunchSha256,
+      localService: {
+        command: process.execPath,
+        args: ["--host", "127.0.0.1", "--port", String(port), "--models-preset", presetPath],
+      },
+    });
+  await prepare("mean");
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  await backend[Symbol.asyncDispose]();
+  expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+});
+
+it("does not claim a user-owned media name during legacy reload", async () => {
+  const { presetPath } = await createPresetFixture("operator-slot");
+  const { port, baseUrl, state } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  await fs.writeFile(presetPath, "version = 1\n[embeddinggemma-2-media]\nmodel = /custom.gguf\n");
+  await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    port,
+    embeddingModelPath: "/models/embedding.gguf",
+  });
+  expect(await fs.readFile(presetPath, "utf8")).toContain("/custom.gguf");
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect([state.reloads, state.inspections]).toEqual([1, 1]);
+});
+
+it("requires strict acknowledgement only while a media profile is active", async () => {
+  const { presetPath } = await createPresetFixture("active-media");
+  const { port, baseUrl, state } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  const prepare = (media?: AbortController) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      port,
+      embeddingModelPath: "/models/embedding.gguf",
+      ...(media
+        ? { embeddingProjectorPath: "/models/projector.gguf", embeddingMediaLifetime: media.signal }
+        : {}),
+    });
+  const a = new AbortController();
+  const b = new AbortController();
+  await prepare(a);
+  await prepare(b);
+  a.abort();
+  await prepare();
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  b.abort();
+  await prepare();
+  expect(await fs.readFile(presetPath, "utf8")).toContain("OpenClaw managed media embeddings");
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(state.inspections).toBe(2);
+  const c = new AbortController();
+  await prepare(c);
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  c.abort();
+});
+
+it.each(["cli", "env"] as const)(
+  "finds a stopped multi-address backend behind a listening proxy (%s)",
+  async (mode) => {
+    const { presetPath } = await createPresetFixture("multi-backend");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const host = "::1,127.0.0.1";
+    const prepare = (embeddingLaunchSha256: string) =>
+      prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: "/models/embedding.gguf",
+        embeddingProjectorPath: "/models/projector.gguf",
+        port: proxy.port,
+        reconcileBaseUrl: proxy.baseUrl,
+        embeddingLaunchSha256,
+        localService: {
+          command: process.execPath,
+          args: [
+            "--models-preset",
+            presetPath,
+            ...(mode === "cli" ? ["--host", host, "--port", port] : []),
+          ],
+          env: mode === "env" ? { LLAMA_ARG_HOST: host, LLAMA_ARG_PORT: port } : undefined,
+        },
+      });
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
+it.each(["native", "repeated", "env"] as const)(
+  "tracks the effective %s listener across proxy recovery",
+  async (mode) => {
+    const { tempRoot, presetPath } = await createPresetFixture("effective-listener");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const other = String(proxy.port);
+    const dir = path.join(tempRoot, "llama.cpp");
+    await fs.mkdir(dir);
+    const nativePort = mode === "native" ? port : other;
+    await fs.writeFile(
+      path.join(dir, "config.ini"),
+      `[*]\nhost = ::1\nport = ${other}\n[default]\nhost = 127.0.0.1\nport = ${nativePort}\n[unrelated]\nport = ${other}\n`,
+    );
+    const env = {
+      XDG_CONFIG_HOME: tempRoot,
+      APPDATA: tempRoot,
+      ...(mode === "native" ? {} : { LLAMA_ARG_PORT: mode === "env" ? port : other }),
+    };
+    const args = [
+      "--models-preset",
+      presetPath,
+      ...(mode === "repeated" ? ["--port", other, "--port", port] : []),
+    ];
+    const prepare = (embeddingLaunchSha256: string) =>
+      prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: "/models/embedding.gguf",
+        embeddingProjectorPath: "/models/projector.gguf",
+        port: proxy.port,
+        reconcileBaseUrl: proxy.baseUrl,
+        embeddingLaunchSha256,
+        localService: { command: process.execPath, args, env },
+      });
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
+it.each(["windows", "wildcard", "dual", "aliases", "reset"] as const)(
+  "uses the launched listener rather than the live proxy (%s)",
+  async (mode) => {
+    const { tempRoot, presetPath } = await createPresetFixture("listener-sources");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const other = String(proxy.port);
+    const dir = path.join(tempRoot, "llama.cpp");
+    await fs.mkdir(dir);
+    const env: Record<string, string> = { XDG_CONFIG_HOME: tempRoot, APPDATA: tempRoot };
+    const args = ["--models-preset", presetPath];
+    if (mode === "windows") {
+      vi.stubEnv("LLAMA_ARG_PORT", other);
+      vi.stubEnv("LLAMA_ARG_HOST", "::1");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      Object.assign(env, { llama_arg_port: port, Llama_Arg_Host: "127.0.0.1" });
+    } else if (mode === "wildcard" || mode === "dual") {
+      args.push("--host", mode === "dual" ? "::,0.0.0.0" : "0.0.0.0", "--port", port);
+    } else {
+      const lines =
+        mode === "aliases"
+          ? [
+              "[default]",
+              "host = 127.0.0.1",
+              "LLAMA_ARG_HOST = ::1",
+              "LLAMA_ARG_PORT = " + other,
+              "port = " + port,
+            ]
+          : [
+              "port = " + other,
+              "[*]",
+              "port = " + port,
+              "[default]",
+              "port = " + other,
+              "[default]",
+              "host = 127.0.0.1",
+            ];
+      await fs.writeFile(path.join(dir, "config.ini"), lines.join("\n") + "\n");
+    }
+    const prepare = (embeddingLaunchSha256: string) =>
+      withMockedPlatform(mode === "windows" ? "win32" : process.platform, () =>
+        prepareManagedLlamaServer({
+          chatModel: { mode: "preserve" },
+          embeddingModelPath: "/models/embedding.gguf",
+          embeddingProjectorPath: "/models/projector.gguf",
+          port: proxy.port,
+          reconcileBaseUrl: proxy.baseUrl,
+          embeddingLaunchSha256,
+          localService: { command: process.execPath, args, env },
+        }),
+      );
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
+it.each([
+  ["--host", "not-a-loopback.invalid"],
+  ["--port", "0"],
+])("rejects an untrackable %s before touching the media preset", async (flag, value) => {
+  const { presetPath } = await createPresetFixture("untrackable-listener");
+  await expect(
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      embeddingLaunchSha256: "mean",
+      localService: {
+        command: process.execPath,
+        args: ["--models-preset", presetPath, flag, value],
+      },
+    }),
+  ).rejects.toThrow(new RegExp(flag));
+  await expect(fs.stat(presetPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();
@@ -442,6 +805,85 @@ it("retires shared embedding weights when their file is replaced", async () => {
   expect(state.unloads).toBe(2);
   await fs.rm(file);
   await vi.waitFor(() => expect(next?.aborted).toBe(true));
+});
+
+it("retires shared projector identities and settles only the repaired media slot", async () => {
+  const { tempRoot } = await createPresetFixture("projector-refill");
+  const file = path.join(tempRoot, "embedding.gguf");
+  const projector = path.join(tempRoot, "mmproj.gguf");
+  await fs.writeFile(file, "text");
+  await fs.writeFile(projector, "original");
+  const embeddingSha256 = await llamaServerInstall.sha256File(file);
+  const embeddingProjectorSha256 = await llamaServerInstall.sha256File(projector);
+  const mediaId = "embeddinggemma-2-media";
+  const loaded = new Set([mediaId]);
+  const unloads: string[] = [];
+  let hold = false;
+  const backend = http.createServer(async (req, res) => {
+    if (req.url === "/models/unload") {
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+      }
+      const { model } = JSON.parse(body);
+      unloads.push(model);
+      if (!hold) {
+        loaded.delete(model);
+      }
+    }
+    const data = [DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, mediaId].map((id) => ({
+      id,
+      status: { value: loaded.has(id) ? "loaded" : "unloaded" },
+    }));
+    res.end(JSON.stringify({ data }));
+  });
+  servers.push(backend);
+  const port = await listen(backend);
+  const baseUrl = "http://127.0.0.1:" + port + "/v1";
+  const prepare = async () =>
+    (
+      await prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: file,
+        embeddingSha256,
+        embeddingProjectorPath: projector,
+        embeddingProjectorSha256,
+        port,
+      })
+    ).embeddingWeightsChanged;
+  const text = (await prepareEmbedding(port, baseUrl, file)).embeddingWeightsChanged;
+  const old = await prepare();
+  const other = await prepare();
+  await reconcileManagedLlamaServer({ baseUrl }, old);
+  loaded.add(mediaId);
+  loaded.add(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
+  await fs.writeFile(projector + ".new", "modified");
+  await fs.rename(projector + ".new", projector);
+  await vi.waitFor(() => expect(old?.aborted).toBe(true));
+  expect(other?.aborted).toBe(true);
+  expect(text?.aborted).toBe(false);
+  await expect(reconcileManagedLlamaServer({ baseUrl }, old)).rejects.toThrow();
+  await expect(prepare()).rejects.toThrow(/integrity verification/i);
+  await fs.writeFile(projector, "original");
+  const repaired = await prepare();
+  expect(repaired?.aborted).toBe(false);
+  hold = true;
+  let ready = false;
+  const pending = Promise.all(
+    [repaired, await prepare()].map((signal) => reconcileManagedLlamaServer({ baseUrl }, signal)),
+  ).then(() => {
+    ready = true;
+  });
+  await vi.waitFor(() => expect(unloads).toEqual([mediaId, mediaId]));
+  expect(ready).toBe(false);
+  loaded.delete(mediaId);
+  await pending;
+  expect(loaded.has(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)).toBe(true);
+  await reconcileManagedLlamaServer({ baseUrl }, repaired);
+  expect(unloads).toEqual([mediaId, mediaId]);
+  await fs.writeFile(projector, "tampered");
+  await vi.waitFor(() => expect(repaired?.aborted).toBe(true));
+  expect(text?.aborted).toBe(false);
 });
 
 it("skips a model unload when native inventory reports an empty slot", async () => {
@@ -672,6 +1114,39 @@ it.each(["missing", "truncated"] as const)(
     expect(hash).not.toHaveBeenCalled();
   },
 );
+
+it("settles projector download cleanup before its last caller leaves", async () => {
+  const cacheDir = tempDirs.make("llama-cpp-projector-abort-");
+  const controller = new AbortController();
+  const started = createDeferred<AbortSignal | undefined>();
+  const finish = createDeferred<void>();
+  const events: string[] = [];
+  onTestFinished(() => finish.resolve());
+  using download = vi
+    .spyOn(llamaServerInstall, "downloadVerifiedFile")
+    .mockImplementation(async ({ signal }) => {
+      started.resolve(signal);
+      try {
+        await racePromiseWithAbortSignal(finish.promise, signal);
+      } finally {
+        await setImmediate();
+        events.push("cleaned up");
+      }
+    });
+  const load = ensureLlamaCppModel({
+    source: LLAMA_CPP_EMBEDDING_PROJECTOR,
+    cacheDir,
+    download: true,
+    signal: controller.signal,
+  });
+  const signal = await started.promise;
+  controller.abort(new Error("index interrupted"));
+  await expect(load).rejects.toMatchObject({ cause: controller.signal.reason });
+  events.push("caller rejected");
+  expect(events).toEqual(["cleaned up", "caller rejected"]);
+  expect(signal?.aborted).toBe(true);
+  expect(download).toHaveBeenCalledOnce();
+});
 
 it("keeps a shared model load alive for the callers that did not abort", async () => {
   const cacheDir = tempDirs.make("llama-cpp-shared-abort-");

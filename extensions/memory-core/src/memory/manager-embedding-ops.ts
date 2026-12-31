@@ -18,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import {
   withMemoryWorkspaceLock,
   withMemoryWorkspacePreparation,
@@ -30,7 +31,10 @@ import {
   type MemoryEmbeddingCacheCandidate,
   type MemoryCachedEmbeddings,
 } from "./manager-embedding-cache-ops.js";
-import { createMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
+import {
+  createMemoryEmbeddingOperationError,
+  isEmbeddingInputRejection,
+} from "./manager-embedding-errors.js";
 import {
   embedMemoryDocuments,
   embedMemoryQuery,
@@ -217,6 +221,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       }
       this.batchFailure = { count: 0 };
     } else if (batchResult) {
+      if (
+        missingCandidates.length === 1 &&
+        missingCandidates[0]?.entry.kind === "multimodal" &&
+        isEmbeddingInputRejection(batchResult.error)
+      ) {
+        throw batchResult.error;
+      }
       const message = formatErrorMessage(batchResult.error);
       const forceDisable = isEmbeddingBatchUnavailableError(batchResult.error);
       if (this.batch.enabled) {
@@ -328,6 +339,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           provider: provider.id,
           error: formatErrorMessage(err),
         });
+      }
+      if (isEmbeddingInputRejection(err, structured)) {
+        // Retiring the provider or activating fallback would also disable existing note search.
+        throw err;
       }
       this.markEmbeddingProviderFailure(err);
       throw createMemoryEmbeddingOperationError({
@@ -866,26 +881,25 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       }));
       embeddings = await this.embedChunksWithBatch(candidates, source, generation);
     } catch (err) {
-      const message = formatErrorMessage(err);
-      if (
-        entry.kind === "multimodal" &&
-        /(413|payload too large|request too large|input too large|too many tokens|input limit|request size)/i.test(
-          message,
-        )
-      ) {
-        log.warn("memory embeddings: skipping multimodal file rejected as too large", {
-          path: entry.path,
-          bytes: prepared.structuredInputBytes,
-          provider: generation.provider.id,
-          model: generation.provider.model,
-          error: message,
-        });
-        return await this.writeChunkGroup(
-          [{ prepared: { ...prepared, chunks: [] }, embeddings: [], vectorReady: false }],
-          generation,
-        );
+      if (entry.kind !== "multimodal" || !isEmbeddingInputRejection(err, true)) {
+        throw err;
       }
-      throw err;
+      this.cliSignal?.throwIfAborted();
+      if (entry.indexedHash !== undefined) {
+        await this.deleteIndexedFile(entry.path, source, entry.indexedHash);
+      }
+      const warning = terminalText`Skipped ${entry.path}: ${formatErrorMessage(err)}`;
+      this.skippedMediaFiles.push(warning);
+      const inspection = this.sourceInspections.get(source);
+      if (inspection?.eligible) {
+        inspection.eligible -= 1;
+      }
+      log.warn(warning, {
+        bytes: prepared.structuredInputBytes,
+        provider: generation.provider.id,
+        model: generation.provider.model,
+      });
+      return;
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
     const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;

@@ -15,6 +15,7 @@ import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -42,7 +43,12 @@ import {
   unrefLocalServiceOutput,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
-import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
+import {
+  getModelProviderLocalServiceReconciler,
+  LOCAL_SERVICE_RECONCILE_FETCH,
+  LOCAL_SERVICE_ORIGIN_HEADERS,
+  type LocalServiceReconcileFetch,
+} from "./provider-local-service-reconcile.js";
 import type {
   AcquireConfiguredProviderLocalService,
   ProviderLocalServiceLease,
@@ -131,7 +137,8 @@ export async function ensureModelProviderLocalService(
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
+  const configured = omitNullRequestHeaders(model.headers);
+  const headers = buildHealthProbeHeaders(configured, probeHeaders);
   const service = getModelProviderLocalService(model);
   const diagnosticHeaders = service ? new Headers(headers) : undefined;
   if (diagnosticHeaders) {
@@ -166,6 +173,8 @@ export async function ensureModelProviderLocalService(
     ),
     signal,
     diagnosticHeaders,
+    headers,
+    configured,
   );
 }
 
@@ -180,18 +189,74 @@ async function ensureProviderLocalServiceWithDiagnostics(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
+  requestHeaders?: Headers,
+  configured?: Record<string, string>,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
-  try {
-    await target.reconcile({ baseUrl: target.baseUrl, signal: signal ?? undefined });
+  const { baseUrl } = target;
+  const credentials = new Headers();
+  for (const [name, value] of new Headers(configured)) {
+    if (requestHeaders?.get(name) === value) {
+      credentials.set(name, value);
+    }
+  }
+  for (const name of ["authorization", "x-api-key"]) {
+    const value = requestHeaders?.get(name);
+    if (value) {
+      credentials.set(name, value);
+    }
+  }
+  let active = true;
+  const assertCurrent = () => {
+    if (!active) {
+      throw new Error("Local service reconciliation already finished");
+    }
     throwIfAborted(signal);
     assertProviderAuthAuthority(target);
+  };
+  const fetchLocal: LocalServiceReconcileFetch = async ({ url, timeoutMs, auditContext, body }) => {
+    assertCurrent();
+    const origin = new URL(baseUrl).origin;
+    const destination = new URL(url);
+    if (destination.origin !== origin || origin === "null") {
+      throw new Error("Local service reconciliation must stay on the configured origin");
+    }
+    const headers = unwrapHeadersInitSentinelsForProviderEgress(
+      {
+        ...Object.fromEntries(credentials),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      "to reconcile a local model service",
+    );
+    return await fetchConfiguredLocalOriginWithSsrFGuard({
+      url: destination.href,
+      configuredLocalOriginBaseUrl: origin,
+      policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
+      beforeRequest: assertCurrent,
+      signal: signal ?? undefined,
+      capture: false,
+      maxRedirects: body === undefined ? undefined : 0,
+      timeoutMs,
+      auditContext,
+      init: { method: body === undefined ? "GET" : "POST", mode: "same-origin", headers, body },
+    });
+  };
+  try {
+    const context = {
+      baseUrl,
+      signal: signal ?? undefined,
+      ...([...credentials].length ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
+    };
+    await target.reconcile(context);
+    assertCurrent();
   } catch (error) {
     lease.release();
     throw error;
+  } finally {
+    active = false;
   }
   return lease;
 }
@@ -213,8 +278,16 @@ async function acquireProviderLocalService(
     );
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
-  const healthHeaders = buildHealthProbeHeaders(target.headers);
-  const outputHeaders = diagnosticHeaders ?? healthHeaders;
+  const bound =
+    LOCAL_SERVICE_ORIGIN_HEADERS in target ? target[LOCAL_SERVICE_ORIGIN_HEADERS] : undefined;
+  const providerHeaders = buildHealthProbeHeaders(
+    bound instanceof Headers ? bound : target.headers,
+  );
+  const healthHeaders: HealthProbe = {
+    headers: providerHeaders,
+    origin: bound instanceof Headers ? new URL(target.baseUrl).origin : undefined,
+  };
+  const outputHeaders = diagnosticHeaders ?? providerHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
   let current = services.get(key);
@@ -263,7 +336,7 @@ async function acquireProviderLocalService(
     return createLocalServiceLease(
       release,
       owned ? managed.diagnostics : undefined,
-      healthHeaders,
+      providerHeaders,
       outputHeaders,
     );
   };
@@ -335,7 +408,7 @@ async function acquireProviderLocalService(
         managed.startupAbort?.abort(toAbortError(signal));
         await stopManagedService(key, managed, "startup-aborted");
       }
-    } else if (!credentialRevoked || ownsStartup) {
+    } else if (ownsStartup || (!credentialRevoked && !(error instanceof LocalProbeAuthError))) {
       await stopManagedService(key, managed, "startup-failed");
     }
     throw error;
@@ -406,15 +479,20 @@ function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Header
   return [...headers].length > 0 ? headers : undefined;
 }
 
+type HealthProbe = { headers?: Headers; origin?: string };
+
+class LocalProbeAuthError extends Error {}
+
 async function probeHealth(
   url: string,
-  headers: HeadersInit | undefined,
+  probe: HealthProbe,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
 ): Promise<boolean> {
   throwIfAborted(signal);
+  const separate = probe.origin !== undefined && URL.parse(url)?.origin !== probe.origin;
   const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
-    headers,
+    separate ? undefined : probe.headers,
     "to check local model provider health",
   );
   let guarded: GuardedFetchResult | undefined;
@@ -424,6 +502,8 @@ async function probeHealth(
       url,
       configuredLocalOriginBaseUrl: url,
       init: { headers: egressHeaders },
+      originBoundHeaderNames:
+        probe.origin && egressHeaders ? [...new Headers(egressHeaders).keys()] : undefined,
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       policy: { allowPrivateNetwork: true },
@@ -438,9 +518,16 @@ async function probeHealth(
         }
       },
     });
+    if (probe.origin && (guarded.response.status === 401 || guarded.response.status === 403)) {
+      throw new LocalProbeAuthError(
+        separate || URL.parse(guarded.finalUrl)?.origin !== probe.origin
+          ? "For media indexing, keep localService.healthUrl and its redirects on the same origin as baseUrl or use anonymous readiness. Media credentials are not sent to another origin."
+          : "Local service readiness denied access. Check the configured provider credentials.",
+      );
+    }
     return guarded.response.ok;
   } catch (error) {
-    if (credentialRevoked) {
+    if (credentialRevoked || error instanceof LocalProbeAuthError) {
       throw error;
     }
     if (signal?.aborted) {
@@ -457,7 +544,7 @@ async function startAndWaitForLocalService(params: {
   provider: string;
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
-  healthHeaders: HeadersInit | undefined;
+  healthHeaders: HealthProbe;
   outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;

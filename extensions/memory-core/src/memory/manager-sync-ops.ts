@@ -1,11 +1,14 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   createSubsystemLogger,
   resolveAgentDir,
+  type ResolvedMemorySearchConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   formatMemoryIndexRebuildGuidance,
+  normalizeExtraMemoryPathEntries,
   type MemorySyncParams,
   type MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -80,7 +83,27 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   protected abstract retireCurrentProvider(): Promise<void>;
 
+  private mediaFallbackOrigin?: ResolvedMemorySearchConfig["multimodal"];
+
+  protected get configuredSettings() {
+    return this.mediaFallbackOrigin
+      ? { ...this.settings, multimodal: this.mediaFallbackOrigin }
+      : this.settings;
+  }
+
   protected applyProviderResult(result: EmbeddingProviderResult): void {
+    if (result.skippedMedia?.length) {
+      const { multimodal } = this.configuredSettings;
+      this.mediaFallbackOrigin = multimodal;
+      this.settings.multimodal = {
+        ...multimodal,
+        modalities: [],
+        skippedModalities: [...(multimodal.skippedModalities ?? []), ...result.skippedMedia],
+      };
+    } else if (this.mediaFallbackOrigin) {
+      this.settings.multimodal = this.mediaFallbackOrigin;
+      this.mediaFallbackOrigin = undefined;
+    }
     this.provider = result.provider;
     this.fallbackFrom = result.fallbackFrom;
     this.fallbackReason = result.fallbackReason;
@@ -93,11 +116,12 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected createConfiguredEmbeddingProvider(
-    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.configuredSettings }),
     createProvider = this.createProvider,
   ) {
     return createEmbeddingProvider({
       createProvider,
+      allowPartialMedia: this.settings.allowPartialMedia,
       ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
@@ -167,6 +191,54 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       `Memory sync aborted: embedding provider "${this.settings.provider}" is configured but unavailable. ` +
         `Refusing to run sync in fts-only fallback mode to protect existing vector index (current model: ${existingMeta.model}).` +
         (providerFailure ? ` Provider failure: ${providerFailure}` : ""),
+    );
+  }
+
+  private matchesTextScope(scopeHash: string): boolean {
+    const { multimodal, extraPaths } = this.settings;
+    const matches = (paths: typeof extraPaths) =>
+      [false, true].some(
+        (enabled) =>
+          scopeHash ===
+          this.resolveConfiguredMemoryScopeHash(
+            { enabled, modalities: [], maxFileBytes: multimodal.maxFileBytes },
+            paths,
+          ),
+      );
+    if (matches(extraPaths)) {
+      return true;
+    }
+    const allMedia: typeof multimodal = { ...multimodal, modalities: ["image", "audio"] };
+    const isMediaOnly = (entry: (typeof extraPaths)[number]) => {
+      if (typeof entry === "string" || !entry.pattern) {
+        return false;
+      }
+      const [root] = normalizeExtraMemoryPathEntries(this.workspaceDir, [entry]);
+      if (!root || /\.md$/iu.test(root.path)) {
+        return false;
+      }
+      const match = /^(?:\*\*\/)?\*\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)+)\})$/iu.exec(
+        entry.pattern,
+      );
+      const suffixes = match?.[1] ?? match?.[2];
+      return suffixes
+        ?.split(",")
+        .every((ext) => classifyMemoryMultimodalPath(`file.${ext}`, allMedia));
+    };
+    const previous = extraPaths.filter((entry) => !isMediaOnly(entry));
+    const removed = extraPaths.length - previous.length;
+    if (removed === 0) {
+      return false;
+    }
+    if (matches(previous)) {
+      return true;
+    }
+    const last = extraPaths.at(-1);
+    return (
+      removed > 1 &&
+      last !== undefined &&
+      isMediaOnly(last) === true &&
+      matches(extraPaths.slice(0, -1))
     );
   }
 
@@ -250,7 +322,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const syncProviderIdentities =
         this.syncProviderGeneration?.identities ?? this.resolveProviderIndexIdentities();
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
-      const indexIdentity = resolveMemoryIndexIdentityState({
+      const identityParams = {
         meta,
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
@@ -269,7 +341,48 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         hasIndexedChunks,
         hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
-      });
+      };
+      let indexIdentity = resolveMemoryIndexIdentityState(identityParams);
+      const media =
+        this.syncProviderGeneration?.kind === "semantic"
+          ? this.syncProviderGeneration.runtime?.inlineMedia
+          : undefined;
+      if (
+        indexIdentity.status === "mismatched" &&
+        indexIdentity.code === "scope" &&
+        media?.preservesTextEmbeddings === true &&
+        this.settings.multimodal.enabled &&
+        this.settings.multimodal.modalities.length > 0 &&
+        this.sources.has("memory") &&
+        !params?.force &&
+        !hasTargetSessionRequest &&
+        !this.memoryFullRetryDirty &&
+        !this.sessionsFullRetryDirty &&
+        hasIndexedChunks &&
+        meta?.providerKey &&
+        meta.providerKey === syncProviderKey &&
+        meta.model === syncProvider?.model &&
+        meta.scopeHash &&
+        this.matchesTextScope(meta.scopeHash) &&
+        resolveMemoryIndexIdentityState({
+          ...identityParams,
+          configuredScopeHash: meta.scopeHash,
+        }).status === "valid"
+      ) {
+        const database = this.database;
+        const expanded = await database.updateIndexStructure(
+          {
+            type: "index.expandMediaScope",
+            input: { meta, scopeHash: identityParams.configuredScopeHash },
+          },
+          () => this.assertDatabaseMutationCurrent(database),
+        );
+        if (!expanded) {
+          return MEMORY_SYNC_DEFERRED;
+        }
+        this.dirty = true;
+        indexIdentity = { status: "valid" };
+      }
       if (
         meta &&
         syncProviderKey &&

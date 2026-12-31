@@ -505,6 +505,56 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
       expect(rows()).toHaveLength(1);
     }));
 
+  it("persists an admitted media scope without replacing text vectors or accepting stale writes", () =>
+    admitted(() => {
+      const meta = { ...metadata, providerKey: "fixture", scopeHash: "text" };
+      const expand = {
+        type: "index.expandMediaScope",
+        input: { meta, scopeHash: "media" },
+      } as const;
+      expect(publishInline(replacement("note"))).toMatchObject({ ok: true });
+      expect(backend.execute({ type: "index.writeMetadata", input: meta })).toMatchObject({
+        ok: true,
+      });
+      const published = () =>
+        pg()
+          .prepare(
+            `SELECT s.id AS source_id, c.chunk_rowid, c.id, c.updated_at, c.embedding,
+                    v.embedding::text AS vector
+             FROM memory_index_chunks c JOIN memory_index_sources s USING (source, path)
+             JOIN memory_index_chunks_vec v ON v.id = c.id`,
+          )
+          .all();
+      const before = published();
+      expect(before).toHaveLength(1);
+      denyCommit = true;
+      expect(backend.execute(expand)).toMatchObject({
+        ok: false,
+        committed: false,
+        error: { message: "publication authority revoked" },
+      });
+      expect(readMemoryDatabaseFacts(database).meta).toEqual(meta);
+
+      denyCommit = false;
+      const expanded = { ...meta, scopeHash: "media" };
+      expect(backend.execute(expand)).toMatchObject({
+        ok: true,
+        value: true,
+        facts: { meta: expanded },
+      });
+      backend.close();
+      database.close();
+      open();
+      admit();
+      expect(readMemoryDatabaseFacts(database).meta).toEqual(expanded);
+      expect(backend.execute({ ...expand, input: { meta, scopeHash: "stale" } })).toMatchObject({
+        ok: true,
+        value: false,
+        facts: { meta: expanded },
+      });
+      expect(published()).toEqual(before);
+    }));
+
   it("promotes legacy identity and cache atomically without replacing canonical vectors", () =>
     admitted(() => {
       const meta = { ...metadata, providerKey: "legacy" };

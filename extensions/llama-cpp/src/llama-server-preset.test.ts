@@ -107,6 +107,81 @@ it("removes or keeps only the managed companion lines it wrote after the model k
   expect(kept).toContain("n-gpu-layers = all");
 });
 
+it("adds an on-demand media route without changing the existing text preset", () => {
+  const text = refreshEmbedding(undefined);
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const media = refreshEmbedding(text, options);
+  expect(text).not.toContain("mmproj");
+  expect(media).toContain(text.slice(text.indexOf(EMBEDDING)));
+  expect(media).toContain("[embeddinggemma-2-media]");
+  expect(media).toContain("\ndevice = none\nmmproj-device = none\n");
+  expect(media.slice(media.indexOf(EMBEDDING))).not.toContain("device =");
+  const tuned = media.replace("load-on-startup = false", "threads = 3\nload-on-startup = false");
+  expect(refreshEmbedding(tuned, options)).toBe(tuned);
+  expect(media).toContain("mmproj = /models/media.gguf");
+  expect(media).toContain("load-on-startup = false");
+  expect(refreshEmbedding(media, options)).toBe(media);
+  expect(refreshEmbedding(media)).toBe(media);
+  expect(refreshEmbedding(media, { embeddingModelPath: "/models/legacy.gguf" })).not.toContain(
+    "mmproj",
+  );
+  expect(() =>
+    refreshEmbedding(text + "\n[embeddinggemma-2-media]\nmodel = mine.gguf\n", options),
+  ).toThrow(/embeddinggemma-2-media.*conflicts.*different ID.*turn off media indexing/u);
+});
+
+it.each([
+  ["pooling = last", "pooling = mean"],
+  ["LLAMA_ARG_POOLING = last", ""],
+  ["", "pooling = mean"],
+  ["pooling = last\nLLAMA_ARG_POOLING = mean", "pooling = last"],
+])("rejects ambiguous or incompatible embedding pooling (%s / %s)", (text, media) => {
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const existing = refreshEmbedding(undefined, options)
+    .replace(EMBEDDING, `${EMBEDDING}\n${text}`)
+    .replace("[embeddinggemma-2-media]", `[embeddinggemma-2-media]\n${media}`);
+  expect(() => refreshEmbedding(existing, options)).toThrow(/pooling.*text.*media/u);
+  expect(refreshEmbedding(existing)).toContain(`${EMBEDDING}\n${text}`);
+});
+
+it.each([
+  "rope-freq-base",
+  "LLAMA_ARG_ROPE_FREQ_BASE",
+  "override-kv",
+  "lora",
+  "control-vector",
+  "embd-normalize",
+])("rejects a route-specific %s override before mixing text and media vectors", (key) => {
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const preset = refreshEmbedding(undefined, options);
+  for (const section of [EMBEDDING, "[embeddinggemma-2-media]"]) {
+    const existing = preset.replace(section, `${section}\n${key} = 10000`);
+    expect(() => refreshEmbedding(existing, options)).toThrow(/embedding.*preset/u);
+    expect(refreshEmbedding(existing)).toContain(`${key} = 10000`);
+  }
+});
+
+it("points operators to shared settings and cache reset without printing preset values", () => {
+  const existing = `${EMBEDDING}\ncontrol-vector = /private/adapter.gguf\n`;
+  expect(() =>
+    refreshEmbedding(existing, { embeddingProjectorPath: "/models/media.gguf" }),
+  ).toThrow(/^(?!.*private).*control-vector.*shared.*memory reset.*memory index/u);
+});
+
+it("keeps matching and shared pooling while ignoring unrelated chat settings", () => {
+  const options = {
+    embeddingProjectorPath: "/models/media.gguf",
+    chatModel: { mode: "preserve" },
+  } as const;
+  const shared = "version = 1\n[*]\npooling = mean\n\n[chat]\npooling = cls\n";
+  const preset = refreshEmbedding(shared, options);
+  expect(preset).toContain(shared);
+  const matching = preset
+    .replace(EMBEDDING, `${EMBEDDING}\npooling = last # same`)
+    .replace("[embeddinggemma-2-media]", "[embeddinggemma-2-media]\nLLAMA_ARG_POOLING = last");
+  expect(refreshEmbedding(matching, options)).toBe(matching);
+});
+
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",

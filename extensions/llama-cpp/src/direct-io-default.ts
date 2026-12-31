@@ -28,10 +28,18 @@ export async function startDirectIoProbe(
 // llama-server applies these before its environment and command line, so a preset line would
 // override a load mode set there (llama.cpp common_params_apply_system_config). It opens a
 // relative path from its working directory.
+export function nativeLlamaConfigPaths(env: NodeJS.ProcessEnv, cwd = "") {
+  const roots =
+    process.platform === "win32"
+      ? [env.PROGRAMDATA, env.APPDATA]
+      : ["/etc", env.XDG_CONFIG_HOME || path.join(env.HOME || os.userInfo().homedir, ".config")];
+  return roots.flatMap((root) =>
+    root ? [path.resolve(cwd, root, "llama.cpp", "config.ini")] : [],
+  );
+}
+
 async function hasNativeChoice(env: NodeJS.ProcessEnv, cwd = ""): Promise<boolean> {
-  const config = env.XDG_CONFIG_HOME || path.join(env.HOME || os.userInfo().homedir, ".config");
-  const files = ["/etc/llama.cpp/config.ini", path.resolve(cwd, config, "llama.cpp", "config.ini")];
-  for (const file of files) {
+  for (const file of nativeLlamaConfigPaths(env, cwd)) {
     try {
       if (hasNativeLoadModeChoice(await fs.readFile(file, "utf8"))) {
         return true;

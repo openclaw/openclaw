@@ -2,9 +2,11 @@ import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
 } from "./defaults.js";
 import { LLAMA_CPP_MODEL_RECIPES, type LlamaCppDraftRecipe } from "./model-catalog.js";
 
+const EMBEDDING_MEDIA_MARKER = "; OpenClaw managed media embeddings";
 const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
 const CATALOG_DRAFT_END_MARKER = "; End of OpenClaw managed draft companion";
 
@@ -28,6 +30,7 @@ export type LlamaServerPresetOptions = {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  embeddingProjectorPath?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
   serviceSettings?: {
@@ -55,7 +58,7 @@ function normalizePresetName(name: string): string {
   return name.slice(0, colon + 1) + quantization.replace(/[a-z]/g, (char) => char.toUpperCase());
 }
 
-function readModelSections(contents: string) {
+export function readModelSections(contents: string) {
   const headers = [
     ...contents.matchAll(
       /(?<![^\r\n])\[[ \t]*([^\]]+)\][ \t]*(?:[;#][^\r\n]*)?(?:\r\n|\n|\r|(?![\s\S]))/g,
@@ -88,6 +91,7 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_UBATCH: "ubatch-size",
   embeddings: "embedding",
   LLAMA_ARG_EMBEDDINGS: "embedding",
+  LLAMA_ARG_POOLING: "pooling",
   LLAMA_ARG_MMPROJ: "mmproj",
   mm: "mmproj",
   mmdev: "mmproj-device",
@@ -382,6 +386,31 @@ function updateModelSection(
   sections.set(name, appendSettings(contents, added, newline));
 }
 
+export function readNativeListener(contents: string) {
+  const { header, sections } = readModelSections(contents);
+  const listener: { host?: string; port?: string } = {};
+  for (const scope of [sections.get("*"), sections.get("default") ?? header]) {
+    const values = new Map(
+      [...(scope ?? "").matchAll(PRESET_SETTING_PATTERN)].map(
+        ([, key, , value]) => [key, value?.trim()] as const,
+      ),
+    );
+    const host = values.get("host") ?? values.get("LLAMA_ARG_HOST");
+    const port = values.get("port") ?? values.get("LLAMA_ARG_PORT");
+    if (host) {
+      listener.host = host;
+    }
+    if (port) {
+      listener.port = port;
+    }
+  }
+  return listener;
+}
+
+export function isManagedEmbeddingMediaSection(section: string | undefined) {
+  return section?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER) ?? false;
+}
+
 export function buildLlamaServerPreset(
   existing: string | undefined,
   params: LlamaServerPresetOptions,
@@ -398,6 +427,26 @@ export function buildLlamaServerPreset(
   // A requested model outside the inventory gets its section rebuilt below. The section
   // llama.cpp reads for it keeps its load settings.
   const rebuilt = new Set(models.map((model) => resolveModelSectionName(sections, model.id)));
+  const mediaId = LLAMA_CPP_EMBEDDING_MEDIA_ID;
+  if (params.embeddingProjectorPath && existing) {
+    assertMediaSourceSettings(existing, false);
+  }
+  const mediaSection = sections.get(mediaId);
+  const managedMedia = isManagedEmbeddingMediaSection(mediaSection);
+  if (
+    params.embeddingProjectorPath &&
+    ((mediaSection && !managedMedia) ||
+      resolveModelSectionName(sections, mediaId) !== mediaId ||
+      configuredIds?.has(normalizePresetName(mediaId)) ||
+      rebuilt.has(mediaId))
+  ) {
+    throw new Error(
+      `The managed media embedding model ID "${mediaId}" conflicts with a configured model. Choose a different ID for the existing model or turn off media indexing.`,
+    );
+  }
+  if (managedMedia) {
+    sections.delete(mediaId);
+  }
   const carried = new Map<string, string>();
   for (const [id, section] of sections) {
     if (
@@ -511,6 +560,36 @@ export function buildLlamaServerPreset(
       newline,
     );
   }
+  if (params.embeddingProjectorPath && embeddingPath) {
+    sections.set(
+      mediaId,
+      mediaSection ?? `[${mediaId}]${newline}${EMBEDDING_MEDIA_MARKER}${newline}`,
+    );
+    updateModelSection(
+      sections,
+      mediaId,
+      {
+        model: assertIniValue(embeddingPath, "llama.cpp embedding model path"),
+        mmproj: assertIniValue(params.embeddingProjectorPath, "llama.cpp embedding projector path"),
+        device: "none",
+        "mmproj-device": "none",
+        "split-mode": "none",
+        embedding: "true",
+        parallel: "1",
+        "ctx-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
+        "ubatch-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
+        "load-on-startup": "false",
+      },
+      newline,
+    );
+  } else if (
+    managedMedia &&
+    mediaSection &&
+    !sections.has(mediaId) &&
+    (!embeddingPath || readSetting(mediaSection, "model") === embeddingPath)
+  ) {
+    sections.set(mediaId, mediaSection);
+  }
   const embeddingSection = sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   if (!embeddingSection && params.mediaModels === undefined) {
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
@@ -528,4 +607,114 @@ export function buildLlamaServerPreset(
     orderedSections.map((section) => section.replace(/[\r\n]+$/u, "")).join(newline + newline) +
     newline
   );
+}
+
+const MEDIA_SOURCE_KEYS = new Set(
+  `mmu mmproj-url LLAMA_ARG_MMPROJ_URL mu model-url LLAMA_ARG_MODEL_URL
+  dr docker-repo LLAMA_ARG_DOCKER_REPO hf hfr hf-repo LLAMA_ARG_HF_REPO hff hf-file LLAMA_ARG_HF_FILE
+  shard ple LLAMA_ARG_SHARD`.split(/\s+/u),
+);
+
+const MEDIA_MODEL_SHORTCUTS = new Set(
+  `embd-gemma-default fim-qwen-1.5b-default fim-qwen-3b-default
+  fim-qwen-7b-default fim-qwen-7b-spec fim-qwen-14b-spec fim-qwen-30b-default
+  gpt-oss-20b-default gpt-oss-120b-default vision-gemma-4b-default vision-gemma-12b-default`.split(
+    /\s+/u,
+  ),
+);
+
+export function mediaSourceError(key: string, source: string) {
+  return Object.assign(
+    new Error(
+      `Local media embeddings require the verified model and projector. Remove ${key} from ${source}, move model-specific settings into that model's preset section, and restart the router.`,
+    ),
+    { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+  );
+}
+
+export function assertMediaSource(
+  key: string,
+  value: string,
+  source: string,
+  managedPaths = false,
+) {
+  const pathKey = PRESET_KEY_ALIASES[key] ?? key;
+  if (
+    MEDIA_MODEL_SHORTCUTS.has(key) ||
+    (value &&
+      (MEDIA_SOURCE_KEYS.has(key) ||
+        (!managedPaths && (pathKey === "model" || pathKey === "mmproj")))) ||
+    ((key === "no-mmproj" || key === "no-mmproj-auto") && /^(?:true|1|on|enabled)$/u.test(value)) ||
+    ((key === "mmproj-auto" || key === "LLAMA_ARG_MMPROJ_AUTO") &&
+      /^(?:false|0|off|disabled)$/u.test(value)) ||
+    key === "LLAMA_ARG_NO_MMPROJ_AUTO"
+  ) {
+    throw mediaSourceError(key, source);
+  }
+}
+
+const EMBEDDING_WORKER_SETTINGS = new Set([
+  ...LOAD_MODE_KEYS,
+  ...`model embedding parallel ctx-size ubatch-size batch-size threads threads-batch
+  device mmproj-device split-mode main-gpu ngl gpu-layers n-gpu-layers LLAMA_ARG_N_GPU_LAYERS
+  load-on-startup kv-unified-per-slot`.split(/\s+/u),
+]);
+
+function assertSharedEmbeddingSettings(sections: Map<string, string>) {
+  const pooling = (id: string) => {
+    let selected: string | undefined;
+    for (const [, name = "", , value = ""] of (sections.get(id) ?? "").matchAll(
+      PRESET_SETTING_PATTERN,
+    )) {
+      const key = PRESET_KEY_ALIASES[name] ?? name;
+      if (
+        EMBEDDING_WORKER_SETTINGS.has(key) ||
+        (id === LLAMA_CPP_EMBEDDING_MEDIA_ID && key === "mmproj")
+      ) {
+        continue;
+      }
+      if (key !== "pooling") {
+        throw Object.assign(
+          new Error(
+            `Remove ${name} from the [${id}] embedding preset section or use a supported shared setting in [*]. Restart the router. If vector settings changed, run openclaw memory reset --agent <id> followed by openclaw memory index --agent <id> for each affected agent.`,
+          ),
+          { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+        );
+      }
+      if (selected !== undefined && selected !== value.trim()) {
+        return null;
+      }
+      selected = value.trim();
+    }
+    return selected;
+  };
+  const text = pooling(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
+  if (text === null || text !== pooling(LLAMA_CPP_EMBEDDING_MEDIA_ID)) {
+    throw Object.assign(
+      new Error(
+        "Use the same pooling setting for text and media embeddings. Preserve the original text pooling and restart the router. If pooling changed, reset and reindex each affected agent.",
+      ),
+      { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+    );
+  }
+}
+
+export function assertMediaSourceSettings(contents: string, native: boolean) {
+  const { header, sections } = readModelSections(contents);
+  const scopes = native
+    ? [sections.get("*"), sections.get("default") ?? header]
+    : [sections.get("*"), sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID)];
+  for (const scope of scopes) {
+    for (const [, key = "", , value = ""] of (scope ?? "").matchAll(PRESET_SETTING_PATTERN)) {
+      assertMediaSource(
+        key,
+        value,
+        native ? "llama.cpp config.ini" : "the [*] or managed media preset section",
+        !native,
+      );
+    }
+  }
+  if (!native) {
+    assertSharedEmbeddingSettings(sections);
+  }
 }

@@ -61,9 +61,30 @@ merge a nested value such as voice settings.
 
     If a model embeds images or audio into the same space as text, return them
     from `mediaModalities({ model })` (for example `["image", "audio"]`), and
-    send `inline-data` parts of `EmbeddingInput` in the request. Omitting media
-    capability means text only. Memory rejects unsupported configured modalities
-    unless the user sets `memory.search.multimodal.allowPartial`. The
+    send `inline-data` parts of `EmbeddingInput` in the request. `model` is the
+    configured model, not a local file path. Local adapters can use the optional
+    second argument, `{ config, local, allowPartial }`, to check the selected
+    file and the effective partial-mode setting before starting a service.
+    Without a preflight list, offline `memory status` uses normal file and
+    modality checks for registered adapters, including the first new file.
+    If your runtime restricts formats, declare `mediaMimeTypes(modalities)`
+    for preflight. Offline counts for unverified formats can be unknown.
+    Run `memory status --deep` to verify eligibility. When available,
+    `runtime.inlineMedia.mimeTypes` replaces the preflight list rather than
+    extending it. An empty list accepts no formats. Providers must validate
+    actual inputs.
+
+    Set `runtime.inlineMedia.preservesTextEmbeddings` to `true` only if
+    enabling media leaves the text model, preprocessing, dimensions and
+    embedding space unchanged. Existing text vectors must remain valid for
+    both text and media queries. Otherwise omit the flag or return `false`.
+    The flag permits reuse only when the host verifies the old index identity
+    and an additive media-only scope change; it never overrides a forced
+    rebuild or a model, text scope or chunking change.
+
+    Omitting media capability means text only. Memory rejects unsupported
+    modalities unless the user sets `memory.search.multimodal.allowPartial`.
+    The adapter receives only supported, requested `mediaModalities` at creation. The
     `supportsMultimodalEmbeddings({ model })` boolean is deprecated; `true`
     counts as image and audio.
 

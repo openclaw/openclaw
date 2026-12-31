@@ -28,6 +28,20 @@ const upgrade = {
   input: { meta, providerKey: "canonical" },
 } as const;
 
+it("only admits a media scope over the expected text identity", () => {
+  using fixture = createPublication({ cacheEnabled: true });
+  const { expectResult } = fixture;
+  const text = { ...meta, scopeHash: "text" };
+  const media = { ...meta, scopeHash: "media" };
+  expectResult({ type: "index.writeMetadata", input: text });
+  const change = {
+    type: "index.expandMediaScope",
+    input: { meta: text, scopeHash: "media" },
+  } as const;
+  expectResult(change, { ok: true, value: true, facts: { meta: media } });
+  expectResult(change, { ok: true, value: false, facts: { meta: media } });
+});
+
 it("atomically promotes an exact legacy identity while preserving canonical cache rows", () => {
   using fixture = createPublication({ cacheEnabled: true });
   const { filename, db, expectResult, admission } = fixture;

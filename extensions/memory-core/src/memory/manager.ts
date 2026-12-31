@@ -87,6 +87,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected batch: MemoryEmbeddingBatchConfig;
   protected publishedDatabase: MemoryIndexDatabase;
   protected readonly cache: { enabled: boolean; maxEntries?: number };
+  private sourceInspectionPending = false;
   private syncing: Promise<void> | null = null;
   private syncingMemoryWatchGeneration = 0;
   private readonly sessionSyncQueue = new MemoryTargetedSessionSyncQueue({
@@ -101,7 +102,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     cfg: OpenClawConfig;
     agentId: string;
     purpose?: MemoryIndexManagerPurpose;
-    inspectSources?: boolean;
+    inspectSources?: boolean | "deferred";
     signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
@@ -119,7 +120,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       { agentId, purpose },
       {
         prepare: async () => {
-          const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
+          const settings = source?.configuredSettings ?? resolveMemorySearchConfig(cfg, agentId);
           if (!settings) {
             return null;
           }
@@ -193,7 +194,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   await manager.memoryWatcherReady;
                 }
                 params.signal?.throwIfAborted();
-                if (params.inspectSources) {
+                if (params.inspectSources === "deferred" && manager.settings.multimodal.enabled) {
+                  manager.sourceInspectionPending = true;
+                } else if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
                 }
                 params.signal?.throwIfAborted();
@@ -252,7 +255,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }) {
     super(
       params.maintenanceSource?.automaticRebuildNotice,
-      params.purpose === "cli" ? params.signal : undefined,
+      params.purpose === "cli" || params.purpose === "status" ? params.signal : undefined,
     );
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
@@ -329,6 +332,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
   }
 
+  private async inspectPendingSources(): Promise<void> {
+    await this.inspectDiagnosticSourceState();
+    this.sourceInspectionPending = false;
+  }
+
   async sync(params?: MemorySyncParams): Promise<void> {
     this.cliSignal?.throwIfAborted();
     if (this.purpose === "status") {
@@ -346,6 +354,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           await this.syncPublishedIndexInBackground({ reason: params.reason });
         }
         return;
+      }
+      if (this.sourceInspectionPending) {
+        await this.inspectPendingSources();
       }
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
         return await this.sessionSyncQueue.enqueue(params);
@@ -484,6 +495,18 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
 
         const runGeneration = async (keywordOnly: boolean) => {
           this.cliSignal?.throwIfAborted();
+          const { multimodal, allowPartialMedia } = this.settings;
+          if (
+            this.providerRequirement.mode !== "fts-only" &&
+            (keywordOnly || !this.provider) &&
+            multimodal.enabled &&
+            multimodal.modalities.length &&
+            !allowPartialMedia
+          ) {
+            throw new Error(
+              `Memory indexing requires embeddings for the requested media. ${this.providerUnavailableReason ?? "The embedding provider is unavailable."}`,
+            );
+          }
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
@@ -598,6 +621,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       if (options?.includeCounts === false) {
         return this.publishedStatus();
       }
+      if (this.sourceInspectionPending) {
+        await this.inspectPendingSources();
+      }
       const { agentId, path: databasePath } = this.publishedDatabase.writeOptions ?? {};
       if (!agentId || !databasePath) {
         throw new Error("Memory status requires its captured database target");
@@ -694,6 +720,8 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       },
       custom: {
         watcher: this.memoryWatcherHealth,
+        skippedMultimodalModalities: this.settings.multimodal.skippedModalities,
+        ...(this.skippedMediaFiles.length ? { skippedMediaFiles: this.skippedMediaFiles } : {}),
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,

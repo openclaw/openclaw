@@ -25,6 +25,7 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
+import { withOriginBoundLocalServiceHeaders } from "./provider-local-service-reconcile.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
@@ -346,6 +347,123 @@ describe("provider local service", () => {
       expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
     } finally {
       setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("only sends origin-bound headers to readiness probes on the configured origin", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.end("ready");
+    });
+    const port = await listen(server);
+    try {
+      const headers = { Authorization: "Bearer probe-test", "X-Tenant": "private" };
+      for (const originPort of [port, await fixture.claimPort()]) {
+        const url = baseUrl(originPort);
+        const acquire = configuredAcquirer("local-probe", url, localService(port));
+        const lease = await acquire(
+          withOriginBoundLocalServiceHeaders({ providerId: "local-probe", baseUrl: url, headers }),
+        );
+        lease?.release();
+      }
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatchObject({ authorization: "Bearer probe-test", "x-tenant": "private" });
+      expect(seen[1]?.authorization).toBeUndefined();
+      expect(seen[1]?.["x-tenant"]).toBeUndefined();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it("does not carry bound headers across a health redirect", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const other = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.end("ready");
+    });
+    const destination = baseUrl(await listen(other));
+    const api = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.writeHead(302, { location: destination }).end();
+    });
+    try {
+      const port = await listen(api);
+      const url = baseUrl(port);
+      const acquire = configuredAcquirer("local-probe", url, localService(port));
+      const lease = await acquire(
+        withOriginBoundLocalServiceHeaders({
+          providerId: "local-probe",
+          baseUrl: url,
+          headers: { "Content-Language": "private", "X-Api-Key": "local-key" },
+        }),
+      );
+      lease?.release();
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatchObject({ "content-language": "private", "x-api-key": "local-key" });
+      expect(seen[1]?.["content-language"]).toBeUndefined();
+      expect(seen[1]?.["x-api-key"]).toBeUndefined();
+    } finally {
+      await Promise.all([closeServer(api), closeServer(other)]);
+    }
+  });
+
+  it("explains a denied cross-origin health redirect without blaming the API credential", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const other = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.writeHead(403).end();
+    });
+    const destination = baseUrl(await listen(other));
+    const api = http.createServer((_req, res) => {
+      res.writeHead(302, { location: destination }).end();
+    });
+    try {
+      const port = await listen(api);
+      const url = baseUrl(port);
+      const acquire = configuredAcquirer("local-probe", url, localService(port));
+      await expect(
+        acquire(
+          withOriginBoundLocalServiceHeaders({
+            providerId: "local-probe",
+            baseUrl: url,
+            headers: { "X-Workspace-Access": "private" },
+          }),
+        ),
+      ).rejects.toThrow("same origin");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.["x-workspace-access"]).toBeUndefined();
+    } finally {
+      await Promise.all([closeServer(api), closeServer(other)]);
+    }
+  });
+
+  it("does not launch a second worker or disclose a bound credential on a denied separate probe", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.writeHead(401).end();
+    });
+    const port = await listen(server);
+    try {
+      const url = baseUrl(await fixture.claimPort());
+      const acquire = configuredAcquirer(
+        "local-probe",
+        url,
+        localService(port, { args: ["--version"] }),
+      );
+      const target = withOriginBoundLocalServiceHeaders({
+        providerId: "local-probe",
+        baseUrl: url,
+        headers: { Authorization: "Bearer profile", "X-Api-Key": "private" },
+      });
+      expect(target.headers).toBeUndefined();
+      await expect(acquire(target)).rejects.toThrow("same origin");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.authorization).toBeUndefined();
+      expect(seen[0]?.["x-api-key"]).toBeUndefined();
+    } finally {
+      await closeServer(server);
     }
   });
 
