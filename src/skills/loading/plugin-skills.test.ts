@@ -482,8 +482,7 @@ describe("resolvePluginSkillRoots", () => {
                   {
                     path: "root-only.txt",
                     sizeBytes: 16,
-                    status: "ready",
-                    content: "Root companion.\n",
+                    status: "deferred",
                   },
                 ]
               : []),
@@ -491,6 +490,16 @@ describe("resolvePluginSkillRoots", () => {
           expect(preview.files).toEqual(
             root ? expect.arrayContaining(expectedFiles) : expectedFiles,
           );
+          if (root) {
+            expect(
+              (await readPluginSkill(plugin, "reviewer", { path: "root-only.txt" })).files,
+            ).toContainEqual({
+              path: "root-only.txt",
+              sizeBytes: 16,
+              status: "ready",
+              content: "Root companion.\n",
+            });
+          }
         }
       }
     },
