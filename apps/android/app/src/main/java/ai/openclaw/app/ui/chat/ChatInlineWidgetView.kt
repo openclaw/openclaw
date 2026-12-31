@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatWidgetPreview
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceRole
@@ -7,8 +8,11 @@ import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.buildGatewayTlsConfig
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDropdownMenu
+import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import android.annotation.SuppressLint
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -20,20 +24,19 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +51,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.ProfileStore
@@ -105,38 +113,10 @@ internal fun ChatInlineWidget(
   var unavailable by remember(preview.path) { mutableStateOf(false) }
   var recoveryAttempts by remember(preview.path) { mutableIntStateOf(0) }
   var refreshRequestId by remember(preview.path) { mutableStateOf<UUID?>(null) }
-  var exportTarget by remember(preview.path) { mutableStateOf<WebView?>(null) }
-  var exportInFlight by remember(preview.path) { mutableStateOf(false) }
-  val context = LocalContext.current
+  var attempt by remember(preview.path) { mutableIntStateOf(0) }
+  var expanded by remember(preview.path) { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
   val isolatedProfileSupported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
-
-  fun export(destination: ChatWidgetExportDestination) {
-    val webView = exportTarget ?: return
-    exportTarget = null
-    exportInFlight = true
-    scope.launch {
-      // Let the popup dismiss before PixelCopy snapshots the activity window.
-      withFrameNanos { }
-      val result =
-        try {
-          Result.success(exportChatWidgetImage(context, webView, preview.title, destination))
-        } catch (error: CancellationException) {
-          throw error
-        } catch (error: Exception) {
-          Result.failure(error)
-        }
-      exportInFlight = false
-      val message =
-        when {
-          result.isFailure && destination == ChatWidgetExportDestination.Clipboard -> nativeString("Could not copy widget image")
-          result.isFailure -> nativeString("Could not save widget image")
-          destination == ChatWidgetExportDestination.Clipboard -> nativeString("Widget image copied")
-          else -> nativeString("Widget image saved to Downloads")
-        }
-      Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
-  }
 
   fun handleFailure(
     resource: ChatWidgetResource,
@@ -168,7 +148,7 @@ internal fun ChatInlineWidget(
     }
   }
 
-  LaunchedEffect(preview.path, resolverReady) {
+  LaunchedEffect(preview.path, resolverReady, attempt) {
     refreshRequestId = null
     if (!resolverReady) return@LaunchedEffect
     resolvedResource = resolveResource(preview.path, null)
@@ -176,80 +156,142 @@ internal fun ChatInlineWidget(
     recoveryAttempts = 0
   }
 
-  Column(modifier = Modifier.fillMaxWidth()) {
-    preview.title?.trim()?.takeIf(String::isNotEmpty)?.let { title ->
-      Text(
-        text = title,
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        modifier = Modifier.padding(bottom = 6.dp),
+  val resource = resolvedResource
+  when {
+    resource != null && isolatedProfileSupported -> {
+      ChatWidgetSurface(
+        preview = preview,
+        resource = resource,
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .height(preview.height.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, ClawTheme.colors.border, RoundedCornerShape(14.dp)),
+        onFailure = { rendererGone -> handleFailure(resource, rendererGone) },
+        onExpand = { expanded = true },
+      )
+      if (expanded) {
+        ChatMediaSheet(preview.title?.trim()?.takeIf(String::isNotEmpty) ?: nativeString("Preview"), onDismiss = { expanded = false }) {
+          ChatWidgetSurface(
+            preview = preview,
+            resource = resource,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            onFailure = { rendererGone -> handleFailure(resource, rendererGone) },
+          )
+        }
+      }
+    }
+
+    unavailable || resource != null -> {
+      ClawStatusStrip(
+        text = nativeString("Preview unavailable"),
+        modifier = Modifier.padding(vertical = 4.dp),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_broken_image),
+        inline = true,
+        actionLabel = nativeString("Retry").takeIf { isolatedProfileSupported || resource == null },
+        onAction = {
+          expanded = false
+          unavailable = false
+          attempt += 1
+        },
       )
     }
-    when {
-      resolvedResource != null && isolatedProfileSupported -> {
-        val resource = checkNotNull(resolvedResource)
-        val allowsScripts = preview.sandbox == "scripts"
-        // Resource identity owns the WebView, isolated profile, and cleanup handle together.
-        key(resource, allowsScripts) {
-          Box {
-            Surface(
-              modifier = Modifier.fillMaxWidth().height(preview.height.dp),
-              shape = RoundedCornerShape(10.dp),
-              border = BorderStroke(1.dp, ClawTheme.colors.border),
-              color = ClawTheme.colors.surface,
-            ) {
-              InlineWidgetWebView(
-                resource = resource,
-                allowsScripts = allowsScripts,
-                onLongPress = { webView ->
-                  if (!exportInFlight) {
-                    exportTarget = webView
-                  }
-                },
-                onRelease = { webView ->
-                  if (exportTarget === webView) {
-                    exportTarget = null
-                  }
-                },
-                onFailure = { handleFailure(resource, rendererGone = false) },
-                onRendererGone = {
-                  exportTarget = null
-                  handleFailure(resource, rendererGone = true)
-                },
-              )
-            }
-            AppDropdownMenu(
-              expanded = exportTarget != null,
-              onDismissRequest = { exportTarget = null },
-            ) {
-              DropdownMenuItem(
-                text = { Text(nativeString("Copy image")) },
-                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                onClick = { export(ChatWidgetExportDestination.Clipboard) },
-              )
-              DropdownMenuItem(
-                text = { Text(nativeString("Save image")) },
-                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
-                onClick = { export(ChatWidgetExportDestination.Downloads) },
-              )
-            }
-          }
+
+    else -> {
+      Box(modifier = Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) { ClawSpinner(nativeString("Loading preview"), color = ClawTheme.colors.textMuted) }
+    }
+  }
+}
+
+@Composable
+private fun ChatWidgetSurface(
+  preview: ChatWidgetPreview,
+  resource: ChatWidgetResource,
+  modifier: Modifier,
+  onFailure: (Boolean) -> Unit,
+  onExpand: (() -> Unit)? = null,
+) {
+  var exportTarget by remember(resource) { mutableStateOf<WebView?>(null) }
+  var exportInFlight by remember(resource) { mutableStateOf(false) }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val allowsScripts = preview.sandbox == "scripts"
+
+  fun export(destination: ChatWidgetExportDestination) {
+    val webView = exportTarget ?: return
+    exportTarget = null
+    exportInFlight = true
+    scope.launch {
+      // Let the popup dismiss before PixelCopy snapshots the activity window.
+      withFrameNanos { }
+      val result =
+        try {
+          Result.success(exportChatWidgetImage(context, webView, preview.title, destination))
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Exception) {
+          Result.failure(error)
+        }
+      exportInFlight = false
+      val message =
+        when {
+          result.isFailure && destination == ChatWidgetExportDestination.Clipboard -> nativeString("Could not copy widget image")
+          result.isFailure -> nativeString("Could not save widget image")
+          destination == ChatWidgetExportDestination.Clipboard -> nativeString("Widget image copied")
+          else -> nativeString("Widget image saved to Downloads")
+        }
+      Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  Box(modifier.background(ClawTheme.colors.surface)) {
+    // Resource identity owns the WebView, isolated profile, and cleanup handle together.
+    key(resource, allowsScripts) {
+      InlineWidgetWebView(
+        resource = resource,
+        allowsScripts = allowsScripts,
+        onLongPress = { webView -> if (!exportInFlight) exportTarget = webView },
+        onRelease = { webView -> if (exportTarget === webView) exportTarget = null },
+        onFailure = { onFailure(false) },
+        onRendererGone = {
+          exportTarget = null
+          onFailure(true)
+        },
+      )
+    }
+    onExpand?.let {
+      Box(
+        Modifier.align(Alignment.TopEnd).size(ClawTheme.spacing.touchTarget).clickable(role = Role.Button, onClick = it),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          Modifier.size(28.dp).background(ChatMediaStage.copy(alpha = 0.4f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            ImageVector.vectorResource(R.drawable.ic_symbol_open_in_full),
+            contentDescription = nativeString("Expand \${name}", preview.title?.trim()?.takeIf(String::isNotEmpty) ?: nativeString("Preview")),
+            modifier = Modifier.size(15.dp),
+            tint = Color.White,
+          )
         }
       }
-
-      unavailable || resolvedResource != null -> {
-        Text(
-          text = nativeString("Widget unavailable"),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-
-      else -> {
-        Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator(color = ClawTheme.colors.textMuted)
-        }
-      }
+    }
+    AppDropdownMenu(
+      expanded = exportTarget != null,
+      onDismissRequest = { exportTarget = null },
+    ) {
+      DropdownMenuItem(
+        text = { Text(nativeString("Copy image")) },
+        leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = null) },
+        onClick = { export(ChatWidgetExportDestination.Clipboard) },
+      )
+      DropdownMenuItem(
+        text = { Text(nativeString("Save image")) },
+        leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_download), contentDescription = null) },
+        onClick = { export(ChatWidgetExportDestination.Downloads) },
+      )
     }
   }
 }
@@ -265,20 +307,14 @@ private fun InlineWidgetWebView(
   onFailure: () -> Unit,
   onRendererGone: () -> Unit,
 ) {
-  val profileName = remember(resource, allowsScripts) { "$INLINE_WIDGET_PROFILE_PREFIX${UUID.randomUUID()}" }
+  val profileName = remember(resource, allowsScripts) { newInlineWidgetProfileName() }
   val handle = remember(profileName) { InlineWidgetWebViewHandle() }
   val currentOnLongPress by rememberUpdatedState(onLongPress)
   val currentOnRelease by rememberUpdatedState(onRelease)
   AndroidView(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxSize(),
     factory = { context ->
-      pruneStaleInlineWidgetProfiles()
-      val webView = WebView(context)
-      if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-        WebViewCompat.setProfile(webView, profileName)
-      } else {
-        error("isolated WebView profiles are unavailable")
-      }
+      val webView = createIsolatedWebView(context, profileName)
       val client =
         InlineWidgetWebViewClient(
           resource = resource,
@@ -328,6 +364,17 @@ private class InlineWidgetWebViewHandle {
   }
 }
 
+internal fun newInlineWidgetProfileName(): String = "$INLINE_WIDGET_PROFILE_PREFIX${UUID.randomUUID()}"
+
+internal fun createIsolatedWebView(
+  context: Context,
+  profileName: String,
+): WebView {
+  pruneStaleInlineWidgetProfiles()
+  check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) { "isolated WebView profiles are unavailable" }
+  return WebView(context).also { WebViewCompat.setProfile(it, profileName) }
+}
+
 private fun pruneStaleInlineWidgetProfiles() {
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
   val store = ProfileStore.getInstance()
@@ -337,7 +384,7 @@ private fun pruneStaleInlineWidgetProfiles() {
     .forEach { profileName -> runCatching { store.deleteProfile(profileName) } }
 }
 
-private fun deleteInlineWidgetProfile(profileName: String) {
+internal fun deleteInlineWidgetProfile(profileName: String) {
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
   val store = ProfileStore.getInstance()
   val deleted = runCatching { store.deleteProfile(profileName) }.getOrDefault(false)

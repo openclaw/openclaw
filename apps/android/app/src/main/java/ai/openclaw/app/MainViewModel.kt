@@ -646,6 +646,7 @@ class MainViewModel internal constructor(
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
   val gatewayMediaBasePath: StateFlow<String?> = runtimeState(initial = null) { it.gatewayMediaBasePath }
+  val gatewayAllowsEmbedScripts: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayAllowsEmbedScripts }
   val mainSessionKey: StateFlow<String> = runtimeState(initial = "main") { it.mainSessionKey }
 
   val instanceId: StateFlow<String> = prefs.instanceId

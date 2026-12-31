@@ -9818,7 +9818,7 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
         return null
       }
       val path = preview.nonBlankString("url") ?: return null
-      if (!ChatWidgetUrlResolver.supportsTarget(path)) return null
+      if (!ChatWidgetUrlResolver.supportsTarget(path) && parseYouTubeVideo(path) == null) return null
       ChatMessageContent(
         type = "canvas",
         widget =
