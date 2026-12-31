@@ -226,6 +226,8 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  /** Confirmed by the Gateway when this call saved an automation. */
+  val createdAutomationId: String? = null,
 )
 
 @Serializable

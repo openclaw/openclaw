@@ -134,6 +134,8 @@ internal fun ChatMessageList(
   conversationStatus: @Composable () -> Unit,
   browserTabs: Map<String, ChatBrowserTab>,
   onOpenBrowserTab: (ChatBrowserTab) -> Unit,
+  turnAutomations: Map<String, List<String>>,
+  automationReceipts: @Composable (List<String>) -> Unit,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -293,13 +295,15 @@ internal fun ChatMessageList(
                         )
                       }
                       val browserTab = browserTabs[item.message.id]
+                      val automations = turnAutomations[item.message.id]
                       val messageBubble: @Composable () -> Unit = {
-                        if (browserTab == null) {
+                        if (browserTab == null && automations == null) {
                           bubble()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             bubble()
-                            ChatBrowserRow(browserTab, onOpen = { onOpenBrowserTab(browserTab) })
+                            automations?.let { automationReceipts(it) }
+                            browserTab?.let { tab -> ChatBrowserRow(tab, onOpen = { onOpenBrowserTab(tab) }) }
                           }
                         }
                       }

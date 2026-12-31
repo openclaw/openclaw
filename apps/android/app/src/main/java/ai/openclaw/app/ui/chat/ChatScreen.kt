@@ -148,6 +148,7 @@ internal fun ChatScreen(
   onOpenSessions: () -> Unit = {},
   sessionActions: SessionActions? = null,
   onOpenChatInfo: (() -> Unit)? = null,
+  onOpenAutomation: (String) -> Unit = {},
   onOpenAgents: () -> Unit = {},
   onOpenSideChat: (() -> Unit)? = null,
 ) {
@@ -163,6 +164,7 @@ internal fun ChatScreen(
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
   val browserTabs = remember(messages) { chatBrowserTabs(messages) }
   val turnBrowserTabs = remember(messages) { chatTurnBrowserTabs(messages) }
+  val turnAutomations = remember(messages) { chatTurnAutomations(messages) }
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
@@ -1022,6 +1024,8 @@ internal fun ChatScreen(
     conversationStatus = conversationStatus,
     browserTabs = turnBrowserTabs,
     onOpenBrowserTab = { openBrowserTab = it },
+    turnAutomations = turnAutomations,
+    automationReceipts = { ids -> ChatAutomationReceipts(viewModel, composerOwner, ids, onOpenAutomation) },
     header = { onJumpToLatest, compactHeight, tabletop ->
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },

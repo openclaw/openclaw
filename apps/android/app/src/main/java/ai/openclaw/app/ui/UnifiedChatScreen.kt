@@ -30,6 +30,7 @@ internal fun UnifiedChatShellScreen(
   onOpenChatInfo: () -> Unit,
   onCloseChatInfo: () -> Unit,
   onOpenDashboard: (String) -> Unit,
+  onOpenAutomation: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   chatUnobscured: Boolean,
@@ -75,6 +76,7 @@ internal fun UnifiedChatShellScreen(
         }
       },
       onOpenChatInfo = onOpenChatInfo,
+      onOpenAutomation = onOpenAutomation,
       onOpenDashboard = onOpenDashboard,
       onOpenGatewaySettings = onOpenGatewaySettings,
       onOpenProvidersModels = onOpenProvidersModels,
@@ -91,6 +93,7 @@ internal fun UnifiedChatShellScreen(
       viewModel = viewModel,
       sessionActions = sessionActions,
       onBack = onCloseChatInfo,
+      onOpenAutomation = onOpenAutomation,
       onOpenDashboard = onOpenDashboard,
     )
   }

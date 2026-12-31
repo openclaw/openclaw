@@ -49,6 +49,7 @@ internal fun ShellDestination(
         onOpenChatInfo = nav::openChatInfo,
         onCloseChatInfo = nav::closeChatInfo,
         onOpenDashboard = nav::openSessionDashboard,
+        onOpenAutomation = nav::openAutomation,
         onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
         onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
         chatUnobscured = chatUnobscured(),
@@ -103,6 +104,10 @@ internal fun ShellDestination(
     }
 
     Tab.Settings -> {
+      nav.automationJobId?.let { jobId ->
+        CronJobDetailSettingsScreen(viewModel = viewModel, jobId = jobId, jobName = null, onBack = nav::back)
+        return
+      }
       SettingsShellScreen(
         viewModel = viewModel,
         route = nav.settingsRoute,
