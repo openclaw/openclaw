@@ -296,7 +296,7 @@ it.each([
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
   } as const;
-  using _capture = vi
+  using capture = vi
     .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
     .mockReturnValue(source);
   await prepareTurn(sessionEntry, {
@@ -304,6 +304,7 @@ it.each([
     request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
   });
+  expect(capture).toHaveBeenCalledTimes(deliver ? 0 : 1);
   expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
     deliver ? undefined : source,
   );
