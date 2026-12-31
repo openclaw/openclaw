@@ -9,6 +9,7 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isJsonContentType } from "openclaw/plugin-sdk/webhook-request-guards";
 import { z } from "zod";
 import { resolveA2aChannelAccount } from "./accounts.js";
 import {
@@ -154,7 +155,7 @@ export async function requestA2aPeer(params: {
       });
     try {
       if (!response.ok) {
-        if (!reading) {
+        if (!reading && isJsonContentType(response.headers.get("content-type") ?? undefined)) {
           const body = await readBody().catch(() => undefined);
           params.onRejectedResult?.(reportedResult(body));
         }

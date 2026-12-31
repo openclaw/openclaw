@@ -20,7 +20,6 @@ export function executesMessageActionInGateway(params: {
   const { plugin, action, args, gateway } = params;
   return (
     plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway" ||
-    // Only a bound Gateway can keep a receipt. Standalone callers still send directly.
     (action === "send" && Boolean(gateway?.request) && receivesMessageActionSource(plugin))
   );
 }

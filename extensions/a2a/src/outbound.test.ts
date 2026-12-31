@@ -249,6 +249,18 @@ describe("A2A outbound channel delivery", () => {
     expect(getTaskReceipt(peerScope, "untouched")).toBeDefined();
   });
 
+  it("reports a proxy's HTTP failure without waiting for its stalled page", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("<html>")),
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(stalled, { status: 502, headers: { "content-type": "text/html" } }),
+    );
+
+    await expect(send()).rejects.toThrow("HTTP 502");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  }, 5_000);
+
   it("returns its generated message ID when the peer omits a task ID", async () => {
     fetchMock.mockResolvedValue(Response.json({ jsonrpc: "2.0", result: {} }));
 
