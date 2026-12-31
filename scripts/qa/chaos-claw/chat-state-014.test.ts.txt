@@ -1,0 +1,209 @@
+import { createHash, randomUUID } from "node:crypto";
+import { rename, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual as same } from "node:util";
+import { it, vi } from "vitest";
+import { OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "../../packages/ai/src/transports/openai-responses-contracts.js";
+import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { readSenderArrival, resolveUserTimezone } from "../agents/date-time.js";
+import { isUserMessage } from "../sessions/user-turn-transcript.message.js";
+import { buildTimestampPrefix } from "./server-methods/agent-timestamp.js";
+import * as requests from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { isRuntimeContextMessage } from "../../packages/llm-core/src/types.js";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { onAgentEvent } from "../infra/agent-events.js";
+import { captureSessionControllerSourceSettlement } from "../sessions/session-controller.mailbox.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { GatewayClientRequestError } from "./client.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
+import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
+
+const TITLE="preserves the active leaf and queued follow-up after a missing branch switch";
+type O=Record<string,unknown>;
+function need(v:unknown):asserts v{if(!v)throw Error("Missing branch-switch evidence");}
+function rec(v:unknown):O{need(v && typeof v==="object" && !Array.isArray(v));return v as O;}
+const id=(x:unknown):x is string=>typeof x==="string" && x.length>0;
+function hash(x:unknown){need(id(x));return createHash("sha256").update(x,"utf8").digest("hex");}
+function textOf(m:O){
+  if(m.display===false)return undefined;
+  if(typeof m.content==="string")return m.content;
+  if(!Array.isArray(m.content) || !m.content.length || !m.content.every(x=>x?.type==="text" && typeof x.text==="string"))return undefined;
+  return m.content.map(x=>x.text).join("");
+}
+const meta=(m:O)=>rec(m.__openclaw??{});
+function details(v:unknown):O{
+  if(typeof v==="string")return details(JSON.parse(v));
+  if(Array.isArray(v)){need(v.length===1);return details(rec(v[0]).text);}
+  const x=rec(v);return id(x.status)?x:details(x.details??x.content);
+}
+it(TITLE,{timeout:150000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const root=randomUUID(),source=randomUUID(),missing=randomUUID(),tag=randomUUID(),question="Which folio follows "+tag+"?",answer="Next folio: "+tag+".";
+  const open="Ask one helper about folio "+randomUUID()+".",task="Check folio "+randomUUID()+".",report="The helper finished checking.",helperResult="Folio is ready.";
+  const gate=createDeferredCore<boolean>(),helperArrival=createDeferredCore(),answered=createDeferredCore();
+  let stage="setup",denial="unobserved",key="",sid="",helperModel="",parentModel="",child:SpawnReceipt|undefined,yielded=false;
+  let requestsHeld=0,released=false,helperFinished=false,answerCount=0,issued=0,sent=0,switches=0,broken=false;
+  const tm:Record<string,number>={};let seq=0;
+  const tick=(n:string)=>{need(tm[n]===undefined);tm[n]=++seq;};
+  const e:O={...bind,root:hash(root),source:hash(source),missing:hash(missing),question:hash(question),answer:hash(answer),time:tm};
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(125000)]);
+  const until=async(fn:()=>Promise<boolean>)=>{const end=performance.now()+30000;
+    do{stop.throwIfAborted();need(!broken);if(await fn())return;await delay(30,undefined,{signal:stop});}while(performance.now()<end);need(false);};
+  try{await withOpenClawTestState({label:"folio-absent-branch",env:{...KERNEL_TEST_ENV,VITEST:process.env.VITEST,OPENCLAW_TEST_MINIMAL_GATEWAY:undefined,
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS:"1"}},async()=>{
+    const builds=vi.spyOn(requests,"buildOpenAIResponsesParams");
+    const off=onAgentEvent(ev=>{
+      if(ev.runId!==root || ev.stream!=="tool" || ev.data.phase!=="result")return;
+      try{need(!ev.sessionKey || ev.sessionKey===key);need(ev.data.isError===false);
+        const out=details(ev.data.result);
+        if(ev.data.name==="sessions_spawn"){const p=findSubagentSpawnReceipt(out);need(!child && p && out.status==="accepted");child=p;tick("spawned");}
+        else if(ev.data.name==="sessions_yield"){need(child && !yielded && out.status==="yielded");yielded=true;tick("yielded");}
+      }catch{broken=true;}
+    });
+    const fixture=createChatFixture("absent-branch",{
+      configure:(cfg,model)=>{
+        parentModel=model.modelId;helperModel=parentModel+"-helper";const ref=model.providerId+"/"+helperModel;
+        return {...cfg,agents:{...cfg.agents,ownership:"explicit",entries:{main:{}},defaults:{...cfg.agents?.defaults,models:{...cfg.agents?.defaults?.models,
+          [ref]:{params:{transport:"sse",openaiWsWarmup:false}}}}},
+          models:{...cfg.models,providers:{[model.providerId]:{...model.config,models:[...model.config.models,{...model.config.models[0],id:helperModel,name:helperModel}]}}},
+          plugins:{slots:{memory:"none"}},tools:{profile:"coding",toolSearch:false}};
+      },
+      respond:async(raw,_session,response)=>{
+        try{
+          if(isCompletionCheckRequest(raw))return "NO_REPLY";
+          if(raw.includes("conversationLabelSource"))return "Folio";
+          const b=rec(JSON.parse(raw));need(b.stream===true && Array.isArray(b.input) && !broken);
+          if(b.model===helperModel){need(++requestsHeld===1);tick("held");helperArrival.resolve();
+            const allow=await withinTest(gate.promise,stop);if(!allow){response.destroy();return undefined;}
+            need(released && tm.after);helperFinished=true;tick("helperReply");return helperResult;}
+          need(b.model===parentModel && key);
+          if(issued===0){need(raw.includes(open));issued++;writeToolCall(response,"sessions_spawn",{task,agentId:"main",runtime:"subagent",context:"isolated",
+            completionTarget:"parent",model:"mock-openai/"+helperModel});return undefined;}
+          if(issued===1){need(child && raw.includes("sessions_spawn"));issued++;writeToolCall(response,"sessions_yield",{});return undefined;}
+          need(released && helperFinished);
+          // Attribute the answer to this HTTP request, not to an occurrence in previous history.
+          const matches=builds.mock.results.flatMap((r,i)=>r.type==="return" && r.value.model===b.model && same(JSON.parse(JSON.stringify(r.value.input)),b.input)?[i]:[]);
+          need(matches.length===1);
+          const ctx=builds.mock.calls[matches[0]!]![1],end=ctx.messages.findLastIndex(m=>m.role!=="user");
+          const authored=ctx.messages.slice(end+1).filter(m=>m.role==="user" && !m.operatorMessage && !m.synthetic && !isRuntimeContextMessage(m));
+          const plain=authored.length===1?textOf(rec(authored[0])):undefined;
+          const current=plain?.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
+          if(current===question){
+            // Prepared input can differ from ctx.messages. Start at the last non-user item
+            // on the wire itself; never look backwards for a matching question.
+            const model=builds.mock.calls[matches[0]!]![0],received=b.input.map(rec);
+            const cut=received.findLastIndex(x=>x.role!=="user"),wireTurn=received.slice(cut+1),turn=ctx.messages.slice(end+1);
+            need(end>=0 && cut>=0 && wireTurn.length===turn.length &&
+              received.slice(0,cut+1).filter(x=>x.role==="user").length===ctx.messages.slice(0,end+1).filter(m=>m.role==="user").length);
+            const user=authored[0]!;need(isUserMessage(user));
+            const at=turn.indexOf(user);need(at>=0);
+            for(const [i,u] of turn.entries()){
+              need(u.role==="user" && !u.synthetic);
+              if(i!==at){
+                const marker=u.operatorMessage;
+                need(isRuntimeContextMessage(u) || (marker && typeof marker==="object" && typeof marker.turnScoped==="boolean" &&
+                  same(marker,{turnScoped:marker.turnScoped})));
+              }
+              const projected=convertResponsesMessages(model,{messages:[u]},OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,{includeSystemPrompt:false});
+              need(projected.length===1 && same(wireTurn[i],JSON.parse(JSON.stringify(projected[0]))));
+            }
+            const item=wireTurn[at]!;
+            need(item.type==="message" && item.role==="user" && Array.isArray(item.content) && item.content.length===1);
+            const part=rec(item.content[0]);need(part.type==="input_text" && typeof part.text==="string" && part.text===plain);
+            if(part.text!==question){
+              const arrival=readSenderArrival(user),timestamp=arrival?.timestamp??user.timestamp;
+              need(typeof timestamp==="number" && Number.isFinite(timestamp));
+              const prefix=buildTimestampPrefix(new Date(timestamp),{timezone:arrival?.timezone??resolveUserTimezone()});
+              need(id(prefix) && part.text===prefix+question);
+            }
+            need(++answerCount===1);tick("answer");answered.resolve();return answer;
+          }
+          return report;
+        }catch(err){broken=true;throw err;}
+      },
+    });
+    let releaseObserver=()=>{};
+    await runQaGatewayFixture(async()=>{
+      stage="create";await fixture.start();const cli=fixture.client;
+      const rpc=vi.spyOn(cli,"request");releaseObserver=()=>rpc.mockRestore();
+      const created=await cli.request<O>("sessions.create",{agentId:"main",label:"Folio queue"});
+      need(id(created.key) && id(created.sessionId));key=created.key;sid=created.sessionId;e.key=hash(key);e.sid=hash(sid);
+      const send=async(run:string,message:string,follow=false)=>{sent++;
+        const a=await cli.request<O>("chat.send",{sessionKey:key,idempotencyKey:run,message,...(follow?{queueMode:"followup" as const}:{})});
+        need(a.status==="started" && a.runId===run);return hash(a.runId);};
+      stage="root";e.rootAck=await send(root,open);
+      stage="helper";await withinTest(helperArrival.promise,stop);
+      function held(){need(child && !broken && !released && !helperFinished && requestsHeld===1 && answerCount===0);
+        const r=subagentRuns.get(child.runId),o=getSessionControllerOperation(child.childSessionKey);
+        need(r && r.runId===child.runId && r.childSessionKey===child.childSessionKey && r.requesterSessionKey===key && r.task===task &&
+          r.execution.outcome===undefined && o && getAttachedBackend(o)?.runId===child.runId);}
+      await until(async()=>{
+        const list=await cli.request<{sessions:O[]}>("sessions.list",{}),rows=list.sessions.filter(r=>r.key===key);
+        if(!child || !yielded || rows.length!==1 || rows[0]!.hasActiveRun!==false || !same(rows[0]!.yieldWaitReasons,["children"]))return false;
+        held();e.wait={key:hash(rows[0]!.key),active:rows[0]!.hasActiveRun,reasons:rows[0]!.yieldWaitReasons,child:hash(child.runId),childKey:hash(child.childSessionKey)};
+        return true;});tick("waiting");
+      stage="enqueue";e.ack=await send(source,question,true);tick("ack");
+      const history=async()=>{
+        const h=await cli.request<{sessionKey:string;sessionId:string;hasMore?:boolean;olderCursor?:string;newerCursor?:string;messages:O[];
+          inputReceipts:O[];pendingInputs:{items:O[];nextBefore?:number}}>("chat.history",{sessionKey:key,inputRunIds:[source],limit:200,maxBytes:1000000});
+        need(h.sessionKey===key && h.sessionId===sid && Array.isArray(h.messages) && h.hasMore===false && !h.olderCursor && !h.newerCursor &&
+          Array.isArray(h.inputReceipts) && Array.isArray(h.pendingInputs?.items) && h.pendingInputs.nextBefore===undefined);return h;};
+      const leaf=async()=>{
+        const b=await cli.request<{branches:O[]}>("sessions.branches.list",{sessionKey:key});
+        need(Array.isArray(b.branches) && b.branches.every(x=>x.leafEntryId!==missing));
+        const active=b.branches.filter(x=>x.active===true);need(active.length===1 && id(active[0]!.leafEntryId));return active[0]!.leafEntryId;
+      };
+      const snapshot=async()=>{
+        held();const tip=await leaf(),h=await history();held();
+        const recs=h.inputReceipts,items=h.pendingInputs.items.filter(x=>x.runId===source);need(recs.length===1 && recs[0]!.runId===source && recs[0]!.state==="pending" &&
+          recs[0]!.queued===true && !recs[0]!.cancelled && items.length===1);
+        const item=items[0]!,m=rec(item.message);need(id(item.id) && item.state==="queued" && item.queued===true && m.role==="user" && textOf(m)===question);
+        need(!h.messages.some(x=>x.role==="assistant" && textOf(x)===answer));
+        return {key:hash(h.sessionKey),sid:hash(h.sessionId),leaf:hash(tip),child:hash(child!.runId),receiptSource:hash(recs[0]!.runId),receipt:"pending",
+          queued:true,item:hash(item.id),itemSource:hash(item.runId),itemState:"queued",text:hash(textOf(m)),held:true};};
+      // Only poll the asynchronous admission read; never repeat the switch or either send.
+      await until(async()=>{held();const h=await history();return h.inputReceipts.some(x=>x.runId===source && x.state==="pending" && x.queued===true) &&
+        h.pendingInputs.items.some(x=>x.runId===source && x.state==="queued" && x.queued===true);});
+      stage="before";const before=await snapshot();e.before=before;tick("before");
+      const ref=getRpcSource(source);need(ref);const settled=captureSessionControllerSourceSettlement(ref.input);
+      stage="switch";const params={sessionKey:key,leafEntryId:missing},expected="branch entry not found: "+missing;
+      switches++;tick("switch");
+      try{await cli.request("sessions.branches.switch",params);denial="returned";}
+      catch(err){if(err instanceof GatewayClientRequestError && err.gatewayCode==="INVALID_REQUEST" && err.message===expected){
+        denial="missing";e.rejection={errorLeaf:hash(err.message.slice("branch entry not found: ".length)),key:hash(params.sessionKey),leaf:hash(params.leafEntryId),code:err.gatewayCode,message:hash(err.message),expected:hash(expected)};
+      }else{denial=err instanceof GatewayClientRequestError && err.gatewayCode==="UNAVAILABLE"?"busy":"other";}}
+      need(denial==="missing");tick("rejected");
+      stage="after";const after=await snapshot();need(same(before,after));e.after=after;tick("after");
+      stage="release";held();released=true;tick("release");gate.resolve(true);
+      await withinTest(answered.promise,stop);await withinTest(settled,stop);tick("settled");
+      stage="readback";const h=await history(),[receipt]=h.inputReceipts;
+      need(h.inputReceipts.length===1 && receipt?.runId===source && receipt.state==="consumed" && id(receipt.consumedByEventId));
+      const remaining=h.pendingInputs.items.filter(x=>x.id===undefined || x.runId===source || hash(x.id)===before.item).length;need(remaining===0);
+      const us=h.messages.filter(x=>x.role==="user" && textOf(x)===question),as=h.messages.filter(x=>x.role==="assistant" && textOf(x)===answer);
+      const sourced=h.messages.filter(x=>x.display!==false && x.role==="assistant" && meta(x).runId===source);
+      need(us.length===1 && as.length===1 && sourced.length===1 && sourced[0]===as[0]);const u=us[0]!,a=as[0]!,um=meta(u),am=meta(a);
+      need(um.id===receipt.consumedByEventId && id(am.id) && am.id!==um.id && h.messages.indexOf(u)<h.messages.indexOf(a));
+      const writes=rpc.mock.calls.filter(([method])=>method==="chat.send").map(([,p])=>p);
+      const switchesSeen=rpc.mock.calls.filter(([method])=>method==="sessions.branches.switch").map(([,p])=>p);
+      need(same(writes,[{sessionKey:key,idempotencyKey:root,message:open},{sessionKey:key,idempotencyKey:source,message:question,queueMode:"followup"}]) &&
+        same(switchesSeen,[params]) && !rpc.mock.calls.some(([method])=>method==="sessions.fork" || method==="sessions.rewind"));
+      need(sent===2 && switches===1 && issued===2 && answerCount===1 && helperFinished && fixture.errors.length===0 && !broken);
+      e.final={key:hash(h.sessionKey),sid:hash(h.sessionId),state:receipt.state,source:hash(receipt.runId),consumed:hash(receipt.consumedByEventId),user:hash(um.id),
+        question:hash(textOf(u)),assistant:hash(am.id),answer:hash(textOf(a)),answerSource:hash(am.runId),remaining,users:us.length,answers:as.length,sourced:sourced.length,
+        userIndex:h.messages.indexOf(u),answerIndex:h.messages.indexOf(a),sent:writes.length,switches:switchesSeen.length,answerCount};
+      tick("readback");const out=JSON.stringify(e);need(Buffer.byteLength(out)<=6000);
+      await writeFile("/evidence/case.tmp",out,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+    },async()=>{gate.resolve(false);off();builds.mockRestore();releaseObserver();await fixture.close();});
+  });}finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,denial,held:requestsHeld===1,yielded,released,helperFinished,
+      sends:Math.min(3,sent),switches:Math.min(2,switches),answers:Math.min(2,answerCount),broken}),{flag:"wx"});
+  }
+});
