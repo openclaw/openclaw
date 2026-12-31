@@ -784,12 +784,18 @@ function compactedToolBaseline(
   }
   const rawCalls = round.response.content.filter((item) => item.type === "toolCall");
   const rawResults = round.results;
+  const asyncResults =
+    rawCalls.length > 1 && rawCalls.every((call) => call.async)
+      ? new Map(rawResults.map((result) => [result.toolCallId, result]))
+      : undefined;
   if (
     !rawCalls.length ||
     rawCalls.length !== rawResults.length ||
-    rawCalls.some(
-      (call, i) => call.id !== rawResults[i]?.toolCallId || call.name !== rawResults[i]?.toolName,
-    )
+    (asyncResults && asyncResults.size !== rawCalls.length) ||
+    rawCalls.some((call, i) => {
+      const result = asyncResults ? asyncResults.get(call.id) : rawResults[i];
+      return call.id !== result?.toolCallId || call.name !== result.toolName;
+    })
   ) {
     return undefined;
   }

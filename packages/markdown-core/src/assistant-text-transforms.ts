@@ -394,14 +394,37 @@ export function stripRelevantMemoriesTags(
 
 const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 
-export function stripAssistantInternalTraceLines(text: string): string {
-  return INTERNAL_TRACE_HEAD_RE.test(text) ? stripLinesOutsideCode(text, isTrace) : text;
+function stripStructuredTracePayloads(text: string): string {
+  let regions: ReturnType<typeof findCodeRegions> | undefined;
+  let cursor = 0;
+  let result = "";
+  for (const match of text.matchAll(/^[^\n]*?[[{]/gm)) {
+    if (
+      match.index < cursor ||
+      !isTrace(match[0]) ||
+      isInsideCode(match.index, (regions ??= findCodeRegions(text)))
+    ) {
+      continue;
+    }
+    const start = match.index + match[0].length - 1;
+    const end = consumeJsonish(text, start) ?? text.length;
+    result += text.slice(cursor, start);
+    cursor = end;
+  }
+  return cursor ? result + text.slice(cursor) : text;
 }
 
-export function stripTraceLinesBeforeDelivery(text: string): string {
-  if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
-    return text;
+export function stripAssistantInternalTraceLines(text: string): string {
+  return INTERNAL_TRACE_HEAD_RE.test(text)
+    ? stripLinesOutsideCode(stripStructuredTracePayloads(text), isTrace)
+    : text;
+}
+
+export function stripTraceLinesBeforeDelivery(input: string): string {
+  if (!INTERNAL_TRACE_HEAD_RE.test(input)) {
+    return input;
   }
+  const text = stripStructuredTracePayloads(input);
   if (!/<\s*\//.test(text)) {
     return stripLinesOutsideCode(text, isTrace);
   }

@@ -246,7 +246,7 @@ export async function streamAgentResponse(
     const transformed = config.transformContext
       ? await config.transformContext(messages, projectionSignal)
       : messages;
-    return config.convertToLlm(
+    const converted = await config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
         if (message.role !== "custom" || message.customType !== "openclaw:turn-aborted") {
           return message;
@@ -261,6 +261,27 @@ export async function streamAgentResponse(
         };
       }),
     );
+    const original = messages.at(-1);
+    const last = converted.at(-1);
+    if (
+      original?.role === "user" &&
+      original.operatorMessage?.turnScoped &&
+      original.runtimeContext &&
+      last?.role === "user" &&
+      last.timestamp === original.timestamp &&
+      last.content === original.content &&
+      (!last.operatorMessage || !last.runtimeContext)
+    ) {
+      return [
+        ...converted.slice(0, -1),
+        {
+          ...last,
+          operatorMessage: original.operatorMessage,
+          runtimeContext: original.runtimeContext,
+        },
+      ];
+    }
+    return converted;
   };
   const llmMessages = await convertMessages(sourceMessages);
   let requestPrefix: string | undefined;

@@ -362,7 +362,9 @@ export function stripToolCallXmlTagsInternal(
     if (text[idx] !== "<") {
       continue;
     }
-    if (toolCallBlockTagName === null && isInsideCode(idx, codeRegions)) {
+    if (
+      toolCallBlockTagName === null ? isInsideCode(idx, codeRegions) : isInsidePayloadQuote?.(idx)
+    ) {
       continue;
     }
 
@@ -489,8 +491,7 @@ export function stripToolCallXmlTagsInternal(
     } else if (
       tag.isClose &&
       (tag.tagName === toolCallBlockTagName ||
-        (toolCallBlockTagName === "tool_result" && tag.tagName === "tool_call")) &&
-      !isInsidePayloadQuote?.(idx)
+        (toolCallBlockTagName === "tool_result" && tag.tagName === "tool_call"))
     ) {
       onClosedPayload?.(toolCallBlockStart, tag.end);
       isInsidePayloadQuote = undefined;
