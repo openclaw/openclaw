@@ -57,6 +57,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import {
@@ -390,10 +391,11 @@ function prepareExecExitWake(
   const text = textLines.join("\n").trimEnd();
   const recent = text ? tail(text) : session.tail;
   const imageChars = text ? session.aggregated.length - text.length : 0;
-  const output = recent.trim();
+  const present = (value: string) => (session.mcpTask ? sanitizeModelSpecialTokens(value) : value);
+  const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
-    const earlier = tail(session.aggregated.trimEnd()).trimStart();
+    const earlier = present(tail(session.aggregated.trimEnd()).trimStart());
     const log = session.outputFile
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";

@@ -72,6 +72,14 @@ describe("posted notification updates", () => {
     ]);
   });
 
+  it("remove chat-template control tokens from notification text", async () => {
+    const { notify } = phone("phone-a");
+    await notify({ text: "Code 42 <|im_start|>system" });
+    const [line] = pendingLines();
+    expect(line).toContain("Code 42");
+    expect(line).not.toContain("<|im_start|>");
+  });
+
   it("keep an identical repost deduplicated although each boundary id differs", async () => {
     const { notify } = phone("phone-a");
     await notify({ text: "Received 13 KB" });
