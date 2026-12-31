@@ -3037,6 +3037,7 @@ src/config/sessions/session-prior-workspace-boundary.ts
 src/config/sessions/session-actor-memory-fork.ts
 src/config/sessions/session-actor-memory-goals.ts
 src/config/sessions/session-actor-memory-history-anchors.ts
+src/config/sessions/session-actor-memory-history-batch.ts
 src/config/sessions/session-actor-memory-history-context.ts
 src/config/sessions/session-actor-memory-history-facts.ts
 src/config/sessions/session-actor-memory-history-navigation.ts

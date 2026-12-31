@@ -2913,6 +2913,7 @@
     "native.apple.3d91de55ac46969e": "Bloccata dall'elenco delle abilità consentite.",
     "native.apple.3daa9d32e2ab1652": "Connetti automaticamente all'avvio",
     "native.apple.3dcede2497f8ebb1": "Passa alla fotocamera anteriore",
+    "native.apple.3dda6bca69adb7ac": "Impossibile salvare la chiave API. Riprova.",
     "native.apple.3de95899b3297585": "Ora di invio del messaggio di Watch non valida.",
     "native.apple.3df72eeef2997669": "Abilita TLS per il Gateway oppure inserisci l'host HTTPS di Tailscale Serve in Manual Setup. Usa Unencrypted solo con un indirizzo LAN privato attendibile.",
     "native.apple.3dfd01a0e7106a37": "Disabilitare %@?",
