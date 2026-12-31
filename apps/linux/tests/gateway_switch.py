@@ -1671,15 +1671,26 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         away = installed / "disconnected"
         quoted.rename(menu_entry)
         quoted.symlink_to(menu_entry)
-        for active, outage in product(("", "xfce-"), (None, menu_command, menu_entry)):
+        # A menu can resolve a bare filename through a directory symlink.
+        # Reconnect the volume while the registering app is still running.
+        volume = installed / "menu-volume"
+        volume.mkdir()
+        mount = applications / "menu-drive"
+        mount.symlink_to(volume)
+        mount_id = mount.lstat().st_ino
+        portable = mount / "portable.desktop"
+        portable.write_bytes(menu_entry.read_bytes())
+        for active, outage in product(("", "xfce-"), (None, menu_command, menu_entry, volume)):
             other = "" if active else "xfce-"
-            for prefix, handler in ((active, launcher), (other, quoted)):
+            recipient = portable if outage == volume else quoted
+            for prefix, handler in ((active, launcher), (other, recipient)):
                 system_index.with_name(prefix + system_index.name).write_text(
                     f"[MIME Cache]\n{mime}={handler.name};\n"
                 )
             cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
             unchanged = {
-                p: p.read_bytes() for p in (system_index, menu, quoted, remaining, preferences, local_package)
+                p: p.read_bytes()
+                for p in (system_index, menu, quoted, portable, remaining, preferences, local_package)
             }
             for phase in ("before", "after"):
                 if phase == "after":
@@ -1700,6 +1711,11 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                     raise RuntimeError(f"Wrong GIO receiver {phase} package removal")
             if any(p.read_bytes() != data for p, data in unchanged.items()):
                 raise RuntimeError("Package cleanup edited a menu or desktop choice")
+            if mount.lstat().st_ino != mount_id or mount.readlink() != volume:
+                raise RuntimeError("Package cleanup changed the menu drive link")
+        portable.unlink()
+        mount.unlink()
+        volume.rmdir()
         # An explicit menu default still receives links even when its
         # association was withdrawn from the shared list.
         explicit = menu.with_name("xfce-defaults.list")

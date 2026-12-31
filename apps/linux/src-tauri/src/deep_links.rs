@@ -954,7 +954,7 @@ fn generic_route(
         let mut found = None;
         let mut stops_menu = false;
         let mut optional_parent: Option<PathBuf> = None;
-        if nested_match(std::iter::once(dir), id, |child| {
+        if nested_match(std::iter::once(dir), id, check, |child| {
             if let Some(value) = generic_command(child, id, check)? {
                 if check == RouteCheck::Menu {
                     // A client that finds a file-only command returns from
@@ -1003,7 +1003,7 @@ fn generic_route(
 
 #[cfg(target_os = "linux")]
 fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::Result<bool> {
-    nested_match(roots, id, |dir| {
+    nested_match(roots, id, RouteCheck::Selected, |dir| {
         Ok(if generic_desktop(dir, id)?.is_some() {
             DirectoryVisit::Found
         } else {
@@ -1016,6 +1016,7 @@ fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::R
 fn nested_match(
     roots: impl Iterator<Item = PathBuf>,
     id: &str,
+    check: RouteCheck,
     check_directory: impl FnMut(&Path) -> std::io::Result<DirectoryVisit>,
 ) -> std::io::Result<bool> {
     // Both generic openers retry the same filename (or vendor/file)
@@ -1023,7 +1024,11 @@ fn nested_match(
     if !id.ends_with(".desktop") || id.contains('/') {
         return Ok(false);
     }
-    walk_applications(roots, check_directory, |_, _, _| Ok(false))
+    // A link to a detached directory can hide the requested basename.
+    // Preserve the other menu without treating it as an installed launcher.
+    walk_applications(roots, check_directory, |_, _, item| {
+        Ok(check == RouteCheck::Menu && item == DesktopItem::UnresolvedLink)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1181,6 +1186,7 @@ enum DesktopItem {
     Launcher,
     Index,
     Unlisted,
+    UnresolvedLink,
 }
 
 #[cfg(target_os = "linux")]
@@ -1247,7 +1253,13 @@ fn walk_applications(
                     continue;
                 }
                 let path = item.path();
-                if path.is_dir() {
+                let Ok(metadata) = path.metadata() else {
+                    if path.is_symlink() && visit(&root, &path, DesktopItem::UnresolvedLink)? {
+                        return Ok(true);
+                    }
+                    continue;
+                };
+                if metadata.is_dir() {
                     directories.push(path);
                     continue;
                 }
@@ -1258,7 +1270,9 @@ fn walk_applications(
                         .file_name()
                         .as_encoded_bytes()
                         .ends_with(b"mimeinfo.cache");
-                if (!index && path.extension() != Some(OsStr::new("desktop"))) || !path.is_file() {
+                if (!index && path.extension() != Some(OsStr::new("desktop")))
+                    || !metadata.is_file()
+                {
                     continue;
                 }
                 let kind = if index {
@@ -1288,6 +1302,7 @@ fn declared_backup(
         let index = match kind {
             // A new association needs a complete search for competing apps.
             DesktopItem::Unlisted => return Ok(true),
+            DesktopItem::UnresolvedLink => return Ok(false),
             DesktopItem::Index => true,
             DesktopItem::Launcher => false,
         };
