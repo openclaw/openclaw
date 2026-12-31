@@ -8,11 +8,11 @@
   },
   "type": "module",
   "dependencies": {
-    "@solidjs/web": "2.0.5",
+    "@solidjs/web": "2.0.6",
     "audio-decode": "3.12.0",
     "baileys": "7.0.1",
-    "solid-js": "2.0.5",
-    "typebox": "1.4.5"
+    "solid-js": "2.0.6",
+    "typebox": "1.4.12"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*",

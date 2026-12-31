@@ -8,9 +8,9 @@
   },
   "type": "module",
   "dependencies": {
-    "@openclaw/fs-safe": "0.29.1",
-    "@trycua/cua-driver": "0.37.0",
-    "rastermill": "0.4.2",
+    "@openclaw/fs-safe": "0.31.0",
+    "@trycua/cua-driver": "0.85.0",
+    "rastermill": "0.4.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
