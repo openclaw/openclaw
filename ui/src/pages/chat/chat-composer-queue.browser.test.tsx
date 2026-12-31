@@ -17,6 +17,7 @@ import { buildPendingInputQueueItems } from "./chat-pending-inputs.ts";
 import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { renderChatQueueSolid as ChatQueue } from "./components/chat-composer-queue.tsx";
 import "../../test-helpers/load-styles.ts";
+import "../../styles/chat/composer-queue.css";
 
 const historyModifier = isApplePlatform() ? "Meta" : "Control";
 
