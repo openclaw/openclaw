@@ -1,11 +1,11 @@
 import { MIMEType } from "node:util";
 import {
   detectMimeWithSniff,
+  isTextMime,
   isZipContainerMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "./mime.js";
-import { isTextMime } from "./text-mime.js";
 
 export type AttachmentClass =
   | "text"

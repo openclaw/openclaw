@@ -1,7 +1,6 @@
 import path from "node:path";
 import { type MediaKind, mediaKindFromMime } from "./constants.js";
 import { extnameFromAnyPath } from "./file-name.js";
-import { isTextMime } from "./text-mime.js";
 
 export const FILE_TYPE_SNIFF_MAX_BYTES = 1024 * 1024;
 
@@ -178,6 +177,17 @@ export function normalizeMimeType(mime?: string | null): string | undefined {
 }
 
 export const HEADERLESS_CSV_MIME_TYPE = "text/csv; header=absent";
+
+const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
+
+export function isTextMime(normalized: string): boolean {
+  return (
+    normalized.startsWith("text/") ||
+    TEXT_APPLICATION_MIME.test(normalized) ||
+    normalized.endsWith("+json") ||
+    normalized.endsWith("+xml")
+  );
+}
 
 export function isHeaderlessCsvMime(mime: string): boolean {
   return /^\s*text\/csv\s*(?:;(?!\s*header\s*=)(?:[^";]|"(?:[^"\\]|\\.)*")*)*;\s*header\s*=\s*(?:absent|"\\?a\\?b\\?s\\?e\\?n\\?t")\s*(?:;|$)/i.test(
