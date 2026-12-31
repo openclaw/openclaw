@@ -10,6 +10,11 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
+import {
+  readInstalledCodexAppServerStatus,
+  readSkippedInstalledCodexAppServer,
+  type SkippedInstalledCodexAppServer,
+} from "./managed-binary.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   readCodexRateLimitsRevision,
@@ -27,8 +32,9 @@ import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js
 
 export type CodexRuntimeUpdateFacts = {
   serverVersion?: string;
-  source?: "global" | "desktop" | "config" | "env" | "remote";
+  source?: "global" | "bundled" | "desktop" | "config" | "env" | "remote";
   command?: string;
+  skippedInstalled?: SkippedInstalledCodexAppServer;
 };
 
 export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): CodexRuntimeUpdateFacts {
@@ -49,6 +55,13 @@ export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): Codex
   if (desktopApp) {
     return { serverVersion, source: "desktop", command: desktopApp.appName.replace(/\.app$/, "") };
   }
+  if (
+    start?.commandSource === "resolved-managed" &&
+    readInstalledCodexAppServerStatus(start.command) !== "selected"
+  ) {
+    const skippedInstalled = readSkippedInstalledCodexAppServer();
+    return { serverVersion, source: "bundled", ...(skippedInstalled ? { skippedInstalled } : {}) };
+  }
   return { serverVersion, source: "global" };
 }
 
@@ -62,9 +75,44 @@ function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
       return `Update the Codex at ${facts.command} (set by plugins.entries.codex.config.appServer.command), then restart the Gateway.`;
     case "env":
       return `Update the Codex at ${facts.command} (set by OPENCLAW_CODEX_APP_SERVER_BIN), then restart the Gateway.`;
+    case "bundled":
+      return formatBundledCodexUpdateInstruction(facts.skippedInstalled);
     default:
       return 'Update your global Codex with "npm i -g @openai/codex", then restart the Gateway.';
   }
+}
+
+function formatBundledCodexUpdateInstruction(
+  skipped: SkippedInstalledCodexAppServer | undefined,
+): string {
+  if (!skipped) {
+    return 'Install a newer Codex with "npm i -g @openai/codex", then restart the Gateway.';
+  }
+  const installed = `your installed Codex${skipped.version ? ` ${skipped.version}` : ""} at ${skipped.path}`;
+  const useAnyway =
+    "To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to that path, then restart the Gateway.";
+  switch (skipped.reason) {
+    case "not-newer":
+      return `OpenClaw skipped ${installed} because it isn’t newer. Update it with "npm i -g @openai/codex", then restart the Gateway.`;
+    case "prerelease":
+      return `OpenClaw skipped ${installed} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. ${useAnyway}`;
+    case "different-major":
+      return `OpenClaw skipped ${installed} because it’s a new major version, which OpenClaw doesn’t switch to automatically. ${useAnyway}`;
+    default:
+      return `OpenClaw couldn’t use ${installed}, and the Gateway log says why. To run a specific Codex, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, then restart the Gateway.`;
+  }
+}
+
+function formatCodexUpdateRequiredMessage(runtime: { model: string } & CodexRuntimeUpdateFacts) {
+  const running =
+    runtime.source === "bundled"
+      ? runtime.serverVersion
+        ? ` than ${runtime.serverVersion}, the version that ships with OpenClaw`
+        : " than the one that ships with OpenClaw"
+      : runtime.serverVersion
+        ? ` than ${runtime.serverVersion}`
+        : "";
+  return `${runtime.model} needs a newer Codex${running}. ${formatCodexUpdateInstruction(runtime)} Or choose another model.`;
 }
 
 const CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS = 5_000;
@@ -139,15 +187,12 @@ export function resolveCodexPromptError(
     return new AgentHarnessModelRequestPolicyError();
   }
   if (isChatGptModelVersionError(source.message, info)) {
-    const version = runtime.serverVersion ? ` than ${runtime.serverVersion}` : "";
     embeddedAgentLog.warn("codex app-server model requires a newer Codex", {
       ...runtime,
       nativeMessage: source.message,
     });
     return Object.assign(
-      new AgentHarnessRuntimeUpdateRequiredError(
-        `${runtime.model} needs a newer Codex${version}. ${formatCodexUpdateInstruction(runtime)} Or choose another model.`,
-      ),
+      new AgentHarnessRuntimeUpdateRequiredError(formatCodexUpdateRequiredMessage(runtime)),
       { nativeMessage: source.message, ...(status === undefined ? {} : { status }) },
     );
   }

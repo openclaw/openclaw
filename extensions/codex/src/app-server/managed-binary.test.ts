@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { SemVer } from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMigrationProvider } from "../../migration-provider-api.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config-contracts.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import * as desktopAppPaths from "./desktop-app-paths.js";
@@ -20,7 +21,9 @@ import {
   resolveManagedCodexNativeCommand as nativeCommand,
   setManagedCodexPluginRoot as setPluginRoot,
 } from "./managed-binary.js";
+import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import { resolveCodexAppServerSpawnInvocation } from "./transport-stdio.js";
+import { readCodexRuntimeUpdateFacts, resolveCodexPromptError } from "./usage-limit-error.js";
 import { CODEX_APP_SERVER_VERSION as VERSION } from "./version.js";
 
 // mock-isolation: Selection owns the synthetic handshake; native probe proof stays separate.
@@ -281,6 +284,7 @@ const installedState = (globalThis as Record<PropertyKey, unknown>)[
   selection?: Promise<unknown>;
   selected?: { command: string; nativeCommand: string; version: string };
   rejected?: string;
+  skipped?: unknown;
 };
 
 const NATIVE_TRIPLES: Record<string, string> = {
@@ -307,6 +311,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     installedState.selection = Promise.resolve(undefined);
     delete installedState.selected;
     delete installedState.rejected;
+    delete installedState.skipped;
   });
 
   async function installNpmCodex(versionScript = `echo "codex-cli ${NEWER}"`) {
@@ -379,6 +384,50 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     await expectBundled({ probeHandshake });
     expect(probeHandshake).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      installed: `${NEWER}-alpha.9`,
+      instruction: `OpenClaw skipped your installed Codex ${NEWER}-alpha.9 at {path} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to that path, then restart the Gateway.`,
+    },
+    {
+      installed: VERSION,
+      instruction: `OpenClaw skipped your installed Codex ${VERSION} at {path} because it isn’t newer. Update it with "npm i -g @openai/codex", then restart the Gateway.`,
+    },
+    {
+      installed: undefined,
+      instruction: 'Install a newer Codex with "npm i -g @openai/codex", then restart the Gateway.',
+    },
+  ])(
+    "explains why the bundled Codex ran when installed is $installed",
+    async ({ installed, instruction }) => {
+      if (installed) {
+        await installNpmCodex(`echo "codex-cli ${installed}"`);
+      }
+      vi.stubEnv("PATH", bin);
+      await writePackageLauncher(root);
+      const start = await resolveStart();
+      const client = { getServerVersion: () => VERSION } as unknown as CodexAppServerClient;
+      getSharedCodexAppServerClientState().startMetadata.set(client, {
+        requestedStartOptions: start,
+        startOptions: start,
+      });
+
+      expect(
+        resolveCodexPromptError(
+          {
+            message:
+              "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+            codexErrorInfo: "modelNotFound",
+          },
+          { model: "gpt-6.2-sol", ...readCodexRuntimeUpdateFacts(client) },
+        ),
+      ).toMatchObject({
+        message: `gpt-6.2-sol needs a newer Codex than ${VERSION}, the version that ships with OpenClaw. ${instruction.replace("{path}", path.join(bin, "codex"))} Or choose another model.`,
+        code: "harness_update_required",
+      });
+    },
+  );
 
   it("keeps the bundled package without a codex on PATH", async () => {
     await expectBundled();
