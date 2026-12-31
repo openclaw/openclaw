@@ -30,7 +30,7 @@ function base64DataValue(code: number): number {
 }
 
 function isCanonicalBase64(value: string): boolean {
-  if (value.length === 0 || value.length % 4 !== 0) {
+  if (typeof Buffer === "undefined" || value.length === 0 || value.length % 4 !== 0) {
     return false;
   }
   const padding = value.indexOf("=");
