@@ -1,5 +1,6 @@
 type ProcessOutput = {
   prefix: string;
+  failurePrefix: string;
   output: string;
   suffix: string;
   recovery: string;
@@ -32,10 +33,12 @@ export function markProcessOutput(
   prefix: string,
   output: string,
   recovery = "",
+  failurePrefix = prefix,
 ): void {
   if (output && text.startsWith(prefix + output)) {
     processOutput.set(details, {
       prefix,
+      failurePrefix,
       output,
       recovery,
       suffix: text.slice(prefix.length + output.length),

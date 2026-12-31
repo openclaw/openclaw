@@ -75,9 +75,20 @@ function presentExternalRewrite(
       return wrap(after);
     }
     if (Array.isArray(after)) {
-      return after.map((value, index) =>
-        frame(Array.isArray(before) ? before[index] : undefined, value),
-      );
+      const previous = Array.isArray(before) ? before : [];
+      const byUrl = new Map<string, unknown>();
+      if (source === "web_search") {
+        for (const row of previous) {
+          if (isRecord(row) && typeof row.url === "string") {
+            byUrl.set(row.url, row);
+          }
+        }
+      }
+      return after.map((value, index) => {
+        const match =
+          isRecord(value) && typeof value.url === "string" ? byUrl.get(value.url) : undefined;
+        return frame(match ?? previous[index], value);
+      });
     }
     if (isRecord(after)) {
       return Object.fromEntries(
@@ -258,7 +269,7 @@ export async function handleMcpJsonRpc(params: {
             })) ?? raw;
         } catch {
           return toolError(
-            (segment?.prefix ?? "") +
+            (segment?.failurePrefix ?? "") +
               "Tool output unavailable due to post-processing error." +
               (segment?.suffix ?? ""),
           );
@@ -304,17 +315,19 @@ export async function handleMcpJsonRpc(params: {
       if (segment && result !== raw) {
         const first = content[0];
         const last = content.at(-1);
-        const footer = details?.middlewareError === true ? undefined : segment.recovery;
+        const formatFailed = details?.middlewareError === true;
+        const prefix = formatFailed ? segment.failurePrefix : segment.prefix;
+        const footer = formatFailed ? undefined : segment.recovery;
         const suffix =
           footer && !content.some((block) => block.type === "text" && block.text.includes(footer))
             ? "\n\n[" + footer + "]" + segment.suffix
             : segment.suffix;
         if (first?.type === "text" && last?.type === "text") {
-          first.text = segment.prefix + first.text;
+          first.text = prefix + first.text;
           last.text += suffix;
         } else {
-          if (segment.prefix) {
-            content.unshift({ type: "text", text: segment.prefix });
+          if (prefix) {
+            content.unshift({ type: "text", text: prefix });
           }
           if (suffix) {
             content.push({ type: "text", text: suffix });

@@ -365,7 +365,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   });
   const presented = joinText(content);
   const boundedText = joinText(bounded.content);
-  const countsWhole = whole || Boolean(plainText);
+  const countsWhole = whole || blocks.every((block) => !block.json);
   if (presented === fullText && !countsWhole) {
     return bounded;
   }

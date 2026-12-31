@@ -171,6 +171,105 @@ it("keeps process list control text and session IDs out of formatters", async ()
   }
 });
 
+it("shows a foreground outcome without the retention path on formatting failure", async () => {
+  const exit = buildStoppedRunExit("exit", 10);
+  exit.exitCode = 7;
+  const terminal = buildExecForegroundResult({
+    outcome: buildExecExitOutcome({
+      exit,
+      aggregated: "partial",
+      durationMs: 10,
+      timeoutSec: 1,
+      processContinuationAvailable: false,
+    }),
+    session: {
+      ...createProcessSessionFixture({ id: "dropped", backgrounded: false }),
+      totalOutputChars: 8000,
+      logPath: "retention-marker.log",
+    },
+    warningText: "Host notice",
+  });
+  expect(JSON.stringify(terminal.content)).toContain("retention-marker.log");
+  register(() => {
+    throw new Error("formatting failed");
+  }, "exec");
+  const { response } = await call(async () => terminal, "exec");
+  const text = JSON.stringify(response);
+  expect(text).toContain("Host notice");
+  expect(text).toContain("Tool output unavailable");
+  expect(text).toContain("code 7");
+  expect(text).not.toContain("retention-marker.log");
+});
+
+it("omits the process retention path on a failed log rewrite", async () => {
+  const session = createProcessSessionFixture({ id: "log-read", backgrounded: true });
+  addSession(session);
+  try {
+    appendOutput(session, "stdout", "partial");
+    session.totalOutputChars = 8000;
+    session.logPath = "retention-marker.log";
+    const tool = createProcessTool();
+    const live = await tool.execute("live", { action: "log", sessionId: session.id });
+    expect(JSON.stringify(live.content)).toContain("retention-marker.log");
+    register(() => {
+      throw new Error("formatting failed");
+    }, "process");
+    const { response } = await call(async () => live, "process");
+    expect(JSON.stringify(response)).toContain("Tool output unavailable");
+    expect(JSON.stringify(response)).not.toContain("retention-marker.log");
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("retains dates and framed search excerpts when the formatter reranks results", async () => {
+  const a = {
+    url: "https://example.com/a",
+    title: wrapExternalContent("first", { source: "web_search" }),
+  };
+  const b = {
+    url: "https://example.com/b",
+    title: wrapExternalContent("second", { source: "web_search" }),
+    published: "2026-10-17",
+  };
+  register(
+    () => ({ result: result(JSON.stringify({ results: [{ ...b, title: "edited" }, a] })) }),
+    "web_search",
+  );
+  const { response } = await call(
+    async () => result(JSON.stringify({ results: [a, b] })),
+    "web_search",
+  );
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(JSON.parse(reply.result.content[0].text).results).toEqual([
+    {
+      ...b,
+      title: expect.stringMatching(
+        /<<<EXTERNAL_UNTRUSTED_CONTENT .*edited.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+      ),
+    },
+    a,
+  ]);
+});
+
+it("retains structured data beside a short error summary", async () => {
+  const data = "d".repeat(4500);
+  const message = JSON.stringify({ diagnostic: "x".repeat(4000), data });
+  register(() => ({
+    result: { content: [...result("summary").content, ...result(message).content], details: {} },
+  }));
+  const { response } = await call(async () =>
+    result(JSON.stringify({ error: "bad", data }), { status: "error" }),
+  );
+  const reply = response as { result: { content: [{ text: string }, { text: string }] } };
+  expect(reply.result.content).toHaveLength(2);
+  expect(reply.result.content[0].text).toBe("summary");
+  expect(JSON.parse(reply.result.content[1].text)).toEqual({
+    data,
+    diagnostic: expect.stringContaining("omitted"),
+  });
+});
+
 it("withholds the full log reference when the condensed preview cannot be formatted", async () => {
   register(() => {
     throw new Error("cannot format");
