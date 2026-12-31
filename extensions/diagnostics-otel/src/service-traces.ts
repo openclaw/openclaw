@@ -27,14 +27,14 @@ import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 
 type ChannelTurn = {
+  sequence?: number;
   attributes?: Record<string, string | number>;
   error?: string;
 };
 
-type TurnOutcome = Pick<
-  Extract<DiagnosticEventPayload, { type: "message.processed" }>,
-  "outcome" | "reason"
-> & { errorType?: string; agentId?: string };
+type TurnOutcome = Partial<
+  Pick<Extract<DiagnosticEventPayload, { type: "message.processed" }>, "outcome" | "reason">
+> & { errorType?: string; agentId?: string; afterSequence?: number };
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -373,10 +373,12 @@ export function createDiagnosticsTraceRuntime(
         return;
       }
       const agentId = note?.agentId && normalizeDiagnosticValue(note.agentId);
-      const sameAgent = !agentId || turn.attributes?.["openclaw.agent"] === agentId;
-      const attrs = sameAgent ? (turn.attributes ?? {}) : {};
+      const useLifecycle =
+        !agentId &&
+        (note?.afterSequence === undefined || (turn.sequence ?? 0) > note.afterSequence);
+      const attrs = useLifecycle ? (turn.attributes ?? {}) : {};
       const reported = note?.outcome ?? attrs["openclaw.outcome"];
-      const reason = note ? note.reason : attrs["openclaw.reason"];
+      const reason = note?.outcome ? note.reason : attrs["openclaw.reason"];
       const interrupted = aborted && reported === "skipped" && reason === "reply_operation_aborted";
       const outcome = failed && !interrupted ? "error" : (reported ?? "completed");
       attrs["openclaw.outcome"] = outcome;
@@ -394,7 +396,7 @@ export function createDiagnosticsTraceRuntime(
       }
       setSpanAttrs(span, attrs);
       if (outcome === "error") {
-        const message = errorType ?? (sameAgent ? turn.error : undefined);
+        const message = errorType ?? (useLifecycle ? turn.error : undefined);
         span.setStatus({
           code: SpanStatusCode.ERROR,
           ...(message ? { message } : {}),

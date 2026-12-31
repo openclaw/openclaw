@@ -146,7 +146,7 @@ export async function sendReplyWithDiagnosticsOff() {
 
 export async function sendOtelGroupThreadReply(
   delivered: string[],
-  failure: "throw" | "reported" | "both" | "handoff" | "partial",
+  failure: "throw" | "reported" | "both" | "handoff" | "partial" | "unsent" | "repeat" | "reset",
 ) {
   const channel = "telegram";
   const routeSessionKey = "agent:routed:telegram:group:example";
@@ -163,7 +163,15 @@ export async function sendOtelGroupThreadReply(
         dispatchInboundMessageWithBufferedDispatcher({
           cfg: {
             agents: { entries: { alice: {}, bob: {} } },
-            broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
+            broadcast: {
+              strategy: "sequential",
+              "telegram:example":
+                failure === "repeat"
+                  ? { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 3 }
+                  : failure === "reset"
+                    ? ["alice"]
+                    : ["alice", "bob"],
+            },
           },
           ctx: {
             SessionKey: routeSessionKey,
@@ -176,6 +184,12 @@ export async function sendOtelGroupThreadReply(
             Body: "Synthetic group request",
           },
           dispatcherOptions: {
+            beforeDeliver: (payload, info) => {
+              if (failure === "unsent" && info.participant?.agentId === "alice") {
+                throw new Error("synthetic rejection");
+              }
+              return payload;
+            },
             deliver: async (payload) => {
               delivered.push(payload.text ?? "");
               await deliverTestPayload(channel);
@@ -193,15 +207,24 @@ export async function sendOtelGroupThreadReply(
               trackSessionState: false,
             });
             lifecycle.markProcessing();
-            if (ctx.AgentId === "alice") {
-              if (failure === "handoff") {
+            if (ctx.AgentId === "alice" && ctx.MessageSid === "group-message") {
+              if (failure === "reset") {
+                const reason = "reply_operation_aborted";
+                lifecycle.markProcessed("skipped", { reason });
+                noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+                throw createAgentRunDirectAbortError("reset");
+              }
+              if (failure === "handoff" || failure === "unsent") {
                 queueStatusHandoff(dispatcher);
                 lifecycle.markProcessed("completed");
                 noteDispatchProcessedOutcome({ outcome: "completed" });
                 return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
               }
               lifecycle.markProcessed("error", { error: "synthetic participant failure" });
-              noteDispatchProcessedOutcome({ outcome: "error" });
+              noteDispatchProcessedOutcome({
+                outcome: "error",
+                reason: "question-response-rejected",
+              });
               if (failure === "reported") {
                 return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
               }
@@ -212,7 +235,9 @@ export async function sendOtelGroupThreadReply(
               }
               throw new Error("synthetic participant failure");
             }
-            dispatcher.sendFinalReply({ text: "Synthetic reply" });
+            dispatcher.sendFinalReply({
+              text: failure === "repeat" && ctx.AgentId === "bob" ? "@alice" : "Synthetic reply",
+            });
             const outcome = failure === "both" ? "error" : "completed";
             lifecycle.markProcessed(outcome, {
               finalResponse: "Synthetic reply",
@@ -245,7 +270,10 @@ function queueStatusHandoff(
   });
 }
 
-export async function sendOtelStatusReply(events: string[], rejectBeforeSend: boolean) {
+export async function sendOtelStatusReply(
+  events: string[],
+  phase: "handoff" | "unsent" | "ambiguous",
+) {
   const channel = "telegram";
   const routeSessionKey = "agent:main:telegram:direct:example";
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -263,14 +291,18 @@ export async function sendOtelStatusReply(events: string[], rejectBeforeSend: bo
           ctx: { SessionKey: routeSessionKey, Provider: channel, ChatType: "direct" },
           dispatcherOptions: {
             beforeDeliver: async (payload) => {
-              if (rejectBeforeSend) {
+              if (phase === "unsent") {
                 throw new Error("synthetic rejection");
               }
               return payload;
             },
             deliver: async () => {
+              if (phase === "ambiguous") {
+                return { visibleReplySent: true, ambiguous: true };
+              }
               await deliverTestPayload(channel);
               events.push("delivered");
+              return undefined;
             },
           },
           dispatchReplyFromConfig: async ({ dispatcher }) => {
@@ -306,6 +338,7 @@ export async function sendOtelChannelReply(
     | "reported-error"
     | "recovered"
     | "recovered-lifecycle"
+    | "recovered-no-event"
     | "refused",
 ) {
   if (phase === "untracked") {
@@ -341,7 +374,11 @@ export async function sendOtelChannelReply(
         source: "dispatch",
         trackSessionState: Boolean(sessionKey),
       });
-      if (phase === "recovered" || phase === "recovered-lifecycle") {
+      if (
+        phase === "recovered" ||
+        phase === "recovered-lifecycle" ||
+        phase === "recovered-no-event"
+      ) {
         let attempts = 0;
         return runWithSessionInitConflictRetry(
           async () => {
@@ -353,7 +390,9 @@ export async function sendOtelChannelReply(
               throw new ReplySessionInitConflictError(routeSessionKey);
             }
             await deliverTestPayload(channel);
-            lifecycle.markProcessed("completed");
+            if (phase !== "recovered-no-event") {
+              lifecycle.markProcessed("completed");
+            }
             lifecycle.markIdle();
             if (phase === "recovered") {
               noteDispatchProcessedOutcome({ outcome: "completed" });

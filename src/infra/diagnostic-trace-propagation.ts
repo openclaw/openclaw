@@ -1,4 +1,4 @@
-import type { DispatchProcessedNote } from "../auto-reply/reply/dispatch-processed-outcome.js";
+import type { DispatchTraceOutcome } from "../auto-reply/reply/dispatch-processed-outcome.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -20,7 +20,7 @@ type McpRequest = {
 };
 
 type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
-type EndDiagnosticSpan = (failed: boolean, note?: DispatchProcessedNote, aborted?: boolean) => void;
+type EndDiagnosticSpan = (failed: boolean, note?: DispatchTraceOutcome, aborted?: boolean) => void;
 
 type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
@@ -87,7 +87,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 async function withDiagnosticSpan<T>(
   start: () => EndDiagnosticSpan | undefined,
   run: () => Promise<T>,
-  readOutcome?: (failure: unknown) => DispatchProcessedNote | undefined,
+  readOutcome?: (failure: unknown) => DispatchTraceOutcome | undefined,
   isInterrupted?: (error: unknown) => boolean,
 ): Promise<T> {
   let end: ReturnType<typeof start>;
@@ -113,7 +113,7 @@ async function withDiagnosticSpan<T>(
 export function runWithChannelTurnTrace<T>(
   channel: string,
   run: () => Promise<T>,
-  readOutcome: (failure: unknown) => DispatchProcessedNote | undefined,
+  readOutcome: (failure: unknown) => DispatchTraceOutcome | undefined,
   isInterrupted: (error: unknown) => boolean,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;

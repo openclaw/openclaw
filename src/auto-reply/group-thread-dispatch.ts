@@ -17,7 +17,7 @@ import {
 } from "../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
-import { withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { receiptFailure, withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { resolveGroupThreadConfig } from "./group-thread-config.js";
 import {
   adoptGroupThreadRoot,
@@ -27,6 +27,7 @@ import {
 } from "./group-thread-context.js";
 import { runGroupThread } from "./group-thread.js";
 import { isReplyPayloadTerminalContent } from "./reply-payload.js";
+import { isDispatchInterrupted } from "./reply/dispatch-from-config.abort.js";
 import { resolveBoundAcpDispatchSessionKey } from "./reply/dispatch-from-config.context.js";
 import type {
   DispatchFromConfigParams,
@@ -49,6 +50,7 @@ import {
   mapReplyDispatchCounts,
   type ReplyDispatchKind,
   type ReplyDispatchOperation,
+  type ReplyDispatchReceipt,
   type ReplyDispatcher,
 } from "./reply/reply-dispatcher.types.js";
 import { REPLY_OPERATION_RUN_STATE } from "./reply/reply-operation-run-state.js";
@@ -57,7 +59,12 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
+type ParticipantDelivery = { pending?: boolean; receipt?: ReplyDispatchReceipt };
+
+function participantDispatcher(
+  parent: ReplyDispatcher,
+  delivery?: ParticipantDelivery,
+): ReplyDispatcher {
   const queued = { tool: 0, block: 0, final: 0 };
   const counts = mapReplyDispatchCounts(queued, createReplyDispatchSettledCounts);
   const pending: Promise<void>[] = [];
@@ -77,6 +84,9 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
       counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
+      if (delivery && tracked && outcome.hasPendingDelivery()) {
+        delivery.pending = true;
+      }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
         recordGroupThreadReply(delivered);
@@ -116,6 +126,7 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
 function prepareParticipant(
   params: DispatchFromConfigParams,
   sessionKey: string,
+  delivery?: ParticipantDelivery,
 ): DispatchFromConfigParams {
   const turn = getGroupThreadTurn();
   if (!turn) {
@@ -171,7 +182,7 @@ function prepareParticipant(
   return {
     ...params,
     ctx,
-    dispatcher: participantDispatcher(params.dispatcher),
+    dispatcher: participantDispatcher(params.dispatcher, delivery),
     replyOptions: withReplySystemEventContext(
       clearReplySourceInput({
         ...original,
@@ -259,6 +270,7 @@ export async function dispatchGroupThread(
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
   let participantFailure: DispatchProcessedNote | undefined;
+  let interrupted: DispatchProcessedNote | undefined;
   let lastOutcome: DispatchProcessedNote | undefined;
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
@@ -300,31 +312,55 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      const child = prepareParticipant(params, sessionKey);
+      const delivery: ParticipantDelivery = {};
+      const child = prepareParticipant(params, sessionKey, delivery);
       const sink: DispatchProcessedOutcomeSink = {};
-      const recordFailure = (error?: unknown) => {
+      const recordFailure = (note?: DispatchProcessedNote) => {
         participantFailure ??= {
+          ...(note?.outcome === "error" ? note : {}),
           outcome: "error",
-          reason: sink.current?.outcome === "error" ? sink.current.reason : undefined,
           agentId: turn.agentId,
-          errorType: isChannelPartialDeliveryError(error) ? error.code : sink.current?.errorType,
         };
       };
       try {
         const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-          () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
+          () =>
+            withReplyDispatcher({
+              dispatcher: child.dispatcher,
+              run: () => dispatch(child),
+              onSettledReceipt: (receipt) => {
+                delivery.receipt = receipt;
+              },
+            }),
           sink,
         );
+        const failure = receiptFailure(
+          delivery.receipt,
+          result.observedReplyDelivery || delivery.pending,
+        );
         if (
+          failure ||
           processedOutcome?.outcome === "error" ||
           readAgentRunTerminalOutcome(result) === "failed"
         ) {
-          recordFailure();
+          recordFailure(failure ?? processedOutcome);
         }
         lastOutcome = processedOutcome;
         return result;
       } catch (error) {
-        recordFailure(error);
+        if (
+          isDispatchInterrupted(error) &&
+          sink.current?.outcome === "skipped" &&
+          sink.current.reason === "reply_operation_aborted"
+        ) {
+          interrupted ??= { ...sink.current, agentId: turn.agentId };
+        } else {
+          recordFailure(
+            isChannelPartialDeliveryError(error)
+              ? { outcome: "error", errorType: error.code }
+              : sink.current,
+          );
+        }
         throw error;
       }
     },
@@ -368,7 +404,9 @@ export async function dispatchGroupThread(
     recordAgentRunTerminalOutcome(result, outcome);
   }
   const processed =
-    participantFailure ?? (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
+    participantFailure ??
+    interrupted ??
+    (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
   if (processed) {
     noteDispatchProcessedOutcome(processed);
   }

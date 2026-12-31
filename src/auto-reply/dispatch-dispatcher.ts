@@ -6,6 +6,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   noteDeliverySettlementFailure,
   noteDispatchProcessedOutcome,
+  type DispatchProcessedNote,
 } from "./reply/dispatch-processed-outcome.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
@@ -61,6 +62,28 @@ export async function runReplyDispatcherSettledTasks(dispatcher: ReplyDispatcher
       logVerbose(`reply dispatcher settled task failed: ${formatErrorMessage(error)}`);
     });
   }
+}
+
+export function receiptFailure(
+  receipt: ReplyDispatchReceipt | undefined,
+  observedDelivery?: boolean,
+): DispatchProcessedNote | undefined {
+  if (!receipt) {
+    return undefined;
+  }
+  const counts = Object.values(receipt.counts);
+  if (counts.some((value) => value.failedAfterSend > 0)) {
+    return { outcome: "error", errorType: "CHANNEL_DELIVERY_UNCONFIRMED" };
+  }
+  if (
+    !receipt.hasPendingDelivery &&
+    !receipt.anyVisibleDelivered &&
+    !observedDelivery &&
+    counts.some((value) => value.failedBeforeSend > 0)
+  ) {
+    return { outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" };
+  }
+  return undefined;
 }
 
 type SettlementParams = {

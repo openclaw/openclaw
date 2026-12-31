@@ -302,6 +302,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         evt.outcome === "error" && evt.error ? redactSensitiveText(evt.error) : undefined;
       if (turn) {
         turn.attributes = spanAttrs;
+        turn.sequence = evt.seq;
         turn.error = error;
         return;
       }
