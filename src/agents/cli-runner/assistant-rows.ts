@@ -7,6 +7,7 @@ import type {
   CliPreToolText,
 } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
+import { omitCliPreToolText } from "../cli-output-results.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
@@ -97,6 +98,12 @@ export function resolveCliRestartAssistantRows(params: {
     while (index < rows.length && (rows[index]?.line ?? 0) <= part.line) {
       const row = rows[index++]!;
       const excluded = omittedNotes && ("offset" in row || row.phase === "commentary");
+      if (excluded) {
+        const retained = omitCliPreToolText(row.text, "");
+        if (retained && text.startsWith(retained, start)) {
+          start += retained.length;
+        }
+      }
       const at = excluded ? -1 : text.indexOf(row.text, start);
       if (at >= 0) {
         appendGap(at);

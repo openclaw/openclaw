@@ -79,11 +79,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     message: { role: "assistant", content: [{ type: "text", text }] },
   });
 
-  it("does not count omitted commentary as the start of a held answer", async () => {
+  it.each([
+    { note: "Found three matches.", answer: "Found three matches. Here they are." },
+    { note: "MEDIA:report.pdf", answer: "The report is ready." },
+  ])("distinguishes omitted commentary from retained media: $note", async ({ note, answer }) => {
     const { context, stop } = interruptedRun();
     using append = spyOnAppend();
-    const note = "Found three matches.";
-    const answer = "Found three matches. Here they are.";
     executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
       const parser = createClaudeParser({
         omitPreToolText: true,
