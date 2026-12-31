@@ -792,6 +792,7 @@ jobs:
           node .closeout-tooling/scripts/verify-stable-main-closeout.mjs \
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
+            --dispatch-dir "$GITHUB_WORKSPACE/.closeout-tooling" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
             --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \

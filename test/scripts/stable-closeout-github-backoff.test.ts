@@ -173,7 +173,8 @@ describe.skipIf(process.platform === "win32")("stable closeout GitHub backoff", 
     ["other ref", { GITHUB_REF: "refs/heads/release" }],
     ["unmerged", { merged: false }],
     ["fork", { source: "other/openclaw" }],
-    ["wrong version", { version: "2026.12.25" }],
+    ["wrong title", { titleVersion: "2026.12.25" }],
+    ["wrong branch", { branchVersion: "2026.12.25" }],
     ["wrong target", { base: "release" }],
     ["unrelated merge", { ancestor: "b".repeat(40) }],
   ] as const)("resolves initial resumed activation: %s", (name, overrides) => {
@@ -181,10 +182,11 @@ describe.skipIf(process.platform === "win32")("stable closeout GitHub backoff", 
     const output = path.join(root, "output");
     const repo = "openclaw/openclaw";
     const sha = "8b19fc336b6c0e95d5d12304682f3f893e52fd27";
-    const { merged, source, version, base, ancestor, ...env } = {
+    const { merged, source, titleVersion, branchVersion, base, ancestor, ...env } = {
       merged: true,
       source: repo,
-      version: "2026.12.24",
+      titleVersion: "2026.12.24",
+      branchVersion: "2026.12.24",
       base: "main",
       ancestor: sha,
       ...overrides,
@@ -247,9 +249,9 @@ describe.skipIf(process.platform === "win32")("stable closeout GitHub backoff", 
           number: 236839,
           merged,
           merge_commit_sha: sha,
-          title: `chore(release): close out ${version} on main`,
+          title: `chore(release): close out ${titleVersion} on main`,
           base: { repo: { full_name: repo }, ref: base },
-          head: { repo: { full_name: source }, ref: `release/${version}-main-closeout` },
+          head: { repo: { full_name: source }, ref: `release/${branchVersion}-main-closeout` },
         }),
         COMPARE: JSON.stringify({
           status: "ahead",

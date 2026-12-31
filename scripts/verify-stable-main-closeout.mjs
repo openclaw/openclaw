@@ -102,10 +102,16 @@ function main() {
   const existingManifest = args["existing-manifest"]
     ? readJson(resolve(args["existing-manifest"]))
     : undefined;
+  // Signed feeds can land separately after the closeout merge. Keep release
+  // metadata at the merge, but verify the feeds served at dispatch together.
+  const appcastDir =
+    args["recover-resumed-activation"] === "true" && !existingManifest
+      ? resolve(args["dispatch-dir"])
+      : mainDir;
   const thinMacAppcasts = requiresThinMacArtifacts(args.tag)
     ? {
-        mainArm64Appcast: readOptionalText(resolve(mainDir, "appcast-arm64.xml")),
-        mainX86_64Appcast: readOptionalText(resolve(mainDir, "appcast-x86_64.xml")),
+        mainArm64Appcast: readOptionalText(resolve(appcastDir, "appcast-arm64.xml")),
+        mainX86_64Appcast: readOptionalText(resolve(appcastDir, "appcast-x86_64.xml")),
         ...(args["published-appcast-arm64"]
           ? {
               publishedArm64Appcast: readFileSync(resolve(args["published-appcast-arm64"]), "utf8"),
@@ -142,7 +148,7 @@ function main() {
             "gh",
             [
               "api",
-              `repos/${repository}/commits?sha=${existingManifest ? "main" : mainSha}&path=appcast.xml&per_page=100`,
+              `repos/${repository}/commits?sha=${existingManifest ? "main" : gitSha(appcastDir)}&path=appcast.xml&per_page=100`,
             ],
             { encoding: "utf8" },
           ),
@@ -163,7 +169,7 @@ function main() {
             version,
           })
         : loadReleaseChangelog({ rootDir: tagDir, version }),
-    mainAppcast: readFileSync(resolve(mainDir, "appcast.xml"), "utf8"),
+    mainAppcast: readFileSync(resolve(appcastDir, "appcast.xml"), "utf8"),
     publishedAppcast: args["published-appcast"]
       ? readFileSync(resolve(args["published-appcast"]), "utf8")
       : undefined,

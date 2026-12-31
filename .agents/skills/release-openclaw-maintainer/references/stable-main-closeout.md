@@ -113,7 +113,8 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
    For initial resumed closeout, dispatch on protected `main` with `closeout_pr`
    set to the merged main closeout PR number for this exact tag. Its merge commit
-   supplies release data; dispatch `main` supplies tooling. Existing-manifest
+   supplies release metadata; dispatch `main` supplies tooling, macOS feeds and
+   feed withdrawal history, which may land after the closeout. Existing-manifest
    replay uses the recorded `mainSha` instead and needs no PR number.
    This requires supported pinned workflow sources, successful approval and activation
    jobs, the original failed publisher, and independent successful npm and Docker proof.
