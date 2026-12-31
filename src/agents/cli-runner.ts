@@ -80,7 +80,6 @@ import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnosti
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import {
   prepareCliRunTerminalReply,
-  resolveCliSourceReplyMirror,
   shouldSuppressCliAutomaticFinal,
 } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
@@ -543,11 +542,7 @@ async function runPreparedCliAgentOwned(
         !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
-        const { delivered } = resolveCliSourceReplyMirror({
-          evidence: output,
-          runParams: params,
-          modelId: context.modelId,
-        });
+        const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
         const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
         const mirrored = output.messagingToolSourceReplyPayloads?.some(
           (reply) => reply.text?.trim() === tail.trim(),
@@ -558,7 +553,8 @@ async function runPreparedCliAgentOwned(
             output: { ...output, text: tail },
             nativeReplies: nativeReplies.replies.values(),
             sourceReplyWasDelivered:
-              mirrored || shouldSuppressCliAutomaticFinal(output, params, delivered),
+              mirrored ||
+              shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered),
           }),
           modelId: context.modelId,
           stopReason: "aborted",

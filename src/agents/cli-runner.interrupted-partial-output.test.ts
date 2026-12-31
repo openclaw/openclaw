@@ -56,7 +56,13 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       noRecord: true,
       expected: [tail],
     },
-    { name: "a tail after a progress reply", streamed: tail, progress: true, expected: [tail] },
+    {
+      name: "a required result after a progress reply",
+      streamed: tail,
+      progress: true,
+      messageOnly: true,
+      expected: [tail],
+    },
     { name: "a mirrored tail", streamed: recorded, delivered: true, expected: [] },
     {
       name: "a message-tool-only turn",
