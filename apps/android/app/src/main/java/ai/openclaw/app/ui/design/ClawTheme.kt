@@ -22,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -403,16 +404,22 @@ internal fun ClawDesignTheme(
 }
 
 private fun clawTypography(fontFamily: FontFamily): ClawTypography {
-  val base = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+  val base =
+    TextStyle(
+      fontFamily = fontFamily,
+      fontWeight = FontWeight.Medium,
+      letterSpacing = 0.sp,
+      lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
   return ClawTypography(
-    display = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 28.sp, letterSpacing = (-0.5).sp),
-    title = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 27.sp, letterSpacing = (-0.5).sp),
-    section = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 23.sp),
-    groupLabel = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 19.sp),
+    display = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 28.1.sp, letterSpacing = (-0.5).sp),
+    title = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 27.3.sp, letterSpacing = (-0.5).sp),
+    section = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 23.2.sp),
+    groupLabel = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.9.sp),
     body = base.copy(fontSize = 16.sp, lineHeight = 24.sp),
     label = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
-    caption = base.copy(fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
-    captionSmall = base.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp),
+    caption = base.copy(fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.2.sp),
+    captionSmall = base.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.2.sp),
     mono = base.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 22.sp),
   )
 }

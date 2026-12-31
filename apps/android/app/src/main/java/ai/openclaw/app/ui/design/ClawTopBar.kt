@@ -38,6 +38,7 @@ internal fun ClawTopBar(
   modifier: Modifier = Modifier,
   navigation: ClawTopBarNavigation? = ClawTopBarNavigation.Back,
   onNavigate: () -> Unit = {},
+  navigationModifier: Modifier = Modifier,
   titleMaxLines: Int = 1,
   actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -48,8 +49,8 @@ internal fun ClawTopBar(
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     when (navigation) {
-      ClawTopBarNavigation.Menu -> ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_menu), nativeString("Show Sidebar"), onNavigate)
-      ClawTopBarNavigation.Back -> ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onNavigate)
+      ClawTopBarNavigation.Menu -> ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_menu), nativeString("Show Sidebar"), onNavigate, navigationModifier)
+      ClawTopBarNavigation.Back -> ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onNavigate, navigationModifier)
       null -> Unit
     }
     ClawPageTitle(title, ClawTheme.type.display, Modifier.weight(1f).padding(horizontal = 8.dp), titleMaxLines)

@@ -114,7 +114,10 @@ internal fun ClawSpinner(
   )
 }
 
-/** One-line connection or delivery status with its recovery beside it. Omit [icon] to show progress. */
+/**
+ * One-line connection or delivery status with its recovery beside it. Omit [icon] to show progress.
+ * An [inline] strip sits inside a reply and is only as wide as its content.
+ */
 @Composable
 internal fun ClawStatusStrip(
   text: String,
@@ -123,10 +126,11 @@ internal fun ClawStatusStrip(
   status: ClawStatus = ClawStatus.Neutral,
   actionLabel: String? = null,
   onAction: () -> Unit = {},
+  inline: Boolean = false,
 ) {
   Surface(
-    modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-    shape = RoundedCornerShape(ClawTheme.radii.card),
+    modifier = (if (inline) modifier else modifier.fillMaxWidth()).semantics { liveRegion = LiveRegionMode.Polite },
+    shape = RoundedCornerShape(if (inline) 14.dp else ClawTheme.radii.card),
     color = ClawTheme.colors.surface,
     contentColor = ClawTheme.colors.text,
   ) {
@@ -140,7 +144,7 @@ internal fun ClawStatusStrip(
       } else {
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.statusColors(status, neutral = ClawTheme.colors.text).first)
       }
-      Text(text, Modifier.weight(1f).padding(vertical = 8.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
+      Text(text, Modifier.weight(1f, fill = !inline).padding(vertical = 8.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
       actionLabel?.let { ClawTextButton(it, onAction) }
     }
   }

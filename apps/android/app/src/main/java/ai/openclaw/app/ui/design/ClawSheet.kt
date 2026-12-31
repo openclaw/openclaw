@@ -35,7 +35,21 @@ internal fun ClawSheet(
   title: String,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
-  sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+  onBack: (() -> Unit)? = null,
+  footer: (@Composable () -> Unit)? = null,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  ClawSheet(title, onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier, onBack, footer, content)
+}
+
+/** For callers that animate or restore the sheet themselves. */
+@ExperimentalMaterial3Api
+@Composable
+internal fun ClawSheet(
+  title: String,
+  onDismissRequest: () -> Unit,
+  sheetState: SheetState,
+  modifier: Modifier = Modifier,
   onBack: (() -> Unit)? = null,
   footer: (@Composable () -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,

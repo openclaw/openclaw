@@ -2350,6 +2350,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatWorkspaceConflictRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d14b6ccdb31499f9","source":"Cloud result applied with %lld conflicts"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatWorkspaceConflictRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5086dd773a153ca2","source":"Cloud result applied with 1 conflict"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatWorkspaceConflictRow.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.d258588a5d107c6f","source":"Copy ref"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/design/ClawSearchField.kt","kind":"ui-call","surface":"android","id":"native.android.ef0bf6a638ba3562","source":"Clear"},
     {"path":"apps/ios/Sources/Voice/TalkModeGatewayConfig.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ee674a408eddedba","source":"Listening (iOS Speech fallback)"},
     {"path":"apps/ios/Sources/Voice/TalkModeGatewayConfig.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4c945b4b74b4de2d","source":"Realtime voice did not start."},
     {"path":"apps/ios/Sources/Chat/ActivityPillsFixture.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.78c27c5748a1edc0","source":"First departure: 7:41"},
