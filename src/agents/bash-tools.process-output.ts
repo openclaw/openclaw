@@ -2,6 +2,7 @@ type ProcessOutput = {
   prefix: string;
   output: string;
   suffix: string;
+  recovery: string;
 };
 
 const controlReplies = new WeakSet<object>();
@@ -30,7 +31,8 @@ export function markProcessOutput(
     processOutput.set(details, {
       prefix,
       output,
-      suffix: recovery + text.slice(prefix.length + output.length),
+      recovery,
+      suffix: text.slice(prefix.length + output.length),
     });
   } else {
     // A poll or log with no command output contains only process guidance.

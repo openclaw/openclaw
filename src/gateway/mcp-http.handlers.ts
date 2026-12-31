@@ -52,6 +52,44 @@ function stringifyMcpContent(value: unknown): string {
 
 const MCP_LOOPBACK_CONTENT_TYPES = new Set<ContentBlock["type"]>(["text", "image", "resource"]);
 
+function presentExternalRewrite(
+  original: string | undefined,
+  text: string,
+  source: "web_fetch" | "web_search" | "unknown",
+): string {
+  if (text === original) {
+    return text;
+  }
+  const wrap = (value: string) => wrapExternalContent(value, { source });
+  if (!original || !/^\s*[[{]/u.test(original) || !/^\s*[[{]/u.test(text)) {
+    return wrap(text);
+  }
+  function frame(before: unknown, after: unknown): unknown {
+    if (typeof after === "string") {
+      return before === after ? after : wrap(after);
+    }
+    if (Array.isArray(after)) {
+      return after.map((value, index) =>
+        frame(Array.isArray(before) ? before[index] : undefined, value),
+      );
+    }
+    if (isRecord(after)) {
+      return Object.fromEntries(
+        Object.entries(after).map(([key, value]) => [
+          key,
+          frame(isRecord(before) ? before[key] : undefined, value),
+        ]),
+      );
+    }
+    return after;
+  }
+  try {
+    return JSON.stringify(frame(JSON.parse(original), JSON.parse(text)));
+  } catch {
+    return wrap(text);
+  }
+}
+
 function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
@@ -214,7 +252,9 @@ export async function handleMcpJsonRpc(params: {
             })) ?? raw;
         } catch {
           return toolError(
-            "Tool output unavailable due to post-processing error." + (segment?.suffix ?? ""),
+            (segment?.prefix ?? "") +
+              "Tool output unavailable due to post-processing error." +
+              (segment?.suffix ?? ""),
           );
         }
       }
@@ -244,26 +284,34 @@ export async function handleMcpJsonRpc(params: {
         )
       ) {
         const source = toolName === "web_fetch" || toolName === "web_search" ? toolName : "unknown";
-        for (const part of content) {
+        for (const [index, part] of content.entries()) {
           if (part.type === "text") {
-            part.text = wrapExternalContent(part.text, { source });
+            const before = raw.content[index];
+            part.text = presentExternalRewrite(
+              before?.type === "text" ? before.text : undefined,
+              part.text,
+              source,
+            );
           }
         }
       }
       if (segment && result !== raw) {
         const first = content[0];
         const last = content.at(-1);
+        const footer = segment.recovery;
+        const suffix =
+          footer && !content.some((block) => block.type === "text" && block.text.includes(footer))
+            ? "\n\n[" + footer + "]" + segment.suffix
+            : segment.suffix;
         if (first?.type === "text" && last?.type === "text") {
-          if (details?.middlewareError !== true) {
-            first.text = segment.prefix + first.text;
-          }
-          last.text += segment.suffix;
+          first.text = segment.prefix + first.text;
+          last.text += suffix;
         } else {
-          if (segment.prefix && details?.middlewareError !== true) {
+          if (segment.prefix) {
             content.unshift({ type: "text", text: segment.prefix });
           }
-          if (segment.suffix) {
-            content.push({ type: "text", text: segment.suffix });
+          if (suffix) {
+            content.push({ type: "text", text: suffix });
           }
         }
       }

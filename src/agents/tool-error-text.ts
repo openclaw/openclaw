@@ -209,10 +209,11 @@ function shortenJsonText(text: string, note: string, maxChars: number): string {
 }
 
 function readErrorFields(value: object): Record<string, unknown> {
-  const { error, message } = isRecord(value) ? value : {};
+  const { error, message, diagnostic } = isRecord(value) ? value : {};
   return {
     ...(error === undefined ? {} : { error }),
     ...(message === undefined ? {} : { message }),
+    ...(diagnostic === undefined ? {} : { diagnostic }),
   };
 }
 
@@ -319,18 +320,12 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
   const originalPlain: string[] = [];
-  const originalErrors: string[] = [];
   for (const block of source.originalContent ?? []) {
     if (!isTextBlock(block)) {
       continue;
     }
     const json = parseErrorJson(block.text);
-    if (json) {
-      const fields = readErrorFields(json.value);
-      if (Object.keys(fields).length > 0) {
-        originalErrors.push(JSON.stringify(fields));
-      }
-    } else {
+    if (!json) {
       originalPlain.push(block.text);
     }
   }
@@ -338,10 +333,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
-  const whole =
-    typeof details.mcpServer === "string" ||
-    originalPlain.length > 0 ||
-    isOversizedToolErrorText(originalErrors.join("\n"), limit);
+  const whole = typeof details.mcpServer === "string" || originalPlain.length > 0;
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks

@@ -11,6 +11,7 @@ import { resetProcessRegistryForTests } from "../agents/bash-process-registry.te
 import { buildExecApprovalDeniedToolResult } from "../agents/bash-tools.exec-approval-output.js";
 import { buildExecExitOutcome, buildStoppedRunExit } from "../agents/bash-tools.exec-output.js";
 import { buildExecForegroundResult } from "../agents/bash-tools.exec-support.js";
+import { markProcessOutput } from "../agents/bash-tools.process-output.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { presentToolError } from "../agents/tool-error-text.js";
 import { ToolInputError } from "../agents/tool-input-error.js";
@@ -77,6 +78,57 @@ async function call(
   return { response, receipt };
 }
 
+it("preserves framed web fetch JSON byte for byte when a formatter declines", async () => {
+  const marked = wrapExternalContent("the page", { source: "web_fetch" });
+  const body = JSON.stringify({ status: 200, text: marked }, null, 2);
+  const decline = vi.fn<AgentToolResultMiddleware>(() => undefined);
+  register(decline, "web_fetch");
+  const { response } = await call(async () => result(body), "web_fetch");
+  expect(decline).toHaveBeenCalledOnce();
+  expect(response).toMatchObject({ result: { content: result(body).content } });
+});
+
+it("keeps a rewritten web excerpt in its JSON field and preserves its siblings", async () => {
+  const title = wrapExternalContent("page title", { source: "web_fetch" });
+  const body = JSON.stringify({
+    status: 200,
+    title,
+    text: wrapExternalContent("original", { source: "web_fetch" }),
+  });
+  register(
+    () => ({ result: result(JSON.stringify({ status: 200, title, text: "short" })) }),
+    "web_fetch",
+  );
+  const { response } = await call(async () => result(body), "web_fetch");
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(JSON.parse(reply.result.content[0].text)).toEqual({
+    status: 200,
+    title,
+    text: expect.stringMatching(
+      /<<<EXTERNAL_UNTRUSTED_CONTENT .*short.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+    ),
+  });
+});
+
+it("keeps the host and retry advice if formatting command output fails", async () => {
+  const prefix = "SSH machine Lab\n";
+  const suffix = "\nVerify the resulting state before retrying";
+  const text = prefix + "partial output" + suffix;
+  const terminal = result(text, { status: "failed" });
+  markProcessOutput(terminal.details, text, prefix, "partial output");
+  register(() => {
+    throw new Error("formatter failed");
+  }, "exec");
+  const { response } = await call(async () => terminal, "exec");
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: result(prefix + "Tool output unavailable due to post-processing error." + suffix)
+        .content,
+    },
+  });
+});
+
 it.each(["web_fetch", "tool_search"])(
   "keeps external markings on excerpts from %s",
   async (name) => {
@@ -137,6 +189,9 @@ it("preserves the full output pointer when the condensed preview is rewritten", 
       },
     },
   });
+  register(() => undefined, "exec");
+  const unchanged = await call(async () => terminal, "exec");
+  expect(unchanged.response).toMatchObject({ result: { content: terminal.content } });
   register(() => ({ result: result("short") }), "exec");
   const { response } = await call(async () => terminal, "exec");
   expect(response).toMatchObject({
@@ -669,6 +724,27 @@ it("bounds a diagnostic rewritten as a custom JSON field", async () => {
   });
   expect(JSON.stringify(response)).not.toContain(long);
 });
+
+it.each(["bad", "x".repeat(4000)])(
+  "bounds rewritten diagnostics independently of sibling data %#",
+  async (error) => {
+    const data = "d".repeat(4500);
+    const diagnostic = "y".repeat(4000);
+    register(() => ({ result: result(JSON.stringify({ diagnostic, data })) }));
+    const { response } = await call(async () =>
+      result(JSON.stringify({ error, data }), { status: "error" }),
+    );
+    expect(response).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ type: "text", text: expect.stringContaining("omitted") }],
+      },
+    });
+    const shown = JSON.stringify(response);
+    expect(shown).toContain(data);
+    expect(shown).not.toContain(diagnostic);
+  },
+);
 
 it("bounds a structured error rewritten as a custom JSON field", async () => {
   const long = "x".repeat(4000);

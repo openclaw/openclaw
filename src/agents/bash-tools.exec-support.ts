@@ -146,7 +146,7 @@ export function buildExecForegroundResult(params: {
     exitSuffix && renderedOutput.endsWith(exitSuffix)
       ? renderedOutput.slice(0, -exitSuffix.length)
       : renderedOutput;
-  const recovery = trimPlan && spillPath ? `\n\n[${formatFullOutputFooter(spillPath)}]` : "";
+  const recovery = trimPlan && spillPath ? formatFullOutputFooter(spillPath) : "";
   markProcessOutput(details, outputText, retentionCapNote + warningText, output, recovery);
   return textResult(outputText, details);
 }
