@@ -154,7 +154,15 @@ export async function resolveSlackMessageContent(params: {
       ?.map((attachment) => forwards?.get(attachment))
       .filter(Boolean)
       .join("\n\n");
-    part.renderedText = [render(part.text), render(forwarded)].filter(Boolean).join("\n");
+    const renderedText = [render(part.text), render(forwarded)].filter(Boolean).join("\n");
+    const files = attachmentContent?.unavailableFilesForAttachments?.(part.attachments ?? []);
+    part.renderedText = files?.length
+      ? formatSlackUnavailableMedia({
+          body: renderedText,
+          files,
+          unavailableMediaCount: files.length,
+        })
+      : renderedText;
   }
   return rawBody
     ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }

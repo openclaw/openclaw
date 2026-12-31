@@ -356,6 +356,9 @@ export async function resolveSlackAttachmentContent(params: {
   textByAttachment: Map<SlackAttachment, string>;
   media: SlackMediaResult[];
   files?: (SlackFile & { reason: string })[];
+  unavailableFilesForAttachments?: (
+    attachments: readonly SlackAttachment[],
+  ) => (SlackFile & { reason: string })[];
   unavailableMediaCount: number;
 } | null> {
   const forwardedAttachments = (params.attachments ?? [])
@@ -478,8 +481,10 @@ export async function resolveSlackAttachmentContent(params: {
 
   const allMedia = results.flatMap((media) => media ?? []);
   const unavailableFiles = allFiles.flatMap((file, index) => {
-    const reason =
-      index >= MAX_SLACK_MEDIA_FILES ? SLACK_MEDIA_LIMIT_REASON : unavailableFileReasons.get(file);
+    if (index >= MAX_SLACK_MEDIA_FILES) {
+      unavailableFileReasons.set(file, SLACK_MEDIA_LIMIT_REASON);
+    }
+    const reason = unavailableFileReasons.get(file);
     return reason ? [{ ...file, reason }] : [];
   });
   unavailableMediaCount += unavailableFiles.length;
@@ -495,6 +500,21 @@ export async function resolveSlackAttachmentContent(params: {
     textByAttachment,
     media: allMedia,
     unavailableMediaCount,
-    ...(unavailableFiles.length > 0 ? { files: unavailableFiles } : {}),
+    ...(unavailableFiles.length > 0
+      ? {
+          files: unavailableFiles,
+          unavailableFilesForAttachments: (attachments: readonly SlackAttachment[]) => {
+            const files = new Set(
+              forwardedAttachments
+                .filter((attachment) => attachments.includes(attachment))
+                .flatMap((attachment) => attachment.files ?? [])
+                .map((file) => normalizeOptionalString(file.id) ?? file),
+            );
+            return [...unavailableFileReasons].flatMap(([file, reason]) =>
+              files.has(normalizeOptionalString(file.id) ?? file) ? [{ ...file, reason }] : [],
+            );
+          },
+        }
+      : {}),
   };
 }
