@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   type ChannelsStartParams,
   ErrorCodes,
@@ -8,7 +9,10 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
-import { redactChannelStatusSummaryBaseUrl } from "../../channels/account-snapshot-fields.js";
+import {
+  projectSafeChannelAccountSnapshotFields,
+  redactChannelStatusSummaryBaseUrl,
+} from "../../channels/account-snapshot-fields.js";
 import {
   buildChannelAccountSnapshotFromInspection,
   buildChannelAccountSnapshotFromRuntime,
@@ -39,6 +43,7 @@ import {
   DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS,
   resolveChannelHealthState,
 } from "../channel-health-policy.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { formatForLog } from "../ws-log.js";
 import {
   logoutChannelAccount,
@@ -224,7 +229,7 @@ async function changeChannelAccount(params: ChannelAccountParams, action: "start
 }
 
 export const channelsHandlers: GatewayRequestHandlers = {
-  "channels.status": async ({ params, respond, context }) => {
+  "channels.status": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateChannelsStatusParams, "channels.status", respond)) {
       return;
     }
@@ -302,14 +307,18 @@ export const channelsHandlers: GatewayRequestHandlers = {
         return { accountId, snapshot: diagnosticSnapshot };
       }
       if (!remainingBudget) {
-        return {
+        const inspected = plugin.config.inspectAccount?.(cfg, accountId);
+        const snapshot = buildChannelAccountSnapshotFromInspection({
+          account: inspected,
           accountId,
-          snapshot: buildChannelAccountSnapshotFromInspection({
-            account: plugin.config.inspectAccount?.(cfg, accountId),
-            accountId,
-            runtime: runtimeSnapshot,
-          }),
-        };
+          runtime: runtimeSnapshot,
+        });
+        if (hasGatewayAdminScope(client) && plugin.messaging?.resolveDirectTarget) {
+          snapshot.allowFrom ??= projectSafeChannelAccountSnapshotFields({
+            allowFrom: asNullableRecord(asNullableRecord(inspected)?.config)?.allowFrom,
+          }).allowFrom;
+        }
+        return { accountId, snapshot };
       }
       remainingBudget();
       const account = await resolveChannelAccount({ plugin, cfg, accountId });

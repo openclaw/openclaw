@@ -59,15 +59,39 @@ export function chatAppAccountKey(
   return JSON.stringify([account.channelId, account.accountId, account.senderId]);
 }
 
+function notificationSenderId(channelId: string, entry: string): string | undefined {
+  const value = entry.trim();
+  switch (channelId) {
+    case "discord":
+      return (
+        /^(?:(?:discord|user):\s*)?([1-9]\d*)$/.exec(value)?.[1] ??
+        /^<@!?([1-9]\d*)>$/.exec(value)?.[1]
+      );
+    case "telegram":
+      return /^(?:(?:telegram|tg):)?([1-9]\d*)$/i.exec(value)?.[1];
+    case "googlechat": {
+      const id = /^(?:(?:googlechat|google-chat|gchat):)?(?:users\/\s*)?([1-9]\d*)$/i.exec(
+        value,
+      )?.[1];
+      return id ? `users/${id}` : undefined;
+    }
+    case "slack": {
+      const id = /^user:([a-z0-9]+)$/i.exec(value)?.[1] ?? /^<@([a-z0-9]+)>$/i.exec(value)?.[1];
+      return id && /^[UW][A-Z0-9]{8,}$/i.test(id) && /[0-9]/.test(id)
+        ? id.toUpperCase()
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
   for (const channelId of status.channelOrder) {
     for (const account of status.channelAccounts[channelId] ?? []) {
       for (const entry of account.allowFrom ?? []) {
-        const trimmed = entry.trim();
-        const senderId = trimmed.startsWith(`${channelId}:`)
-          ? trimmed.slice(channelId.length + 1)
-          : trimmed;
-        if (senderId && senderId !== "*") {
+        const senderId = notificationSenderId(channelId, entry);
+        if (senderId) {
           return {
             channelId,
             accountId: account.accountId,
