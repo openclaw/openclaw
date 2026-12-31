@@ -175,9 +175,13 @@ it.each([
       const formatted = mode.startsWith("formatted") || mode === "wrong identity";
       const trailing =
         mode === "trailing thinking" || mode === "last block only" || mode === "mixed prefix";
+      const checkpoint =
+        formatted && mode !== "formatted across responses"
+          ? local("silent", null, "NO_REPLY", 2500)
+          : undefined;
       const saved = local(
         "saved",
-        mode === "later repetition" ? "earlier" : null,
+        mode === "later repetition" ? "earlier" : (checkpoint?.id ?? null),
         formatted
           ? "**Status:** Ready."
           : mode === "another answer" || mode === "last block only"
@@ -187,20 +191,30 @@ it.each([
       );
       await fixture.setEvents([
         ...(mode === "later repetition" ? [local("earlier", null, "Ready.", 500)] : []),
+        ...(checkpoint
+          ? [
+              {
+                ...checkpoint,
+                message: {
+                  ...checkpoint.message,
+                  idempotencyKey: "cli-assistant:finished:interim:prefix",
+                  __openclaw: cliMeta(
+                    mode === "wrong identity" ? "other" : "prefix",
+                    fixture.nativeId,
+                  ),
+                },
+              },
+            ]
+          : []),
         {
           ...saved,
           message: {
             ...saved.message,
             idempotencyKey: "cli-assistant:finished",
-            __openclaw: {
-              ...cliMeta(
-                trailing ? "checkpoint" : "answer",
-                mode === "another session" ? "another-cli" : fixture.nativeId,
-              ),
-              ...(formatted
-                ? { coveredNativeIds: [mode === "wrong identity" ? "other" : "prefix"] }
-                : {}),
-            },
+            __openclaw: cliMeta(
+              trailing ? "checkpoint" : "answer",
+              mode === "another session" ? "another-cli" : fixture.nativeId,
+            ),
           },
         },
       ]);

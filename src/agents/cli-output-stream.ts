@@ -619,7 +619,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           settled.textParts = textParts;
           const answers = output?.answerNativeIds;
           if (
-            completedInterim &&
+            (completedInterim || (replay && completedText)) &&
             prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
               .disposition === "visible"
           ) {

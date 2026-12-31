@@ -275,7 +275,7 @@ export async function persistCliAssistantTranscript(params: {
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   sourceReplyCheckpointKey?: string;
   interim?: true;
   interimIndex?: number;
@@ -365,7 +365,6 @@ export async function persistCliAssistantTranscript(params: {
               nativeIdentity: {
                 cliSessionId: reply.cliSessionId,
                 externalId: reply.externalId,
-                ...(reply.coveredNativeIds ? { coveredNativeIds: reply.coveredNativeIds } : {}),
               },
               interim: true as const,
               phase: reply.phase,

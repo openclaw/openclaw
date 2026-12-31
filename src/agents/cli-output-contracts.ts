@@ -32,7 +32,6 @@ export type CliTerminalInterruption = {
 
 export type CliNativeReply = {
   requiresSeparateWrite?: true;
-  coveredNativeIds?: string[];
   phase?: "commentary";
   line?: number;
   sourceText?: string;

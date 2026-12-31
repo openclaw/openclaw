@@ -363,7 +363,6 @@ function nativeIdentity(reply: CliNativeReply) {
   return {
     cliSessionId: reply.cliSessionId,
     externalId: reply.externalId,
-    ...(reply.coveredNativeIds ? { coveredNativeIds: reply.coveredNativeIds } : {}),
   };
 }
 
@@ -378,7 +377,7 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: CliTranscriptRow[];
   finalRow?: CliTranscriptRow;
   sourceReplyCheckpointKey?: string;

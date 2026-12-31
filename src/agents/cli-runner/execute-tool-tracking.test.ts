@@ -1491,63 +1491,78 @@ describe("CLI message send evidence", () => {
     expect(completed.payloads?.map((p) => p.text)).toEqual(["Report ready."]);
   });
 
-  it.each(["MEDIA:/tmp/chart.png", "[[audio_as_voice]]\nMEDIA:/tmp/clip.ogg", ""])(
-    "keeps only unsent media on a terminal task echo: %s",
-    (attachment) => {
-      const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(true, createSteerRecorder());
-      send("Done.", true, "/tmp/sent.png");
-      context.params.messageChannel = "telegram";
-      const parser = createClaudeParser({
-        omitPreToolText: true,
-        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
-        isDeliveredTaskMedia: tracking.isDeliveredTaskMedia,
+  it.each(
+    [false, true].flatMap((attributed) =>
+      ["MEDIA:/tmp/chart.png", "[[audio_as_voice]]\nMEDIA:/tmp/clip.ogg", ""].map((attachment) => ({
+        attributed,
+        attachment,
+      })),
+    ),
+  )("keeps only unsent media on a terminal task echo: %j", ({ attributed, attachment }) => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    const sent = attributed ? "B is answered." : "Done.";
+    const accepted = attributed ? "Done." : "Summary ready.";
+    send(sent, true, "/tmp/sent.png");
+    context.params.messageChannel = "telegram";
+    const parser = createClaudeParser({
+      omitPreToolText: true,
+      isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+      isDeliveredTaskMedia: tracking.isDeliveredTaskMedia,
+    });
+    const result = {
+      type: "result",
+      subtype: "success",
+      session_id: "session",
+      ...(attributed && {
+        origin: { kind: "task-notification" },
+        openclaw_current_input_task: true,
+        openclaw_answered_input_uuids: ["A"],
+      }),
+    };
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "session" },
+        { ...result, result: accepted, openclaw_interim_result: true },
+        claudeMessageStart(),
+        claudeTextDelta("Checking.\nMEDIA:/tmp/sent.png\n" + attachment),
+        claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+        claudeBlockStop(1),
+        claudeMessageStop(),
+        claudeMessageStart(),
+        claudeTextDelta("Done."),
+        {
+          ...result,
+          result: "Done.",
+          origin: { kind: "task-notification" },
+          openclaw_current_input_task: true,
+        },
+        "",
+      ),
+    );
+    parser.finish();
+    const output = tracking.withExecutionEvidence(parser.getOutput()!);
+    expect(tracking.isDeliveredTaskMedia("/tmp/sent.png")).toBe(true);
+    for (const withMirror of [true, false]) {
+      const evidence = withMirror
+        ? output
+        : { ...output, messagingToolSourceReplyPayloads: undefined };
+      const preparedReply = prepareCliRunTerminalReply(context, evidence);
+      const delivered = buildCliRunResult({
+        context,
+        output: evidence,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
       });
-      const result = { type: "result", subtype: "success", session_id: "session" };
-      parser.push(
-        joinJsonlFrames(
-          { type: "system", subtype: "init", session_id: "session" },
-          { ...result, result: "Summary ready.", openclaw_interim_result: true },
-          claudeMessageStart(),
-          claudeTextDelta("Checking.\nMEDIA:/tmp/sent.png\n" + attachment),
-          claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
-          claudeBlockStop(1),
-          claudeMessageStop(),
-          claudeMessageStart(),
-          claudeTextDelta("Done."),
-          {
-            ...result,
-            result: "Done.",
-            origin: { kind: "task-notification" },
-            openclaw_current_input_task: true,
-          },
-          "",
-        ),
+      expect(preparedReply.text).toBe([accepted, attachment].filter(Boolean).join("\n"));
+      expect(delivered.payloads?.map((p) => p.text)).toEqual(
+        [withMirror && sent, accepted, attachment].filter(Boolean),
       );
-      parser.finish();
-      const output = tracking.withExecutionEvidence(parser.getOutput()!);
-      expect(tracking.isDeliveredTaskMedia("/tmp/sent.png")).toBe(true);
-      for (const withMirror of [true, false]) {
-        const evidence = withMirror
-          ? output
-          : { ...output, messagingToolSourceReplyPayloads: undefined };
-        const preparedReply = prepareCliRunTerminalReply(context, evidence);
-        const delivered = buildCliRunResult({
-          context,
-          output: evidence,
-          preparedReply,
-          usedHistoryPrompt: false,
-          userTurnHandled: true,
-          sessionBindingDisabled: false,
-          preparedContextAgentMeta: {},
-        });
-        expect(preparedReply.text).toBe(["Summary ready.", attachment].filter(Boolean).join("\n"));
-        expect(delivered.payloads?.map((p) => p.text)).toEqual(
-          [withMirror && "Done.", "Summary ready.", attachment].filter(Boolean),
-        );
-      }
-    },
-  );
+    }
+  });
 
   it.each(["note", "held", "media", "voice"])(
     "preserves pre-tool content when suppressing an interim task echo: %s",
