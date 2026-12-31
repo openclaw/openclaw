@@ -15,6 +15,7 @@ import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import { resolveBundledProviderPolicySurface } from "../../../plugins/provider-public-artifacts.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
 import { turnInputRecorders } from "../../../sessions/reply-operation-steered-input.js";
 import { readRecordingDestination } from "../../../sessions/user-turn-transcript-admission.js";
@@ -625,6 +626,14 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : undefined,
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
+        preferNewestVideo:
+          resolveBundledProviderPolicySurface(attempt.model.provider)?.supportsNativeVideoInput?.({
+            provider: attempt.model.provider,
+            modelId: attempt.model.id,
+            api: attempt.model.api,
+            baseUrl: attempt.model.baseUrl,
+            forDescriptionSkip: true,
+          }) === true,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,

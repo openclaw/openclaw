@@ -11,6 +11,7 @@ function resolve(options: {
   cfg?: OpenClawConfig;
   entry?: Partial<SessionEntry>;
   body?: string;
+  producingRunModel?: typeof gemini;
   allowed?: string;
   media?: MsgContext["media"];
   images?: boolean;
@@ -20,6 +21,7 @@ function resolve(options: {
   return resolvePreprocessingReplyModels({
     cfg: options.cfg ?? {},
     agentId: "main",
+    producingRunModel: options.producingRunModel,
     sessionKey: options.sessionKey,
     ...(options.entry
       ? { sessionEntry: { sessionId: "s", updatedAt: 1, ...options.entry } as SessionEntry }
@@ -163,6 +165,13 @@ it("does not guess for a recovered fallback without a saved source", () => {
 it("ignores model mappings for another channel", () => {
   const cfg = { channels: { modelByChannel: { discord: { "*": "openai/gpt-4.1" } } } };
   expect(resolve({ cfg, channel: "telegram", entry: {} })).toEqual([gemini]);
+});
+
+it("keeps the description when a producing run model competes with a channel mapping", () => {
+  const cfg = { channels: { modelByChannel: { telegram: { "*": "openai/gpt-4.1" } } } };
+  expect(
+    resolve({ cfg, channel: "telegram", entry: {}, producingRunModel: gemini }),
+  ).toBeUndefined();
 });
 
 it("uses the applicable channel mapping unless the session overrides it", () => {

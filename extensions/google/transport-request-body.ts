@@ -16,8 +16,7 @@ export function serializeGoogleRequest(
   originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
-  // Drop the oldest video first, so the newest one has the best chance to fit.
-  for (const slot of videoSlots) {
+  for (const slot of videoSlots.toReversed()) {
     if (Buffer.byteLength(body, "utf8") < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
       break;
     }

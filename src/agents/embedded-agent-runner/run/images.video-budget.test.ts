@@ -4,7 +4,10 @@ import { buildPersistedUserTurnMessage } from "../../../sessions/user-turn-trans
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { materializeProviderContext } from "./images.js";
 
-it("gives the newest video the request budget before retained videos", async () => {
+it.each([
+  { route: "skips descriptions", preferNewestVideo: true, kept: 1 },
+  { route: "keeps descriptions", preferNewestVideo: false, kept: 0 },
+])("budgets retained videos when the route $route", async ({ preferNewestVideo, kept }) => {
   await withOpenClawTestState({ label: "video-budget" }, async (state) => {
     const message = async (name: string, timestamp: number) => {
       const bytes = Buffer.alloc(9 * 1024 * 1024);
@@ -21,12 +24,12 @@ it("gives the newest video the request budget before retained videos", async () 
       workspaceDir: state.workspaceDir,
       supportsNativeAudio: false,
       supportsNativeVideo: true,
+      preferNewestVideo,
       context: { messages: messages as never },
     });
     const types = request.messages.map(({ content }) =>
       Array.isArray(content) ? content.map((part) => part.type) : [],
     );
-    expect(types[0]).not.toContain("video");
-    expect(types[1]).toContain("video");
+    expect(types.map((parts) => parts.includes("video"))).toEqual([kept === 0, kept === 1]);
   });
 });

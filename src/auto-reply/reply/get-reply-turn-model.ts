@@ -95,11 +95,13 @@ export function resolvePreprocessingReplyModels(params: {
   defaultProvider: string;
   defaultModel?: string;
   turnModel?: ModelRef;
+  producingRunModel?: ModelRef;
   operatorModelPolicy?: PreparedOperatorModelPolicy;
 }): ModelRef[] | undefined {
   const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
   if (
     // Other media in the message can push the video out of the reply request.
+    params.producingRunModel ||
     params.hasInlineImages ||
     normalizeMediaFacts(ctx.media).some((fact) => resolveMediaFactKind(fact) !== "video") ||
     hasGlobalHooks("before_model_resolve") ||

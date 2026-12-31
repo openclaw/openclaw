@@ -733,8 +733,7 @@ async function runCapabilityForAttachments(
     capability === "video" &&
     activeProvider &&
     resolvedEntries.length === 0 &&
-    config.enabled === undefined &&
-    !config.prompt?.trim() &&
+    !Object.values(config).some((value) => value !== undefined) &&
     (await replyModelsReceiveVideo(params))
   ) {
     return await handOffToNativeModel(activeProvider);
