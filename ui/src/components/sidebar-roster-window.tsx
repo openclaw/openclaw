@@ -1,6 +1,7 @@
 import {
   defaultRangeExtractor,
   elementScroll,
+  measureElement,
   observeElementOffset,
   observeElementRect,
   Virtualizer,
@@ -35,6 +36,14 @@ export function createSidebarRosterWindow<T extends { id: string }>(
     count: 0,
     getScrollElement: () => viewport() ?? null,
     estimateSize: () => 46,
+    measureElement: (element, entry, instance) => {
+      const height = measureElement(element, entry, instance);
+      const index = instance.indexFromElement(element);
+      return height > 0
+        ? height
+        : (instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+            instance.options.estimateSize(index));
+    },
     observeElementRect,
     observeElementOffset,
     scrollToFn: elementScroll,

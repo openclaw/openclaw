@@ -98,8 +98,15 @@ describe("AppSidebar main-chat metadata", () => {
       expect(header().querySelector('[aria-label="Unread"]')).not.toBeNull();
       expect(sessionKeys(sidebar)).toEqual([]);
     });
+    const mountedHeader = header();
+    result.sessions = [{ ...result.sessions[0]!, unread: false }];
+    await rosterActivityStore(context).refresh();
+    await vi.waitFor(() => {
+      expect(header()).toBe(mountedHeader);
+      expect(mountedHeader.querySelector('[aria-label="Unread"]')).toBeNull();
+    });
     result.sessions = [
-      { ...result.sessions[0]!, unread: false },
+      ...result.sessions,
       session("working", 20, {
         key: "agent:working:notes",
         isMain: false,

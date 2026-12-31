@@ -18,6 +18,10 @@ const agentsList: AgentsListResult = {
     { id: "main", name: "Engineering" },
     { id: "research", name: "Research and competitive intelligence" },
     { id: "writing", name: "Writing" },
+    ...Array.from({ length: 30 }, (_, index) => ({
+      id: `archive-${index}`,
+      name: `Zeta archive ${index}`,
+    })),
   ],
 };
 const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
@@ -59,6 +63,7 @@ suite.define(() =>
         await seedStorage(page, {
           [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
             sidebarAgentsMode: "roster",
+            railShortcuts: ["route:sessions", "route:systems"],
             navWidth: width,
             themeMode: mode,
           }),
@@ -152,6 +157,28 @@ suite.define(() =>
         expect(right(actions)).toBeLessThanOrEqual(right(header));
         expect(right(icon)).toBeLessThanOrEqual(actions.x);
         expect(Math.abs(center(icon) - center(header))).toBeLessThanOrEqual(1);
+
+        const scroller = sidebar.locator(".sidebar-shell__body");
+        await scroller.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await expect
+          .poll(() => scroller.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(500);
+        const savedScroll = await scroller.evaluate((element) => element.scrollTop);
+        await sidebar.locator('[data-sidebar-entry="route:systems"] a').click();
+        await waitForControlUiRoute(page, { routeId: "systems" });
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
+        await sidebar.locator('[data-sidebar-entry="route:sessions"] a').click();
+        await waitForControlUiRoute(page, { routeId: "sessions" });
+        await expect
+          .poll(() => scroller.evaluate((element) => element.scrollTop))
+          .toBe(savedScroll);
       },
     ),
   ),

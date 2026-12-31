@@ -122,7 +122,6 @@ export function SidebarAgentRoster(props: {
     presented,
   );
   const pinnedCards = createMemo(() => cards().filter((card) => pinnedIds().has(card.id)));
-  // Groups have variable heights; only fixed-height links belong in the agent window.
   const sessionCards = createMemo(() => cards().filter((card) => sessionSection(card.id)));
   const emptyCards = createMemo(() =>
     cards().filter((card) => !pinnedIds().has(card.id) && !sessionSection(card.id)),
