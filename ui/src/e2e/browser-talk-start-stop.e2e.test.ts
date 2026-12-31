@@ -557,6 +557,56 @@ suite.define(() => {
     });
   });
 
+  it.each([0, 2_500])(
+    "does not start Talk when Stop is clicked twice at the same spot (abort delay %ims)",
+    async (abortDelayMs) => {
+      await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const gateway = await installTalkGateway(page, relaySession("stop-talk-guard"), {
+          inFlightRun: { runId: "active-run", text: "Working on it." },
+          sessionInfo: { activeRunIds: ["active-run"], hasActiveRun: true, key: "agent:main:main" },
+          sessions: [
+            {
+              key: "agent:main:main",
+              hasActiveRun: true,
+              activeRunIds: ["active-run"],
+              status: "running",
+            },
+          ],
+          methodDelays: { "sessions.abort": abortDelayMs },
+        });
+        await installTalkBrowserFixtures(page);
+        await openTalk(page);
+
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
+        await expect.poll(() => stop.isVisible()).toBe(true);
+        const box = await stop.boundingBox();
+        expect(box).not.toBeNull();
+        const x = box!.x + box!.width / 2;
+        const y = box!.y + box!.height / 2;
+        const mediaRequests = () =>
+          page.evaluate(() => (window as TalkWindow).openclawTalkE2eState?.constraints.length ?? 0);
+        const mediaBaseline = await mediaRequests();
+
+        await page.mouse.click(x, y);
+        const talk = page.locator(".chat-send-btn--talk-idle");
+        await expect.poll(() => talk.count()).toBe(1);
+        expect(await talk.isEnabled()).toBe(false);
+        await page.mouse.click(x, y);
+        expect(await talk.isEnabled()).toBe(false);
+        await captureComposerProof(suite, page, `stop-talk-guard-disabled-${abortDelayMs}.png`);
+
+        await expect.poll(() => talk.isEnabled()).toBe(true);
+        expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+        expect(await mediaRequests()).toBe(mediaBaseline);
+        await captureComposerProof(suite, page, `stop-talk-guard-enabled-${abortDelayMs}.png`);
+
+        await page.mouse.click(x, y);
+        await gateway.waitForRequest("talk.client.create");
+        await expect.poll(mediaRequests).toBeGreaterThan(mediaBaseline);
+      });
+    },
+  );
+
   it("shows a decoded camera preview during OpenAI Talk and removes it on stop", async () => {
     await suite.withPage({ permissions: ["camera", "microphone"] }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

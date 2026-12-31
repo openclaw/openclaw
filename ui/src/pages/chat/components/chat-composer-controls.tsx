@@ -13,6 +13,7 @@ import {
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { projectApplicationConfig } from "../../../lib/reactive/application.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -29,6 +30,8 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
 const STOP_AFTER_SEND_GUARD_MS = 700;
+const STOP_TO_TALK_GUARD_MS = 1_000;
+const STOP_TO_TALK_ARM_MS = 30_000;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
@@ -238,6 +241,7 @@ export function ComposerDictationSendAction(props: {
 export function renderChatAbortActionSolid(
   props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
     shouldIgnoreClick?: (event: MouseEvent) => boolean;
+    onStopClick?: (event: MouseEvent) => void;
   },
 ) {
   const label = () => t("chat.runControls.stop");
@@ -252,6 +256,7 @@ export function renderChatAbortActionSolid(
             class="chat-send-btn chat-send-btn--stop"
             onClick={(event: MouseEvent) => {
               if (!props.shouldIgnoreClick?.(event)) {
+                props.onStopClick?.(event);
                 props.onAbort?.();
               }
             }}
@@ -288,13 +293,14 @@ function canStartTalk(props: ChatRunControlsProps) {
   );
 }
 
-export function ComposerTalkStartButton(props: { onStart: () => void }) {
+export function ComposerTalkStartButton(props: { onStart: () => void; disabled?: boolean }) {
   const label = () => t("chat.composer.realtimeTalkCapability");
   return (
     <openclaw-tooltip prop:content={label()}>
       <button
         class="chat-send-btn chat-send-btn--talk-idle"
         type="button"
+        disabled={props.disabled}
         onClick={() => props.onStart()}
         aria-label={label()}
         aria-pressed="false"
@@ -420,6 +426,36 @@ export function renderChatPrimaryActionsSolid(
     !props.preparingAttachments &&
     !props.draft &&
     !props.hasAttachments;
+  const [talkGuardArmed, setTalkGuardArmed] = createSignal(false);
+  let talkGuardDeadline = 0;
+  createTimeout(
+    () => {
+      talkGuardDeadline = 0;
+      setTalkGuardArmed(false);
+    },
+    () => {
+      if (!talkGuardArmed()) {
+        return undefined;
+      }
+      if (talkGuardDeadline === 0 && !props.canStop && (props.draft || props.hasAttachments)) {
+        return 0;
+      }
+      if (showIdleTalk() && talkGuardDeadline === 0) {
+        talkGuardDeadline = Date.now() + STOP_TO_TALK_GUARD_MS;
+      }
+      return talkGuardDeadline === 0
+        ? STOP_TO_TALK_ARM_MS
+        : Math.max(0, talkGuardDeadline - Date.now());
+    },
+  );
+  const armStopToTalkGuard = (event: MouseEvent) => {
+    if (event.detail === 0) {
+      return;
+    }
+    talkGuardDeadline = 0;
+    setTalkGuardArmed(true);
+  };
+  const talkGuarded = () => talkGuardArmed();
   const microphonePicker = (
     <Show when={!props.mobileComposer && microphonePickerWithTalk(props)}>
       {(picker) => <MicrophonePicker {...picker()} />}
@@ -451,7 +487,7 @@ export function renderChatPrimaryActionsSolid(
   const PrimaryAction = () => (
     <>
       {props.voiceActive ? (
-        <AbortAction {...props} />
+        <AbortAction {...props} onStopClick={armStopToTalkGuard} />
       ) : props.readDictation?.()?.active ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
           <ComposerDictationSendAction readDictation={props.readDictation} onSend={props.onSend} />
@@ -459,9 +495,13 @@ export function renderChatPrimaryActionsSolid(
           <SendAction />
         )
       ) : props.canStop && !hasComposedContent() ? (
-        <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
+        <AbortAction
+          {...props}
+          shouldIgnoreClick={ignoreStopAfterPointerSend}
+          onStopClick={armStopToTalkGuard}
+        />
       ) : showIdleTalk() ? (
-        <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
+        <ComposerTalkStartButton disabled={talkGuarded()} onStart={() => props.onToggleVoice?.()} />
       ) : (
         <SendAction />
       )}

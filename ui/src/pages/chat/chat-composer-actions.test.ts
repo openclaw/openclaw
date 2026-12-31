@@ -364,6 +364,30 @@ describe("renderChatComposer controls", () => {
     }
   });
 
+  it("does not arm the Talk guard when the Send-to-Stop guard ignores the Stop click", async () => {
+    const onAbort = vi.fn();
+    const { container, props } = await renderTalkComposer({ draft: "Which folder is biggest?" });
+    clickWith(primaryButton(container), 1);
+    Object.assign(props, activeRun({ onAbort }), { draft: "" });
+    renderComposerInto(container, props);
+    const stop = await vi.waitFor(() => {
+      const found = query(container, ".chat-send-btn--stop");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    clickWith(stop, 2);
+    expect(onAbort).not.toHaveBeenCalled();
+
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    const talk = await vi.waitFor(() => {
+      const found = query(container, ".chat-send-btn--talk-idle");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(talk.disabled).toBe(false);
+  });
+
   it("still stops right away when Stop is activated from the keyboard after a pointer Send", async () => {
     const { onAbort, stop } = await sendThenShowStop(1);
     clickWith(stop, 0);
@@ -465,6 +489,98 @@ describe("renderChatComposer controls", () => {
     const view = renderComposer({ sending: true, suggestionComposer: true, draft: "Suggestion" });
     primaryButton(view.container).click();
     expect(view.onSend).not.toHaveBeenCalled();
+  });
+
+  it("guards idle Talk briefly after Stop so a second click cannot start Talk", async () => {
+    const onAbort = vi.fn();
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(
+      activeRun({ onAbort }),
+    );
+    const stop = primaryButton(container);
+    expect(stop).toBe(query(container, ".chat-send-btn--stop"));
+    stop.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(onAbort).toHaveBeenCalledOnce();
+
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    const talk = await vi.waitFor(
+      () => {
+        const found = query(container, ".chat-send-btn--talk-idle");
+        expect(found).not.toBeNull();
+        return found;
+      },
+      { timeout: 4_000, interval: 10 },
+    );
+    expect(talk?.disabled).toBe(true);
+    talk?.click();
+    expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
+
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    const send = primaryButton(container);
+    expect(send.disabled).toBe(false);
+    send.click();
+    expect(props.onSend).toHaveBeenCalledOnce();
+    props.draft = "";
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(true);
+
+    await vi.waitFor(
+      () => expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(false),
+      { timeout: 4_000, interval: 50 },
+    );
+    query(container, ".chat-send-btn--talk-idle")?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  });
+
+  it("expires the Talk guard on its original deadline while a draft hides Talk", async () => {
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(activeRun());
+    primaryButton(container).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+    );
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    await vi.waitFor(
+      () => expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(true),
+      { timeout: 4_000, interval: 10 },
+    );
+
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    props.draft = "";
+    renderComposerInto(container, props);
+    const talk = query(container, ".chat-send-btn--talk-idle");
+    expect(talk?.disabled).toBe(false);
+    talk?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  });
+
+  it("clears the pending Talk guard when a draft takes over from Stop", async () => {
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(activeRun());
+    primaryButton(container).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+    );
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    props.draft = "";
+    renderComposerInto(container, props);
+    const talk = await vi.waitFor(
+      () => {
+        const found = query(container, ".chat-send-btn--talk-idle");
+        expect(found).not.toBeNull();
+        return found;
+      },
+      { timeout: 4_000, interval: 10 },
+    );
+    expect(talk?.disabled).toBe(false);
+    talk?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
   });
 
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
