@@ -851,6 +851,7 @@ it("keeps one released model row per JSONL quarter and verifies exact names for 
     const config = await captureRuntimeConfigAsyncReader()();
     const base = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
     const file = path.join(state.sessionsDir("main"), "cloud.jsonl");
+    using _ = spyOnUncachedUsage();
     await fs.mkdir(state.sessionsDir("main"), { recursive: true });
     const literal = { ...usageMessage(80, base), provider: "cloud", model: "unknown" };
     const missing = { ...usageMessage(20, base + 1000), provider: "cloud" };
@@ -893,6 +894,35 @@ it("keeps one released model row per JSONL quarter and verifies exact names for 
       expect(selected.totals.totalTokens).toBe(100);
       expect(selected.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
     }
+    const readCloud = () =>
+      readUsage(
+        {
+          agentId: "main",
+          range: "7d",
+          projection: "overview",
+          creatorModel: { provider: "cloud" },
+        },
+        undefined,
+        config,
+      );
+    const at = base + 2000;
+    await fs.appendFile(
+      file,
+      JSON.stringify({
+        type: "message",
+        timestamp: new Date(at).toISOString(),
+        message: { ...usageMessage(5, at), provider: "cloud" },
+      }) + "\n",
+    );
+    const stale = await readCloud();
+    expect(stale.totals.totalTokens).toBe(100);
+    expect(stale.overview?.creatorModelUsage).toBeUndefined();
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const repaired = await readCloud();
+    expect(repaired.totals.totalTokens).toBe(105);
+    expect(repaired.overview?.creatorModelUsage?.rows).toEqual([
+      { key: '["unknown"]', tokens: 105 },
+    ]);
   });
 });
 
@@ -956,6 +986,7 @@ it.each([
   "matching-family",
   "missed-family",
   "missed-family-sql",
+  "missed-family-named",
 ] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
@@ -1016,7 +1047,8 @@ it.each([
           db.exec("DROP TRIGGER fail_usage");
         }
       };
-      const missedFamily = archive === "missed-family" || archive === "missed-family-sql";
+      const named = archive === "missed-family-named";
+      const missedFamily = archive === "missed-family" || archive === "missed-family-sql" || named;
       if (archive === "family" || archive === "matching-family" || missedFamily) {
         const matching = archive === "matching-family";
         const current = { ...target, sessionId: "ordinary" };
@@ -1043,7 +1075,7 @@ it.each([
               groupBy: "family",
               projection: "overview",
               query: archive === "missed-family-sql" ? undefined : "provider:fixture",
-              creatorModel: { provider: "fixture", model: "unknown" },
+              creatorModel: { provider: "fixture", model: named ? "usage-model" : "unknown" },
             },
             undefined,
             config,
@@ -1054,7 +1086,12 @@ it.each([
             persistSessionTranscriptTurn(current, {
               cwd: state.workspaceDir,
               updateMode: "none",
-              messages: [{ message: { ...usageMessage(5, at), model: "unknown" }, now: at }],
+              messages: [
+                {
+                  message: { ...usageMessage(5, at), model: named ? "usage-model" : "unknown" },
+                  now: at,
+                },
+              ],
             }),
           );
           const stale = await readFamily();
@@ -1064,7 +1101,7 @@ it.each([
           const repaired = await readFamily();
           expect(repaired.totals.totalTokens).toBe(115);
           expect(repaired.overview?.creatorModelUsage?.rows).toEqual([
-            { key: '["unknown"]', tokens: 85 },
+            { key: '["unknown"]', tokens: named ? 15 : 85 },
           ]);
           return;
         }

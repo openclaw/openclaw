@@ -1282,7 +1282,9 @@ SELECT ${columns({
     kind: "summary",
     k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
     k2: pair
-      ? sql`max(CASE WHEN ps.state > 0 AND (${matched ?? sql`1`}) THEN 'stale' END)`
+      ? matched
+        ? sql`max(CASE WHEN ps.state > 0 AND (${matched}) THEN 'stale' END)`
+        : sql`CASE WHEN ${scoped} THEN 'stale' END`
       : undefined,
     num: ownedPopulation
       ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`

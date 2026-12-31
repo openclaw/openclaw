@@ -489,10 +489,10 @@ function creatorModelUsage(
   checks: UsageCreatorModelCheck[],
 ): NonNullable<SessionsUsageOverview["creatorModelUsage"]> {
   const tokensByCreator = new Map<string, number>();
-  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key } of rows) {
+  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key, computing } of rows) {
     const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
     const count = countCreatorModelTokens(entries ?? [], pair, days, usage?.uncertainModels);
-    if (count.needsCheck) {
+    if (count.needsCheck || usage?.staleSince !== undefined || computing) {
       checks.push({
         creatorKey,
         agentId,
