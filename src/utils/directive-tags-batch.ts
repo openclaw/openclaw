@@ -31,6 +31,11 @@ type InlineDirectiveParseOptions = {
 
 const AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/gi;
 const DELIVERY_AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/iuy;
+
+export function matchDeliveryAudioDirectiveEnd(text: string, start: number): number | undefined {
+  DELIVERY_AUDIO_TAG_RE.lastIndex = start;
+  return DELIVERY_AUDIO_TAG_RE.test(text) ? DELIVERY_AUDIO_TAG_RE.lastIndex : undefined;
+}
 const MAX_REPLY_DIRECTIVE_ID_LENGTH = 256;
 const UNSAFE_REPLY_DIRECTIVE_CHARS_RE = /[\p{Cc}[\]]/gu;
 const NO_INLINE_DIRECTIVES = {
@@ -362,15 +367,14 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
     while (start > previousMatchEnd && /\s/u.test(text.charAt(start - 1))) {
       start -= 1;
     }
-    DELIVERY_AUDIO_TAG_RE.lastIndex = marker;
-    const audio = DELIVERY_AUDIO_TAG_RE.exec(text);
-    const reply = audio ? null : readReply(marker, true);
-    if (!audio && !reply) {
+    const audioEnd = matchDeliveryAudioDirectiveEnd(text, marker);
+    const reply = audioEnd !== undefined ? null : readReply(marker, true);
+    if (audioEnd === undefined && !reply) {
       searchFrom = marker + 1;
       continue;
     }
-    const complete = Boolean(audio) || reply?.complete;
-    searchFrom = audio ? DELIVERY_AUDIO_TAG_RE.lastIndex : expectDefined(reply, "reply tag").end;
+    const complete = audioEnd !== undefined || reply?.complete;
+    searchFrom = audioEnd ?? expectDefined(reply, "reply tag").end;
     if (complete) {
       while (searchFrom < text.length && /\s/u.test(text.charAt(searchFrom))) {
         searchFrom += 1;

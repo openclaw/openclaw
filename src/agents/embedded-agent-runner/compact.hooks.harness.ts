@@ -811,12 +811,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     };
   });
 
-  vi.doMock("../defaults.js", () => ({
-    DEFAULT_MODEL: "fake-model",
-    DEFAULT_PROVIDER: "openai",
-    DEFAULT_CONTEXT_TOKENS: 128_000,
-  }));
-
   vi.doMock("../utils.js", () => ({
     resolveUserPath: vi.fn((p: string) => p),
   }));

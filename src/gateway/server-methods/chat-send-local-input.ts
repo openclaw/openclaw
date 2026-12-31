@@ -56,23 +56,6 @@ export function isDirectChatSession(params: {
   );
 }
 
-export function isLocalDirectChat(
-  params: Parameters<typeof isDirectChatSession>[0] & {
-    client: ChatSendAdmissionParams["client"];
-    cfg: ChatSendAdmissionParams["session"]["cfg"];
-    placement: WorkerSessionPlacementRecord | undefined;
-  },
-): boolean {
-  return (
-    !params.cfg.cloudWorkers?.requiredProfile &&
-    !requiresRuntimeApprovedChatInput(params.client) &&
-    (!params.placement || params.placement.state === "local") &&
-    isDirectChatSession(params) &&
-    (params.entry?.agentHarnessId === undefined ||
-      params.entry.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID)
-  );
-}
-
 export function isLocalChatInputAdmission(
   params: ChatSendAdmissionParams,
   current: {
@@ -89,16 +72,17 @@ export function isLocalChatInputAdmission(
   const cfg = context.getRuntimeConfig();
   const entry = current.entry ?? initialEntry;
   if (
+    cfg.cloudWorkers?.requiredProfile ||
+    requiresRuntimeApprovedChatInput(params.client) ||
+    (placement && placement.state !== "local") ||
     !entry ||
-    !isLocalDirectChat({
-      cfg,
-      client: params.client,
+    !isDirectChatSession({
       entry,
-      placement,
       acpMeta,
       sessionKey: current.canonicalKey,
       requestedSessionId: session.requestedSessionId,
-    })
+    }) ||
+    (entry.agentHarnessId !== undefined && entry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID)
   ) {
     return false;
   }
@@ -106,10 +90,7 @@ export function isLocalChatInputAdmission(
 }
 
 export function isChatSessionResetFresh(
-  params: {
-    session: Pick<ChatSendAdmissionParams["session"], "agentId">;
-    context: Pick<ChatSendAdmissionParams["context"], "getRuntimeConfig">;
-  },
+  params: ChatSendAdmissionParams,
   current: {
     entry?: SessionEntry;
     canonicalKey: string;

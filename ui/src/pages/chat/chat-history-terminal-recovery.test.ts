@@ -4,19 +4,16 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { activeHistory, createState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 
 function completedHistory(runId: string, receipt: "id" | "sequence" = "id"): ChatHistoryResult {
   return {
     messages: [
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "The repair is complete." }],
-        __openclaw: {
-          ...(receipt === "id" ? { id: "assistant-final" } : { seq: 2 }),
-          runId,
-          runTerminal: true,
-        },
-      },
+      untimedMessage("assistant", [{ type: "text", text: "The repair is complete." }], {
+        ...(receipt === "id" ? { id: "assistant-final" } : { seq: 2 }),
+        runId,
+        runTerminal: true,
+      }),
     ],
     sessionInfo: {
       key: "main",
@@ -94,21 +91,30 @@ describe("chat history terminal recovery", () => {
     },
   );
 
+  const signedAnswer = [
+    {
+      type: "text",
+      text: "Working on the request.",
+      textSignature: JSON.stringify({ v: 1, id: "step", phase: "final_answer" }),
+    },
+  ];
   it.each([
-    { stopReason: "stop", retired: true },
-    { stopReason: "toolUse", retired: false },
+    { stopReason: "stop", content: "Done.", retired: true },
+    { stopReason: "toolUse", content: "Working.", retired: false },
+    { stopReason: "toolUse", content: signedAnswer, retired: false },
+    { stopReason: "toolUse", content: signedAnswer, runTerminal: true, retired: true },
   ])(
-    "recovers a status-only row from a saved $stopReason reply without a terminal flag",
-    async ({ stopReason, retired }) => {
+    "recovers a status-only row from a saved $stopReason reply (case $#)",
+    async ({ stopReason, content, runTerminal, retired }) => {
       const runId = "native";
       const state = createState({
         sessionInfo: { key: "main", kind: "direct", updatedAt: 2, status: "done" },
         messages: [
           {
             role: "assistant",
-            content: "Working on the request.",
+            content,
             stopReason,
-            __openclaw: { id: "saved-answer", runId },
+            __openclaw: { id: "saved-answer", runId, runTerminal },
           },
           { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
         ],

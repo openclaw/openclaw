@@ -16,11 +16,15 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { log } from "../logger.js";
 import { canContinueFromMessage, trimToContinuableTail } from "./compaction-timeout.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { isRequestBoundaryCompactedMessage } from "./request-boundary-signal.js";
-import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
+import {
+  failedReplyTrimOptions,
+  preserveTrailingTranscriptMetadata,
+} from "./transcript-tail-metadata.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptSessionManager = ReturnType<typeof guardSessionManager>;
@@ -61,9 +65,10 @@ export async function removeTrailingRequestBoundaryCompactedMessage(params: {
 }): Promise<void> {
   const messages = params.activeSession.agent.state.messages;
   const removedActiveError = isRequestBoundaryCompactedMessage(messages.at(-1));
-  const persistedTail = params.sessionManager
-    .getEntries()
-    .findLast((entry) => !preserveTrailingTranscriptMetadata(entry));
+  // Same view as the removal below, without copying loaded history to read one entry.
+  const persistedTail = params.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
+    (entry) => !preserveTrailingTranscriptMetadata(entry),
+  );
   const hasPersistedError =
     persistedTail?.type === "message" && isRequestBoundaryCompactedMessage(persistedTail.message);
   const removedPersistedError =
@@ -96,7 +101,7 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
 
   const removedEntries = await params.sessionManager.removeTrailingEntriesAsync(
     (entry) => entry.type === "message" && !canContinueFromMessage(entry.message),
-    { preserveTrailing: preserveTrailingTranscriptMetadata },
+    failedReplyTrimOptions,
   );
   params.activeSession.agent.state.messages =
     removedEntries > 0

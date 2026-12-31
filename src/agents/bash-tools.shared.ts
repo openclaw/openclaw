@@ -3,6 +3,7 @@ import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import { getSandboxStart } from "./sandbox/starting-context.js";
 import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
@@ -17,9 +18,13 @@ export type BashSandboxConfig = {
   workdirRoots?: readonly string[];
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
+  ready?: ReturnType<typeof getSandboxStart>;
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  settleWorkspace?: () => Promise<void>;
+  placement?: true;
+  placementNodeId?: string;
 };
 
 export function createBashSandboxConfig(
@@ -37,9 +42,13 @@ export function createBashSandboxConfig(
     workdirRoots: backend?.workdirRoots,
     readOnlyWorkspaceSkillMounts,
     env: backend?.env ?? sandbox.docker.env,
+    ready: backend && getSandboxStart(backend),
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    settleWorkspace: sandbox.workspaceSync?.settle,
+    ...(sandbox.placement ? { placement: true as const } : {}),
+    ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
   };
 }
 

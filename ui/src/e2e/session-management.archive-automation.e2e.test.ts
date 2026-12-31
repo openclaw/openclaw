@@ -83,7 +83,13 @@ suite.define(() => {
         expect(text).toContain("This session’s automations will pause.");
         expect(text?.split(name)).toHaveLength(2);
         expect((await gateway.getRequests("cron.list")).map(({ params }) => params)).toContainEqual(
-          expect.objectContaining({ sessionKey: target.key, enabled: "enabled", compact: true }),
+          expect.objectContaining({
+            sessionKey: target.key,
+            sessionId: target.sessionId,
+            archiveEffects: true,
+            includeDisabled: true,
+            compact: true,
+          }),
         );
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         await dialog.waitFor({ state: "detached" });

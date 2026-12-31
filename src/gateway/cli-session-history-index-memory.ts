@@ -9,6 +9,7 @@ import {
   type CliHistoryMergeStore,
   type HistoryRow,
   type HistoryTextMatch,
+  type HistoryTextMatchTime,
 } from "./cli-session-history-index-policy.js";
 
 function addToGroup(groups: Map<string, HistoryRow[]>, key: string, row: HistoryRow): void {
@@ -29,6 +30,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   count = 0;
+  readonly fileBytes = 0;
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (const { message, seq } of messages) {
@@ -46,7 +48,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
-  finish(): void {
+  finish(covered?: ReadonlyMap<number, number>): void {
     const external = new Map<string, HistoryRow>();
     const media = new Map<string, HistoryRow[]>();
     const textGroups = new Map<string, HistoryRow[]>();
@@ -81,7 +83,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       }
     }
     const textMatchers = (withIdentity: boolean) => {
-      const create = (time: "any" | "window" | "missing") => (params: HistoryTextMatch) => {
+      const create = (time: HistoryTextMatchTime) => (params: HistoryTextMatch) => {
         const candidates = textGroups.get(key(params.role, params.text)) ?? [];
         let start = 0;
         let end = candidates.length;
@@ -101,10 +103,11 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
           if (time === "missing" && row.timestamp !== null) {
             continue;
           }
+          const matchTime = time === "recorded" ? row.record_timestamp : row.timestamp;
           if (
-            time === "window" &&
-            (row.timestamp === null ||
-              Math.abs(row.timestamp - (params.timestamp ?? 0)) > DEDUPE_TIMESTAMP_WINDOW_MS)
+            (time === "window" || time === "recorded") &&
+            (matchTime === null ||
+              Math.abs(matchTime - (params.timestamp ?? 0)) > DEDUPE_TIMESTAMP_WINDOW_MS)
           ) {
             continue;
           }
@@ -112,7 +115,12 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         }
         return undefined;
       };
-      return { any: create("any"), window: create("window"), missing: create("missing") };
+      return {
+        any: create("any"),
+        window: create("window"),
+        recorded: create("recorded"),
+        missing: create("missing"),
+      };
     };
     const store: CliHistoryMergeStore = {
       nativeTurns: this.nativeTurns,
@@ -134,7 +142,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     };
     let expanded = false;
     for (const imported of this.imports) {
-      if (!mergeCliHistoryRow(imported, store)) {
+      if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
         const row = {
           ...imported,
           id: this.nextLocal++,

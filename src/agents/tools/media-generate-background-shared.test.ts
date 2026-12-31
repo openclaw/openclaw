@@ -22,6 +22,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createContext as createGatewayContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -29,7 +30,9 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../media-generation-activity.js";
+import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { createRequesterTranscriptWriter } from "../test-helpers/requester-transcript-writer.test-support.js";
 
 const subagentAnnounceDeliveryMocks = vi.hoisted(() => ({
@@ -68,6 +71,9 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   },
 }));
 
+import type { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
+import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   createDefaultMediaGenerateBackgroundScheduler,
   createMediaGenerationTaskLifecycle,
@@ -195,6 +201,33 @@ describe("media generation detachment admission", () => {
     });
     expect(handle?.detach).toBe(detach);
   });
+});
+
+const unavailable = new GatewayOperatorAccessUnavailableError();
+
+it.each([true, false])("needs a Gateway to start a job for an operator: %s", async (operator) => {
+  const lifecycle = createImageMediaLifecycle();
+  const started = withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:media",
+      operatorAuthority: operator
+        ? createTestOperatorAuthority({
+            profileId: "requester",
+            scopes: ["operator.admin"],
+            gatewayAccessGrant: null,
+            modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
+          })
+        : undefined,
+    },
+    () => lifecycle.createTaskRun({ sessionKey: "agent:main:media", prompt: "proof image" }),
+  );
+  if (operator) {
+    await expect(started).rejects.toThrow("Generation did not start");
+  } else {
+    expect(await started).toMatchObject({ requester: undefined });
+  }
+  expect(detachedTaskRuntimeMocks.createOperation).toHaveBeenCalledTimes(operator ? 0 : 1);
 });
 
 describe("scheduleMediaGenerationTaskCompletion", () => {
@@ -656,9 +689,76 @@ describe("createMediaGenerationTaskLifecycle", () => {
           status: "ok",
           statusLabel: "completed successfully",
           result: "generated",
-          ...(mediaUrls ? { mediaUrls } : {}),
+          mediaUrls,
         }),
       ).resolves.toEqual({ status: outcome });
+    },
+  );
+
+  it.each<{
+    suffix: string;
+    filesSent: boolean;
+    refusals: Error[];
+    runs: number;
+  }>([
+    { suffix: "before-start", filesSent: true, refusals: [new Error("access ended")], runs: 0 },
+    { suffix: "during-start", filesSent: true, refusals: [], runs: 1 },
+    { suffix: "files-not-sent", filesSent: false, refusals: [], runs: 1 },
+    { suffix: "unavailable-once", filesSent: false, refusals: [unavailable], runs: 1 },
+    {
+      suffix: "unavailable",
+      filesSent: true,
+      refusals: Array.from({ length: 20 }, () => unavailable),
+      runs: 0,
+    },
+  ])(
+    "settles a refused reply turn as delivered only after its files were sent: $suffix",
+    async ({ suffix, filesSent, refusals, runs }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = vi.fn(async (): Promise<SubagentAnnounceDeliveryResult> => ({
+          delivered: false,
+          path: "none",
+          error: "access ended",
+        }));
+        const pending = [...refusals];
+        subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
+          async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
+            await runTurn?.(run, filesSent),
+        );
+        const woken = createImageMediaLifecycle().wakeTaskCompletion({
+          handle: imageHandle(suffix, {
+            requester: {
+              release: () => {},
+              runWithRequester: async (reply) => {
+                const refusal = pending.shift();
+                if (refusal) {
+                  throw refusal;
+                }
+                return await reply();
+              },
+            },
+          }),
+          status: "ok",
+          statusLabel: "finished",
+          result: "generated",
+          mediaUrls: ["/tmp/proof.png"],
+        });
+        const settled = vi.fn();
+        void woken.finally(settled);
+        while (settled.mock.calls.length === 0) {
+          await vi.runAllTimersAsync();
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+        }
+        await expect(woken).resolves.toEqual({
+          status: filesSent ? "delivered" : "permanent_failure",
+        });
+        expect(run).toHaveBeenCalledTimes(runs);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 

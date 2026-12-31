@@ -2,12 +2,13 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { filterSessionRows } from "../sessions/navigation.ts";
 import { setSessionInvolvement } from "../sessions/session-involvement-write.runtime.ts";
 import {
@@ -67,6 +68,40 @@ function createStoreForRequest(request: ReturnType<typeof createGatewayRequestMo
 }
 
 describe("roster activity lifecycle", () => {
+  it("retains ordered agent IDs only while the roster order is unchanged", async () => {
+    const { store, context } = createStore(async () => result());
+    observe(store);
+    await store.refresh();
+    const { agentIds, cards } = store.snapshot;
+    expect(agentIds).toEqual(["main", "ember"]);
+    await store.refresh();
+    expect(store.snapshot.cards).not.toBe(cards);
+    expect(store.snapshot.agentIds).toBe(agentIds);
+
+    const list = context.agents.state.agentsList!;
+    context.agents.state.agentsList = { ...list, agents: list.agents.toReversed() };
+    await store.refresh();
+    expect(store.snapshot.agentIds).toEqual(["ember", "main"]);
+    expect(agentIds).toEqual(["main", "ember"]);
+  });
+
+  it("admits an explicit filter during a held reconnect and discards the replaced window", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(async () => result("Filtered"));
+    const { store, context } = createStore(load);
+    const release = holdReconnectReply(context.gateway.snapshot.client!);
+    observe(store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).not.toHaveBeenCalled();
+    store.setInvolvingMe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
+    expect(store.snapshot.involvingMe).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it("completes the current membership window while agent metadata is pending", async () => {
     vi.useFakeTimers();
     const page = createDeferred<SessionsListResult>();
@@ -478,9 +513,7 @@ describe("roster activity lifecycle", () => {
     expect(sessions.state.error).toBe(operationError);
     notify.mockClear();
     firstSubscription.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Session updates unavailable",
+      gatewayRequestError("UNAVAILABLE", "Session updates unavailable", {
         retryable: true,
         retryAfterMs: 100,
       }),

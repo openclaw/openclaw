@@ -168,7 +168,12 @@ it("keeps cold async worker placement results independent of retained placement 
     expect(withoutHostSql(() => store.get(session.sessionId))).toBeUndefined();
     expect(withoutHostSql(() => store.getMany([session.sessionId]))).toEqual(new Map());
     const environment = { environmentId: "caller-owned-environment", ownerEpoch: 7 };
-    await advancePlacementFixtureToActive(store, database, session, environment);
+    await advancePlacementFixtureToActive(
+      store,
+      database,
+      { ...session, executionMode: "worker-turn" },
+      environment,
+    );
     await store.claimTurn({
       ...session,
       owner: { kind: "worker", ...environment },

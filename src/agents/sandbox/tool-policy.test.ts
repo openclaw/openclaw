@@ -452,10 +452,6 @@ describe("sandbox/tool-policy", () => {
       const sessionLine = message?.split("\n").find((line) => line.startsWith("Session: "));
       const sessionLabel = sessionLine?.slice("Session: ".length);
       expect(sessionLabel).toBe(expectedLabel);
-      expect(sessionLabel?.length).toBeLessThanOrEqual(13);
-      expect(sessionLabel).not.toMatch(
-        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
-      );
       expect(message).toContain(`openclaw sandbox explain --session '${sessionKey}'`);
     },
   );

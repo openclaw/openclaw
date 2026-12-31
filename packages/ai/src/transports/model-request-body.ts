@@ -1,111 +1,8 @@
-import type { Model, StreamFn } from "@openclaw/llm-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import type { ProviderErrorProjection } from "../utils/provider-error.js";
+import { linkProviderFailure } from "../utils/provider-failure.js";
 
-function inputAudio(data: string) {
-  return { type: "input_audio", input_audio: { format: "wav", data } };
-}
-
-function wavInput(
-  collection: string,
-  textType: string | undefined,
-  audioPart: (data: string) => unknown,
-  options: {
-    acceptsTransport?: (transport: unknown) => boolean;
-  } = {},
-) {
-  const key = textType ? "content" : "parts";
-  return {
-    ...options,
-    encode(body: Uint8Array, data: string, transcript: string) {
-      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
-      const rows = isRecord(payload) && payload[collection];
-      const row: unknown = Array.isArray(rows) && rows.at(-1);
-      if (!isRecord(row) || row.role !== "user") {
-        return undefined;
-      }
-      const content = row[key];
-      const parts =
-        typeof content === "string" && textType ? [{ type: textType, text: content }] : content;
-      if (
-        !Array.isArray(parts) ||
-        !parts.some(
-          (part) =>
-            isRecord(part) && typeof part.text === "string" && part.text.includes(transcript),
-        ) ||
-        !parts.every(
-          (part) =>
-            isRecord(part) &&
-            typeof part.text === "string" &&
-            (!textType || part.type === textType),
-        )
-      ) {
-        return undefined;
-      }
-      row[key] = [...parts, audioPart(data)];
-      return new TextEncoder().encode(JSON.stringify(payload));
-    },
-  };
-}
-
-const audioInputs = {
-  "openai-responses": wavInput("input", "input_text", inputAudio, {
-    acceptsTransport: (transport) => transport === undefined || transport === "sse",
-  }),
-  "openai-completions": wavInput("messages", "text", inputAudio),
-  "google-generative-ai": wavInput("contents", undefined, (data) => ({
-    inlineData: { mimeType: "audio/wav", data },
-  })),
-};
-
-export type AudioInputApi = keyof typeof audioInputs;
-
-export function resolveAudioInputCapability(api: AudioInputApi | undefined, model: Model) {
-  return api && api === model.api && Object.hasOwn(audioInputs, api) ? audioInputs[api] : undefined;
-}
-
-type AudioInputRoute = {
-  api: AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
-  maxRequestBytes?: number;
-};
-const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
-const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputRoute> } =
-  globalThis;
-
-export function registerAudioInputStream(
-  stream: StreamFn,
-  api: AudioInputRoute["api"],
-  maxRequestBytes?: number,
-): StreamFn {
-  (store[audioStreamsKey] ??= new WeakMap()).set(stream, { api, maxRequestBytes });
-  return stream;
-}
-
-export function audioInputRequestLimit(stream: object | undefined) {
-  return stream && store[audioStreamsKey]?.get(stream)?.maxRequestBytes;
-}
-
-export function resolveAudioInputApi(
-  stream: object | undefined,
-  model: Model,
-  hasTools?: boolean,
-): AudioInputApi | undefined {
-  const api = stream && store[audioStreamsKey]?.get(stream)?.api;
-  return typeof api === "function" ? api(model, hasTools) : api;
-}
-
-export function inheritAudioInputStream<T extends StreamFn>(
-  wrapper: T,
-  source: object | undefined,
-): T {
-  const streams = store[audioStreamsKey];
-  const route = source && streams?.get(source);
-  if (streams && route && !streams.has(wrapper)) {
-    streams.set(wrapper, route);
-  }
-  return wrapper;
-}
-
-const REQUEST_BODY = Symbol.for("openclaw.ai.modelRequestBody");
+const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
 export function markModelPayloadObserver<T extends object>(
@@ -129,6 +26,7 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
 
 export type EncodedModelRequestBody = {
   body: Uint8Array<ArrayBuffer>;
+  digest?: string;
   stream: boolean;
   // Values from these exact bytes, when the encoder already decoded them.
   serializedFields?: Readonly<Record<string, unknown>>;
@@ -231,7 +129,6 @@ type FinalizeModelRequestPayload = (payload: unknown) => unknown;
 type ModelRequestBodyState = {
   enabled?: boolean;
   hasFinalPolicy?: boolean;
-  requireHttp?: boolean;
   reportsBytes?: boolean;
   encode?: (
     payload: unknown,
@@ -240,7 +137,19 @@ type ModelRequestBodyState = {
   // A transport can change a request field on retry without rebuilding the payload.
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
+  onRequestDigest?: (digest?: string) => void;
 };
+
+// When two attempts encode the same rejected request, the transport must
+// surface the same bounded diagnostic. The next offer can depend on its field.
+export function rejectedModelRequestError(
+  message: string,
+  failure: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
+): Error {
+  const { errorCode, errorType, errorBody } = failure;
+  const error = Object.assign(new Error(message), { errorCode, errorType, errorBody });
+  return linkProviderFailure(error, failure);
+}
 
 export function modelRequestBodyState(
   options: object,
@@ -327,6 +236,7 @@ export function prepareModelRequestBody(
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
   return async (payload: unknown) => {
+    state.onRequestDigest?.();
     let calls = 0;
     let active = true;
     let failed = false;
@@ -378,6 +288,7 @@ export function prepareModelRequestBody(
       active = false;
     }
     const body = encoded.body;
+    state.onRequestDigest?.(encoded.digest ?? sha256Hex(body));
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);
     return {

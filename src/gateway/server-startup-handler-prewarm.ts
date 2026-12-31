@@ -8,6 +8,7 @@ import { scheduleGatewayIdleTask, type GatewayIdleTaskHandle } from "./server-id
 import type { GatewayStartupTrace } from "./server-startup-trace.js";
 
 const GATEWAY_HANDLER_PREWARM_RETRY_DELAY_MS = 250;
+const GATEWAY_TEMPLATE_PREWARM_RETRY_DELAY_MS = 2_000;
 
 type GatewayHandlerPrewarmItem = {
   name: string;
@@ -167,6 +168,7 @@ export function scheduleGatewayPrewarm(
   params: Parameters<typeof scheduleGatewayHandlerPrewarm>[0],
 ): GatewayIdleTaskHandle[] {
   const hasIoPressure = createHostIoPressureProbe();
+  let deferredTemplates = false;
   const shouldDeferTemplates = () =>
     isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0;
   const templatePrewarmError = "post-ready sandbox dependency prewarm failed";
@@ -178,19 +180,24 @@ export function scheduleGatewayPrewarm(
       id: "startup:dependency-template-prewarm",
       scheduler: params.scheduler,
       delayMs: 0,
-      retryDelayMs: 60_000,
-      repeatDelayMs: 60_000,
+      retryDelayMs: GATEWAY_TEMPLATE_PREWARM_RETRY_DELAY_MS,
+      repeatDelayMs: () => (deferredTemplates ? GATEWAY_TEMPLATE_PREWARM_RETRY_DELAY_MS : 60_000),
       isClosing: () => false,
       isBusy: shouldDeferTemplates,
       waitForReady: params.waitForPostReadyWork,
       run: async (signal) => {
+        deferredTemplates = false;
         const { prewarmLocalWorkspaceTemplates } =
           await import("./worker-environments/local-workspace-prewarm.js");
         signal.throwIfAborted();
         await prewarmLocalWorkspaceTemplates({
           getConfig: params.getConfig,
           signal,
-          shouldDefer: async () => shouldDeferTemplates() || (await hasIoPressure()),
+          shouldDefer: async () => {
+            const deferred = shouldDeferTemplates() || (await hasIoPressure());
+            deferredTemplates ||= deferred;
+            return deferred;
+          },
         }).catch((error: unknown) => {
           signal.throwIfAborted();
           params.log.warn(`${templatePrewarmError}: ${String(error)}`);

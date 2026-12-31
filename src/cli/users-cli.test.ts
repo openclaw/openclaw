@@ -67,6 +67,29 @@ it.each([
   },
 );
 
+it.each([undefined, null, {}, { profiles: null }, { profiles: "invalid" }])(
+  "rejects malformed users.list replies %j before writing output",
+  async (response) => {
+    const { output, run } = createProgram(response);
+    const message =
+      "Gateway users.list reply did not include a profiles array. Try again, or contact the Gateway administrator if the problem persists.";
+    for (const flags of [[], ["--json"]]) {
+      await expect(run("list", ...flags)).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+      expect(output).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("prints a valid empty users list as JSON", async () => {
+  const { output, run } = createProgram({ profiles: [] });
+  await run("list", "--json");
+  expect(output.mock.calls).toEqual([['{\n  "profiles": []\n}\n']]);
+});
+
 it("prints the complete merge result as JSON", async () => {
   const result = { profile: { id: "p-survivor", emails: [] }, movedAliasKinds: ["channel"] };
   const { output, run } = createProgram(result);

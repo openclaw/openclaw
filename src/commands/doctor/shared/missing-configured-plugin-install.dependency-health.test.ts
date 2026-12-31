@@ -73,7 +73,7 @@ function refuseMarkerCleanup(markerPath: string, failure: Error) {
   );
 }
 
-function createReplacement(rootDir: string, pluginId: string, packageName = pluginId) {
+function createReplacement(rootDir: string, pluginId: string, packageName: string) {
   fs.mkdirSync(rootDir, { recursive: true });
   createColdPluginFixture({ rootDir, pluginId, packageName });
 }
@@ -242,12 +242,17 @@ it.each([
       },
     ]);
     const issue = expectDefined(issues[0], "dependency health issue");
-    expect(healthFinding(issue)).toMatchObject({
-      target: pluginId,
-      source: "npm",
-      message: expect.stringContaining("required-runtime"),
-      fixHint: `Run \`openclaw plugins install npm:dependency-plugin@${scenario === "resolved-spec" ? "1.2.3" : "1.0.0"} --force\` to reinstall the configured plugin package.`,
-    });
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    try {
+      expect(healthFinding(issue)).toMatchObject({
+        target: pluginId,
+        source: "npm",
+        message: expect.stringContaining("required-runtime"),
+        fixHint: `Run \`openclaw plugins install npm:dependency-plugin@${scenario === "resolved-spec" ? "1.2.3" : "1.0.0"} --force\` to reinstall the configured plugin package.`,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(repairEffect(issue)).toMatchObject({
       kind: "package",
       action: "would-repair-configured-plugin-dependencies",

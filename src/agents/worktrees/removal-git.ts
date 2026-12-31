@@ -42,6 +42,7 @@ import {
   RETIRED_CHECKOUT_YIELD,
   type RetiredCheckoutBacklog,
 } from "./retired-worktree-cleanup-contract.js";
+import { BTRFS_SUPER_MAGIC } from "./retired-worktree-process-use.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -183,6 +184,15 @@ export async function deleteRetiredCheckout(
   } finally {
     deletingCheckouts.delete(key);
   }
+}
+
+export async function isBtrfsSubvolume(directory: string): Promise<boolean> {
+  const stat = await fs.lstat(directory).catch(missingPathOrThrow);
+  return (
+    stat?.isDirectory() === true &&
+    stat.ino === 256 &&
+    (await fs.statfs(directory).catch(missingPathOrThrow))?.type === BTRFS_SUPER_MAGIC
+  );
 }
 
 function missingPathOrThrow(error: unknown): undefined {

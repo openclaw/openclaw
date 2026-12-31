@@ -15,7 +15,14 @@ type SqliteSnapshotStage =
   | "hash"
   | "published-integrity";
 
+export type SqliteSnapshotSourceIndex = {
+  table: string;
+  name: string;
+  columns: readonly [string, string];
+};
+
 export type CreateVerifiedSqliteSnapshotOptions = {
+  sourceIndex?: SqliteSnapshotSourceIndex;
   sourcePath: string;
   targetPath: string;
   sourceAcquisition?: {
@@ -33,6 +40,11 @@ export type CreateVerifiedSqliteSnapshotOptions = {
   preserveRowIds?: boolean;
   integrity?: SqliteIntegrityCheckOptions;
   transform?: (database: DatabaseSync) => void | Promise<void>;
+  captureSource?: {
+    stage: () => Promise<void>;
+    validate: () => Promise<void>;
+    captureSource: (begin: () => void, rollback: () => void) => Promise<void>;
+  };
   validate?: SqliteSnapshotValidator;
   deferPublishedContentCheck?: boolean;
 };

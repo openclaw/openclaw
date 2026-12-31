@@ -18,7 +18,7 @@ import { buildSlackCompleteBlocksFallbackText } from "../../blocks-fallback.js";
 import { slackSetupPlugin } from "../../channel.setup.js";
 import type { SlackSendResult } from "../../send-results.js";
 import type * as SlackStreaming from "../../streaming.js";
-import { getSlackSessionRuns } from "../session-run-targets.js";
+import { getSlackSessionRuns, hasAddressedSlackSessionRun } from "../session-run-targets.js";
 import {
   checkpoint,
   nativeChunks,
@@ -982,20 +982,24 @@ it("tracks a first-mode root publisher without a status thread", async () => {
 it.each([false, true])(
   "retains queued publisher ownership until settlement (executed: %s)",
   async (executed) => {
-    const prepared = createPreparedSlackMessage({
-      turnAdoptionLifecycle: {
-        admission: "exclusive",
-        onAdopted: noopAsync,
-        onDeferred: () => {},
-        onAbandoned: () => {},
+    const prepared: Parameters<typeof dispatchPreparedSlackMessage>[0] = createPreparedSlackMessage(
+      {
+        ctxPayload: { ChatType: "channel", MentionSource: "explicit_bot" },
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted: noopAsync,
+          onDeferred: () => {},
+          onAbandoned: () => {},
+        },
       },
-    });
+    );
     const address = { channelId: "C123", threadTs: THREAD_TS };
     mockedReplyOptionEvents = [
       checkpoint(async () => {
         expect(
           getSlackSessionRuns(prepared.ctx, address).map(({ route }) => route.sessionKey),
         ).toEqual([prepared.route.sessionKey]);
+        expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(true);
         capturedReplyOptions?.turnAdoptionLifecycle?.onDeferred?.();
       }),
     ];
@@ -1003,16 +1007,19 @@ it.each([false, true])(
     expect(getSlackSessionRuns(prepared.ctx, address).map(({ route }) => route.sessionKey)).toEqual(
       [prepared.route.sessionKey],
     );
+    expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(false);
     const endQueuedRun = executed
       ? capturedReplyOptions?.queuedDeliveryCorrelations?.[0]?.begin()
       : undefined;
     await capturedReplyOptions?.turnAdoptionLifecycle?.onSettled?.();
     expect(getSlackSessionRuns(prepared.ctx, address)).toHaveLength(executed ? 1 : 0);
+    expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(executed);
     expect(getSlackSessionRuns({ ...prepared.ctx }, address)).toHaveLength(executed ? 1 : 0);
     const restarted = createPreparedSlackMessage();
     expect(getSlackSessionRuns(restarted.ctx, address)).toEqual([]);
     endQueuedRun?.();
     expect(getSlackSessionRuns(prepared.ctx, address)).toEqual([]);
+    expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(false);
   },
 );
 
@@ -2386,26 +2393,31 @@ it.each([
   },
 );
 
-it.each([
-  { turn: "explicit mention", mention: { MentionSource: "explicit_bot" }, records: true },
-  { turn: "passive room turn", mention: { MentionSource: "none" }, records: false },
-])(
-  "records thread participation while a failing $turn runs only when addressed",
-  async ({ mention, records }) => {
-    let recordedWhileRunning: unknown[][] = [];
+it.each(["explicit_bot", "none"])(
+  "does not persist an unanswered turn's participation (%s)",
+  async (MentionSource) => {
+    const prepared: PreparedSlackMessage = createPreparedSlackMessage({
+      ctxPayload: { ChatType: "channel", MentionSource },
+      eventScope: { teamId: "T1", client: {} },
+    });
+    const address = { channelId: "C123", threadTs: THREAD_TS, eventScope: prepared.eventScope };
     mockedReplyOptionEvents = [
       checkpoint(async () => {
-        recordedWhileRunning = [...recordSlackThreadParticipationMock.mock.calls];
+        expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(
+          MentionSource === "explicit_bot",
+        );
+        expect(
+          hasAddressedSlackSessionRun(prepared.ctx, {
+            ...address,
+            eventScope: { teamId: "T2" },
+          }),
+        ).toBe(false);
+        expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
       }),
     ];
     mockedDispatchError = new Error("agent dispatch failed");
-    await expect(dispatch({ ctxPayload: { ChatType: "channel", ...mention } })).rejects.toThrow(
-      "agent dispatch failed",
-    );
-    const expected = records
-      ? [["default", "C123", THREAD_TS, { agentId: "agent-1", teamId: undefined }]]
-      : [];
-    expect(recordedWhileRunning).toEqual(expected);
-    expect(recordSlackThreadParticipationMock.mock.calls).toEqual(expected);
+    await expect(dispatchPreparedSlackMessage(prepared)).rejects.toThrow("agent dispatch failed");
+    expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(false);
+    expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
   },
 );

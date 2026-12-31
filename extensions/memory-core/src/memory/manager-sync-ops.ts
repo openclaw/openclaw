@@ -24,6 +24,7 @@ import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
   canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
+  isScopeOnlyMismatch,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -36,8 +37,8 @@ const log = createSubsystemLogger("memory");
 export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected readonly automaticRebuildNotice: { sequence: number; warning: string };
   private cacheRetireSince?: number;
-  protected constructor(notice?: { sequence: number; warning: string }) {
-    super();
+  protected constructor(notice?: { sequence: number; warning: string }, cliSignal?: AbortSignal) {
+    super(cliSignal);
     this.automaticRebuildNotice = notice ?? { sequence: 0, warning: "" };
   }
 
@@ -97,6 +98,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   ) {
     return createEmbeddingProvider({
       createProvider,
+      ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...(this.acquireLocalService ? { acquireLocalService: this.acquireLocalService } : {}),
@@ -169,6 +171,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
+    this.cliSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
     let needsFullReindex = Boolean(params?.force && !hasTargetSessionRequest);
     const isSearchBootstrap = params?.reason === "search-bootstrap";
@@ -178,6 +181,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     const progress = params?.progress ? this.createSyncProgress(params.progress) : undefined;
     let hasTargetArchiveFiles = hasTargetSessionRequest;
     let recoveringSessionFullRetry = false;
+    const sessionsPaused =
+      !this.sources.has("sessions") && this.settings.sources.includes("sessions");
     let syncingSources = false;
     const cacheWrittenSince = this.cacheRetireSince ?? Date.now();
     let memoryPublished = false;
@@ -198,6 +203,16 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
         }
+      } else if (!this.sources.has("sessions") && params?.reason === "reconcile") {
+        const rows = await this.database.readSourceState({ source: "sessions" });
+        if (rows.length > 0) {
+          const entries = await this.listSessionCorpusEntries();
+          const retained = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+          if (this.database.facts.hasVectorTable) {
+            await this.ensureVectorReady();
+          }
+          await this.deleteStaleSourceFiles("sessions", rows, retained);
+        }
       }
       this.assertFtsOnlySyncAllowed();
 
@@ -209,6 +224,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         });
       }
       const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
+      this.cliSignal?.throwIfAborted();
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
@@ -239,12 +255,19 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
-        configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+        providerRebuildFrom: this.syncProviderGeneration
+          ? this.syncProviderGeneration.kind === "semantic"
+            ? this.syncProviderGeneration.runtime?.indexRebuildFrom
+            : undefined
+          : this.providerRuntime?.indexRebuildFrom,
+        documentPrefix: this.settings.inputFormat?.document,
+        configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
         chunkOverlap: this.settings.chunking.overlap,
         vectorReady,
         hasIndexedChunks,
+        hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
       });
       if (
@@ -355,7 +378,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         if (params?.reason !== "cli") {
           this.recordAutomaticRebuild();
         }
-        await this.runInPlaceReindex(progress);
+        const preserveSessions =
+          sessionsPaused &&
+          (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
+        await this.runInPlaceReindex(progress, preserveSessions);
         return;
       }
 
@@ -398,6 +424,13 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const shouldFallback = isMemoryEmbeddingOperationError(err);
       if (shouldFallback) {
         this.endSyncProviderGeneration();
+        if (
+          sessionsPaused &&
+          this.settings.fallback !== "none" &&
+          (await this.database.readSourceState({ source: "sessions" })).length > 0
+        ) {
+          throw err;
+        }
       }
       const activated = shouldFallback && (await this.activateFallbackProvider(reason));
       if (activated) {
@@ -496,6 +529,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async activateFallbackProvider(reason: string): Promise<boolean> {
+    this.cliSignal?.throwIfAborted();
     if (this.closed) {
       return false;
     }

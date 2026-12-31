@@ -1,4 +1,5 @@
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import { resolveConfiguredAgentIdSelector } from "../../agents/agent-scope.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
@@ -10,6 +11,7 @@ import {
 } from "../../state/agent-database-admission.js";
 import {
   resolveRequestedSessionAgentId,
+  resolveRequestedSessionReadAgentSelector,
   resolveSessionCreateAgentId,
 } from "../session-request-agent.js";
 import {
@@ -84,10 +86,17 @@ export function startupReadAgents(method: string, requestParams: unknown, cfg: O
   const targets = resolveDirectSessionTargets(method, requestParams);
   if (targets.length > 0) {
     return targets.flatMap((target) => {
+      const selector =
+        method === "sessions.resolve"
+          ? resolveRequestedSessionReadAgentSelector(cfg, target.agentId)
+          : undefined;
+      if (selector && !selector.ok) {
+        return [];
+      }
       const resolved = resolveRequestedSessionAgentId(
         cfg,
         target.sessionKey,
-        target.agentId,
+        selector?.value ?? target.agentId,
         "read",
       );
       return resolved.ok
@@ -105,6 +114,10 @@ export function startupReadAgents(method: string, requestParams: unknown, cfg: O
       respond: () => {},
     });
     return resolved ? [resolved.agentId] : [];
+  }
+  if (agentId && (method === "sessions.list" || method === "sessions.resolve")) {
+    const resolved = resolveConfiguredAgentIdSelector(cfg, agentId);
+    return resolved === undefined ? [] : [resolved];
   }
   return agentId ? [agentId] : listAgentIds(cfg);
 }

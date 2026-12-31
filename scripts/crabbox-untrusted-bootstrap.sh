@@ -44,11 +44,11 @@ fi
 case "$(/usr/bin/uname -m)" in
   x86_64)
     node_arch="x64"
-    node_sha256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+    node_sha256="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
     ;;
   aarch64 | arm64)
     node_arch="arm64"
-    node_sha256="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e"
+    node_sha256="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
     ;;
   *)
     echo "unsupported architecture: $(/usr/bin/uname -m)" >&2

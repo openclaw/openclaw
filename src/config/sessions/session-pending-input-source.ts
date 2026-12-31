@@ -1,5 +1,6 @@
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
@@ -11,6 +12,7 @@ import {
   parseSessionPendingInputMessage,
   readSessionPendingInputEndCause,
 } from "./session-pending-input-value.js";
+import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
@@ -22,7 +24,13 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
-  registeredRun?: RegisteredRunOccurrence,
+  {
+    registeredRun,
+    requesterSettleOnly,
+  }: {
+    registeredRun?: RegisteredRunOccurrence;
+    requesterSettleOnly?: true;
+  } = {},
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
@@ -48,6 +56,7 @@ async function readPendingInputSource<T>(
               idempotencyKey,
               pendingOnly,
               includeCompletion,
+              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -83,6 +92,7 @@ async function readPendingInputSource<T>(
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
           registeredRun,
+          requesterSettleOnly,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -116,7 +126,28 @@ export function hasRegisteredRunInput(
     false,
     ({ committed }) =>
       committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
-    registeredRun,
+    { registeredRun },
+  );
+}
+
+export async function hasCommittedRequesterSettleInput(
+  scope: PendingInputScope,
+  idempotencyKey: string,
+): Promise<boolean> {
+  return (
+    (await readPendingInputSource(
+      scope,
+      idempotencyKey,
+      false,
+      false,
+      ({ current, pending, committed, committedRequesterSettle }) =>
+        current &&
+        !pending &&
+        (committedRequesterSettle === true ||
+          (committed?.provenance?.sourceTool === "subagent_settle" &&
+            readMessageIdempotencyKey(committed) === idempotencyKey)),
+      { requesterSettleOnly: true },
+    )) ?? false
   );
 }
 
@@ -135,19 +166,81 @@ export async function readQueuedWriterInputForYieldedSession(
   ) {
     return undefined;
   }
-  return readPendingInputSource(
-    { ...scope, sessionId: entry.sessionId },
-    `${writer}:user`,
-    true,
-    false,
-    ({ current, pending }) =>
-      current &&
-      pending?.run_id === writer &&
-      pending.state === "queued" &&
-      pending.consumed_event_id === null
-        ? pending
-        : undefined,
+  return readQueuedRunInput({ ...scope, sessionId: entry.sessionId }, writer);
+}
+
+function readQueuedRunInput(scope: PendingInputScope, runId: string) {
+  return readPendingInputSource(scope, `${runId}:user`, true, false, ({ current, pending }) =>
+    current &&
+    pending?.run_id === runId &&
+    pending.state === "queued" &&
+    pending.consumed_event_id === null
+      ? pending
+      : undefined,
   );
+}
+
+export function assertFailedSubagentInput(
+  row: SessionPendingInputRow,
+  sessionId: string,
+  message: string,
+) {
+  if (
+    row.session_id !== sessionId ||
+    parseSessionPendingInputMessage(row.message_json).content !== message
+  ) {
+    throw new Error("Retry requires the original unread task input in this conversation.");
+  }
+}
+
+export async function readUnreadSubagentTask(
+  scope: PendingInputScope,
+  taskRunId: string,
+  mode: "queued" | "failed" = "queued",
+) {
+  const row =
+    mode === "queued"
+      ? await readQueuedRunInput(scope, taskRunId)
+      : await readPendingInputSource(
+          scope,
+          taskRunId + ":user",
+          true,
+          true,
+          ({ current, pending, completion }) =>
+            current &&
+            !completion &&
+            pending?.run_id === taskRunId &&
+            pending.state === "cancelled" &&
+            pending.end_cause === "failed" &&
+            pending.consumed_event_id === null
+              ? pending
+              : undefined,
+        );
+  if (!row) {
+    return undefined;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json);
+  const { content, provenance } = message;
+  if (
+    mode === "failed" &&
+    (typeof content !== "string" ||
+      readMessageIdempotencyKey(message) !== row.idempotency_key ||
+      message["__openclaw"]?.media !== undefined)
+  ) {
+    return undefined;
+  }
+  if (
+    provenance?.sourceTool
+      ? provenance.sourceTool !== "sessions_spawn"
+      : row.origin_source_json !== null
+  ) {
+    return undefined;
+  }
+  const text = extractTextFromChatContent(content, {
+    joinWith: "\n",
+    normalizeText: (value) => value,
+  });
+  return text ? { row, text } : undefined;
 }
 
 export function readSessionSubmittedInput(

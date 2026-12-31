@@ -87,6 +87,7 @@ struct OpenClawChatComposer: View {
     let userAccent: Color?
     let composerChrome: OpenClawChatView.ComposerChrome
     let isComposerEnabled: Bool
+    var allowsOfflineDraft = false
     let isAttachmentInputEnabled: Bool
     let messagePlaceholder: String?
     var compactMessagePlaceholder: String?
@@ -126,7 +127,7 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
-    @State private var focusedEditor: UITextView?
+    @State var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
     @State private var slashCommandColumnWidth: CGFloat = 0
@@ -188,7 +189,9 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
-            self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
+            #if !os(iOS)
+            self.viewModel.inlineComposerNotice.map(ChatComposerRestoredNotice.init)
+            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -319,12 +322,17 @@ struct OpenClawChatComposer: View {
     #else
     private var platformComposer: some View {
         self.styledComposer
+            .onDrop(of: [.image], isTargeted: nil) { providers in
+                guard self.isAttachmentInputEnabled else { return false }
+                return OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel)
+                    .addDroppedImages(providers) != nil
+            }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
-            .onChange(of: self.isComposerEnabled) { _, isEnabled in
-                if !isEnabled {
-                    self.isFocused = false
-                    self.setSlashPanelPresented(false)
-                }
+            .onChange(of: self.canEditDraft) { _, canEdit in
+                if !canEdit { self.isFocused = false }
+            }
+            .onChange(of: self.isComposerEnabled) { _, _ in
+                self.updateSlashPopoverPresentation()
             }
             .onChange(of: self.isAttachmentInputEnabled) { _, isEnabled in
                 if !isEnabled {
@@ -377,10 +385,6 @@ struct OpenClawChatComposer: View {
 
     private var recorderLifecycleComposer: some View {
         self.platformComposer
-            .onChange(of: self.voiceNoteControl?.recorder.completedRecording) { _, recording in
-                guard recording != nil else { return }
-                self.stageCompletedVoiceNoteIfNeeded()
-            }
             .onChange(of: self.voiceNoteControl?.recorder.ownsPendingChatAttachment) { _, _ in
                 self.viewModel.attachmentOwnerActivityChanged()
             }
@@ -409,7 +413,6 @@ struct OpenClawChatComposer: View {
             }
             .onAppear {
                 self.viewModel.attachmentOwnerActivityChanged()
-                self.stageCompletedVoiceNoteIfNeeded()
             }
             .onDisappear {
                 #if os(iOS)
@@ -419,7 +422,7 @@ struct OpenClawChatComposer: View {
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
                 #endif
-                self.cancelActiveVoiceNoteIfNeeded()
+                self.voiceNoteControl?.recorder.interrupt()
                 self.viewModel.attachmentOwnerActivityChanged()
             }
     }
@@ -429,7 +432,7 @@ struct OpenClawChatComposer: View {
             if self.composerChrome == .clean {
                 self.cleanComposerCard
             } else {
-                if self.style == .standard, self.voiceNoteControl?.recorder.isRecording != true {
+                if self.style == .standard, self.presentedVoiceNote == nil {
                     self.composerToolbar
                 }
 
@@ -439,8 +442,8 @@ struct OpenClawChatComposer: View {
 
                 self.composerContextRows
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(recorder: voiceNoteControl.recorder)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: false)
                         .padding(self.composerPadding)
                 } else {
                     self.editor
@@ -652,7 +655,10 @@ struct OpenClawChatComposer: View {
     }
 
     private var showsAttachmentsStrip: Bool {
-        self.style == .standard
+        #if os(iOS)
+        if self.presentedVoiceNote != nil { return false }
+        #endif
+        return self.style == .standard
             && (!self.viewModel.composerAttachments.isEmpty || !self.viewModel.composerPreparingAttachments.isEmpty)
     }
 
@@ -660,7 +666,7 @@ struct OpenClawChatComposer: View {
         ChatComposerSection { self.editorContent }
             #if os(iOS)
                 .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
-                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
+                    .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
                 }
                 .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
                     self.postSlashCommandsStatus(unavailable: unavailable)
@@ -775,13 +781,10 @@ struct OpenClawChatComposer: View {
                 self.composerContextRows
                 #endif
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(
-                        recorder: voiceNoteControl.recorder,
-                        embedded: true)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: true)
                         #if os(iOS)
-                            .padding(.horizontal, CleanChatComposerMetrics.footerInlineInset)
-                            .padding(.vertical, CleanChatComposerMetrics.footerBlockInset)
+                            .padding(CleanChatComposerMetrics.collapsedControlInset)
                         #endif
                 } else {
                     self.editor
@@ -922,9 +925,15 @@ struct OpenClawChatComposer: View {
             #elseif os(iOS)
             ChatComposerTextViewIOS(
                 text: self.inputText,
+                mentionPicks: self.inputModel?.composerMentionPicks ?? [],
+                onMentionEdit: { text, picks in
+                    guard let model = self.inputModel else { return }
+                    model.input = text
+                    if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
+                },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
-                isEnabled: self.isComposerEnabled,
+                isEnabled: self.canEditDraft,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
@@ -932,6 +941,7 @@ struct OpenClawChatComposer: View {
                     self.focusedEditor = editor
                     self.isFocused = editor != nil
                 },
+                panels: self.composerPanels,
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
                 },
@@ -1574,6 +1584,14 @@ extension OpenClawChatComposer {
     }
 
     private var textMaxHeight: CGFloat {
+        #if os(iOS)
+        if self.dynamicTypeSize.isAccessibilitySize {
+            let statuses = self.viewModel.composerStatuses
+            if statuses.pill != nil || (self.isFocused && statuses.strip?.id == OpenClawChatStatus.restoredDraftID) {
+                return self.scaledBodyLineHeight * (self.viewModel.replyTarget == nil ? 2 : 1)
+            }
+        }
+        #endif
         #if os(macOS)
         if self.isDesktopLayout {
             return 160
@@ -1624,6 +1642,10 @@ extension OpenClawChatComposer {
         self.composerChrome == .clean ? .leading : .topLeading
     }
 
+    var canEditDraft: Bool {
+        self.isComposerEnabled || self.allowsOfflineDraft
+    }
+
     var canSendMessage: Bool {
         guard let inputModel else { return false }
         return self.isComposerEnabled
@@ -1636,27 +1658,49 @@ extension OpenClawChatComposer {
                 inputModel.composerAttachments.isEmpty && inputModel.composerPreparingAttachments.isEmpty)
     }
 
-    private func stageCompletedVoiceNoteIfNeeded() {
-        guard let recorder = voiceNoteControl?.recorder,
-              let recording = recorder.claimCompletedRecording()
-        else { return }
-
-        let viewModel = self.viewModel
-        Task {
-            await viewModel.addVoiceNoteAttachment(
-                fileURL: recording.fileURL,
-                durationSeconds: recording.durationSeconds)
-            recorder.completeStaging(recording)
-        }
+    private var presentedVoiceNote: OpenClawVoiceNoteRecorder? {
+        guard let recorder = voiceNoteControl?.recorder else { return nil }
+        return recorder.ownsPendingChatAttachment && !recorder.isRequestingPermission ? recorder : nil
     }
 
-    private func cancelActiveVoiceNoteIfNeeded() {
-        guard let recorder = voiceNoteControl?.recorder,
-              recorder.isRecording || recorder.isRequestingPermission
+    private func voiceNoteRow(_ recorder: OpenClawVoiceNoteRecorder, embedded: Bool) -> some View {
+        #if os(iOS)
+        PhoneVoiceNoteRecordingRow(
+            recorder: recorder,
+            canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
+                .canSendSeparateAttachment,
+            sessionKey: self.viewModel.sessionKey,
+            send: { self.finishVoiceNote(recorder) })
+        #else
+        OpenClawVoiceNoteRecordingRow(
+            recorder: recorder,
+            embedded: embedded,
+            finish: { self.finishVoiceNote(recorder) })
+        #endif
+    }
+
+    private func finishVoiceNote(_ recorder: OpenClawVoiceNoteRecorder) {
+        #if os(iOS)
+        guard self.isComposerEnabled, self.isAttachmentInputEnabled, self.viewModel.canSendSeparateAttachment
         else { return }
-        // The app-owned recorder outlives this view. Release the microphone
-        // when its only recording UI disappears so capture never runs hidden.
-        recorder.cancel()
+        #endif
+        if recorder.isRecording { recorder.finish() }
+        guard let recording = recorder.claimCompletedRecording() else { return }
+        let model = self.viewModel
+        Task {
+            #if os(iOS)
+            let accepted = await model.sendVoiceNote(recording)
+            #else
+            let accepted = await model.addVoiceNoteAttachment(
+                fileURL: recording.fileURL,
+                durationSeconds: recording.durationSeconds)
+            #endif
+            if accepted {
+                recorder.completeStaging(recording)
+            } else {
+                recorder.restoreUnsentRecording(recording)
+            }
+        }
     }
 
     private var placeholderText: String {

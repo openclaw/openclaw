@@ -249,6 +249,7 @@ export function createControlledWorkerCompiler(
   directory: string,
   env: NodeJS.ProcessEnv,
   runtime: "node" | "bun" = "node",
+  declarations: string[] = [],
 ) {
   const input = writeFixture(directory, "worker-input.mjs", "export const fixture = true;\n");
   const receipt = path.join(directory, "fixture-compilers.jsonl");
@@ -264,7 +265,7 @@ export function createControlledWorkerCompiler(
     }
   `,
   );
-  const args = (generation: string) => [compiler, generation, input, receipt];
+  const args = (generation: string) => [compiler, generation, input, receipt, ...declarations];
   return {
     args,
     intercept(generation: string, onLaunch?: () => void) {
@@ -349,7 +350,7 @@ export function fixtureFileBeforeSettlement(
   return Promise.race([receipts.waitFor(filename, expected ?? "written"), settled]);
 }
 
-function writeWorkerProbe(
+export function writeWorkerProbe(
   directory: string,
   source: string,
   provide = "",
@@ -483,7 +484,7 @@ export function workerProbe(
           const [archiveUrl] = Worker.mock.calls.at(-1);
           expect(archiveUrl.href.endsWith(sourceMode ? '.ts' : '.js')).toBe(true);
           if (!sourceMode) expect(fileURLToPath(archiveUrl).startsWith(fileURLToPath(new URL('../', generation)))).toBe(true);
-          expect(tuiUrls).toHaveLength(6);
+          expect(tuiUrls).toHaveLength(7);
           expect(setupUrls).toHaveLength(2);
           expect(scriptUrl.endsWith(sourceMode ? '.mts' : '.js')).toBe(true);
           for (const url of [...tuiUrls,...setupUrls,retentionUrl]) {

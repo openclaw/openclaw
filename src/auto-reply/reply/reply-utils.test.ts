@@ -277,7 +277,7 @@ it("waits until minChars before idle flush", async () => {
 });
 
 const mediaUrls = ["https://example.com/a.png"];
-type FlushCase = [string, ReplyPayload[], ReplyPayload[]?, Partial<BlockStreamingCoalescing>?];
+type FlushCase = [string, ReplyPayload[], Partial<BlockStreamingCoalescing>?];
 it.each<FlushCase>([
   [
     "preserves notice markers",
@@ -285,18 +285,17 @@ it.each<FlushCase>([
       { text: "Compacting context...", isCompactionNotice: true },
       { text: "Model Fallback: openai/gpt-5.5", isFallbackNotice: true },
     ],
-    undefined,
     { joiner: "\n\n" },
   ],
   [
     "separates changed reply targets",
     [{ text: "Unthreaded caption" }, { mediaUrls, replyToId: "thread-2" }],
   ],
-])("%s", async (_name, payloads, expected, config) => {
+])("%s", async (_name, payloads, config) => {
   const { flushes, coalescer } = createCoalescer(config);
   payloads.forEach((payload) => coalescer.enqueue(structuredClone(payload)));
   await coalescer.flush({ force: true });
-  expect(flushes).toEqual(expected ?? payloads);
+  expect(flushes).toEqual(payloads);
   coalescer.stop();
 });
 

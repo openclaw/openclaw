@@ -11,6 +11,9 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
@@ -40,7 +43,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -106,6 +108,8 @@ const catalog = {
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
+        runsOut: "Runs out ~{time}",
+        runsOutHint: "Runs out around {time} at this pace. Resets {reset}.",
         usageCredits: "Usage credits",
         budgetValue: "{used} of {limit}",
         limitFiveHour: "5-hour",
@@ -140,6 +144,14 @@ const catalog = {
         "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
+      recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
+      recordingMainChatOnly:
+        "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
+      recordingAudio: "Recording…",
+      stopRecording: "Stop recording",
+      recordingLimit: "Recording stopped at the attachment size limit.",
       microphoneInput: "Microphone input",
       microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
@@ -158,6 +170,7 @@ const catalog = {
       splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
       splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
+      dictationDeferred: "Dictation isn’t available in external sessions.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
@@ -187,6 +200,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      cleanupFailed:
+        "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
+      verificationFailed:
+        "Couldn’t check saved messages in this browser. Reload and review them before sending again.",
       removeFailed:
         "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
       discardFailed:
@@ -208,6 +225,13 @@ const catalog = {
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
+      destinationMismatch:
+        "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      recordingDestinationUnknown:
+        "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -234,7 +258,8 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
-        applyingSettings: "Applying session settings",
+        waitingForAutomation: "Waiting for automation to finish",
+        waitingForBackground: "Waiting for background work to finish",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
@@ -242,7 +267,6 @@ const catalog = {
         paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
-        sending: "Sending…",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
@@ -276,6 +300,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
@@ -287,17 +312,6 @@ const catalog = {
       selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
-      dictationContextRejected:
-        "The message and chat history are too large even without audio. Shorten the message or start a new chat.",
-      dictationSizeRejected:
-        "The recording didn’t fit in the full request. It wasn’t sent to the model. You can send the transcript again as text.",
-      dictationTooLarge: "Recording too large to send",
-      dictationTooLargeChoice:
-        "The full recording won’t fit with this message. Nothing was sent. Keep the transcript as a draft or send it without audio.",
-      sendTextOnly: "Send text only",
-      keepDraft: "Keep draft",
-      dictationResend:
-        "Audio delivery wasn’t confirmed. Check the conversation before sending the transcript again as text.",
       disconnected: "Reconnect to continue.",
       newSessionBusy:
         "Wait for the current reply and queued messages before starting a new session.",
@@ -315,29 +329,11 @@ const catalog = {
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
-    outboxRecoveryReviewTitle: "Review in this session?",
-    outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
-    outboxRecoveryRestore: "Restore",
-    outboxRecoveryConflict:
-      "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
     outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
-    outboxRecoveryDraft: "Draft",
-    outboxRecoveryQueued: "Unsent",
-    outboxRecoverySource: "from {chat}",
-    outboxRecoveryUpdated: "Last updated {time}",
-    outboxRecoveryGoal: "Includes an unsent goal change",
-    outboxRecoveryReply: "Reply to: {text}",
-    outboxRecoveryAttachments: "Attachments: {files}",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
-    outboxRecoveryDelete: "Delete",
-    outboxRecoveryDeleteTitle: "Delete this saved copy?",
-    outboxRecoveryDeleteConfirm:
-      "This removes the draft and any saved messages or attachments shown with it from this browser. It cannot be undone. Messages already sent to a session won’t be deleted.",
-    outboxRecoveryDeleteConflict:
-      "This saved copy changed while you were reviewing it. Nothing was deleted. Reload and review it again.",
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",

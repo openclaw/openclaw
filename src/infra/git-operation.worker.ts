@@ -1,3 +1,4 @@
+import { workerData } from "node:worker_threads";
 import { assertSandboxStateOwnerPathCurrent } from "../agents/sandbox/state-owner-path.js";
 import { assertWorkspaceFilesystemEvidence } from "../agents/workspace-state-guard.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -7,6 +8,13 @@ import type { GitWorkerCommand, GitWorkerReply, GitWorkerResult } from "./git-wo
 import { withWorkerFsSafeNativeMode } from "./worker-fs-safe.js";
 import { workerMutationAssertion } from "./worker-mutation-authority.js";
 import { serveWorkerTasks } from "./worker-task-server.js";
+
+if (workerData === "workspace") {
+  void Promise.all([
+    import("../gateway/worker-environments/workspace-manifest-computation.runtime.js"),
+    import("../gateway/worker-environments/local-workspace-manifest-scan.js"),
+  ]).catch(() => undefined);
+}
 
 serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
   async (command, channel, control) => {
@@ -131,7 +139,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             }
             case "workspace.manifest.tree-input":
             case "workspace.reconcile.patch":
-            case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
@@ -185,7 +192,7 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "checkout.context":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
                 ({ readCheckoutGitContext }) =>
-                  readCheckoutGitContext(command.input.root, command.input.githubHost),
+                  readCheckoutGitContext(command.input, command.checkoutDiscovery),
               );
             case "pull-request.branch-comparison":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
@@ -198,16 +205,18 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
               );
             case "checkout.diff":
               return import("../sessions/session-diff.runtime.js").then(({ collectCheckoutDiff }) =>
-                collectCheckoutDiff(command.input),
+                collectCheckoutDiff(command.input, command.checkoutDiscovery),
               );
             case "checkout.baseline":
               return import("../sessions/session-diff.runtime.js").then(
-                ({ collectCheckoutDiffBaseline }) => collectCheckoutDiffBaseline(command.input),
+                ({ collectCheckoutDiffBaseline }) =>
+                  collectCheckoutDiffBaseline(command.input, command.checkoutDiscovery),
               );
           }
           throw new Error("Unsupported Git worker operation");
         },
         command.filesystemRefs,
+        command.workspaceGitBroker,
       );
       return { ok: true, value, revisionUnavailableReason: diffTiming?.revisionUnavailableReason };
     } catch (error) {

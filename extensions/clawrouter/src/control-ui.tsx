@@ -8,6 +8,7 @@ import { createTranslator } from "./i18n/index.ts";
 
 type Grant = ClawRouterPool["grants"][number];
 type Traffic = ClawRouterPool["usage"]["lanes"][number];
+type GrantTraffic = Map<string, Map<string, Traffic[]>>;
 type TrafficMetric =
   | "requests"
   | "inputTokens"
@@ -174,17 +175,20 @@ const mountPool: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function GrantCard(props: { grant: Grant; pool: ClawRouterPool; index: number }) {
+  function GrantCard(props: {
+    grant: Grant;
+    models: readonly string[];
+    trafficByProvider: GrantTraffic;
+    index: number;
+  }) {
     const traffic = createMemo(() => {
       const key = props.grant.key;
       const provider = props.grant.provider;
       if (!key || !provider) {
         return [];
       }
-      const grantKey = key.split("/").at(-1);
-      return props.pool.usage.grants.filter(
-        (row) => row.grantKey === grantKey && row.provider === provider,
-      );
+      const grantKey = key.slice(key.lastIndexOf("/") + 1);
+      return props.trafficByProvider.get(provider)?.get(grantKey) ?? [];
     });
     return (
       <article class="clawrouter-pool__grant" aria-labelledby={`clawrouter-grant-${props.index}`}>
@@ -303,9 +307,9 @@ const mountPool: ControlUiView = (container, initialContext) => {
           aria-label={t("clawrouter.grant.eligibilityLabel")}
         >
           <h4>{t("clawrouter.grant.eligibilityTitle")}</h4>
-          {props.pool.models.length ? (
+          {props.models.length ? (
             <ul class="clawrouter-pool__models">
-              <For each={props.pool.models}>
+              <For each={props.models}>
                 {(model) => (
                   <li>
                     <span>{model}</span>
@@ -332,6 +336,30 @@ const mountPool: ControlUiView = (container, initialContext) => {
   }
 
   function PoolContent(props: { pool: ClawRouterPool }) {
+    const trafficByProvider = createMemo(
+      () => {
+        const index: GrantTraffic = new Map();
+        for (const row of props.pool.usage.grants) {
+          const { provider, grantKey } = row;
+          if (!provider || grantKey === undefined) {
+            continue;
+          }
+          let byKey = index.get(provider);
+          if (!byKey) {
+            byKey = new Map();
+            index.set(provider, byKey);
+          }
+          const rows = byKey.get(grantKey);
+          if (rows) {
+            rows.push(row);
+          } else {
+            byKey.set(grantKey, [row]);
+          }
+        }
+        return index;
+      },
+      { lazy: true },
+    );
     const subscriptions = () =>
       props.pool.grants.filter((grant) => grant.kind === "subscription" || grant.kind === "oauth");
     const paidFallback = () =>
@@ -450,7 +478,14 @@ const mountPool: ControlUiView = (container, initialContext) => {
           {props.pool.grants.length ? (
             <div class="clawrouter-pool__grants">
               <For each={props.pool.grants}>
-                {(grant, index) => <GrantCard grant={grant} pool={props.pool} index={index()} />}
+                {(grant, index) => (
+                  <GrantCard
+                    grant={grant}
+                    models={props.pool.models}
+                    trafficByProvider={trafficByProvider()}
+                    index={index()}
+                  />
+                )}
               </For>
             </div>
           ) : (

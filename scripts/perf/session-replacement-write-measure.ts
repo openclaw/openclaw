@@ -297,7 +297,7 @@ async function measureMetadata(
   const fieldPatch = {
     fields: ["markedUnreadAt", "lastReadAt", "agentStatus"] as const,
     guardFields: ["markedUnreadAt", "archivedAt", "pluginOwnerId"] as const,
-    snapshotFields: ["sessionDiffBaseline"] as const,
+    returnBaseline: targetsPerPatch === 1,
   };
   const latencies: number[] = [];
   const snapshotMs: number[] = [];

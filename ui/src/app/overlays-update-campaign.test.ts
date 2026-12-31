@@ -54,7 +54,7 @@ describe("application update campaign overlays", () => {
     await flushMicrotasks();
 
     expectState({
-      updateStatusBanner: { text: expect.stringContaining("build-failed") },
+      updateStatusBanner: { text: expect.stringContaining("Couldn’t build the update") },
       recordedUpdateAttempt: { timestampMs: 62_000, status: "error", reason: "build-failed" },
     });
     expect(overlays.snapshot.updateSchedule?.campaign).toBeUndefined();
@@ -218,7 +218,7 @@ describe("application update campaign overlays", () => {
     await flushMicrotasks();
     expect(requestCalls(request, "update.status")).toHaveLength(2);
     expectState({
-      updateStatusBanner: { text: expect.stringContaining("build-failed") },
+      updateStatusBanner: { text: expect.stringContaining("Couldn’t build the update") },
     });
     expect(overlays.snapshot.updateSchedule?.campaign).toBeUndefined();
 
@@ -268,7 +268,7 @@ describe("application update campaign overlays", () => {
 
     expectState({
       updateCampaignStatusHydrated: true,
-      updateStatusBanner: { text: expect.stringContaining("build-dirty") },
+      updateStatusBanner: { text: expect.stringContaining("Git reported changes") },
     });
   });
 

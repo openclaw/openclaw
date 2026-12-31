@@ -48,6 +48,24 @@ const NOTICE = [
 ].join("\n");
 
 describe("bootstrap budget", () => {
+  it("uses the recorded profile caps when explaining a later report", () => {
+    const analysis = analyzeBootstrapBudget({
+      bootstrapMaxChars: 20_000,
+      bootstrapTotalMaxChars: 60_000,
+      files: [
+        {
+          ...stat("AGENTS.md", 9_000, 7_500),
+          profileBudget: { maxChars: 7_500, remainingChars: 11_500 },
+        },
+        { ...stat("USER.md", 1_990, 976), profileBudget: { maxChars: 2_000, remainingChars: 976 } },
+      ],
+    });
+    expect(analysis.truncatedFiles).toMatchObject([
+      { effectiveFileLimit: 7_500, causes: ["per-file-limit"] },
+      { effectiveFileLimit: 2_000, causes: ["total-limit"] },
+    ]);
+  });
+
   it("composes configured limits, ordered injection stats, and warning state", () => {
     const bootstrapFiles: WorkspaceBootstrapFile[] = [
       bootstrapFile("AGENTS.md", "a".repeat(8)),

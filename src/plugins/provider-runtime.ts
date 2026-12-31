@@ -1,4 +1,3 @@
-import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import type { TransportStream } from "@openclaw/ai/transports";
 import {
@@ -26,7 +25,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UsageProviderId } from "../infra/provider-usage.types.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
-import { getPluginOriginalValue, getPluginValueInstance } from "./plugin-instance-scope.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 import {
   resolvePluginOwnedProviderAuthWith,
@@ -246,7 +244,29 @@ export function resolveProviderTextTransforms(
   );
 }
 
-export const prepareProviderDynamicModel = asyncRuntimeHook("prepareDynamicModel");
+const dynamicModelRefusalOwners = new WeakMap<object, ProviderPlugin>();
+
+export async function prepareProviderDynamicModel(
+  params: ProviderRuntimeLookup & {
+    context: Parameters<NonNullable<ProviderPlugin["prepareDynamicModel"]>>[0];
+  },
+) {
+  const plugin = resolveProviderRuntimePlugin(params);
+  try {
+    return await plugin?.prepareDynamicModel?.(params.context);
+  } catch (error) {
+    if (plugin && typeof error === "object" && error !== null) {
+      dynamicModelRefusalOwners.set(error, plugin);
+    }
+    throw error;
+  }
+}
+
+export function readDynamicModelRefusalOwner(error: unknown): ProviderPlugin | undefined {
+  return typeof error === "object" && error !== null
+    ? dynamicModelRefusalOwners.get(error)
+    : undefined;
+}
 
 export function providerOwnsDynamicModelPreparation(params: ProviderRuntimeLookup): boolean {
   return resolveProviderRuntimePlugin(params)?.prepareDynamicModel !== undefined;
@@ -429,10 +449,6 @@ export function resolveProviderStreamFn(
   if (!streamFn) {
     return undefined;
   }
-  const instance = getPluginValueInstance(streamFn);
-  if (instance) {
-    inheritAudioInputStream(streamFn, getPluginOriginalValue(streamFn, instance));
-  }
   const strip = plugin?.supportsSystemPromptCacheBoundary
     ? undefined
     : createSystemPromptCacheBoundaryStripper();
@@ -442,7 +458,7 @@ export function resolveProviderStreamFn(
   const wrapped: TransportStream = (model, context, options) =>
     streamFn(model, strip ? strip(context) : context, options);
   wrapped.resolveOutputTokens = plugin?.resolveRequestOutputTokens;
-  return inheritAudioInputStream(wrapped, streamFn);
+  return wrapped;
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(
@@ -532,6 +548,7 @@ export async function resolveProviderUsageSnapshotWithPlugin(
 export type ProviderUsagePluginDescriptor = {
   provider: UsageProviderId;
   displayName: string;
+  profileTypes?: readonly string[];
 };
 
 export function listProviderUsagePluginDescriptors(params: {
@@ -549,6 +566,7 @@ export function listProviderUsagePluginDescriptors(params: {
       descriptors.set(provider, {
         provider,
         displayName: resolveProviderDisplayName(provider, { config: params.config }),
+        profileTypes: contract.profileTypes?.[provider],
       });
     }
   }
