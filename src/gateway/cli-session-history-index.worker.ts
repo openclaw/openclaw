@@ -10,6 +10,7 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { finalizeSqliteTemporaryImage } from "../infra/sqlite-schema-catalog.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
@@ -528,13 +529,7 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
-    // sqlite-allow-raw -- Page cache of the private temporary database; reads need far less than the build.
-    this.database.exec("PRAGMA cache_size = -256; PRAGMA shrink_memory");
-    // sqlite-allow-raw -- Size of the private temporary database; no Kysely table exists for it.
-    const size = this.database
-      .prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size")
-      .get();
-    this.fileBytes = Number(size?.bytes);
+    this.fileBytes = finalizeSqliteTemporaryImage(this.database);
   }
 
   get importedCount(): number {
