@@ -70,7 +70,7 @@ try {
       const cachedMs = performance.now() - cached;
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
       const sampledAllocatedBytes = sumSampledHeapBytes(profile.head);
-      assert.deepEqual(first, { value: "retained", networkContent: false });
+      assert.deepEqual(first, { value: "retained" });
       assert.deepEqual(second, first);
       console.log(
         JSON.stringify({

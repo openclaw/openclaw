@@ -67,7 +67,7 @@ type Reply = {
   zstdDecodedBytes?: number;
   allocatedBytes?: number;
 };
-type Projection = Map<string, { json: string; networkContent: boolean }>;
+type Projection = Map<string, { json: string }>;
 const cpuMs = (value: NodeJS.CpuUsage) => (value.user + value.system) / 1000;
 const storeDigest = (projection: Projection) =>
   hash("sha256", JSON.stringify([...projection]), "hex");
@@ -151,10 +151,7 @@ export async function measureCodeModeMaintenance(options: Options) {
     const result = new Map(facts.store?.incremental ? initial : undefined);
     for (const [key, write] of writes.get(null) ?? []) {
       if (write) {
-        result.set(key, {
-          json: stringifyCodeModeJsonSafe(write.value),
-          networkContent: write.networkContent,
-        });
+        result.set(key, { json: stringifyCodeModeJsonSafe(write.value) });
       } else {
         result.delete(key);
       }
@@ -440,10 +437,7 @@ async function runWorker() {
         new Map([
           [
             "key",
-            {
-              json: JSON.stringify(event.data.set.key),
-              networkContent: event.data.networkContent.key,
-            },
+            { json: JSON.stringify(event.data.set.key) },
           ],
         ]),
       );
