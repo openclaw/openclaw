@@ -63,7 +63,6 @@ async function resolvePluginArchiveRootDir(params: {
     });
   } catch (err) {
     layoutError = err;
-    packedRootDir = await resolveWrapperBesideMacOSMetadata(extractDir);
   }
   if (packedRootDir === extractDir) {
     return packedRootDir;
@@ -74,6 +73,7 @@ async function resolvePluginArchiveRootDir(params: {
   if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
     return await stageFlatBundleRootUnderArchiveName(params);
   }
+  packedRootDir ??= await resolveWrapperBesideMacOSMetadata(extractDir);
   if (packedRootDir) {
     return packedRootDir;
   }
