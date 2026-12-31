@@ -255,7 +255,11 @@ Gateway stops and restarts preserve plugin session state and call cleanup hooks 
 
 ### Reload-safe plugins
 
-By default, `openclaw plugins reload` waits for turns using the plugin. Long turns can trigger timeout and rollback. Set `reload.turnHandover` in `openclaw.plugin.json` to pause each turn at its next model step and resume on the new version.
+By default, `openclaw plugins reload` waits for turns using the plugin. Set `reload.turnHandover` in `openclaw.plugin.json` to let turns switch versions at a safe model step.
+
+For a saved update with turn handover, the Gateway retries when the work blocking the last attempt finishes. New turns wait up to 20 seconds during the drain. After two automatic retries time out, the drain allows up to 45 seconds per attempt. If time runs out, waiting turns can use the old version and the update stays pending. Running work is not cancelled.
+
+Set `timeouts["gateway.plugin-drain"]` and `timeouts["gateway.plugin-retry-drain"]` in milliseconds to change those limits. An explicit `--wait` uses its own 10-minute budget. Reloading a bundled plugin's settings does not load new bundled code. Restart the Gateway for that.
 
 ```json
 {

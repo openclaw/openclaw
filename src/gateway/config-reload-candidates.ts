@@ -22,6 +22,7 @@ import type {
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
 import {
+  hasTimedOutPluginRetry,
   PluginAdmittedWorkDeferredError,
   PluginAdmittedWorkTimeoutError,
 } from "./server-plugin-reload-cleanup.js";
@@ -75,9 +76,6 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
-const MAX_HELD_RETRIES = 3;
-const heldRetries = new WeakMap<PluginInstanceHandle, number>();
-
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
@@ -103,19 +101,11 @@ export function reportConfigReloadFailure(params: {
   if (retry) {
     return retry;
   }
-  const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
-  for (const instance of held ? deferred.instances : []) {
-    const holds = (heldRetries.get(instance) ?? 0) + 1;
-    heldRetries.set(instance, holds);
-    if (holds === MAX_HELD_RETRIES) {
-      log.warn(
-        `plugin updates waited three times for running work; plugin ${instance.pluginId} now updates once it is unused`,
-      );
-    }
+  if (automatic && deferred instanceof PluginAdmittedWorkTimeoutError) {
+    deferred.recordAutomaticRetry();
   }
   const handsOver = (instance: PluginInstanceHandle) =>
-    pluginHandsOverTurns(instance.owner?.record) &&
-    (heldRetries.get(instance) ?? 0) < MAX_HELD_RETRIES;
+    pluginHandsOverTurns(instance.owner?.record);
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   const busy = deferred.instances.filter(
@@ -126,7 +116,8 @@ export function reportConfigReloadFailure(params: {
       handsOver(instance)
         ? instance.waitForCurrentWork(retrySignal, {
             beforeReservation:
-              !heldRetries.has(instance) && !(deferred instanceof PluginAdmittedWorkTimeoutError),
+              !hasTimedOutPluginRetry(instance) &&
+              !(deferred instanceof PluginAdmittedWorkTimeoutError),
           })
         : instance.waitForIdle(retrySignal),
     ),

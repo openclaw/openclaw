@@ -8,6 +8,7 @@ import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.j
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { withPluginRetentionOwner } from "../plugins/plugin-retention-diagnostics.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -15,12 +16,14 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createPluginReloadCleanup,
   PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
 } from "./server-plugin-reload-cleanup.js";
 
 const logPaths = createSuiteLogPathTracker("plugin-reload-retention-");
 beforeAll(() => logPaths.setup());
 afterAll(() => logPaths.cleanup());
 afterEach(async () => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   await flushLogger();
   resetLogger();
@@ -28,12 +31,21 @@ afterEach(async () => {
   loggingState.rawConsole = null;
 });
 
-it.each(["release", "timeout"] as const)(
-  "logs acquisition owners through %s without releasing work, with redaction at egress",
-  async (outcome) => {
+it.each([
+  ["release", 0, undefined, 20_000],
+  ["timeout", 0, undefined, 20_000],
+  ["timeout", 1, 2_000, 2_000],
+  ["timeout", 2, undefined, 45_000],
+  ["timeout", 3, 55_000, 55_000],
+] as const)(
+  "logs acquisition owners through %s after %i timeouts without releasing work, with redaction at egress",
+  async (outcome, retries, override, budget) => {
+    const key = retries >= 2 ? "gateway.plugin-retry-drain" : "gateway.plugin-drain";
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ [key]: override }));
     vi.useFakeTimers();
     const registry = createEmptyPluginRegistry();
     const pluginRecord = createPluginRecord({ id: "fixture", status: "loaded" });
+    pluginRecord.turnHandover = true;
     registry.plugins.push(pluginRecord);
     const instance = new PluginInstance(pluginRecord.id, { record: pluginRecord, registry });
     const acquisitionOwner = {
@@ -43,7 +55,7 @@ it.each(["release", "timeout"] as const)(
       agentId: "sk-syntheticcredential1234567890",
     };
     const release = withPluginRetentionOwner(acquisitionOwner, () =>
-      instance.retainWork("prepared-generation-lease"),
+      instance.retainWork("prepared-generation-lease", () => true),
     );
     const referenceId = instance.retentionSnapshot().references[0]!.referenceId;
     const file = logPaths.nextPath();
@@ -66,6 +78,12 @@ it.each(["release", "timeout"] as const)(
       recordWarning: vi.fn(),
       retainRetirement: vi.fn(),
     });
+    const ids = new Set([pluginRecord.id]);
+    const cause = new PluginHostCleanupTimeoutError();
+    for (let i = 0; i < retries; i++) {
+      new PluginAdmittedWorkTimeoutError(ids, [instance], cause, 20_000).recordAutomaticRetry();
+    }
+    const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
     const status = vi.fn();
     const observation = cleanup.drainRetainedWork(new Set([pluginRecord.id]), signal, status, {
       includeConsumers: true,
@@ -76,17 +94,20 @@ it.each(["release", "timeout"] as const)(
     expect(instance.disposing).toBe(false);
     if (outcome === "timeout") {
       expect(status).toHaveBeenCalledWith(
-        expect.objectContaining({ deadlineAtMs: Date.now() + 20_000 }),
+        expect.objectContaining({ deadlineAtMs: Date.now() + budget }),
       );
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(budget);
       expect(await observed).toBeInstanceOf(PluginAdmittedWorkDeferredError);
       expect(await observed).toMatchObject({
-        message: expect.stringContaining("plugin fixture admitted work did not settle within 20s"),
+        message: expect.stringContaining(
+          `plugin fixture admitted work did not settle within ${budget / 1_000}s`,
+        ),
       });
       expect(instance.retainedWorkCount).toBe(1);
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.retentionSnapshot().references[0]!.referenceId).toBe(referenceId);
     }
+    releaseReservation();
     release();
     if (outcome === "release") {
       await expect(observation).resolves.toBeUndefined();

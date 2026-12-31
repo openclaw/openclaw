@@ -578,7 +578,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         }
       });
 
-      it("stops holding new runs after three failed retries and applies the update once idle", async () => {
+      it("retries after three timeouts when the last blocker finishes despite overlapping turns", async () => {
         const test = await createDrainBudgetHarness("hybrid", true);
         const { harness } = test;
         let releaseCurrent = test.releaseTurn;
@@ -588,31 +588,24 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           releaseCurrent = releaseNext;
           await flushReload(harness.reloader, 1_000);
         };
-        const warnings = () =>
-          harness.log.warn.mock.calls.filter(([message]) => message.includes("waited three times"));
         try {
           await expect(
             applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
           ).rejects.toMatchObject({ retryAfterDrain: true });
           test.outlastBudget = true;
           for (const holds of [1, 2, 3]) {
-            expect(warnings()).toHaveLength(0);
             await passTurnOn();
             expect(test.holds()).toBe(holds);
           }
-          expect(warnings()).toHaveLength(1);
           const attempts = harness.onHotReload.mock.calls.length;
-          for (let turn = 0; turn < 5; turn += 1) {
-            await passTurnOn();
-          }
+          await flushReload(harness.reloader, 60_000);
           expect(harness.onHotReload).toHaveBeenCalledTimes(attempts);
-          releaseCurrent();
-          await flushReload(harness.reloader, 1_000);
+          test.outlastBudget = false;
+          await passTurnOn();
           expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
           await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
             status: "applied",
           });
-          expect(warnings()).toHaveLength(1);
         } finally {
           releaseCurrent();
           await test.close();
@@ -644,7 +637,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           for (let turn = 0; turn < 4; turn += 1) {
             await passTurnOn();
           }
-          expect(test.holds()).toBe(3);
+          expect(test.holds()).toBe(6);
           releaseCurrent();
           await flushReload(harness.reloader, 1_000);
           await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
