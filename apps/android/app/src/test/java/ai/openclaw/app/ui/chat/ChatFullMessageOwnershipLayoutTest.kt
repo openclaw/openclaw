@@ -284,6 +284,7 @@ class ChatFullMessageOwnershipLayoutTest {
     field.set(runtime.chat, observe)
     try {
       composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.onNodeWithText("Rewind").performClick()
       awaitRewind { gateway.heldResponses.value.isNotEmpty() }
       return checkNotNull(rewind.get())
     } finally {
