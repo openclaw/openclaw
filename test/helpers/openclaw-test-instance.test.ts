@@ -2439,11 +2439,27 @@ describe("openclaw test instance", () => {
           token: "hook-token",
           path: "/hooks",
         },
+        models: { catalogRefresh: { enabled: false } },
       });
     } finally {
       await inst.cleanup();
     }
 
     await expectPathMissing(inst.state.root);
+  });
+
+  it("keeps a test's own catalog refresh setting", async () => {
+    const catalogRefresh = { url: "http://127.0.0.1:1/catalog.json" };
+    const inst = await createOpenClawTestInstance({
+      name: "instance-catalog-refresh",
+      config: { models: { catalogRefresh } },
+    });
+
+    try {
+      const config = JSON.parse(await fs.readFile(inst.configPath, "utf8"));
+      expect(config.models).toStrictEqual({ catalogRefresh });
+    } finally {
+      await inst.cleanup();
+    }
   });
 });

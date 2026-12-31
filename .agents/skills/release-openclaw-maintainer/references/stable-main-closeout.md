@@ -107,7 +107,26 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    `gh workflow run openclaw-stable-main-closeout.yml --ref main -f tag=vYYYY.M.PATCH`
    after a direct Actions publication. Unrelated source pushes do not poll for
    publication completion. Manual initial closeout or replay needs only `tag`
-   when repository drill variables are configured. Replay requires successful
+   when repository drill variables are configured. For a resumed activation
+   waiting only on duplicate Docker approval, use manual `recover_resumed_activation=true`
+   with `resume_original`, `resume_npm`, `resume_docker`, and `resume_activation`
+   each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
+   For initial resumed closeout, dispatch on protected `main` with `closeout_pr`
+   set to the merged main closeout PR number for this exact tag. Its merge commit
+   supplies release metadata; dispatch `main` supplies tooling, macOS feeds and
+   feed withdrawal history, which may land after the closeout. Existing-manifest
+   replay uses the recorded `mainSha` instead and needs no PR number.
+   This requires supported pinned workflow sources, successful approval and activation
+   jobs, the original failed publisher, and independent successful npm and Docker proof.
+   Leave the activation run's duplicate `docker-release` gate waiting until the
+   stable closeout manifest is recorded. Do not approve, reject, or cancel it:
+   initial closeout requires a waiting parent. This exception to prompt approval
+   applies only to the duplicate gate, which supplies no publication proof.
+   For checksum repair, repeat the same inputs even if that approval has settled.
+   Only existing-manifest replay accepts a completed parent, including when the
+   duplicate approval succeeded but Docker publication failed or was skipped. The
+   recorded job IDs and independent publication proof must remain unchanged.
+   Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
    manifest/checksum pairs remain recorded without rewriting. Historical
    candidate-side skip-waiver receipt replay and repair remain unsupported: the original

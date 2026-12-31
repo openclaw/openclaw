@@ -31,10 +31,10 @@ import {
   requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
+  matchesWindowsPowerShellScriptRule,
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
-  type AllowAlwaysPattern,
 } from "../infra/exec-approvals.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
@@ -42,10 +42,11 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
-import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   parsePreparedSystemRunPayload,
+  type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
 } from "../infra/system-run-approval-context.js";
 import {
@@ -114,11 +115,6 @@ type NodePolicyCommandEval = {
   command: string;
   cwd: string | undefined;
   allowlistEval: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
-};
-
-type NodeAllowAlwaysCoverage = {
-  complete: boolean;
-  patterns: AllowAlwaysPattern[];
 };
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
@@ -644,11 +640,29 @@ export async function analyzeNodeApprovalRequirement(params: {
             });
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
+            const preparedCoverage = params.prepared.allowAlwaysCoverage;
+            const savedWindowsScript =
+              allowlistEligible &&
+              isNodeTransport &&
+              isWindowsNodePlatform(params.target.platform) &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              snapshotRules !== undefined &&
+              preparedCoverage?.patterns.length === 1 &&
+              preparedCoverage.patterns.every((rule) =>
+                matchesWindowsPowerShellScriptRule(
+                  allowlistEval.segments,
+                  entry.cwd,
+                  rule,
+                  transport,
+                  preparedCoverage.windowsScriptBinding,
+                ),
+              );
             if (
               !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
+              (savedWindowsScript ||
+                hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
@@ -661,7 +675,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                 matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
               }
               const coverage =
-                params.prepared.allowAlwaysCoverage ??
+                preparedCoverage ??
                 (await resolveAllowAlwaysPatternCoverage({
                   segments: [...entry.allowlistEval.segments],
                   cwd: entry.cwd,
@@ -718,7 +732,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     isWindowsShellWrapperAllowlistBlocked({
       security: params.prepared.execPolicy?.security ?? params.hostSecurity,
       shellWrapperInvocation: preparedShellPayload !== null,
-      isWindows: normalizeLowercaseStringOrEmpty(params.target.platform).startsWith("win"),
+      isWindows: isWindowsNodePlatform(params.target.platform),
       cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
     })
   ) {
