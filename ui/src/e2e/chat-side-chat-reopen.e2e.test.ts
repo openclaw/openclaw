@@ -250,6 +250,33 @@ suite.define(() => {
     });
   });
 
+  for (const [visible, focused] of [
+    [sessions, "latest"],
+    [sessions.slice(0, 2), "older"],
+  ] as const) {
+    it(`goes to the ${focused} side chat when ${visible.length - 1} can be seen`, async () => {
+      await suite.withPage({ viewport: { width: 1800, height: 900 } }, async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          chatSplitLayout: splitColumns(visible, 0),
+        });
+        await installMockGateway(page, { sessionKey: parentKey, sessions });
+        await page.goto(new URL(controlUiSessionPath(parentKey), suite.server.baseUrl).href);
+        await expect.poll(() => visibleChats(page).count()).toBe(visible.length);
+        await chatInputs(page).first().click();
+        await page.keyboard.press("ControlOrMeta+Shift+S");
+        await expect.poll(() => page.url()).toContain(focused);
+        await expect
+          .poll(() =>
+            chatInputs(page)
+              .last()
+              .evaluate((input) => input === document.activeElement),
+          )
+          .toBe(true);
+        expect(await visibleChats(page).count()).toBe(visible.length);
+      });
+    });
+  }
+
   it("warns about old context when the main chat is not in the loaded list", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, {
