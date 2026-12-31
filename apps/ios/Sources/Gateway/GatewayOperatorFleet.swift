@@ -219,6 +219,7 @@ final class GatewayOperatorFleet {
                 OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                OpenClawGatewayClientCapability.sessionEventFieldRefs,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
             commands: [],
