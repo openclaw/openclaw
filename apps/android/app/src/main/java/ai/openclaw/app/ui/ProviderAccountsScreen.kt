@@ -241,9 +241,10 @@ private fun AccountMeter(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Text(usageWindowTitle(window), style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
+      Text(usageWindowTitle(window), Modifier.alignByBaseline(), style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
       Text(
         nativeString("\$percent% used", window.usedPercent.toInt()),
+        Modifier.alignByBaseline(),
         style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold, lineHeight = 21.sp, fontFeatureSettings = "tnum"),
         color = ClawTheme.colors.text,
       )
