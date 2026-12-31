@@ -11,9 +11,9 @@ vi.mock("../state-dir-gateway-check.js", () => ({
   checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
 }));
 
-import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
-import { registerPreActionHooks } from "../program/preaction.js";
 import { registerModelsCli } from "./models-cli.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
+import { registerPreActionHooks } from "./program/preaction.js";
 
 describe("models auth order help", () => {
   beforeEach(() => {
