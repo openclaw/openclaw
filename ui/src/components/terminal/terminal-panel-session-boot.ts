@@ -147,7 +147,7 @@ export async function bootTerminalPanelSession(params: {
         parent,
         readOnly: controllerOptions?.readOnly ?? false,
         terminalOptions: {
-          fontSize: 11,
+          fontSize: panel.inputs.toolbar ? 14 : 11,
           fontFamily: panel.terminalFontFamily,
           cursorBlink: true,
           theme: terminalTheme(panel.inputs.themeMode),

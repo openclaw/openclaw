@@ -43,7 +43,12 @@ import type {
 } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
-import { nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import { nativeTerminalToolbar } from "./native-terminal-toolbar.ts";
+import {
+  isNativeAndroidHost,
+  isNativeWebChromeHost,
+  nativeEmbedHost,
+} from "./native-web-chrome.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import {
   hasOperatorApprovalsAccess,
@@ -267,6 +272,11 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     if (embedHost) {
       void import("../styles/native-embed.css");
     }
+    const androidHost = isNativeAndroidHost();
+    host.ownerDocument.documentElement.classList.toggle("openclaw-native-android", androidHost);
+    if (androidHost) {
+      void import("../styles/native-android.css");
+    }
     void import("../components/session-progress-hovercard-registration.ts");
     if (window) {
       Object.defineProperty(window, "openclawControlUi", {
@@ -487,6 +497,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               agentId={agentId()}
               themeMode={themeMode()}
               fullscreen={true}
+              toolbar={nativeTerminalToolbar()}
             />
             <openclaw-toast-host />
           </Show>
