@@ -318,9 +318,6 @@ async function recoverSessionSend(
         assertCurrent,
       },
     );
-    if (expectedTarget.sessionId !== target.sessionId) {
-      throw new Error("The receiving session was replaced before its queued message ran.");
-    }
     const { enqueueSessionEventForHost } =
       await import("../auto-reply/reply/session-event-handoff.js");
     receipt = withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>

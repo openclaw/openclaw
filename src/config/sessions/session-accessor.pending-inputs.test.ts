@@ -546,34 +546,51 @@ it.each(["stopped", "dismissed"] as const)(
 );
 
 it.each([
-  { stopReason: "restart", recovers: true },
-  { stopReason: "rpc", recovers: false },
-])("recovers a waiting input after a $stopReason stop: $recovers", async (testCase) => {
-  const runId = `waiting-${testCase.stopReason}`;
-  const waiting = await stage(runId, { trackCompletion: true });
-  const row = database()
-    .db.prepare(
-      "SELECT input_id, request_hash, message_json FROM session_pending_inputs WHERE input_id = ?",
-    )
-    .get(waiting.inputId) as { input_id: string; request_hash: string; message_json: string };
-  await waiting.completeAsync!(
-    buildAgentRunTerminalOutcome({ status: "error", stopReason: testCase.stopReason }),
-  );
-  waiting.relinquish();
-  rotateAgentEventLifecycleGeneration();
-
-  const recovered = await stage(runId, { trackCompletion: true, recoverQueuedInput: row });
-
-  expect(recovered?.inputId).toBe(testCase.recovers ? waiting.inputId : undefined);
-  if (recovered) {
-    await promote(recovered);
-    expect(await readTranscript()).toContainEqual(
-      expect.objectContaining({
-        message: expect.objectContaining({ content: "Continue the task" }),
-      }),
+  { stopReason: "restart", currentSession: sessionId, recovers: true },
+  { stopReason: "rpc", currentSession: sessionId, recovers: false },
+  { stopReason: "restart", currentSession: "replacement-session", recovers: false },
+])(
+  "recovers a waiting input after a $stopReason stop in $currentSession: $recovers",
+  async (testCase) => {
+    const runId = `waiting-${testCase.stopReason}`;
+    const waiting = await stage(runId, { trackCompletion: true });
+    const row = database()
+      .db.prepare(
+        "SELECT input_id, request_hash, message_json FROM session_pending_inputs WHERE input_id = ?",
+      )
+      .get(waiting.inputId) as { input_id: string; request_hash: string; message_json: string };
+    await waiting.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", stopReason: testCase.stopReason }),
     );
-  }
-});
+    waiting.relinquish();
+    rotateAgentEventLifecycleGeneration();
+
+    await upsertSessionEntryCore(scope(), { sessionId: testCase.currentSession, updatedAt: 2 });
+    const recovered = await stageSessionPendingInput(
+      { ...scope(), sessionId: testCase.currentSession },
+      {
+        runId,
+        message: message(runId),
+        assertCurrent: () => {},
+        trackCompletion: true,
+        recoverQueuedInput: row,
+      },
+    );
+    if (recovered) {
+      receipts.push(recovered);
+    }
+
+    expect(recovered?.inputId).toBe(testCase.recovers ? waiting.inputId : undefined);
+    if (recovered) {
+      await promote(recovered);
+      expect(await readTranscript()).toContainEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "Continue the task" }),
+        }),
+      );
+    }
+  },
+);
 
 it("moves transcript custody only after an authorized relocation commits", async () => {
   const receipt = await stage("relocation");
