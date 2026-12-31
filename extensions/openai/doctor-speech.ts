@@ -93,6 +93,21 @@ function speechRoutes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   };
 }
 
+function effectiveTalkModel(cfg: OpenClawConfig) {
+  const talk = cfg.talk?.providers?.openai;
+  const base = cfg.tts?.providers?.openai;
+  const refs = cfg.agents?.defaults?.voiceModel;
+  const candidates =
+    typeof refs === "string" ? [refs] : [refs?.primary, ...(refs?.fallbacks ?? [])];
+  const saved = candidates.find((ref) => ref?.trim().startsWith("openai/"));
+  return (
+    normalizeOptionalString(talk?.modelId) ??
+    normalizeOptionalString(base?.model) ??
+    normalizeOptionalString(base?.modelId) ??
+    saved?.trim().slice("openai/".length)
+  );
+}
+
 export function requiredSpeechEncoders(cfg: OpenClawConfig, env = process.env) {
   const required = new Set<string>();
   function add(settings: Settings) {
@@ -121,7 +136,7 @@ export function requiredSpeechEncoders(cfg: OpenClawConfig, env = process.env) {
       add({ ...base, ...settings });
     }
   }
-  if (hostedTalk && talk && (talk.modelId ?? base?.model) === REALTIME_SPEECH_MODEL) {
+  if (hostedTalk && talk && effectiveTalkModel(cfg) === REALTIME_SPEECH_MODEL) {
     add({ ...base, ...talk });
   }
   return [...required];
@@ -143,27 +158,41 @@ export function migrateOpenAISpeech(
   const fallbacks = typeof refs === "object" ? refs.fallbacks : undefined;
   const replaceRefs = hosted && ((primary && retiringRef(primary)) || fallbacks?.some(retiringRef));
   const auto = cfg.tts?.auto ? cfg.tts.auto !== "off" : cfg.tts?.enabled;
-  const autoOpenAI =
-    !cfg.tts?.provider &&
-    auto &&
-    (base?.apiKey ||
-      env.OPENAI_API_KEY ||
-      cfg.env?.vars?.OPENAI_API_KEY ||
-      cfg.env?.OPENAI_API_KEY);
+  const credentials =
+    base?.apiKey || env.OPENAI_API_KEY || cfg.env?.vars?.OPENAI_API_KEY || cfg.env?.OPENAI_API_KEY;
+  const autoOpenAI = !cfg.tts?.provider && auto && credentials;
   const replaceBase =
     hosted &&
     (retiring(base?.model) ||
       (!base?.model && !base?.modelId && !refs && (cfg.tts?.provider === "openai" || autoOpenAI)));
   const shared = replaceBase || replaceRefs;
+  const talkModel = effectiveTalkModel(cfg);
+  const inheritsMigration =
+    !normalizeOptionalString(talk?.modelId) &&
+    (replaceBase || (replaceRefs && retiring(talkModel)));
   const replaceTalk =
     hostedTalk &&
     (retiring(talk?.modelId) ||
-      (!talk?.modelId &&
-        !replaceBase &&
+      (!inheritsMigration &&
         cfg.talk?.provider === "openai" &&
-        retiring(base?.model ?? "gpt-4o-mini-tts")));
+        retiring(talkModel ?? "gpt-4o-mini-tts")));
   const unchanged = { config: cfg, changes: [] as string[] };
   if (!shared && !replaceTalk) {
+    if (
+      hosted &&
+      !base?.model &&
+      !base?.modelId &&
+      !refs &&
+      !cfg.tts?.provider &&
+      (credentials || base)
+    ) {
+      return {
+        ...unchanged,
+        warnings: [
+          `If saved /tts preferences select OpenAI, the default speech model retires on 2027-01-06. Set tts.providers.openai.model to ${REALTIME_SPEECH_MODEL} and check audio encoders with openclaw doctor. No speech settings changed.`,
+        ],
+      };
+    }
     return unchanged;
   }
   const review = (reason: string) => ({
@@ -190,7 +219,7 @@ export function migrateOpenAISpeech(
     if (
       talk &&
       !hostedTalk &&
-      ((!talk.modelId && replaceBase) || (!talk.voiceId && notices.length))
+      (inheritsMigration || (!talk.voiceId && notices.length))
     ) {
       return review(
         "Set an independent modelId and voiceId for the custom Talk endpoint before changing inherited OpenAI settings.",
@@ -215,7 +244,7 @@ export function migrateOpenAISpeech(
     config.tts.providers.openai ??= {};
     config.tts.providers.openai.model = REALTIME_SPEECH_MODEL;
   }
-  if (replaceTalk || (hostedTalk && replaceBase && talk && !talk.modelId)) {
+  if (replaceTalk || (hostedTalk && talk && inheritsMigration)) {
     config.talk ??= {};
     config.talk.providers ??= {};
     const settings = (config.talk.providers.openai ??= {});

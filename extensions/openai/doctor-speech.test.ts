@@ -299,3 +299,49 @@ it("skips FFmpeg for normal WAV and checks inherited formats and speed overrides
     ),
   ).toEqual([]);
 });
+
+it("defers a shared voice model change inherited by a custom Talk endpoint", () => {
+  const agents = { defaults: { voiceModel: "openai/tts-1" } };
+  const talk = { providers: { openai: { baseUrl: custom } } };
+  const cfg = { agents, talk };
+  expect(migrateOpenAISpeech(cfg)).toMatchObject({
+    config: cfg,
+    changes: [],
+    warnings: [expect.stringContaining("custom Talk")],
+  });
+  const explicit = { providers: { openai: { baseUrl: custom, modelId: "tts-1" } } };
+  expect(migrateOpenAISpeech({ agents, talk: explicit }).config).toEqual({
+    agents: { defaults: { voiceModel: "openai/" + model } },
+    talk: explicit,
+  });
+});
+
+it("checks inherited Talk Opus before updating a WAV speech installation", async () => {
+  const ctx = update({
+    agents: { defaults: { voiceModel: "openai/tts-1" } },
+    tts: { providers: { openai: { responseFormat: "wav" } } },
+    talk: { providers: { openai: { responseFormat: "opus", voiceId: "nova" } } },
+  });
+  const findings = await speechMigrationCheck.detect(ctx);
+  encoders("libmp3lame");
+  const blocked = await speechMigrationCheck.repair!(ctx, findings);
+  expect(blocked.reason).toContain("libopus");
+  expect(blocked).not.toHaveProperty("config");
+  encoders("libopus");
+  const fixed = await speechMigrationCheck.repair!(ctx, findings);
+  expect(fixed.config?.agents?.defaults?.voiceModel).toBe("openai/" + model);
+  expect(fixed.config?.talk?.providers?.openai).toEqual({ responseFormat: "opus", voiceId: "coral" });
+  expect(fixed.changes.join(" ")).toContain("nova → coral");
+  expect(await speechMigrationCheck.detect({ ...ctx, cfg: fixed.config! })).toEqual([]);
+});
+
+it("warns about saved /tts selection without enabling replies or pinning a provider", async () => {
+  const ctx = { ...update({}), env: { OPENAI_API_KEY: "test-key" } };
+  const findings = await speechMigrationCheck.detect(ctx);
+  expect(findings[0]?.message).toContain("/tts");
+  expect(findings[0]?.message).toContain(model);
+  const result = await speechMigrationCheck.repair!(ctx, findings);
+  expect(result).not.toHaveProperty("config");
+  expect(ctx.cfg).toEqual({});
+  expect(runCommandBuffered).not.toHaveBeenCalled();
+});
