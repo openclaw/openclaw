@@ -28,6 +28,7 @@ Install the `msb` CLI ([installation docs](https://docs.microsandbox.dev/cli/ove
     ```
 
     On macOS, you can also install via Homebrew with `brew install superradcompany/tap/microsandbox`.
+
   </Tab>
   <Tab title="Windows (PowerShell)">
     ```powershell
@@ -45,7 +46,7 @@ To save the connection as a reusable profile instead of exporting variables in e
 <Note>
   **Choose how to provide your model key before creating the sandbox.** Any key pasted during `openclaw onboard` can be saved on the OpenClaw volume and read by processes inside the VM.
 
-  To keep raw provider keys out of guest files with [Microsandbox secrets](https://docs.microsandbox.dev/sandboxes/secrets), export your provider key on your computer (for example `ANTHROPIC_API_KEY`) and add `--secret 'ANTHROPIC_API_KEY@api.anthropic.com'` to `msb create` below. On hosted sandboxes, the CLI sends the key through Microsandbox's managed control plane at creation time; the VM receives a placeholder that the host proxy replaces on outbound TLS requests to the allowed API. During onboarding, choose your provider and accept the existing environment variable instead of pasting the real key. If you replace the sandbox later, pass `--secret` again.
+To keep raw provider keys out of guest files with [Microsandbox secrets](https://docs.microsandbox.dev/sandboxes/secrets), export your provider key on your computer (for example `ANTHROPIC_API_KEY`) and add `--secret 'ANTHROPIC_API_KEY@api.anthropic.com'` to `msb create` below. On hosted sandboxes, the CLI sends the key through Microsandbox's managed control plane at creation time; the VM receives a placeholder that the host proxy replaces on outbound TLS requests to the allowed API. During onboarding, choose your provider and accept the existing environment variable instead of pasting the real key. If you replace the sandbox later, pass `--secret` again.
 </Note>
 
 Create a named volume first so OpenClaw state survives sandbox replacement, then create the VM:
