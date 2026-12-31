@@ -89,8 +89,6 @@ describe("models auth order help", () => {
     const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
     const previousStateDir = process.env.OPENCLAW_STATE_DIR;
 
-    // run-main.ts moves trailing --log-level <value> to the root before parseAsync,
-    // while preAction still sees the original process.argv.
     const parseArgs = userArgs.includes("--log-level")
       ? ["--log-level", "debug", ...userArgs.slice(0, -2)]
       : userArgs;
@@ -127,13 +125,11 @@ describe("models auth order help", () => {
     try {
       process.argv = ["node", "openclaw", "models", "auth", "order", "nope"];
       process.env.OPENCLAW_CONFIG_PATH = configPath;
-      // 1. Unknown subcommand is rejected by the parser before config validation runs.
       await expect(
         program.parseAsync(["models", "auth", "order", "nope"], { from: "user" }),
       ).rejects.toMatchObject({ code: "commander.unknownCommand", exitCode: 1 });
       expect(configReadyMock).not.toHaveBeenCalled();
 
-      // 2. Excess operands are rejected by the parser before config validation runs.
       await expect(
         program.parseAsync(["models", "auth", "order", "get", "--provider", "openai", "extra"], {
           from: "user",
@@ -142,7 +138,6 @@ describe("models auth order help", () => {
       expect(configReadyMock).not.toHaveBeenCalled();
       expect(stdout).toEqual([]);
 
-      // 3. Real leaf with valid parser arguments reaches the config guard and fails with exit 1.
       process.argv = ["node", "openclaw", "models", "auth", "order", "get", "--provider", "openai"];
       await expect(
         program.parseAsync(["models", "auth", "order", "get", "--provider", "openai"], {
