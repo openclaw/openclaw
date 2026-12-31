@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxItem
@@ -62,6 +63,10 @@ internal sealed class ChatTimelineItem {
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+  ) : ChatTimelineItem()
+
+  data class ConnectorSignIn(
+    val request: ChatConnectorSignInRequest,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -179,6 +184,7 @@ internal fun PreparedChatHistory.buildTimeline(
   outboxItems: List<ChatOutboxItem> = emptyList(),
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
+  connectorSignIns: List<ChatConnectorSignInRequest> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
@@ -190,6 +196,7 @@ internal fun PreparedChatHistory.buildTimeline(
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
       questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      connectorSignIns.asReversed().forEach { request -> add(ChatTimelineItem.ConnectorSignIn(request)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -507,6 +514,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.SystemNotice -> item.key

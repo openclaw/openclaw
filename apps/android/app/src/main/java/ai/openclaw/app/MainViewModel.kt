@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
@@ -105,6 +106,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -1987,6 +1989,27 @@ class MainViewModel internal constructor(
     sessionKey: String,
     permissionMode: ChatPermissionMode?,
   ): Unit = ensureRuntime().chat.setSessionPermissionMode(sessionKey = sessionKey, permissionMode = permissionMode)
+
+  internal fun setChatToolOverrides(
+    sessionKey: String,
+    update: (JsonObject?) -> JsonObject?,
+  ): Unit = ensureRuntime().chat.updateSessionToolOverrides(sessionKey, update)
+
+  private val chatConnectorsState = MutableStateFlow<ChatConnectorCatalog>(ChatConnectorCatalog.Loading)
+  internal val chatConnectors: StateFlow<ChatConnectorCatalog> = chatConnectorsState.asStateFlow()
+  private var chatConnectorsJob: Job? = null
+
+  internal fun clearChatConnectors() {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+  }
+
+  /** Reads connectors alone, so a failure here never holds files, drafts or sending. */
+  internal fun refreshChatConnectors(sessionKey: String) {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+    chatConnectorsJob = viewModelScope.launch { chatConnectorsState.value = ensureRuntime().chat.loadSessionConnectors(sessionKey) }
+  }
 
   fun toggleModelFavorite(ref: String): Unit = prefs.toggleModelFavorite(ref)
 

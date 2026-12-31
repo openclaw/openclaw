@@ -9,6 +9,7 @@ import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
@@ -20,6 +21,7 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
@@ -510,6 +512,11 @@ internal fun ChatScreen(
       canChangeModel() || canChangeThinking()
     }
   val accessPicker = rememberChatPicker(viewModel) { canChangeModel() }
+  val connectorPicker =
+    rememberChatPicker(viewModel) {
+      viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
+    }
+  val connectorCatalog by viewModel.chatConnectors.collectAsState()
   val contextPicker =
     rememberChatPicker(viewModel) {
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
@@ -559,7 +566,7 @@ internal fun ChatScreen(
     }
   }
 
-  val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
+  val pickers = listOf(modelPicker, accessPicker, connectorPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -685,6 +692,7 @@ internal fun ChatScreen(
   }
 
   LaunchedEffect(composerOwner) {
+    viewModel.clearChatConnectors()
     dictationController.cancel()
   }
 
@@ -1040,6 +1048,7 @@ internal fun ChatScreen(
       },
       composerNotices = {
         if (!tabletop) conversationStatus()
+        if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1227,6 +1236,7 @@ internal fun ChatScreen(
       }
       attachmentPicker.retire(opening)
     }
+    LaunchedEffect(opening) { if (gatewayConnectionDisplay.isConnected) viewModel.refreshChatConnectors(opening.sessionKey) }
     key(opening) {
       ChatAddSheet(
         opening = opening,
@@ -1238,6 +1248,16 @@ internal fun ChatScreen(
             attachmentPicker.retire(opening)
           }
         },
+        connectorsAllowed = (connectorCatalog as? ChatConnectorCatalog.Ready)?.connectors?.count { activeSession?.toolOverrides.connectorAllowed(it) },
+        onOpenConnectors =
+          if (gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes) && connectorCatalog != ChatConnectorCatalog.NoAccess) {
+            {
+              attachmentPicker.retire(opening)
+              connectorPicker.open(composerOwner, sessionKey)
+            }
+          } else {
+            null
+          },
         onOpenBranches =
           if (sessionBranches.size > 1) {
             {
@@ -1382,6 +1402,24 @@ internal fun ChatScreen(
           },
         )
       }
+    }
+  }
+
+  connectorPicker.visible?.let { opening ->
+    key(opening) {
+      ChatConnectorsSheet(
+        viewModel = viewModel,
+        sessionKey = opening.sessionKey,
+        canChange = gatewayConnectionDisplay.isConnected && canAdminSessionSettings,
+        onBack = {
+          if (connectorPicker.admit(opening)) {
+            connectorPicker.retire(opening)
+            attachmentPicker.open(composerOwner, sessionKey)
+          }
+        },
+        onDismiss = { connectorPicker.retire(opening) },
+        modifier = Modifier.foldAwareSheet(opening.geometry),
+      )
     }
   }
 

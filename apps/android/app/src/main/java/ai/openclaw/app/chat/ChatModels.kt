@@ -224,6 +224,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
 )
 
 @Serializable
@@ -502,6 +503,8 @@ data class ChatSessionEntry(
   val permissionMode: ChatPermissionMode? = null,
   val hasPermissionModeMetadata: Boolean = permissionMode != null,
   val permissionModePending: Boolean? = null,
+  val toolOverrides: kotlinx.serialization.json.JsonObject? = null,
+  val hasToolOverridesMetadata: Boolean = toolOverrides != null,
   val fastMode: ChatFastMode? = null,
   val effectiveFastMode: ChatFastMode? = null,
   val hasFastModeMetadata: Boolean = fastMode != null,
