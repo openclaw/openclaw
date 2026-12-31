@@ -18,6 +18,8 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { Type } from "typebox";
+import { captureTransportContext, resolveDeliveryPlacement } from "../thread-binding-api.js";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import {
   createTelegramActionGate,
@@ -32,12 +34,24 @@ import {
 import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
+  readTelegramThreadId,
   resolveTelegramChatIdDeliveryTarget,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
-import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
+import {
+  matchesTelegramTopicAddress,
+  normalizeTelegramChatId,
+  parseTelegramTarget,
+  telegramThreadParent,
+} from "./targets.js";
+import { resolveTelegramAccountBotId } from "./token.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramDeliveryThread,
+} from "./topic-conversation.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 const TELEGRAM_TOPIC_TARGET_ALIASES = {
@@ -137,6 +151,97 @@ export function telegramMessageToolHints({
       ]
     : [];
 }
+
+export const resolveConfirmedTelegramThread: NonNullable<
+  NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]
+> = ({ cfg, accountId, action, params, result }) => {
+  const value = asNonArrayRecord(result);
+  if (!value) {
+    return undefined;
+  }
+  let confirmedChat: unknown;
+  let receipt = value.receipt;
+  let meta = value.meta;
+  if (action === "send" && value.channel === "telegram" && value.deliveryStatus === "sent") {
+    const delivery = asNonArrayRecord(value.result);
+    const target = asNonArrayRecord(delivery?.target);
+    confirmedChat = target?.kind === "chat" ? target.id : undefined;
+    receipt = delivery?.receipt;
+    meta = delivery?.meta;
+  } else if (value.ok === true && value.deliveryStatus === undefined) {
+    confirmedChat = value.chatId;
+  }
+  if (typeof confirmedChat !== "string") {
+    return undefined;
+  }
+  const chatId = normalizeTelegramChatId(confirmedChat);
+  if (!chatId || chatId === "0") {
+    return undefined;
+  }
+  let id: number | undefined;
+  let inbox = false;
+  if (action === "send") {
+    const target = readStringValue(params.to) ?? readStringValue(params.target);
+    if (!target) {
+      return undefined;
+    }
+    const parsed = parseTelegramTarget(target);
+    const requestedThreadId = readTelegramThreadId(params);
+    const thread = resolveTelegramDeliveryThread(parsed, requestedThreadId);
+    id = parseStrictPositiveInteger(asNonArrayRecord(receipt)?.threadId);
+    if (
+      !id ||
+      thread.id !== id ||
+      (parsed.chatType === "direct" && !matchesTelegramTopicAddress(parsed, id))
+    ) {
+      return undefined;
+    }
+    if (parsed.chatId !== chatId) {
+      // A public username can move. Require the mapping observed by this send,
+      // never a second lookup after delivery or an unrelated numeric receipt.
+      const route = captureTransportContext({ meta: asNonArrayRecord(meta) });
+      if (
+        !chatId.startsWith("-") ||
+        !route ||
+        route.threadScope !== thread.scope ||
+        !resolveDeliveryPlacement({
+          intended: { to: target, threadId: requestedThreadId },
+          reported: { targets: [chatId], threads: [String(id)] },
+          contexts: [route],
+        })?.canonicalTo
+      ) {
+        return undefined;
+      }
+    }
+    inbox = thread.scope === "direct-messages";
+  } else if (action === "topic-create") {
+    id = parseStrictPositiveInteger(value.topicId);
+  } else if (action === "topic-edit") {
+    id = parseStrictPositiveInteger(value.messageThreadId);
+  } else if (isTelegramThreadControl(action)) {
+    id = parseStrictPositiveInteger(value.threadId);
+  }
+  if (!id) {
+    return undefined;
+  }
+  const direct = !chatId.startsWith("-");
+  const scope = inbox ? "direct-messages" : direct ? "dm" : "forum";
+  const owner = telegramTopicOwnerId(
+    scope,
+    telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot),
+    direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined,
+  );
+  if (direct && !owner) {
+    throw new Error("Check the Telegram bot identity before saving this private topic.");
+  }
+  return {
+    ...(owner ? { threadOwnerId: owner } : {}),
+    kind: direct ? "user" : "group",
+    id: buildTelegramConversationId({ chatId, thread: { id, scope } }),
+    threadId: String(id),
+    name: readStringValue(value.name),
+  };
+};
 
 export const telegramThreadOperations = {
   create: "topic-create",

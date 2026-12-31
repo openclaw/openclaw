@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -56,6 +57,7 @@ import {
   parseThreadSessionSuffix,
 } from "../../sessions/session-key-utils.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { registerConfirmedThread } from "../conversation-list.js";
 import { resolveGatewayConversationReadOrigin } from "../conversation-read-origin.js";
 import { readInProcessSessionDeliveryGeneration } from "../in-process-session-delivery.js";
 import { selectMessageActionRequesterIdentity } from "../message-action-turn-capability.js";
@@ -302,8 +304,10 @@ export const sendHandlers: GatewayRequestHandlers = {
         canonicalAction,
         sessionKey,
         agentId,
+        sendAgentId,
         needsDefaultTarget,
         accountId,
+        effectiveAccountId,
         dedupeKey,
         authorize,
       }) => {
@@ -414,6 +418,8 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
               let payload: unknown;
               let deliveredPayloads: readonly ReplyPayload[] | undefined;
+              let confirmedParams: Readonly<Record<string, unknown>> = request.params;
+              let confirmedAccountId = effectiveAccountId;
               const useMessageRunner = request.action === "send" || canonicalAction;
               if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
@@ -435,8 +441,10 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
-                if (result.kind === "send" && result.deliveredPayloads?.length) {
+                if (result.kind === "send") {
                   deliveredPayloads = result.deliveredPayloads;
+                  confirmedParams = { to: result.to, threadId: result.threadId };
+                  confirmedAccountId = result.accountId ?? effectiveAccountId;
                 }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);
@@ -461,6 +469,46 @@ export const sendHandlers: GatewayRequestHandlers = {
                 }
                 payload = extractToolPayload(handled);
                 settleMutation?.(channel, accountId, handled);
+              }
+              try {
+                const entry = plugin.threading?.resolveConfirmedThread?.({
+                  cfg,
+                  accountId: confirmedAccountId,
+                  action: request.action,
+                  params: confirmedParams,
+                  result: payload,
+                });
+                if (entry) {
+                  const owner = resolveRequestedSessionAgentId(cfg, sessionKey, sendAgentId);
+                  if (
+                    !owner.ok ||
+                    authorizeMessageActionSendAgent({ cfg, client, agentId: owner.agentId })
+                  ) {
+                    throw new Error("The selected agent cannot register this thread.");
+                  }
+                  await registerConfirmedThread({
+                    config: cfg,
+                    agentId: owner.agentId,
+                    plugin,
+                    accountId: confirmedAccountId,
+                    entry,
+                    assertCurrent: () => {
+                      if (
+                        !authorize() ||
+                        selectLiveRuntimeConfig(context.getRuntimeConfig()) !== cfg
+                      ) {
+                        throw new Error("The thread owner changed during delivery.");
+                      }
+                    },
+                  });
+                }
+              } catch {
+                const warning =
+                  "The action succeeded but the thread address could not be saved. Keep the thread ID for discovery.";
+                context.logGateway?.warn?.(warning, { channel, action: request.action });
+                if (isRecord(payload)) {
+                  payload = { ...payload, threadDiscoveryWarning: warning };
+                }
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({
                 context,

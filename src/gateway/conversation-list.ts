@@ -5,6 +5,7 @@ import type {
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import type { ChannelThreadListing } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
+import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   buildConversationIdentity,
   type ConversationIdentity,
@@ -34,6 +35,106 @@ function matchesThreadOwner(row: ConversationRecord, listing: ChannelThreadListi
   // A legacy session has no evidence of which bot owned its private address.
   // It cannot lend a label to, or prevent an import for, a namespaced listing.
   return row.threadOwnerId === listing.threadOwnerId;
+}
+
+type DirectoryScope = {
+  config: OpenClawConfig;
+  agentId: string;
+  plugin: AnyChannelPlugin;
+  accountId: string;
+};
+
+async function resolveDirectoryIdentity(
+  params: DirectoryScope,
+  entry: ChannelDirectoryEntry,
+  threadSource?: "imported" | "observed" | "listing",
+  threadOwnerId?: string,
+) {
+  const { plugin, accountId } = params;
+  const target = entry.id.trim();
+  const source = threadSource === "listing" ? undefined : threadSource;
+  const display = entry.name?.trim() || entry.handle?.trim() || undefined;
+  const route = await resolveOutboundSessionRoute({
+    cfg: params.config,
+    channel: plugin.id,
+    plugin,
+    agentId: params.agentId,
+    accountId,
+    target,
+    resolvedTarget: {
+      to: target,
+      kind: entry.kind,
+      ...(display ? { display } : {}),
+      source: "directory",
+      resolutionSource: "directory",
+    },
+  });
+  if (!route) {
+    return null;
+  }
+  return buildConversationIdentity({
+    channel: plugin.id,
+    accountId,
+    kind: route.chatType,
+    peerId: route.from,
+    deliveryTarget: route.to,
+    ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
+    ...(route.peer.kind === "direct"
+      ? { nativeDirectUserId: route.peer.id }
+      : { nativeChannelId: route.peer.id }),
+    ...(display && (!threadSource || threadSource === "imported") ? { label: display } : {}),
+    ...(source || threadOwnerId
+      ? {
+          metadata: {
+            ...(source ? { threadSource: source } : {}),
+            ...(threadOwnerId ? { threadOwnerId } : {}),
+          },
+        }
+      : {}),
+  });
+}
+
+export async function registerConfirmedThread(
+  params: DirectoryScope & {
+    entry: ChannelDirectoryEntry & { threadId: string };
+    assertCurrent: () => void;
+  },
+) {
+  params.assertCurrent();
+  const observedAt = Date.now();
+  const identity = await resolveDirectoryIdentity(
+    params,
+    params.entry,
+    "observed",
+    params.entry.threadOwnerId,
+  );
+  if (!identity || identity.threadId !== params.entry.threadId) {
+    throw new Error("A confirmed thread could not be routed to its original address.");
+  }
+  const prepared = await prepareConversationRouteEligibilitiesForAgent({
+    config: params.config,
+    agentId: params.agentId,
+    conversations: [
+      { ...identity, target: identity.deliveryTarget, threadOwnerId: params.entry.threadOwnerId },
+    ],
+  });
+  try {
+    const authorize = () => {
+      params.assertCurrent();
+      if (prepared.read()[0] !== "eligible") {
+        throw new Error("The selected agent does not own this thread.");
+      }
+      return [true];
+    };
+    authorize();
+    const scope = await prepareConversationRegistryScope(params);
+    await registerConversationAddresses(scope, [identity], observedAt, authorize, {
+      query: { conversationRef: identity.conversationRef },
+      preserveExisting: true,
+    });
+  } finally {
+    prepared.dispose();
+  }
 }
 
 type ThreadImportTargets = Map<string, { threadId: string; identity: ConversationIdentity }>;
@@ -174,11 +275,11 @@ function projectThreadPage(
       lastSeenAt: row.lastSeenAt,
       thread: {
         source:
-          entry.source ??
-          (row.observedFromSession ? "session" : row.importedThread ? "imported" : "registry"),
-        observedAt: row.observedFromSession
-          ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
-          : entry.observedAt,
+          entry.source ?? (row.observedFromSession ? "session" : (row.threadSource ?? "registry")),
+        observedAt:
+          row.observedFromSession || row.threadSource === "observed"
+            ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
+            : entry.observedAt,
         closed: entry.closed,
         hidden: entry.hidden,
       },
@@ -364,47 +465,12 @@ export async function runGatewayConversationList(params: {
             discovery.routesComplete = false;
             continue;
           }
-          const threadOwnerId = listing ? listing.threadOwnerId : entry.threadOwnerId;
-          const display = entry.name?.trim() || entry.handle?.trim() || undefined;
-          const route = await resolveOutboundSessionRoute({
-            cfg: params.config,
-            channel: plugin.id,
-            plugin,
-            agentId: params.agentId,
-            accountId,
-            target,
-            resolvedTarget: {
-              to: target,
-              kind: entry.kind,
-              ...(display ? { display } : {}),
-              source: "directory",
-              resolutionSource: "directory",
-            },
-          });
-          if (!route) {
-            discovery.routesComplete = false;
-            continue;
-          }
-          const identity = buildConversationIdentity({
-            channel: plugin.id,
-            accountId,
-            kind: route.chatType,
-            peerId: route.from,
-            deliveryTarget: route.to,
-            ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
-            ...(route.peer.kind === "direct"
-              ? { nativeDirectUserId: route.peer.id }
-              : { nativeChannelId: route.peer.id }),
-            ...(display && (!listing || batch) ? { label: display } : {}),
-            ...(batch || threadOwnerId
-              ? {
-                  metadata: {
-                    ...(batch ? { threadSource: "imported" } : {}),
-                    ...(threadOwnerId ? { threadOwnerId } : {}),
-                  },
-                }
-              : {}),
-          });
+          const identity = await resolveDirectoryIdentity(
+            { config: params.config, agentId: params.agentId, plugin, accountId },
+            entry,
+            batch ? "imported" : listing ? "listing" : undefined,
+            listing ? listing.threadOwnerId : entry.threadOwnerId,
+          );
           if (!identity) {
             discovery.routesComplete = false;
             continue;

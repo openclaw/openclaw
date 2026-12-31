@@ -28,7 +28,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
     chat,
     topicId: 77,
     getChat(chatId) {
-      if (chatId === archiveParent) {
+      if (chatId === "@archive" || chatId === archiveParent) {
         return archive;
       }
       if (chatId === "-1004") {
@@ -110,6 +110,15 @@ test("a Telegram topic keeps its address through operator actions and a General 
             idempotencyKey: `forum-${++request}`,
           });
         const to = String(chat.id);
+        const catalog = () => gateway.call("conversations.list", { agentId: "qa" });
+        const scoped = expect.objectContaining({
+          channel: "telegram",
+          accountId: "proof",
+          threadId: "77",
+        });
+        expect(await catalog()).not.toMatchObject({
+          conversations: expect.arrayContaining([scoped]),
+        });
         const list = (agentId = "qa", parent = to) =>
           gateway.call("conversations.list", {
             agentId,
@@ -147,6 +156,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
         const created = await act("topic-create", { to, name: "Builds" });
         expect(created).toMatchObject({ ok: true, topicId: 77 });
         expect(await list("ops")).toMatchObject(bound);
+        expect(created).not.toHaveProperty("threadDiscoveryWarning");
+        expect(await catalog()).toMatchObject({ conversations: expect.arrayContaining([scoped]) });
         expect(await list()).toMatchObject({
           threads: { parent: to, partial: true, hasMore: false },
           conversations: [{ accountId: "proof", target: "-1001:topic:77", label: "Builds" }],
@@ -172,9 +183,19 @@ test("a Telegram topic keeps its address through operator actions and a General 
         await expect(act("thread-delete", topic)).rejects.toThrow(
           "--confirm-delete " + confirmDelete,
         );
+        const general = expect.objectContaining({
+          channel: "telegram",
+          accountId: "proof",
+          target: "telegram:-1001",
+          threadId: "1",
+        });
+        expect(await catalog()).toMatchObject({
+          conversations: expect.arrayContaining([scoped, general]),
+        });
         await act("thread-delete", { ...topic, confirmDelete });
         const remaining = (await list()) as { conversations: { target: string }[] };
         expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
+        expect(await catalog()).toMatchObject({ conversations: [general] });
         const importBatch = (apply: boolean, id = "78", parent = to) =>
           gateway.call("conversations.list", {
             agentId: "qa",
@@ -241,6 +262,30 @@ test("a Telegram topic keeps its address through operator actions and a General 
             }),
           ]),
         });
+        // The first forum is still rate-limited. Resolve the alias in the
+        // other forum and verify the numeric destination at every boundary.
+        await act("send", { to: "@archive:topic:86", message: "Alias" });
+        expect(api.calls).toContainEqual({
+          method: "getChat",
+          body: expect.objectContaining({ chat_id: "@archive" }),
+        });
+        expect(await catalog()).toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({
+              channel: "telegram",
+              accountId: "proof",
+              kind: "group",
+              target: "telegram:-1002:topic:86",
+              threadId: "86",
+            }),
+          ]),
+        });
+        expect(await list("qa", archiveParent)).toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({ target: "-1002:topic:86" }),
+          ]),
+        });
+        expect(callsToFirst()).toEqual(beforeBusy);
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
@@ -254,6 +299,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
           ["deleteForumTopic", to, 77],
+          ["sendMessage", archiveParent, 86],
         ]);
       } finally {
         await settleTelegramCleanup(

@@ -185,7 +185,7 @@ export function createTelegramApi(options: {
         succeedTelegram(res, {
           message_id: options.messageId?.(calls.length) ?? 9001,
           date: options.now?.() ?? 1_754_000_000,
-          chat: options.chat,
+          chat: options.getChat?.(String(body.chat_id)) ?? options.chat,
           text: body.text,
           ...(body.message_thread_id !== undefined
             ? { message_thread_id: body.message_thread_id, is_topic_message: true }

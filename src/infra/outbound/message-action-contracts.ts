@@ -175,6 +175,7 @@ export type MessageActionResult =
       kind: "send";
       channel: ChannelId;
       action: "send";
+      threadId?: string;
       to: string;
       accountId?: string;
       handledBy: "plugin" | "core" | "internal-source";

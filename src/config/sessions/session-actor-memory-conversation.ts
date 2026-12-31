@@ -192,7 +192,9 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
     ...(typeof metadata?.threadOwnerId === "string"
       ? { threadOwnerId: metadata.threadOwnerId }
       : {}),
-    ...(metadata?.threadSource === "imported" ? { importedThread: true } : {}),
+    ...(metadata?.threadSource === "imported" || metadata?.threadSource === "observed"
+      ? { threadSource: metadata.threadSource }
+      : {}),
   };
 }
 

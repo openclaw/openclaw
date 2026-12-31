@@ -275,6 +275,13 @@ export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
 
 export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
+  resolveConfirmedThread?: (input: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    action: string;
+    params: Readonly<Record<string, unknown>>;
+    result: unknown;
+  }) => (ChannelDirectoryEntry & { threadId: string }) | undefined;
   discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
   threadAddressing?: "address" | "message";
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;

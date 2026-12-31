@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { describe, expect, it } from "vitest";
 import { telegramPlugin } from "../api.js";
 
@@ -41,6 +42,145 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it("scopes confirmed forum addresses to the selected endpoint across bots", () => {
+    const project = (botToken: string, apiRoot?: string) =>
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({
+          accounts: { default: { botToken: "123456:fixture" }, work: { botToken, apiRoot } },
+        }),
+        accountId: "work",
+        action: "topic-create",
+        params: { to: "-1001" },
+        result: { ok: true, chatId: "-1001", topicId: 7 },
+      });
+    const proxy = project("654321:work-fixture", "https://PROXY.example:443/api/");
+    expect(proxy).toMatchObject({
+      id: "-1001:topic:7",
+      threadOwnerId: sha256Hex("https://proxy.example/api/").slice(0, 32),
+    });
+    expect(project("123456:replacement", "https://proxy.example/api")).toEqual(proxy);
+    expect(project("654321:work-fixture", "https://proxy.example/test")).not.toEqual(proxy);
+    expect(project("654321:work-fixture")).not.toHaveProperty("threadOwnerId");
+  });
+
+  it("scopes confirmed private addresses to the selected bot", () => {
+    const project = (botToken: string, apiRoot?: string) =>
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({
+          accounts: { default: { botToken: "123456:fixture" }, work: { botToken, apiRoot } },
+        }),
+        accountId: "work",
+        action: "topic-create",
+        params: { to: "405" },
+        result: { ok: true, chatId: "405", topicId: 7 },
+      });
+    expect(project("654321:work-fixture")).toMatchObject({
+      id: "405:topic:7",
+      threadOwnerId: "654321",
+    });
+    expect(project("654321:rotated")).toEqual(project("654321:work-fixture"));
+    const proxy = project("654321:work-fixture", "https://PROXY.example:443/api/");
+    const endpoint = sha256Hex("https://proxy.example/api/").slice(0, 32);
+    expect(proxy?.threadOwnerId).toBe(`654321.${endpoint}`);
+    expect(project("654321:rotated", "https://proxy.example/api")).toEqual(proxy);
+    expect(project("654321:rotated", "https://proxy.example/test")).not.toEqual(proxy);
+    expect(() => project("unknown")).toThrow(/bot identity/);
+  });
+
+  it.each([
+    ["topic-create", { topicId: 7, name: "Builds" }, {}, "-1001:topic:7"],
+    ["topic-edit", { messageThreadId: 7 }, {}, "-1001:topic:7"],
+    ["thread-reopen", { threadId: 7 }, {}, "-1001:topic:7"],
+    ["thread-hide", { threadId: 1 }, {}, "-1001:topic:1"],
+    [
+      "send",
+      { chatId: "405", receipt: { threadId: "7" } },
+      { to: "telegram:405:topic:7", threadId: "7" },
+      "405:topic:7",
+    ],
+    [
+      "send",
+      { receipt: { threadId: "7" } },
+      { to: "-1001:direct-topic:7" },
+      "-1001:direct-topic:7",
+    ],
+    ["send", { receipt: { threadId: "9" } }, { to: "-1001:topic:7", threadId: 9 }, "-1001:topic:9"],
+    [
+      "send",
+      { receipt: { threadId: "9" } },
+      { to: "-1001:topic:7", threadId: 8, message_thread_id: 9 },
+      "-1001:topic:9",
+    ],
+    [
+      "send",
+      { receipt: { threadId: "7" } },
+      { to: "-1001:direct-topic:7", threadId: 9 },
+      "-1001:direct-topic:7",
+    ],
+  ] as const)("projects the confirmed %s destination", (action, extra, params, id) => {
+    const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+      cfg: telegramConfig({ botToken: "123456:topic-test" }),
+      accountId: "default",
+      action,
+      params,
+      result: { ok: true, chatId: "-1001", ...extra },
+    });
+    expect(entry).toMatchObject({
+      id,
+      threadId: id.split(":").at(-1),
+      kind: id.startsWith("-") ? "group" : "user",
+    });
+  });
+
+  it.each([
+    ["send", { to: "telegram:405", threadId: "7" }, { chatId: "405", receipt: { threadId: "7" } }],
+    ["send", { to: "405:topic:8", threadId: "7" }, { chatId: "405", receipt: { threadId: "7" } }],
+    ["send", { to: "-1001" }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1001:topic:7" }, { receipt: { threadId: "9" } }],
+    ["send", { to: "-1001:topic:7", threadId: 9 }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1002:topic:7" }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1001:topic:7" }, {}],
+    ["topic-create", {}, { ok: false, topicId: 7 }],
+    ["thread-delete", {}, { threadId: 7 }],
+    ["topic-edit", {}, { messageThreadId: 0 }],
+  ] as const)("ignores unconfirmed or deleted %s destinations", (action, params, extra) => {
+    expect(
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({ botToken: "123456:topic-test" }),
+        accountId: "default",
+        action,
+        params,
+        result: { ok: true, chatId: "-1001", ...extra },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["partial_failed", "telegram", "-1001", "7"],
+    ["suppressed", "telegram", "-1001", "7"],
+    ["sent", "other", "-1001", "7"],
+    ["sent", "telegram", "-1002", "7"],
+    ["sent", "telegram", "-1001", "8"],
+    ["sent", "telegram", "-1001", undefined],
+  ])(
+    "ignores incomplete core thread receipts (%s, %s, %s, %s)",
+    (deliveryStatus, channel, id, threadId) => {
+      expect(
+        telegramPlugin.threading?.resolveConfirmedThread?.({
+          cfg: telegramConfig({ botToken: "123456:topic-test" }),
+          accountId: "default",
+          action: "send",
+          params: { to: "-1001:topic:7" },
+          result: {
+            deliveryStatus,
+            channel,
+            result: { target: { kind: "chat", id }, receipt: { threadId } },
+          },
+        }),
+      ).toBeUndefined();
+    },
+  );
+
   it("keeps deletion out of model discovery and forwards confirmation to the executing Gateway", () => {
     const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
     expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([
