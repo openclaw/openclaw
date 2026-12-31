@@ -1605,13 +1605,19 @@ class GatewaySwitchFixture(GatewayFixture):
             router.rename(system_router)
             system_router.write_text(direct.replace("Exec=", "TryExec=/offline/missing\nExec="))
             system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
-            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
-            app = restart_for_registration(inner)
-            expect_current_handler(outer)
-            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
-                raise RuntimeError("The generic system route displaced the selected GIO image")
-            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
-                raise RuntimeError("The system router with a missing TryExec lost the generic URL")
+            for filename in (outer.name, "New Copy.AppImage"):
+                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+                if outer.name != filename:
+                    outer = outer.rename(outer.with_name(filename))
+                    os.environ["APPIMAGE"] = str(outer)
+                    if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                        raise RuntimeError("GIO still found a handler before the command repair")
+                app = restart_for_registration(inner)
+                expect_current_handler(outer)
+                if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("The generic system route displaced the selected GIO image")
+                if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The system router with a missing TryExec lost the generic URL")
             system_router.rename(router)
             router.write_text(direct)
             system_cache.unlink()

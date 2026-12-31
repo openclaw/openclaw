@@ -2241,9 +2241,16 @@ fn register_handler(
     } else {
         None
     };
-    // Check the command that will actually remain in the file. A
-    // package withdrawal can expose it without any command write.
-    let follow_router = |quoted: bool| {
+    // Generic XDG ignores TryExec. Keep GIO's executable check inside
+    // the lookup deadline, before the first write can commit us to waiting.
+    let generic_only = system_route.as_deref().filter(|id| {
+        surviving_route.is_some()
+            && current_id.as_deref().is_none_or(|id| id == generated)
+            && !installed_handler(id)
+    });
+    // A package withdrawal can expose a quoted command even without
+    // an Exec write. After a move GIO cannot select it until we repair it.
+    let follow_router = |quoted: bool, repaired: bool| {
         if let Some(router) =
             surviving_route.filter(|&i| quoted && prior_order[..i].contains(&generated))
         {
@@ -2253,11 +2260,7 @@ fn register_handler(
                 Some(CacheAdjustment::FollowRouter {
                     order: &prior_order,
                     router,
-                    // Generic XDG ignores TryExec. If GIO cannot use the
-                    // lower route, keep its selected image behind that ID.
-                    system: system_route.as_deref().filter(|id| {
-                        current_id.as_deref() == Some(generated.as_str()) && !installed_handler(id)
-                    }),
+                    system: generic_only.filter(|_| current.is_some() || repaired),
                 }),
             )
             .map(|()| true);
@@ -2440,8 +2443,20 @@ fn register_handler(
                 can_repair_target(&entry, &previous, target, product, &mime, image_version)
             });
         let exec = exec.filter(|_| repair);
-        // The old executable may be on a disconnected drive. Resolve it
-        // before admitting even a MIME-only write to the home directory.
+        // Resolve all candidates before even a MIME-only write. A
+        // wrapper can become eligible again when a system router goes away.
+        let position =
+            if track && association && !selection_only && exec.is_none() {
+                let append = !cached
+                    && ((restore && shared_router)
+                        || matches!(action, Registration::Repair | Registration::BehindBackup)
+                        || offer);
+                let front = recover_xdg || missing_backup;
+                ((front || append) && (restore || installed_handler(&generated)))
+                    .then_some(if front { 0 } else { usize::MAX })
+            } else {
+                None
+            };
         if changed {
             begin_write()?;
             entry.save_to_file(&file)?;
@@ -2452,18 +2467,8 @@ fn register_handler(
         if !track {
             return finish();
         }
-        // A wrapper can be eligible for discovery long after the user
-        // cleared a removal. Recheck on each launch: a system router
-        // that kept us out of the user cache may have gone away.
-        if association && !selection_only && exec.is_none() {
-            let append = !cached
-                && ((restore && shared_router)
-                    || matches!(action, Registration::Repair | Registration::BehindBackup)
-                    || offer);
-            let front = recover_xdg || missing_backup;
-            if (front || append) && (restore || installed_handler(&generated)) {
-                set_position(Some(if front { 0 } else { usize::MAX }))?;
-            }
+        if position.is_some() {
+            set_position(position)?;
         }
         let Some(exec) = exec else {
             // The native build cannot rewrite a portable installation.
@@ -2492,7 +2497,7 @@ fn register_handler(
                                 || product_image(&path, product)
                         });
                 if command == registered || legacy {
-                    follow_router(true)?;
+                    follow_router(true, false)?;
                 }
             }
             return finish();
@@ -2557,7 +2562,7 @@ fn register_handler(
     } else {
         exec.starts_with('"')
     };
-    if follow_router(quoted)? || removed || preserve_discovery || selection_only {
+    if removed || follow_router(quoted, !defer)? || preserve_discovery || selection_only {
         return finish();
     }
     if offer {
