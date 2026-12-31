@@ -92,15 +92,19 @@ function addSlugAliasTarget(targets: Set<string>, raw: string | undefined) {
 }
 
 function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiFilename(raw.split(/[?#]/)[0] ?? "") : "";
-  if (!normalized) {
+  if (!raw) {
     return;
   }
-  const parts = normalized.split("/").filter(Boolean);
-  for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
-    const suffix = parts.slice(partIndex).join("/");
-    index.importedStems.add(normalizeWikiAlias(suffix).trimEnd());
-    addSlugAliasTarget(index.importedSlugs, suffix);
+  const normalized = normalizeWikiFilename(raw.split(/[?#]/)[0] ?? "");
+  for (const target of new Set([normalized, normalizeWikiFilename(raw)])) {
+    const parts = target.split("/").filter(Boolean);
+    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+      const suffix = parts.slice(partIndex).join("/");
+      index.importedStems.add(normalizeWikiAlias(suffix).trimEnd());
+      if (target === normalized) {
+        addSlugAliasTarget(index.importedSlugs, suffix);
+      }
+    }
   }
 }
 

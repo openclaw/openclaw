@@ -129,16 +129,17 @@ function wikiShortName(filename: string) {
   return filename.replace(/\.md$/i, "").trimEnd();
 }
 
+function wikiCollisionKey(stem: string) {
+  return stem.includes("/") ? stem : normalizeLowercaseStringOrEmpty(stem);
+}
+
 export function wikiPathKeys(raw: string, ambiguousStems?: ReadonlySet<string>) {
   const filename = normalizeWikiFilename(raw);
   const stem = wikiShortName(filename);
   const keys = [filename, path.posix.basename(filename)];
   if (stem && stem !== filename && !/\.md$/i.test(stem)) {
     for (const key of [stem, path.posix.basename(stem)]) {
-      if (
-        stem === filename.slice(0, -3) ||
-        !ambiguousStems?.has(normalizeLowercaseStringOrEmpty(key))
-      ) {
+      if (stem === filename.slice(0, -3) || !ambiguousStems?.has(wikiCollisionKey(key))) {
         keys.push(key);
       }
     }
@@ -155,7 +156,7 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
       const name = normalizeLowercaseStringOrEmpty(key);
       folded.add(name);
       if (/\.md$/i.test(key)) {
-        const stem = wikiShortName(name);
+        const stem = wikiCollisionKey(wikiShortName(key));
         if (stems.has(stem)) {
           ambiguous.add(stem);
         }
@@ -207,7 +208,10 @@ export function wikiLinkLookupKeys(
   const hasQuery = target.includes("?");
   const foldedLiteral = normalizeLowercaseStringOrEmpty(literal);
   const stem = wikiShortName(foldedLiteral);
-  if (ambiguous.has(stem) || (folded.has(foldedLiteral) && (hasQuery || /\.md$/i.test(literal)))) {
+  if (
+    ambiguous.has(wikiCollisionKey(wikiShortName(literal))) ||
+    (folded.has(foldedLiteral) && (hasQuery || /\.md$/i.test(literal)))
+  ) {
     if (filenames.has(literal) || literal.includes("/")) {
       return { path: literal, alias: "", slug: "" };
     }

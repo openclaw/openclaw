@@ -415,6 +415,43 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("entities/calendar.md")).not.toContain("Indexer");
   });
 
+  it("keeps the case of qualified stems with spaces before the extension", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan .md", { pageType: "entity", id: "entity.upper", title: "Upper" });
+    await page("entities/plan.md", { pageType: "entity", id: "entity.lower", title: "Lower" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[entities/Plan]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("entities/Plan .md")).toContain("Indexer");
+    expect(await read("entities/plan.md")).not.toContain("Indexer");
+  });
+
+  it.each(["?", "#"])("preserves literal %s in imported Markdown suffixes", async (mark) => {
+    const { config, page } = await createLintVault();
+    await page("sources/imported-note.md", {
+      pageType: "source",
+      id: "source.imported",
+      sourcePath: "inbox/docs/Plan" + mark + "draft.md",
+      title: "Draft",
+    });
+    const suffix = encodeURIComponent(mark) + "draft.md";
+    await page(
+      "entities/indexer.md",
+      { pageType: "entity", id: "entity.indexer", title: "Indexer" },
+      "# Indexer\n\n[Draft](../docs/Plan" + suffix + ") [Wrong](../docs/plan" + suffix + ")\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(
+      result.issues
+        .filter((issue) => issue.code === "broken-wikilink")
+        .map((issue) => issue.message),
+    ).toEqual([`Broken wikilink target \`docs/plan${mark}draft.md\`.`]);
+  });
+
   it.each(["inbox/docs/plan.md", "inbox/docs/plan", "inbox/docs/plan .md"])(
     "validates imported path suffixes of %s with an optional extension",
     async (sourcePath) => {
