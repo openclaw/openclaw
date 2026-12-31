@@ -15,6 +15,7 @@ import {
   isSqliteSnapshotCapacityError,
   SqliteSnapshotCapacityError,
 } from "./sqlite-snapshot-capacity-error.js";
+import { SQLITE_SNAPSHOT_PREFIX } from "./sqlite-snapshot-retirement.js";
 import {
   createSqliteSnapshotStagingDirectorySync,
   sqliteSnapshotStagingError,
@@ -83,6 +84,20 @@ it("distinguishes the Windows update override from the worker temporary director
   });
   expect(failure(tmpdir())).toMatchObject({
     message: expect.stringContaining("set TEMP to a writable filesystem"),
+  });
+});
+
+it("matches an absolute worker path to the relative temporary root used by the preview", () => {
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+  const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  vi.stubEnv(variable, "preview-temp");
+  const failure = sqliteSnapshotStagingError(
+    path.resolve(tmpdir(), `${SQLITE_SNAPSHOT_PREFIX}abc123`),
+    Object.assign(new Error("full"), { code: "ENOSPC" }),
+    true,
+  );
+  expect(failure).toMatchObject({
+    message: expect.stringContaining(`set ${variable} to a writable filesystem`),
   });
 });
 

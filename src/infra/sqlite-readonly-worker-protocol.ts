@@ -9,6 +9,10 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { PreservedOrphanTaskDelivery } from "../state/openclaw-state-db-task-delivery-recovery-preservation.js";
 import type { BackupEngine } from "./database-engine/types.js";
 import { markPrivateDirectoryCreationRefused } from "./private-directory-creation.js";
+import {
+  markSqliteInspectionOperation,
+  readSqliteInspectionOperation,
+} from "./sqlite-error-diagnostics.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import type { SqlitePrivateSnapshotFamily } from "./sqlite-readonly-location.types.js";
 import type {
@@ -63,7 +67,13 @@ export type SqliteReadOnlyWorkerResult =
   | { ok: true; contentVersion: string }
   | { ok: true; generation: string }
   | { ok: true; taskDeliveryRecovery: PreservedOrphanTaskDelivery }
-  | { ok: false; message: string; errcode?: number; cleanup?: { messages: string[] } };
+  | {
+      ok: false;
+      message: string;
+      errcode?: number;
+      operation?: "source" | "snapshot";
+      cleanup?: { messages: string[] };
+    };
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
 
@@ -186,7 +196,8 @@ export function createSqliteReadOnlyWorkerFailure(
   const failures = collectNestedErrorCandidates(error);
   const cleanup = failures.find((failure) => failure instanceof SqliteSnapshotCleanupError);
   if (!cleanup) {
-    return { ok: false, message };
+    const operation = readSqliteInspectionOperation(error);
+    return operation ? { ok: false, message, operation } : { ok: false, message };
   }
   const messages: string[] = [];
   const append = (failure: unknown) => {
@@ -234,7 +245,12 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
     return (
       Object.hasOwn(value, "ok") &&
       Object.hasOwn(value, "message") &&
-      Object.keys(value).every((key) => ["ok", "message", "errcode", "cleanup"].includes(key)) &&
+      Object.keys(value).every((key) =>
+        ["ok", "message", "errcode", "operation", "cleanup"].includes(key),
+      ) &&
+      (!("operation" in value) ||
+        (Object.hasOwn(value, "operation") &&
+          (value.operation === "source" || value.operation === "snapshot"))) &&
       (!("errcode" in value) ||
         (typeof value.errcode === "number" &&
           Number.isInteger(value.errcode) &&
@@ -411,6 +427,9 @@ export function readSqliteReadOnlyWorkerValue(
     if (contention) {
       const failure = new SqliteReadOnlyInspectionContentionError(error.message);
       throw allocationRefused ? markPrivateDirectoryCreationRefused(failure) : failure;
+    }
+    if (!result.ok && result.operation && (params.status === 0 || params.status === 1)) {
+      markSqliteInspectionOperation(error, result.operation);
     }
     throw error;
   }

@@ -98,8 +98,8 @@ export function sqliteSnapshotStagingError(
       capacityDetail = `; estimated ${estimatedBytes} bytes needed; ${availableBytes === undefined ? "available bytes unknown" : `${availableBytes} bytes available`}; source ${liveWal ? "has live WAL sidecars" : "has no live WAL sidecars"}`;
     } catch {}
   }
-  let root = allocation ? tempDir : path.dirname(tempDir);
-  const temporary = tmpdir();
+  let root = path.resolve(allocation ? tempDir : path.dirname(tempDir));
+  const temporary = path.resolve(tmpdir());
   while (root !== temporary && isSqliteSnapshotStagingName(path.basename(root))) {
     root = path.dirname(root);
   }

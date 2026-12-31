@@ -9,6 +9,7 @@ import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/p
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
+import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
@@ -314,7 +315,7 @@ it("inventories live stores in place during the update check while a writer comm
   }
 });
 
-it("inspects the same temporary image that resolved the custom store owner", async () => {
+function createCustomPreviewStore() {
   const root = fs.realpathSync(dirs.make("state-preview-custom-"));
   const store = path.join(root, "history.sqlite");
   {
@@ -323,14 +324,54 @@ it("inspects the same temporary image that resolved the custom store owner", asy
     db.exec("PRAGMA journal_mode = WAL");
   }
   const before = fs.readFileSync(store);
+  const discover = () =>
+    discoverDatabases(
+      root,
+      { session: { store: path.join(root, "history.json") } },
+      { OPENCLAW_STATE_DIR: root },
+    );
+  const expectUnchanged = () => {
+    expect(fs.readFileSync(store)).toEqual(before);
+    expect(fs.readdirSync(root).filter((name) => name.startsWith("history."))).toEqual([
+      "history.sqlite",
+    ]);
+  };
+  return { store, discover, expectUnchanged };
+}
+
+it("stops preview when the worker cannot stage an unregistered custom store", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const run = sqliteWorker.runSqliteReadOnlyWorkerSync;
+  const roots: string[] = [];
+  vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorkerSync").mockImplementation(
+    (pathname, stagingRoot, mode, identity) => {
+      if (pathname === store && mode === "sync" && stagingRoot) {
+        roots.push(stagingRoot);
+        const blocked = path.join(stagingRoot, "not-a-directory");
+        fs.writeFileSync(blocked, "");
+        try {
+          return run(pathname, blocked, mode, identity);
+        } finally {
+          fs.unlinkSync(blocked);
+        }
+      }
+      return run(pathname, stagingRoot, mode, identity);
+    },
+  );
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toThrow("creating its private snapshot");
+  expect(roots).toHaveLength(1);
+  expect(fs.existsSync(roots[0]!)).toBe(false);
+  expectUnchanged();
+});
+
+it("inspects the same temporary image that resolved the custom store owner", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
   const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
   const image = await withArtifactPreservingStateReads(
     async () => {
-      const inventory = await discoverDatabases(
-        root,
-        { session: { store: path.join(root, "history.json") } },
-        { OPENCLAW_STATE_DIR: root },
-      );
+      const inventory = await discover();
       expect(inventory.targets).toContainEqual(
         expect.objectContaining({ path: store, agentId: "main", version: 24 }),
       );
@@ -344,10 +385,7 @@ it("inspects the same temporary image that resolved the custom store owner", asy
     { agentDatabases: true, temporary: true },
   );
   expect(fs.existsSync(image)).toBe(false);
-  expect(fs.readFileSync(store)).toEqual(before);
-  expect(fs.readdirSync(root).filter((name) => name.startsWith("history."))).toEqual([
-    "history.sqlite",
-  ]);
+  expectUnchanged();
 });
 
 it("keeps best-effort journal cleanup distinct from strict preview cleanup", async () => {

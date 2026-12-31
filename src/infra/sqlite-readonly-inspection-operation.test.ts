@@ -129,13 +129,27 @@ it.each([
     expect(observedFailure).toBe(failure);
     const message =
       operation === "snapshot-copy" ? "native copy failed" : "unable to open database file";
-    expect(write).toHaveBeenCalledExactlyOnceWith(
-      JSON.stringify({
-        ok: false,
-        message: `failed while ${context}: ${message} (code=ERR_SQLITE_ERROR, errcode=14)`,
-      }),
-      expect.any(Function),
-    );
+    const phase = operation === "backup-source" ? "source" : "snapshot";
+    const stdout = JSON.stringify({
+      ok: false,
+      message: `failed while ${context}: ${message} (code=ERR_SQLITE_ERROR, errcode=14)`,
+      operation: phase,
+    });
+    expect(write).toHaveBeenCalledExactlyOnceWith(stdout, expect.any(Function));
+    const { readSqliteReadOnlyWorkerValue, isSqliteReadOnlyWorkerResult } =
+      await import("./sqlite-readonly-worker-protocol.js");
+    const { readSqliteInspectionOperation } = await import("./sqlite-error-diagnostics.js");
+    let decoded: unknown;
+    try {
+      readSqliteReadOnlyWorkerValue(
+        { kind: "launched", stdout, stderr: "", status: 1, failure: "exited with code 1" },
+        operation === "snapshot-copy" ? "sync" : "async",
+      );
+    } catch (error) {
+      decoded = error;
+    }
+    expect(readSqliteInspectionOperation(decoded)).toBe(phase);
+    expect(isSqliteReadOnlyWorkerResult({ ok: false, message, operation: "unknown" })).toBe(false);
   },
 );
 
