@@ -414,6 +414,19 @@ describe("A2A task reads", () => {
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
   });
 
+  it("drops the oldest of 500 read IDs only for a send that gets one", async () => {
+    const f = fixture();
+    for (let index = 0; index < 500; index += 1) {
+      await handleA2aTaskAction(f.context);
+    }
+    const operator = { ...f.context, gatewayClientScopes: ["operator.write"] };
+    expect((await handleA2aTaskAction(operator)).details).toMatchObject({ readAvailable: false });
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+    expect((await handleA2aTaskAction(f.context)).details).toMatchObject({ readAvailable: true });
+    await expect(f.read()).rejects.toThrow("requires the readId");
+    expect((await f.read("task-2")).details).toMatchObject({ taskId: "task-2" });
+  });
+
   it.each([
     { gatewayClientScopes: ["operator.write"] },
     { gatewayClientScopes: [] },

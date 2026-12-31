@@ -40,6 +40,13 @@ function dropReceipt(readId: string, { peerScope, taskId }: TaskReceipt): void {
   closeTask(peerScope, taskId);
 }
 
+function dropOldest(claimed: boolean): void {
+  const entries = [...receipts].filter(([, { owner }]) => (owner !== undefined) === claimed);
+  for (const [readId, receipt] of entries.slice(0, Math.max(0, entries.length - MAX_ENTRIES))) {
+    dropReceipt(readId, receipt);
+  }
+}
+
 function closeTask(peerScope: string, taskId: string): void {
   const peer = unsettledPeers.get(peerScope);
   if (!peer || peer.closed || !isStorablePeerId(taskId)) {
@@ -156,6 +163,9 @@ export function claimTaskReceipts(
       receipt.earlierOwners.every((earlier) => isTaskOwner(earlier, send.owner))
     ) {
       receipt.owner = send.owner;
+      receipts.delete(readId);
+      receipts.set(readId, receipt);
+      dropOldest(true);
       meta.readId = readId;
     } else {
       dropReceipt(readId, receipt);
@@ -274,11 +284,6 @@ export function issueTaskReadId(input: {
   }
   const readId = `read-${randomUUID()}`;
   receipts.set(readId, { peerScope, taskId, contextId, earlierOwners, createdAt: Date.now() });
-  for (const [oldest, receipt] of receipts) {
-    if (receipts.size <= MAX_ENTRIES) {
-      break;
-    }
-    dropReceipt(oldest, receipt);
-  }
+  dropOldest(false);
   return readId;
 }
