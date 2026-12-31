@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeApprovalActionState
 import ai.openclaw.app.GatewayNodeCapabilityApproval
+import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
@@ -287,7 +288,10 @@ fun OnboardingFlow(
     }
 
     fun openChat() {
-      if (canFinishOnboarding(viewModel.gatewayConnectionDisplay.value, onboardingTarget)) viewModel.setOnboardingCompleted(true)
+      if (!canFinishOnboarding(viewModel.gatewayConnectionDisplay.value, onboardingTarget)) return
+      // Something that opened the app, such as a share, already chose where to land.
+      if (viewModel.requestedHomeDestination.value == null) viewModel.requestHomeDestination(HomeDestination.Chat)
+      viewModel.setOnboardingCompleted(true)
     }
 
     fun checkNodeApproval() {
@@ -456,6 +460,7 @@ fun OnboardingFlow(
             GatewayApprovalScreen(
               gatewayName = gatewayName,
               problem = gatewayConnectionProblem,
+              report = gatewayRecoveryDiagnosticText(statusText, gatewayName, ready, showStatus && isNodeConnected, ready, gatewayConnectionProblem),
               stillWaiting = pairingChecked,
               onBack = ::goBack,
               onCheckAgain = {
@@ -473,7 +478,10 @@ fun OnboardingFlow(
               gatewayName,
               reached = partial || recoveryState == GatewayRecoveryUiState.Pairing,
               paired = partial,
-              onCancel = ::goBack,
+              onCancel = {
+                viewModel.disconnect()
+                goBack()
+              },
               modifier = modifier,
             )
             return@ClawDesignTheme
@@ -586,7 +594,7 @@ internal fun gatewayRecoveryDiagnosticText(
   localizeLabel: (String) -> String = { label -> nativeString(label) },
 ): String =
   // Diagnostic labels are UI copy; values stay verbatim so copied evidence matches gateway state.
-  listOf(
+  listOfNotNull(
     localizeLabel("OpenClaw Android gateway diagnostic"),
     "${localizeLabel("Gateway")}: $gatewayName",
     "${localizeLabel("Status")}: $statusText",
@@ -595,6 +603,10 @@ internal fun gatewayRecoveryDiagnosticText(
     "${localizeLabel("Ready to continue")}: $gatewayPairingCanContinue",
     "${localizeLabel("Error code")}: ${gatewayConnectionProblem?.code ?: "n/a"}",
     "${localizeLabel("Reason")}: ${gatewayConnectionProblem?.reason ?: "n/a"}",
+    gatewayConnectionProblem
+      ?.takeIf { it.code == "PROTOCOL_MISMATCH" }
+      ?.let { protocolMismatchVersions(it.clientMinProtocol, it.clientMaxProtocol, it.expectedProtocol) }
+      ?.let { "${localizeLabel("Protocol versions")}: $it" },
     "${localizeLabel("Request ID")}: ${gatewayConnectionProblem?.requestId ?: "n/a"}",
     "${localizeLabel("Next step")}: ${gatewayConnectionProblem?.recommendedNextStep ?: "n/a"}",
     "${localizeLabel("Retryable")}: ${gatewayConnectionProblem?.retryable ?: false}",

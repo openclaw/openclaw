@@ -17,6 +17,7 @@ import androidx.compose.ui.res.vectorResource
 /** What has to change before trying again. Each cause has one owner, so each has one first step. */
 internal enum class GatewayIssueCause {
   GatewayLogin,
+  LoginNotConfigured,
   ProxyLogin,
   Unreachable,
   UpdateGateway,
@@ -34,6 +35,7 @@ internal fun gatewayIssueCause(problem: GatewayConnectionProblem?): GatewayIssue
     problem.isNetworkFailure -> GatewayIssueCause.Unreachable
     code == GATEWAY_TLS_FINGERPRINT_MISMATCH -> GatewayIssueCause.Certificate
     code == "PROTOCOL_MISMATCH" -> outdatedSide(problem)
+    code == "AUTH_TOKEN_NOT_CONFIGURED" || code == "AUTH_PASSWORD_NOT_CONFIGURED" -> GatewayIssueCause.LoginNotConfigured
     code.startsWith("AUTH_") || code.endsWith("DEVICE_IDENTITY_REQUIRED") -> GatewayIssueCause.GatewayLogin
     else -> GatewayIssueCause.Unknown
   }
@@ -77,6 +79,7 @@ internal fun GatewayConnectionIssueScreen(
         GatewayIssueCause.GatewayLogin -> ClawPrimaryButton(text = nativeString("Review Gateway login"), onClick = onReviewAddress, modifier = it)
         GatewayIssueCause.ProxyLogin -> ClawPrimaryButton(text = nativeString("Review proxy login"), onClick = onReviewProxyLogin, modifier = it)
         GatewayIssueCause.UpdateGateway, GatewayIssueCause.UpdateApp, GatewayIssueCause.UpdateBoth -> ClawPrimaryButton(text = nativeString("Retry after update"), onClick = onRetry, modifier = it)
+        GatewayIssueCause.Certificate -> ClawPrimaryButton(text = nativeString("Use a new setup code"), onClick = onNewSetupCode, modifier = it)
         else -> ClawPrimaryButton(text = nativeString("Retry connection"), onClick = onRetry, modifier = it)
       }
     },
@@ -87,6 +90,9 @@ internal fun GatewayConnectionIssueScreen(
     }
     if (cause == GatewayIssueCause.GatewayLogin && endpoint?.tlsEnabled == true) {
       ClawRow(nativeString("Review proxy login"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_vpn_key), onClick = onReviewProxyLogin)
+    }
+    if (cause == GatewayIssueCause.Certificate) {
+      ClawRow(nativeString("Retry connection"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh), onClick = onRetry)
     }
     if (cause == GatewayIssueCause.Unreachable || cause == GatewayIssueCause.Certificate || cause == GatewayIssueCause.Unknown) {
       ClawRow(nativeString("Review address"), detail = host, icon = ImageVector.vectorResource(R.drawable.ic_symbol_edit), onClick = onReviewAddress)
@@ -101,30 +107,31 @@ internal fun GatewayConnectionIssueScreen(
   }
 }
 
-private fun gatewayIssueIcon(cause: GatewayIssueCause): Int =
+internal fun gatewayIssueIcon(cause: GatewayIssueCause): Int =
   when (cause) {
-    GatewayIssueCause.GatewayLogin, GatewayIssueCause.ProxyLogin -> R.drawable.ic_symbol_key
+    GatewayIssueCause.GatewayLogin, GatewayIssueCause.LoginNotConfigured, GatewayIssueCause.ProxyLogin -> R.drawable.ic_symbol_key
     GatewayIssueCause.Unreachable -> R.drawable.ic_symbol_wifi_off
     GatewayIssueCause.UpdateGateway, GatewayIssueCause.UpdateApp, GatewayIssueCause.UpdateBoth -> R.drawable.ic_symbol_system_update
     GatewayIssueCause.Certificate -> R.drawable.ic_symbol_warning
     GatewayIssueCause.Unknown -> R.drawable.ic_symbol_error
   }
 
-private fun gatewayIssueTitle(
+internal fun gatewayIssueTitle(
   cause: GatewayIssueCause,
   gatewayName: String,
 ): String =
   when (cause) {
     GatewayIssueCause.GatewayLogin, GatewayIssueCause.ProxyLogin -> nativeString("Sign-in failed")
+    GatewayIssueCause.LoginNotConfigured -> nativeString("Finish setup on your computer")
     GatewayIssueCause.Unreachable -> nativeString("Can’t reach \$gatewayName", gatewayName)
     GatewayIssueCause.UpdateGateway -> nativeString("Update on your computer")
     GatewayIssueCause.UpdateApp -> nativeString("Update this app")
     GatewayIssueCause.UpdateBoth -> nativeString("Update OpenClaw")
-    GatewayIssueCause.Certificate -> nativeString("Certificate changed")
+    GatewayIssueCause.Certificate -> nativeString("Certificate doesn’t match")
     GatewayIssueCause.Unknown -> nativeString("Couldn’t connect to \$gatewayName", gatewayName)
   }
 
-private fun gatewayIssueBody(
+internal fun gatewayIssueBody(
   cause: GatewayIssueCause,
   gatewayName: String,
   problem: GatewayConnectionProblem?,
@@ -132,6 +139,10 @@ private fun gatewayIssueBody(
   when (cause) {
     GatewayIssueCause.GatewayLogin -> {
       nativeString("\$gatewayName didn’t accept the Gateway token or password.", gatewayName)
+    }
+
+    GatewayIssueCause.LoginNotConfigured -> {
+      nativeString("Set a Gateway token or password on the computer running \$gatewayName, then retry.", gatewayName)
     }
 
     GatewayIssueCause.ProxyLogin, GatewayIssueCause.Certificate -> {
@@ -166,6 +177,7 @@ private fun gatewayIssueBody(
 private fun gatewayIssueSummary(cause: GatewayIssueCause): String =
   when (cause) {
     GatewayIssueCause.GatewayLogin -> nativeString("Authentication rejected")
+    GatewayIssueCause.LoginNotConfigured -> nativeString("Gateway login not configured")
     GatewayIssueCause.ProxyLogin -> nativeString("Proxy sign-in required")
     GatewayIssueCause.Unreachable -> nativeString("No response")
     GatewayIssueCause.UpdateGateway -> nativeString("Incompatible Gateway version")

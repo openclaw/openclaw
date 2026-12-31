@@ -50,6 +50,10 @@ internal fun SavedGatewayConnectionScreen(
   val connected = ownStatus && display.isConnected
   val connecting = ownStatus && gatewayIsConnecting(display)
   val name = entry.displayName
+  val problem = display.problem.takeIf { ownStatus }
+  // Offline is only the whole story when nothing more specific stopped the connection.
+  val cause = gatewayIssueCause(problem).takeIf { it != GatewayIssueCause.Unknown && it != GatewayIssueCause.Unreachable }
+  val needsUpdate = cause == GatewayIssueCause.UpdateGateway || cause == GatewayIssueCause.UpdateApp || cause == GatewayIssueCause.UpdateBoth
   ConnectPage(
     title = nativeString("Connection"),
     onBack = onBack,
@@ -57,21 +61,23 @@ internal fun SavedGatewayConnectionScreen(
       if (connected || connecting) {
         null
       } else {
-        { ClawTextButton(text = nativeString("Reconnect"), onClick = viewModel::refreshGatewayConnection, modifier = it) }
+        { ClawTextButton(text = if (needsUpdate) nativeString("Retry after update") else nativeString("Reconnect"), onClick = viewModel::refreshGatewayConnection, modifier = it) }
       },
     primary = { ClawPrimaryButton(text = nativeString("Open chat"), onClick = { viewModel.requestHomeDestination(HomeDestination.Chat) }, modifier = it) },
   ) {
     when {
       connected -> ConnectHeading(ImageVector.vectorResource(R.drawable.ic_symbol_check_circle), nativeString("Connected to \$gatewayName", name))
       connecting -> ConnectHeading(null, nativeString("Reconnecting to \$gatewayName", name), nativeString("You can still read saved chats."))
+      cause != null -> ConnectHeading(ImageVector.vectorResource(gatewayIssueIcon(cause)), gatewayIssueTitle(cause, name), gatewayIssueBody(cause, name, problem))
       else -> ConnectHeading(ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off), nativeString("\$gatewayName is offline", name), nativeString("You can still read saved chats."))
     }
     if (!connected) {
+      if (!connecting && cause != null) ConnectNote(nativeString("You can still read saved chats."))
       ClawRow(nativeString("Gateway settings"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_settings), onClick = { showSettings = true })
       val status = if (ownStatus) gatewayStatusLabel(display) else nativeString("Disconnected")
       ConnectDetails(
         summary = "${savedGatewayAddress(entry)} · $status",
-        report = gatewayRecoveryDiagnosticText(status, name, operatorConnected = false, nodeConnected = nodeConnected, gatewayPairingCanContinue = false, gatewayConnectionProblem = display.problem.takeIf { ownStatus }),
+        report = gatewayRecoveryDiagnosticText(status, name, operatorConnected = false, nodeConnected = nodeConnected, gatewayPairingCanContinue = false, gatewayConnectionProblem = problem),
       )
     }
   }
