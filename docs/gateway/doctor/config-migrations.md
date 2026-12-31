@@ -26,7 +26,7 @@ Run `openclaw doctor --fix` to move an old config to the current format. This pa
 
 ## Legacy config keys
 
-Doctor applies these renames and removals. A value you already set at the current key wins unless the note says otherwise.
+Doctor applies these renames and removals. An existing current-key value wins unless noted.
 
 | Old key                                                                                                        | New key                                                             | Notes                                                                                                   |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -75,7 +75,7 @@ Doctor applies these renames and removals. A value you already set at the curren
 | MCP `codex.default_tools_approval_mode`                                                                        | `codex.defaultToolsApprovalMode`                                    | Both MCP server maps                                                                                    |
 | `tools.media.image/audio/video.models`                                                                         | `tools.media.models` with `capabilities`                            | An audio-only model gains `capabilities: ["audio"]`                                                     |
 | `tools.media.asyncCompletion`                                                                                  | removed                                                             |                                                                                                         |
-| `hooks.gmail.allowUnsafeExternalContent`, `hooks.mappings[].allowUnsafeExternalContent`                        | removed                                                             | Hook messages are no longer wrapped, so there is nothing to bypass                                      |
+| `hooks.{gmail,mappings[]}.allowUnsafeExternalContent` | removed | |
 | media model `deepgram` options                                                                                 | `providerOptions.deepgram`                                          |                                                                                                         |
 | `tools.message.allowCrossContextSend` (root and per-agent)                                                     | `tools.message.crossContext`                                        | Effective permissions preserved, including a per-agent `false`                                          |
 | `tools.web.x_search.apiKey`                                                                                    | `plugins.entries.xai.config.webSearch.apiKey`                       |                                                                                                         |

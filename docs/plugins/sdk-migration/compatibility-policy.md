@@ -97,10 +97,6 @@ Some `openclaw/plugin-sdk/*` subpaths ship as JavaScript-only facades without a 
 
 Exports that published external plugins import can be removed after 2027-01-15. Examples: `readApprovalReactionDeliveryMetadata` from `approval-reaction-runtime`, web-search credential setters from `provider-web-search`, and `wrapWebContent` from `provider-web-fetch`. Move to a typed public subpath or keep a plugin-local copy.
 
-### External-content wrapping helpers
-
-`wrapExternalContent` and `wrapWebContent` (from `security-runtime`, `provider-web-fetch` and `provider-web-search`) and `externalContentStamp` are deprecated. Plugins that call them still load, but the wrappers return the text unchanged apart from special-token stripping, and search results no longer need the stamp. `buildResponsesSearchPayload` ignores `source`. Removal is after 2027-01-15. Return the text directly.
-
 ### Harness tool construction
 
 | Deprecated (shipped 2026.9.8)                                        | Replacement                                                                                  | Removal  |

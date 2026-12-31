@@ -77,7 +77,7 @@ it.each(["configured", "automatic"])(
             url: `https://example.com/${selection}`,
           });
           expect(fetch?.details).toMatchObject({
-            externalContent: { provider: pluginId },
+            extractor: pluginId,
             text: expect.stringContaining("fixture fetch body"),
           });
         }

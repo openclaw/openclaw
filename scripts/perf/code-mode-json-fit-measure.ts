@@ -48,7 +48,6 @@ try {
           ...(scenario === "output" || scenario === "error" ? {} : { value }),
           ...(scenario === "error" ? { error: text } : {}),
         },
-        scenario.startsWith("network"),
       );
     };
     const stringify = JSON.stringify;

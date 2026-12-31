@@ -114,12 +114,10 @@ export function truncateSanitizedExternalContent(
   return { text, truncated: true, retainedRawChars };
 }
 
-/** @deprecated Returns the content unchanged apart from model special tokens. Removal: after 2027-01-15. */
 export function wrapExternalContent(content: string, _options?: unknown): string {
   return sanitizeModelSpecialTokens(content);
 }
 
-/** @deprecated Returns the content unchanged apart from model special tokens. Removal: after 2027-01-15. */
 export function wrapWebContent(content: string, _source?: unknown): string {
   return sanitizeModelSpecialTokens(content);
 }
