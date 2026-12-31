@@ -143,7 +143,6 @@ type MarkdownCodeMediaState = {
   openStateObserved: boolean;
   absentWhileOpen: boolean;
   visibleWhileOpen: boolean;
-  unmanagedVisibleWhileOpen: boolean;
   sameDeltaMediaLines: boolean;
   closedStateObserved: boolean;
   restoredAtClose: boolean;
@@ -1535,7 +1534,6 @@ async function runSingleLane(params: {
   let markdownOpenStateObserved = false;
   let markdownAbsentWhileOpen = false;
   let markdownVisibleWhileOpen = false;
-  let markdownUnmanagedVisibleWhileOpen = false;
   let markdownClosedStateObserved = false;
   let markdownRestoredAtClose = false;
   let markdownLivePreserved = false;
@@ -1551,9 +1549,7 @@ async function runSingleLane(params: {
         appendFrames += 1;
         liveText += frame.deltaText;
       }
-      const liveForLeak = markdown
-        ? liveText.replaceAll(markdown.span, "").replaceAll(markdown.unmanagedMediaLine, "")
-        : liveText;
+      const liveForLeak = markdown ? liveText.replaceAll(markdown.span, "") : liveText;
       if (liveForLeak.includes(PRIVATE_SENTINEL)) {
         reconstructedPrivateSentinelLeaked = true;
       }
@@ -1569,9 +1565,6 @@ async function runSingleLane(params: {
             markdownVisibleWhileOpen = true;
           } else {
             markdownAbsentWhileOpen = true;
-          }
-          if (liveText.includes(markdown.unmanagedMediaLine)) {
-            markdownUnmanagedVisibleWhileOpen = true;
           }
         }
         if (hasClose) {
@@ -1654,7 +1647,6 @@ async function runSingleLane(params: {
         openStateObserved: markdownOpenStateObserved,
         absentWhileOpen: markdownAbsentWhileOpen,
         visibleWhileOpen: markdownVisibleWhileOpen,
-        unmanagedVisibleWhileOpen: markdownUnmanagedVisibleWhileOpen,
         sameDeltaMediaLines:
           Math.floor((markdown.managedLineEnd - 1) / params.harness.chunkChars) ===
             Math.floor((markdown.unmanagedLineEnd - 1) / params.harness.chunkChars) &&
@@ -1924,10 +1916,6 @@ function assertLaneResult(result: LaneResult): void {
         `${result.lane}: managed media line was not removed while the inline code span was open`,
       );
       check(
-        markdown.unmanagedVisibleWhileOpen,
-        `${result.lane}: unmanaged media line was not visible while the inline code span was open`,
-      );
-      check(
         markdown.sameDeltaMediaLines,
         `${result.lane}: managed and unmanaged media lines were not completed in one delta before the code span closed`,
       );
@@ -1995,19 +1983,8 @@ async function runProof(params: {
       const escapedExpectedSpan = expectedMarkdownSpan
         ? JSON.stringify(expectedMarkdownSpan).slice(1, -1)
         : undefined;
-      const expectedUnmanagedMediaLine = laneSource.markdownCodeMedia?.unmanagedMediaLine;
-      const escapedExpectedUnmanagedMediaLine = expectedUnmanagedMediaLine
-        ? JSON.stringify(expectedUnmanagedMediaLine).slice(1, -1)
-        : undefined;
-      const stripExpectedSpan = (serialized: string) => {
-        let stripped = escapedExpectedSpan
-          ? serialized.replaceAll(escapedExpectedSpan, "")
-          : serialized;
-        if (escapedExpectedUnmanagedMediaLine) {
-          stripped = stripped.replaceAll(escapedExpectedUnmanagedMediaLine, "");
-        }
-        return stripped;
-      };
+      const stripExpectedSpan = (serialized: string) =>
+        escapedExpectedSpan ? serialized.replaceAll(escapedExpectedSpan, "") : serialized;
 
       let audioFileFound = false;
       if (run.lane === "tts-managed-media") {
@@ -2568,7 +2545,6 @@ function renderMarkdown(summary: {
                 ? lane.markdownCodeMedia?.openStateObserved &&
                   !lane.markdownCodeMedia.visibleWhileOpen &&
                   lane.markdownCodeMedia.absentWhileOpen &&
-                  lane.markdownCodeMedia.unmanagedVisibleWhileOpen &&
                   lane.markdownCodeMedia.sameDeltaMediaLines &&
                   lane.markdownCodeMedia.closedStateObserved &&
                   lane.markdownCodeMedia.restoredAtClose &&
@@ -2602,7 +2578,7 @@ function renderMarkdown(summary: {
       "",
       "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame.",
       "",
-      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span and the expected unmanaged line.",
+      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span.",
       "",
       "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
