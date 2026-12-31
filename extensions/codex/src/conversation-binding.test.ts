@@ -1582,6 +1582,7 @@ it("re-reads source-owned permission roots while resuming an unloaded bound thre
 it.each([
   { source: "auto" as const, serves: "openai:next" },
   { source: "auto" as const, serves: "incognito" },
+  { source: "auto" as const, serves: "resident" },
   { source: "user" as const, serves: "openai:reserved" },
 ])("serves a bound turn from $serves after an $source selection", async ({ source, serves }) => {
   vi.stubGlobal(
@@ -1626,6 +1627,16 @@ it.each([
     "client-for-selected-account",
   );
   acquireClient.mockResolvedValue(client);
+  const previousAccount = conversationClient(
+    {
+      "thread/unsubscribe": {},
+      "thread/loaded/list": { data: serves === "resident" ? ["thread-1"] : [] },
+    },
+    "client-for-previous-account",
+  );
+  if (serves === "resident" || serves === "openai:next") {
+    retainClient.mockReturnValue({ client: previousAccount.client, release: vi.fn() });
+  }
 
   const result = await claimData(
     conversationData(legacyCodexConversationBindingId(sessionFile), {
@@ -1651,6 +1662,15 @@ it.each([
     await expectReplyContaining(result, "start a new chat");
     expect(acquireClient).not.toHaveBeenCalled();
     await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: reserved });
+    return;
+  }
+  if (serves === "resident") {
+    await expectReplyContaining(result, "still has this thread loaded");
+    expect(acquireClient).not.toHaveBeenCalled();
+    await expect(readBinding(sessionFile)).resolves.toMatchObject({
+      threadId: "thread-1",
+      authProfileId: reserved,
+    });
     return;
   }
   await expectReply(result, "Served");

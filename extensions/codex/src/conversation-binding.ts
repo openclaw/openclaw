@@ -23,7 +23,11 @@ import {
   isCodexAppServerOverloadError,
   type CodexAppServerClient,
 } from "./app-server/client.js";
-import { codexSandboxPolicyForTurn } from "./app-server/config.js";
+import {
+  codexSandboxPolicyForTurn,
+  readCodexPluginConfig,
+  resolveCodexAppServerHomeScope,
+} from "./app-server/config.js";
 import {
   assertCodexThreadAcceptsDirectInput,
   assertCodexThreadStartResponse,
@@ -51,6 +55,7 @@ import {
 import {
   isSameCodexAppServerThreadOwner,
   releaseCodexAppServerBindingSubscription,
+  releaseCodexAppServerThreadForAccountHandoff,
   retainCodexAppServerBindingSubscription,
   withExclusiveCodexAppServerThread,
 } from "./app-server/thread-ownership.js";
@@ -127,12 +132,18 @@ async function runBoundTurn(params: {
       assertCodexBindingMayBeReplaced(binding, "running a conversation-bound Codex thread");
       let threadId = binding.threadId;
       const requestedWorkspaceDir = binding.cwd || params.data.workspaceDir;
-      const authProfileId = await resolveConversationAuthProfileId({
-        modelId: binding.model,
-        authProfileId: binding.authProfileId,
-        source: params.data.source,
-        ...agentLookup,
-      });
+      const usesNativeHome =
+        resolveCodexAppServerHomeScope({
+          appServer: readCodexPluginConfig(params.pluginConfig).appServer,
+        }) === "user";
+      const authProfileId = usesNativeHome
+        ? binding.authProfileId
+        : await resolveConversationAuthProfileId({
+            modelId: binding.model,
+            authProfileId: binding.authProfileId,
+            source: params.data.source,
+            ...agentLookup,
+          });
       if (
         (binding.conversationIncognito ||
           params.incognito ||
@@ -208,6 +219,19 @@ async function runBoundTurn(params: {
         authProfileId,
         ...agentLookup,
       } satisfies CodexAppServerClientOptions;
+      if (
+        !networkProxyBindingChanged &&
+        binding.authProfileId &&
+        authProfileId !== binding.authProfileId
+      ) {
+        await releaseCodexAppServerThreadForAccountHandoff(binding, {
+          timeoutMs: runtime.requestTimeoutMs,
+          withCurrent: async (write) => {
+            await assertCurrent();
+            write();
+          },
+        });
+      }
       const client = await getLeasedSharedCodexAppServerClient(clientOptions);
       const clientLease: CodexAppServerClientLease = { client };
       let activeTurnId: string | undefined;

@@ -13,6 +13,7 @@ import {
 } from "./client-runtime.js";
 import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
 import type { CodexAppServerClient } from "./client.js";
+import { isJsonObject } from "./protocol.js";
 import type {
   CodexAppServerBindingIdentity,
   CodexAppServerBindingStore,
@@ -192,6 +193,49 @@ export async function releaseCodexAppServerBindingSubscription(
       binding.clientId !== options.retainedClientId &&
         !isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId),
     );
+  }
+}
+
+export async function releaseCodexAppServerThreadForAccountHandoff(
+  binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId" | "conversationIncognito">,
+  options: {
+    timeoutMs: number;
+    assertCurrent?: () => void;
+    withCurrent: (write: () => void) => Promise<void>;
+  },
+): Promise<void> {
+  const clientLease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId);
+  if (!clientLease) {
+    return;
+  }
+  try {
+    await releaseCodexAppServerBindingSubscription(binding, {
+      allowUntracked: true,
+      assertCurrent: options.assertCurrent,
+      withCurrent: options.withCurrent,
+      retainedClientId: binding.clientId,
+    });
+    let cursor: string | undefined;
+    do {
+      const page = await clientLease.client.request(
+        "thread/loaded/list",
+        cursor ? { cursor } : {},
+        { timeoutMs: options.timeoutMs, withCurrent: options.withCurrent },
+      );
+      if (
+        !isJsonObject(page) ||
+        !Array.isArray(page.data) ||
+        page.data.includes(binding.threadId)
+      ) {
+        throw new Error(
+          "Codex still has this thread loaded on its previous account, so your message was not submitted. " +
+            "The conversation stays bound: resend after Codex unloads the idle thread, restart the Gateway, or start a new chat.",
+        );
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+    } while (cursor);
+  } finally {
+    await clientLease.release();
   }
 }
 
