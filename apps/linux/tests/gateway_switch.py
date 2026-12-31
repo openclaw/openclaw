@@ -1742,11 +1742,16 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         remote = drive / quoted.name
         quoted.rename(remote)
         menu_entry.write_text(original)
-        for name, expected in (("a-viewer", "router"), ("z-viewer", "menu")):
+        for name in ("a-viewer", "z-viewer", "Z-viewer"):
             viewer = applications / name
             viewer.mkdir()
             (viewer / quoted.name).write_text(original.replace("menu %u", "menu %c"))
             cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+            # A byte-sorting opener puts Z before m. A locale-aware opener
+            # may choose the opposite order in the same home directory.
+            os.environ["XDG_MENU_PREFIX"] = "xfce-"
+            before = self.chrome.command("xdg-open", "openclaw://dashboard")
+            expected = "router openclaw://dashboard" if name == "a-viewer" else before
             os.environ["XDG_MENU_PREFIX"] = ""
             menu_entry.rename(away)
             try:
@@ -1754,7 +1759,7 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             finally:
                 away.rename(menu_entry)
             os.environ["XDG_MENU_PREFIX"] = "xfce-"
-            if self.chrome.command("xdg-open", "openclaw://dashboard") != f"{expected} openclaw://dashboard":
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != expected:
                 raise RuntimeError("A shadowed menu launcher changed the receiver")
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A nested menu choice displaced the shared GIO router")

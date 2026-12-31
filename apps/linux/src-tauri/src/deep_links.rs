@@ -900,6 +900,25 @@ fn generic_delivery(entry: &str) -> UriDelivery {
 }
 
 #[cfg(target_os = "linux")]
+fn menu_precedes(first: &Path, later: &Path) -> bool {
+    // A parent always wins. For siblings, some shells use byte order and
+    // others use the client's locale, which can differ from the app's.
+    // Only prune on a plain letter comparison that agrees in both orders.
+    let Some((a, b)) = first.iter().zip(later).find(|(a, b)| a != b) else {
+        return later.starts_with(first);
+    };
+    a.as_encoded_bytes()
+        .iter()
+        .zip(b.as_encoded_bytes())
+        .find(|(x, y)| x != y)
+        .is_some_and(|(x, y)| {
+            x < y
+                && ((x.is_ascii_lowercase() && y.is_ascii_lowercase())
+                    || (x.is_ascii_uppercase() && y.is_ascii_uppercase()))
+        })
+}
+
+#[cfg(target_os = "linux")]
 fn generic_route(
     id: &str,
     mut planned: Option<UriDelivery>,
@@ -951,9 +970,20 @@ fn generic_route(
         // require delivery in every order and preserve any live selection.
         let mut found = None;
         let mut menu = None;
+        let mut stop = None;
         if nested_match(std::iter::once(dir), id, |child| {
+            if stop
+                .as_deref()
+                .is_some_and(|path| menu_precedes(path, child))
+            {
+                return Ok(false);
+            }
             if let Some(value) = generic_command(child, id, check)? {
                 if check == RouteCheck::Menu {
+                    if value == UriDelivery::ProgramOnly {
+                        stop.get_or_insert_with(|| child.to_owned());
+                        return Ok(false);
+                    }
                     menu = delivery(value);
                     return Ok(menu.is_some());
                 }
@@ -968,6 +998,9 @@ fn generic_route(
             Ok(false)
         })? {
             return menu.ok_or_else(|| std::io::Error::other("Incomplete desktop search"));
+        }
+        if stop.is_some() {
+            return Ok(first.unwrap_or(UriDelivery::ProgramOnly));
         }
         if let Some(route) = found.and_then(&mut delivery) {
             return Ok(route);
