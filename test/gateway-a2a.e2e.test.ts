@@ -388,12 +388,8 @@ test("A2A answers the task of a peer without a url after a background command", 
   );
   cleanupGateway = () => gateway.cleanup();
   await gateway.startGateway();
-  const message = {
-    messageId: randomUUID(),
-    contextId: "command",
-    role: "ROLE_USER",
-    parts: [{ text: "Run a command and answer with its result" }],
-  };
+  const parts = [{ text: "Run a command and answer with its result" }];
+  const message = { messageId: randomUUID(), contextId: "command", role: "ROLE_USER", parts };
   const { task } = (await (await request("SendMessage", { message })).json()).result;
   await expect
     .poll(async () => (await (await request("GetTask", { id: task.id })).json()).result, {

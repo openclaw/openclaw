@@ -147,7 +147,6 @@ export async function dispatchA2aInbound(params: {
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  // The resumed answer of a peer without a url has no other way back than its task.
   deliverQueuedReply.holdsCommandWait = !params.account.config.peers?.[params.peerName]?.url;
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;

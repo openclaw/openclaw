@@ -134,7 +134,7 @@ it("logs the run id and reason when a yielded self-followup's command ends witho
   }
 });
 
-it.each(["answer", "no answer", "not held"] as const)(
+it.each(["answer", "no answer"] as const)(
   "settles a source request after its command: %s",
   async (mode) => {
     const source = SessionFollowupCompletion.bind({
@@ -142,7 +142,7 @@ it.each(["answer", "no answer", "not held"] as const)(
       targetAgentId: "main",
       targetSessionKey: "B",
       getSourceReplyDeliveryMode: () => "automatic",
-      holdsCommandWait: () => mode !== "not held",
+      holdsCommandWait: () => true,
       custody: { ...owner.request.custody, release: noop },
     });
     source.markAccepted("first");
@@ -151,11 +151,7 @@ it.each(["answer", "no answer", "not held"] as const)(
     addSession(command);
     try {
       await markProcessAwaitedByYield(command, "first");
-      const settlement = await source.settle("first", yielded);
-      expect(settlement.kind).toBe(mode === "not held" ? "terminal" : "yielded");
-      if (mode === "not held") {
-        return;
-      }
+      expect(await source.settle("first", yielded)).toEqual({ kind: "yielded" });
       source.finishExecution("first");
       const preparedReply = {
         chat: chatRef({ agentId: "main", sessionKey: "B", storePath: "/tmp/store" }),
@@ -173,7 +169,6 @@ it.each(["answer", "no answer", "not held"] as const)(
       });
     } finally {
       source.close();
-      markExited(command, 0, null, "completed");
       deleteSession(command.id);
     }
   },

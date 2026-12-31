@@ -67,7 +67,6 @@ export function prepareSourceReplyContinuation(
       const terminal = buildAgentRunTerminalOutcomeFromWaitResult(reply);
       const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
       if (reply?.yielded && !reply.preparedReply) {
-        // The command gave no answer, so the original run's own reply stays the last word.
         outcome = { kind: "completed", stopReason: "yielded" };
       } else if (classification === "success") {
         const prepared = reply?.preparedReply;
