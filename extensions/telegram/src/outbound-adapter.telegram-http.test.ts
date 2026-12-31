@@ -118,6 +118,45 @@ describe("Telegram registered adapter conformance over HTTP", () => {
   });
   afterEach(resetTelegramAccountThrottlersForTest);
 
+  it.each([{ ids: [0] }, { ids: [42] }, { ids: [0, 42] }, { ids: [42, 0] }])(
+    "preserves Telegram receipt evidence for message IDs $ids",
+    async ({ ids }) => {
+      const messages = ids.map((message_id) => ({
+        message_id,
+        date: 1700000000,
+        chat: { id: -1001, type: "supergroup", title: "Fixture group" },
+      }));
+      fixture.responseFor = (method) =>
+        method === "sendMediaGroup" ? messages : method === "sendVideo" ? messages[0] : undefined;
+      const videoPath = path.join(mediaDir, "scheduled.mp4");
+      if (ids.length === 1) {
+        await fs.writeFile(
+          videoPath,
+          Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex"),
+        );
+      }
+      const onDeliveryResult = vi.fn();
+      const result = await sendPayload(
+        ids.length === 1
+          ? { mediaUrl: videoPath }
+          : { mediaUrls: [photoPath, path.join(mediaDir, "second.png")] },
+        { to: "-1001", mediaLocalRoots: [mediaDir], onDeliveryResult },
+      );
+      expectMethods(ids.length === 1 ? "sendVideo" : "sendMediaGroup");
+      expect(result.receipt.platformMessageIds).toEqual(ids.map(String));
+      expect(onDeliveryResult.mock.calls.map(([part]) => part.messageId)).toEqual(ids.map(String));
+      expect
+        .soft(onDeliveryResult.mock.calls.map(([part]) => part.meta?.deliveryUnconfirmed))
+        .toEqual(ids.map((id) => (id === 0 ? true : undefined)));
+      expect(result).toHaveProperty("messageId", String(ids.at(-1)));
+      if (ids.includes(0)) {
+        expect(result).toMatchObject({ meta: { deliveryUnconfirmed: true } });
+      } else {
+        expect(result).not.toHaveProperty("meta.deliveryUnconfirmed");
+      }
+    },
+  );
+
   it.each([false, true])(
     "renders copied recap as native code without mentions or previews (rich=%s)",
     async (richMessages) => {

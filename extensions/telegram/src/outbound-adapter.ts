@@ -26,7 +26,7 @@ import {
 } from "./prompt-context-projection.js";
 import { registerTelegramQuestionDelivery } from "./question-finalization.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
-import type { TelegramSendOpts } from "./send-message-types.js";
+import type { TelegramSendOpts, TelegramSendResult } from "./send-message-types.js";
 import { loadTelegramSendModule, type TelegramSendModule } from "./send-runtime.js";
 import { normalizeTelegramOutboundTarget, parseTelegramTarget } from "./targets.js";
 import { resolveTelegramTextChunkLimit, TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
@@ -51,8 +51,19 @@ type TelegramPayloadData = {
   reaction?: { emoji?: unknown; replyToId?: unknown; replyToCurrent?: unknown };
 };
 
-function toTelegramOutboundResult<T extends { chatId?: string }>(result: T) {
+function toTelegramOutboundResult(result: TelegramSendResult) {
   const { chatId, ...delivery } = result;
+  if (
+    result.messageId === "0" ||
+    result.receipt?.platformMessageIds.includes("0") ||
+    result.receipt?.parts.some((part) => part.platformMessageId === "0")
+  ) {
+    const meta = { ...delivery.meta, deliveryUnconfirmed: true };
+    if (delivery.meta && telegramCaptionDeliveryMetadata.has(delivery.meta)) {
+      telegramCaptionDeliveryMetadata.add(meta);
+    }
+    delivery.meta = meta;
+  }
   return chatId === undefined
     ? delivery
     : { ...delivery, target: { kind: "chat" as const, id: chatId } };

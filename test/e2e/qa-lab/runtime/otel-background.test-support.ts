@@ -17,6 +17,7 @@ import {
   runWithSessionInitConflictRetry,
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { createMessageReceiptFromOutboundResults } from "../../../../src/channels/message/receipt.js";
+import type { ChannelPlugin } from "../../../../src/channels/plugins/types.plugin.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -49,6 +50,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../../../src/plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
 import {
   createDirectOutboundTestAdapter,
   createOutboundTestPlugin,
@@ -403,6 +405,31 @@ export async function sendOtelBufferedReply(
       return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
     },
   });
+}
+
+export async function deliverTelegramTestVideo(messageId: string) {
+  const prior = captureActivePluginRegistrySnapshot();
+  try {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+    );
+    const payloads = [{ mediaUrl: "https://example.test/video.mp4" }];
+    return await deliverOutboundPayloadsCore({
+      cfg: {},
+      channel: "telegram",
+      to: "-1001",
+      payloads,
+      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+      deps: { telegram: async () => ({ messageId, chatId: "-1001" }) },
+    });
+  } finally {
+    restoreActivePluginRegistrySnapshot(prior);
+    await waitForDiagnosticEventsDrained();
+  }
 }
 
 function deliverAnnouncement(trace: DiagnosticTraceContext) {

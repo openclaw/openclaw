@@ -49,6 +49,7 @@ import {
   runWithWorkshopTrace,
   sendOtelBufferedReply,
   sendOtelChannelReply,
+  deliverTelegramTestVideo,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
   startDiagnosticGatewayHttpSpan,
@@ -1396,6 +1397,19 @@ test("exports the recorded processing result when the exporter reloads during se
   ]);
   await service.stop?.(ctx);
   expect(receiver.capturedSpans).toHaveLength(1);
+});
+
+test("leaves scheduled Telegram videos unset and confirms positive message IDs", async () => {
+  await startOtelService({ traces: true });
+  for (const messageId of ["0", "42"]) {
+    await expect(deliverTelegramTestVideo(messageId)).resolves.toMatchObject([{ messageId }]);
+  }
+  expect(
+    sdk.exporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "openclaw.message.delivery")
+      .map((span) => span.status.code),
+  ).toEqual([SpanStatusCode.UNSET, SpanStatusCode.OK]);
 });
 
 test("sets delivery status from the send and leaves an unknown result unset", async () => {
