@@ -364,6 +364,8 @@ Some channels can restrict tools **inside a specific group/room/channel**, on to
 
 QQBot uses `toolPolicy` instead of these keys. See [QQBot](/channels/qqbot).
 
+If another member [steers a running turn](/concepts/queue-steering#scope), the turn keeps the tool permissions of the member who started it. To keep members with different tool limits on separate turns, set `messages.queue.allowCollaborativeSteering` to `false`.
+
 <Warning>
 Members can change the handles and display names that `username:` and `name:` match. Use `id:` keys for entries that grant extra tools or override group `deny` rules.
 </Warning>

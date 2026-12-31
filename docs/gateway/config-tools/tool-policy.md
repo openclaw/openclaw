@@ -256,7 +256,9 @@ The reviewer uses `tools.exec.reviewer.model`, or the agent's primary model. Nat
 
 ## `tools.toolsBySender`
 
-Limits tools by who sent the message. Use it together with channel access control. It checks the sender only, not quoted or forwarded text in the prompt. See [Requester-scoped controls](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
+Limits tools by who started the turn. Use it together with channel access control. Quoted or forwarded text does not change the requester. See [Requester-scoped controls](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
+
+[Collaborative steering](/concepts/queue-steering#scope) is enabled by default. When another sender steers a turn, the original requester's tool limits still apply. Set `messages.queue.allowCollaborativeSteering` to `false` to keep senders on separate turns.
 
 ```json5
 {
