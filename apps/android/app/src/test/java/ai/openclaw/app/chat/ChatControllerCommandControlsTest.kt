@@ -916,17 +916,23 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun invitedPersonReadsWithoutChangingTheChatReadState() =
+  fun onlyPeopleWhoCanSendChangeTheChatReadState() =
     runTest {
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("sessions.list", """{"sessions":[{"key":"main","sharingRole":"member","invitedAccess":"send","unread":true}]}""")
-        }
-      controller.refreshSessions()
-      advanceUntilIdle()
-      controller.switchSession("main")
-      advanceUntilIdle()
-      assertEquals(0, requests.count { it.first == "sessions.patch" })
+      for ((access, patches) in listOf(
+        """"sharingRole":"member","invitedAccess":"send"""" to 0,
+        """"sharingRole":"viewer","visibility":"suggest"""" to 0,
+        """"sharingRole":"viewer","visibility":"shared"""" to 1,
+      )) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.list", """{"sessions":[{"key":"main",$access,"unread":true}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+        controller.switchSession("main")
+        advanceUntilIdle()
+        assertEquals(access, patches, requests.count { it.first == "sessions.patch" })
+      }
     }
 
   @Test
