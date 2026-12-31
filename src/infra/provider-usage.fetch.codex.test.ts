@@ -81,3 +81,18 @@ it("labels short secondary windows in hours", async () => {
   expect(result.windows).toEqual([{ label: "6h", usedPercent: 11, resetAt: undefined }]);
   expect(result.billing).toBeUndefined();
 });
+
+it.each([[null], [[]], ["ok"], [42]])("rejects non-object JSON payload %j", async (payload) => {
+  const result = await fetchCodexUsage(
+    "token",
+    undefined,
+    5000,
+    createProviderUsageFetch(async () => Response.json(payload)),
+  );
+  expect(result).toEqual({
+    provider: "openai",
+    displayName: "OpenAI",
+    windows: [],
+    error: "Malformed usage response",
+  });
+});
