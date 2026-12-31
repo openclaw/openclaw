@@ -297,24 +297,14 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
   return value === "critical" ? "Critical" : value === "info" ? "Info" : "Warning";
 }
 
-function buildManualInstructionSection(params: {
-  approvalKind: ChannelApprovalKind;
-  approvalId: string;
-  allowedDecisions: readonly ExecApprovalReplyDecision[];
-}): string[] {
-  const lines: string[] = [];
-  if (!params.allowedDecisions.includes("allow-always")) {
-    lines.push(
-      params.approvalKind === "exec"
-        ? "Allow Always is unavailable for this command."
-        : "Allow Always is unavailable because the effective policy requires approval every time.",
-    );
-  }
-  if (params.allowedDecisions.length > 0) {
-    lines.push(`Reply with: /approve ${params.approvalId} ${params.allowedDecisions.join("|")}`);
-  }
-  return lines;
-}
+type ApprovalReactionPromptParams = {
+  request: ApprovalRequest;
+  nowMs: number;
+  formatCompactExecFallback?: (
+    approvalId: string,
+    decisions: readonly ExecApprovalReplyDecision[],
+  ) => string;
+};
 
 function listDecisionActions(actions: PendingApprovalView["actions"]): ExecApprovalReplyDecision[] {
   const allowed = new Set(
@@ -322,18 +312,24 @@ function listDecisionActions(actions: PendingApprovalView["actions"]): ExecAppro
   );
   return APPROVAL_REACTION_ORDER.filter((decision) => allowed.has(decision));
 }
+
 function buildApprovalReactionPromptText(params: {
   view: PendingApprovalView;
   nowMs: number;
   reactionHint: string | null;
+  formatCompactExecFallback?: ApprovalReactionPromptParams["formatCompactExecFallback"];
 }): string {
   const { view } = params;
   const scopeSummary = view.scope ? summarizeApprovalScope(view.scope) : undefined;
   const allowedDecisions = listDecisionActions(view.actions);
+  const compact =
+    view.approvalKind === "exec" && params.reactionHint
+      ? params.formatCompactExecFallback
+      : undefined;
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
-    const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
-    sections.push(header.join("\n"));
+    const heading = "**Exec approval required**";
+    sections.push(compact ? heading : `${heading}\n**ID:** ${view.approvalId}`);
     const warningText = view.warningText?.trim();
     if (warningText) {
       sections.push(`**${warningText}**`);
@@ -370,7 +366,9 @@ function buildApprovalReactionPromptText(params: {
       info.push(`**Ask:** ${view.ask}`);
     }
     info.push(`**Expires in:** ${formatExecApprovalExpiresIn(view.expiresAtMs, params.nowMs)}`);
-    info.push(`**Full id:** \`${view.approvalId}\``);
+    if (!compact) {
+      info.push(`**Full id:** \`${view.approvalId}\``);
+    }
     sections.push(info.join("\n"));
   } else if (view.approvalKind === "system-agent") {
     const details = [
@@ -409,17 +407,29 @@ function buildApprovalReactionPromptText(params: {
   if (params.reactionHint) {
     sections.push(params.reactionHint);
   }
-  const commandInstructions = view.actions.flatMap((action) =>
-    action.command.trim() ? [`${action.label}: ${action.command}`] : [],
-  );
-  if (commandInstructions.length > 0) {
-    sections.push(commandInstructions.join("\n"));
+  const manualInstructions: string[] = [];
+  if (!compact) {
+    const commandInstructions = view.actions.flatMap((action) =>
+      action.command.trim() ? [`${action.label}: ${action.command}`] : [],
+    );
+    if (commandInstructions.length > 0) {
+      sections.push(commandInstructions.join("\n"));
+    }
+    if (!allowedDecisions.includes("allow-always")) {
+      manualInstructions.push(
+        view.approvalKind === "exec"
+          ? "Allow Always is unavailable for this command."
+          : "Allow Always is unavailable because the effective policy requires approval every time.",
+      );
+    }
   }
-  const manualInstructions = buildManualInstructionSection({
-    approvalKind: view.approvalKind,
-    approvalId: view.approvalId,
-    allowedDecisions,
-  });
+  if (allowedDecisions.length > 0) {
+    manualInstructions.push(
+      compact
+        ? compact(view.approvalId, allowedDecisions)
+        : `Reply with: /approve ${view.approvalId} ${allowedDecisions.join("|")}`,
+    );
+  }
   if (manualInstructions.length > 0) {
     sections.push(manualInstructions.join("\n"));
   }
@@ -431,17 +441,16 @@ function withoutPresentation(payload: ReplyPayload): ReplyPayload {
   return rest;
 }
 
-export function buildApprovalPendingPromptPayload(params: {
-  request: ApprovalRequest;
-  view: PendingApprovalView;
-  nowMs: number;
-}): ApprovalReactionPromptPayload {
+export function buildApprovalPendingPromptPayload(
+  params: ApprovalReactionPromptParams & { view: PendingApprovalView },
+): ApprovalReactionPromptPayload {
   const allowedDecisions = listDecisionActions(params.view.actions);
   const reactionBindings = listApprovalReactionBindings({ allowedDecisions });
   const text = buildApprovalReactionPromptText({
     view: params.view,
     nowMs: params.nowMs,
     reactionHint: buildApprovalReactionHint({ allowedDecisions }),
+    formatCompactExecFallback: params.formatCompactExecFallback,
   });
   return {
     ...withoutPresentation(
@@ -460,14 +469,12 @@ export function buildApprovalPendingPromptPayload(params: {
   };
 }
 
-export function buildApprovalReactionPromptPayloadForRequest(params: {
-  request: ApprovalRequest;
-  nowMs: number;
-}): ApprovalReactionPromptPayload {
+export function buildApprovalReactionPromptPayloadForRequest(
+  params: ApprovalReactionPromptParams,
+): ApprovalReactionPromptPayload {
   return buildApprovalPendingPromptPayload({
-    request: params.request,
+    ...params,
     view: buildPendingApprovalView(params.request),
-    nowMs: params.nowMs,
   });
 }
 
@@ -475,11 +482,9 @@ function replaceApprovalIdPlaceholder(text: string | undefined, approvalId: stri
   return (text ?? "").replace(/\/approve\s+<id>/g, `/approve ${approvalId}`);
 }
 
-export function buildApprovalReactionPendingContent(params: {
-  request: ApprovalRequest;
-  view: PendingApprovalView;
-  nowMs: number;
-}): ApprovalReactionPendingContent {
+export function buildApprovalReactionPendingContent(
+  params: ApprovalReactionPromptParams & { view: PendingApprovalView },
+): ApprovalReactionPendingContent {
   const reactionPayload = buildApprovalPendingPromptPayload(params);
   const request = normalizeApprovalRequest(params.request);
   if (params.view.approvalKind === "plugin") {

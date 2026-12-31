@@ -459,61 +459,85 @@ const readyAccount = (accountId: string, lastConnectedAt = Date.now() - 30_000) 
   running: true,
 });
 
-it("targets group approval reactions at the approval prompt participant", async () => {
-  const implementation = getScenario("whatsapp-approval-exec-group-reaction-native");
-  const run = implementation.buildRun();
-  if (run.kind !== "approval") {
-    throw new Error("expected approval scenario run");
-  }
-  const sendReaction = vi.fn(async () => ({ messageId: "reaction-1" }));
-  let approvalId = "";
-  let waitCount = 0;
-  const driver = createDriver({
-    sendReaction,
-    waitForMessage: async ({ match }) => {
-      waitCount += 1;
-      const isPending = waitCount === 1;
-      const message = observedMessage(isPending ? "approval-message-1" : "approval-resolved-1", {
-        fromJid: "12345@g.us",
-        observedAt: isPending ? "2026-06-28T02:00:00.000Z" : "2026-06-28T02:00:01.000Z",
-        participantJid: "999@lid",
-        text: isPending
-          ? `Exec approval required\nID: ${approvalId}\n${run.token}\nReact with: 👍`
-          : `✅ Exec approval allow-once. ID: ${approvalId}`,
-      });
-      expect(match(message)).toBe(true);
-      return message;
-    },
-  });
-  const gateway = makeGateway(async (method, payload) => {
-    if (method === "exec.approval.request") {
-      assert(payload && typeof payload === "object" && "id" in payload);
-      assert(typeof payload.id === "string");
-      approvalId = payload.id;
-      return { id: approvalId, status: "accepted" };
+it.each(["dm", "group"])(
+  "requires the correct %s approval and reacts to that prompt",
+  async (target) => {
+    const group = target === "group";
+    const jid = group ? "12345@g.us" : "15551234567@s.whatsapp.net";
+    const participant = group ? "999@lid" : undefined;
+    const implementation = getScenario(
+      group
+        ? "whatsapp-approval-exec-group-reaction-native"
+        : "whatsapp-approval-exec-reaction-native",
+    );
+    const run = implementation.buildRun();
+    if (run.kind !== "approval") {
+      throw new Error("expected approval scenario run");
     }
-    if (method === "exec.approval.waitDecision") {
-      return { decision: "allow-once" };
-    }
-    throw new Error(`unexpected gateway call ${method}`);
-  });
+    const sendReaction = vi.fn(async () => ({ messageId: "reaction-1" }));
+    let approvalId = "";
+    let waitCount = 0;
+    const driver = createDriver({
+      sendReaction,
+      waitForMessage: async ({ match }) => {
+        waitCount += 1;
+        const isPending = waitCount === 1;
+        const message = observedMessage(isPending ? "approval-message-1" : "approval-resolved-1", {
+          fromJid: jid,
+          observedAt: isPending ? "2026-06-28T02:00:00.000Z" : "2026-06-28T02:00:01.000Z",
+          participantJid: participant,
+          text: isPending
+            ? `Exec approval required\n${run.token}\nReact with: 👍\nReply with:\n/approve ${approvalId} deny\nOr replace deny with allow-once.`
+            : "Allowed once.",
+          quoted: isPending ? undefined : { messageId: "approval-message-1" },
+        });
+        if (isPending) {
+          const card = { ...message, text: run.token, replyButtons: ["Allow once", "Deny"] };
+          expect(match(card)).toBe(!group);
+          expect(match(message)).toBe(group);
+          expect(match({ ...card, text: `${run.token} ${approvalId}` })).toBe(false);
+          expect(match({ ...card, replyButtons: ["Allow once"] })).toBe(false);
+          expect(match({ ...card, replyButtons: ["Allow once", "Deny", "Allow always"] })).toBe(
+            false,
+          );
+          return group ? message : card;
+        }
+        expect(match({ ...message, quoted: { messageId: "another-prompt" } })).toBe(false);
+        expect(match({ ...message, quoted: undefined })).toBe(false);
+        expect(match(message)).toBe(true);
+        return message;
+      },
+    });
+    const gateway = makeGateway(async (method, payload) => {
+      if (method === "exec.approval.request") {
+        assert(payload && typeof payload === "object" && "id" in payload);
+        assert(typeof payload.id === "string");
+        approvalId = payload.id;
+        return { id: approvalId, status: "accepted" };
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: "allow-once" };
+      }
+      throw new Error(`unexpected gateway call ${method}`);
+    });
 
-  await runWhatsAppScenario({
-    preparedScenario: { implementation, run },
-    driverAuthDir: "/qa/driver",
-    getDriver: () => driver,
-    replaceDriver: async () => {},
-    gateway,
-    runtimeEnv: { ...runtimeEnv, groupJid: "12345@g.us" },
-    scenario: implementation,
-    sutAccountId: "work",
-  });
+    await runWhatsAppScenario({
+      preparedScenario: { implementation, run },
+      driverAuthDir: "/qa/driver",
+      getDriver: () => driver,
+      replaceDriver: async () => {},
+      gateway,
+      runtimeEnv: { ...runtimeEnv, groupJid: "12345@g.us" },
+      scenario: implementation,
+      sutAccountId: "work",
+    });
 
-  expect(sendReaction).toHaveBeenCalledWith("12345@g.us", "approval-message-1", "👍", {
-    fromMe: false,
-    participant: "999@lid",
-  });
-});
+    expect(sendReaction).toHaveBeenCalledWith(jid, "approval-message-1", "👍", {
+      fromMe: false,
+      participant,
+    });
+  },
+);
 
 it.each([
   { scenarioId: "whatsapp-group-allowlist-block", quietMs: 8_000, fault: "none" },

@@ -193,6 +193,28 @@ describe("startWhatsAppQaDriverSession", () => {
     });
   });
 
+  it("observes the visible native approval without leaking its private action IDs", async () => {
+    const message = await observe({
+      interactiveMessage: {
+        header: { title: "Scout requests permission" },
+        body: { text: "Run this command on the gateway host?" },
+        footer: { text: "Expires in 1 minute" },
+        nativeFlowMessage: {
+          buttons: [
+            {
+              name: "quick_reply",
+              buttonParamsJson: JSON.stringify({ display_text: "Deny", id: "private" }),
+            },
+          ],
+        },
+      },
+    });
+    expect(message?.text).toBe(
+      "Scout requests permission\nRun this command on the gateway host?\nExpires in 1 minute",
+    );
+    expect(message?.replyButtons).toEqual(["Deny"]);
+  });
+
   it("does not satisfy a wait with messages observed before the lower bound", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-04T23:42:32.036Z"));

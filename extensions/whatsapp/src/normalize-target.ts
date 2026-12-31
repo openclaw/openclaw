@@ -25,6 +25,10 @@ function normalizeWhatsAppGroupJid(candidate: string): string | null {
   return match ? `${match[1]}@g.us` : null;
 }
 
+export function isDirectUserJid(jid: string): boolean {
+  return /^(\d+)(?::\d+)?@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/i.test(jid.trim());
+}
+
 export function isWhatsAppGroupJid(value: string): boolean {
   return normalizeWhatsAppGroupJid(stripWhatsAppTargetPrefixes(value)) !== null;
 }

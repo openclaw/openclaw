@@ -3,6 +3,7 @@ import type {
   MiscMessageGenerationOptions,
   WAMessage,
   WAPresence,
+  WASocket,
 } from "baileys";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -11,6 +12,8 @@ import {
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { WhatsAppApprovalCard } from "./approval-buttons.js";
+import { relayWhatsAppApprovalCard } from "./inbound/approval-card.js";
 import { markWhatsAppNativeReplyAbsent } from "./inbound/send-result.js";
 import { resolveQuotedMessageOptionsForSend } from "./quoted-message.js";
 
@@ -20,11 +23,15 @@ export type WhatsAppSocketTimingOptions = {
   defaultQueryTimeoutMs?: number;
 };
 
+export type WhatsAppSocketMessageOptions = MiscMessageGenerationOptions & {
+  approvalCard?: WhatsAppApprovalCard;
+};
+
 export type WhatsAppSocketOperationAdapter = {
   sendMessage: (
     jid: string,
     content: AnyMessageContent,
-    options?: MiscMessageGenerationOptions,
+    options?: WhatsAppSocketMessageOptions,
   ) => Promise<WAMessage | undefined>;
   sendPresenceUpdate: (presence: WAPresence, jid?: string) => Promise<unknown>;
 };
@@ -99,7 +106,7 @@ export async function withWhatsAppSocketOperationTimeout<T>(
 }
 
 export function createWhatsAppSocketOperationTimeoutAdapter(
-  sock: WhatsAppSocketOperationAdapter,
+  sock: WhatsAppSocketOperationAdapter & Partial<Pick<WASocket, "relayMessage" | "user">>,
   timeoutMs: number,
   hooks?: WhatsAppSocketOperationTimeoutHooks,
 ): WhatsAppSocketOperationAdapter {
@@ -133,6 +140,15 @@ export function createWhatsAppSocketOperationTimeoutAdapter(
       runOperation(
         "sendMessage",
         () => {
+          if (options?.approvalCard && sock.relayMessage && sock.user?.id) {
+            return relayWhatsAppApprovalCard({
+              jid,
+              userJid: sock.user.id,
+              messageId: options.messageId,
+              card: options.approvalCard,
+              relayMessage: sock.relayMessage,
+            });
+          }
           const resolvedOptions = resolveQuotedMessageOptionsForSend(options);
           const nativeReplyAbsent = !resolvedOptions?.quoted;
           const result = resolvedOptions

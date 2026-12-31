@@ -289,12 +289,41 @@ describe("whatsappChannelOutbound", () => {
       rewrite: (text: string) => text.replace("Exec approval required", "Plugin approval required"),
     },
     {
-      name: "id header changes",
-      rewrite: (text: string) => text.replace("**ID:** exec-visible-mismatch", "**ID:** other-id"),
+      name: "fallback ID changes",
+      rewrite: (text: string) =>
+        text.replace("/approve exec-visible-mismatch", "/approve other-id"),
     },
     {
-      name: "id header disappears",
-      rewrite: (text: string) => text.replace("**ID:** exec-visible-mismatch\n", ""),
+      name: "fallback disappears",
+      rewrite: (text: string) => text.split("Reply with:")[0]!,
+    },
+    {
+      name: "fallback omits a decision",
+      rewrite: (text: string) => text.replace(/\nOr replace deny with .+$/, ""),
+    },
+    {
+      name: "fallback changes the example decision",
+      rewrite: (text: string) =>
+        text.replace(
+          "/approve exec-visible-mismatch deny",
+          "/approve exec-visible-mismatch allow-always",
+        ),
+    },
+    {
+      name: "fallback adds a second standalone command",
+      rewrite: (text: string) => `/approve other-id allow-once\n${text}`,
+    },
+    {
+      name: "fallback ID contains markdown",
+      rewrite: (text: string) => text.replace("/approve exec-", "/approve **exec**-"),
+    },
+    {
+      name: "fallback is duplicated",
+      rewrite: (text: string) => `Reply with: /approve other-id deny\n${text}`,
+    },
+    {
+      name: "prompt also contains an ID header",
+      rewrite: (text: string) => `**ID:** other-id\n${text}`,
     },
     {
       name: "reaction decisions change",
@@ -305,11 +334,15 @@ describe("whatsappChannelOutbound", () => {
     if (!payload || !payload.presentation) {
       throw new Error("WhatsApp approval delivery hooks unavailable");
     }
-    const rewrittenPayload = { ...payload, text: rewrite(payload.text ?? "") };
+    const text = rewrite(payload.text ?? "");
+    expect(text).not.toBe(payload.text);
+    await expect(render({ ...payload, text }, cfg)).resolves.toBeNull();
 
-    await expect(render(rewrittenPayload, cfg)).resolves.toBeNull();
-
-    await deliver(rewrittenPayload, cfg, "wa-visible-mismatch");
+    const rendered = await render(payload, cfg);
+    if (!rendered) {
+      throw new Error("Expected a typed WhatsApp approval payload");
+    }
+    await deliver({ ...rendered, text }, cfg, "wa-visible-mismatch");
     await expect(lookup("wa-visible-mismatch")).resolves.toBeNull();
   });
 

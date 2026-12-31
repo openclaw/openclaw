@@ -3,6 +3,7 @@ import { observeChannelIngressQueueWrite } from "openclaw/plugin-sdk/channel-ing
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { approvalButtonId } from "./approval-buttons.js";
 import { registerWhatsAppApprovalReactionTarget } from "./approval-reactions.js";
 import {
   createWhatsAppDurableInboundQueue,
@@ -359,6 +360,55 @@ describe("web monitor inbox delivery and dedupe", () => {
         }
       }
     }));
+
+  it("keeps a native approval reply and its replay out of the agent conversation", async () => {
+    const remoteJid = "15551230000@s.whatsapp.net";
+    await registerWhatsAppApprovalReactionTarget({
+      accountId: DEFAULT_ACCOUNT_ID,
+      remoteJid,
+      messageId: "prompt",
+      approvalId: "exec-card",
+      approvalKind: "exec",
+      allowedDecisions: ["allow-once", "deny"],
+      buttonToken: "card",
+    });
+    approvalResolver.mockResolvedValue({
+      applied: true,
+      approval: { status: "denied", decision: "deny" },
+    });
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      const tap = (id: string) => ({
+        key: { id, remoteJid, fromMe: false },
+        message: {
+          templateButtonReplyMessage: {
+            selectedId: approvalButtonId("card", "deny"),
+            selectedDisplayText: "Deny",
+            contextInfo: { stanzaId: "prompt" },
+          },
+        },
+        messageTimestamp: 1_700_000_000,
+      });
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          tap("tap"),
+          tap("replay"),
+          ...dmUpsert(nextMessageId("after-taps"), "ordinary chat").messages,
+        ],
+      });
+      await waitForMessageCalls(onMessage, 1);
+      await waitForInboundWorkDrained();
+      expect(approvalResolver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ approvalId: "exec-card", decision: "deny" }),
+      );
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      expect(inboundMessage(onMessage).payload.body).toBe("ordinary chat");
+    } finally {
+      await listener.close();
+    }
+  });
 
   it("does not treat a Gateway-sent reaction echo as the account holder's approval", async () => {
     const remoteJid = "120363000000000001@g.us";

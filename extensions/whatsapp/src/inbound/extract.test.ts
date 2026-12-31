@@ -125,6 +125,25 @@ it("resolves quoted LID sender to phone number via authDir mapping", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+it("keeps the quoted card and stanza without exposing button IDs or admitting cards as chat", () => {
+  const card = {
+    interactiveMessage: {
+      header: { title: "Scout requests permission" },
+      body: { text: "Run this command?\n\n```\necho hi\n```" },
+      footer: { text: "Expires in 1 minute" },
+      nativeFlowMessage: {
+        buttons: [{ name: "quick_reply", buttonParamsJson: '{"id":"private"}' }],
+      },
+    },
+  };
+  expect(hasInboundUserContent(card)).toBe(false);
+  const reply = extended({ stanzaId: "prompt-b", quotedMessage: ephemeral(card) }, "Why?");
+  expect(describeReplyContext(reply)).toMatchObject({
+    id: "prompt-b",
+    body: "Scout requests permission\nRun this command?\n\n```\necho hi\n```\nExpires in 1 minute",
+  });
+});
+
 it("reads quoted polls encoded by Baileys", () => {
   const generated = generateWAMessageFromContent(GROUP, extended({}, "Choose pizza"), {
     userJid: SENDER,

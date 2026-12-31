@@ -1,15 +1,17 @@
-import type { ConnectionState, proto, WAMessage } from "baileys";
+import { normalizeMessageContent, type ConnectionState, type proto, type WAMessage } from "baileys";
 import { formatLocationText } from "openclaw/plugin-sdk/channel-inbound";
 import {
   asBoolean,
+  asOptionalRecord,
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   describeReplyContext,
   extractContextInfo,
   extractLocationData,
-  extractText,
+  extractMessagePreview,
   findMessageSection,
 } from "./inbound/extract.js";
 import { resolveInboundMediaMimetype } from "./inbound/media-mimetype.js";
@@ -62,6 +64,7 @@ export type WhatsAppQaDriverObservedMessage = {
   poll?: WhatsAppQaDriverObservedPoll;
   quoted?: WhatsAppQaDriverQuotedMessage;
   reaction?: WhatsAppQaDriverObservedReaction;
+  replyButtons?: string[];
   text: string;
 };
 
@@ -216,7 +219,15 @@ function normalizeObservedMessage(
   if (message.key.fromMe) {
     return null;
   }
-  const extractedText = extractText(message.message ?? undefined);
+  const card = normalizeMessageContent(message.message)?.interactiveMessage;
+  const replyButtons = card?.nativeFlowMessage?.buttons?.flatMap((button) => {
+    if (button.name !== "quick_reply" || !button.buttonParamsJson) {
+      return [];
+    }
+    const label = asOptionalRecord(safeParseJson(button.buttonParamsJson))?.display_text;
+    return typeof label === "string" ? [label] : [];
+  });
+  const extractedText = extractMessagePreview(message.message ?? undefined);
   const location = extractLocationData(message.message ?? undefined);
   const locationText = location ? formatLocationText(location) : undefined;
   const text = [extractedText, locationText].filter(Boolean).join("\n").trim() || undefined;
@@ -255,6 +266,7 @@ function normalizeObservedMessage(
     poll,
     quoted,
     reaction,
+    ...(replyButtons?.length ? { replyButtons } : {}),
     text: text ?? "",
   };
 }

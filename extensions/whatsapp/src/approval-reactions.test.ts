@@ -1,5 +1,7 @@
+import { proto, type WAMessage } from "baileys";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { approvalButtonId } from "./approval-buttons.js";
 import {
   maybeResolveWhatsAppApprovalReaction,
   registerWhatsAppApprovalReactionTarget,
@@ -49,6 +51,7 @@ function approvalConfig(allowFrom: string[]) {
 async function registerExecApprovalTarget(params: {
   remoteJid: string;
   approvalId?: string;
+  buttonToken?: string;
   allowedDecisions?: Parameters<
     typeof registerWhatsAppApprovalReactionTarget
   >[0]["allowedDecisions"];
@@ -59,6 +62,7 @@ async function registerExecApprovalTarget(params: {
     messageId: "approval-message",
     approvalId: params.approvalId ?? "exec-direct",
     approvalKind: "exec",
+    buttonToken: params.buttonToken,
     allowedDecisions: params.allowedDecisions ?? ["allow-once", "deny"],
   });
 }
@@ -101,6 +105,118 @@ describe("WhatsApp approval reactions", () => {
     });
     resolverMocks.isApprovalNotFoundError.mockReset();
     resolverMocks.isApprovalNotFoundError.mockReturnValue(false);
+  });
+
+  it("binds concurrent native taps to their own prompts and consumes replays", async () => {
+    const remoteJid = "15551230000@s.whatsapp.net";
+    for (const key of ["a", "b"]) {
+      await registerWhatsAppApprovalReactionTarget({
+        accountId: "default",
+        remoteJid,
+        messageId: key,
+        approvalId: `exec-${key}`,
+        approvalKind: "exec",
+        allowedDecisions: ["allow-once", "deny"],
+        buttonToken: key,
+      });
+    }
+    const tap = (message: proto.IMessage, accountId = "default", from = remoteJid) =>
+      maybeResolveWhatsAppApprovalReaction({
+        cfg: approvalConfig(["+15551230000"]),
+        accountId,
+        msg: proto.WebMessageInfo.fromObject({
+          key: { remoteJid: from, participant: remoteJid, fromMe: false },
+          message,
+        }) as WAMessage,
+        resolveInboundJid: resolveJidToE164,
+      });
+    const reply = (token: string, stanzaId?: string, isForwarded = false) => ({
+      templateButtonReplyMessage: {
+        selectedId: approvalButtonId(token, "allow-once"),
+        selectedDisplayText: "Deny",
+        contextInfo: { stanzaId, isForwarded },
+      },
+    });
+    await expect(tap({ conversation: "Allow once" })).resolves.toBe(false);
+    await expect(tap({ conversation: approvalButtonId("a", "allow-once") })).resolves.toBe(false);
+    await expect(tap(reply("a"))).resolves.toBe(true);
+    await expect(tap(reply("a", "b"))).resolves.toBe(true);
+    await expect(tap(reply("a", "a", true))).resolves.toBe(true);
+    await expect(tap(reply("a", "a"), "other")).resolves.toBe(true);
+    await expect(tap(reply("a", "a"), "default", "12345@g.us")).resolves.toBe(true);
+    await expect(tap(reply("a", "a"), "default", "15551239999@s.whatsapp.net")).resolves.toBe(true);
+    await expect(
+      tap({
+        buttonsResponseMessage: {
+          selectedButtonId: approvalButtonId("a", "allow-always"),
+          contextInfo: { stanzaId: "a" },
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+
+    const deny = {
+      interactiveResponseMessage: {
+        nativeFlowResponseMessage: {
+          name: "quick_reply",
+          paramsJson: JSON.stringify({ id: approvalButtonId("b", "deny") }),
+        },
+        contextInfo: { stanzaId: "b" },
+      },
+    };
+    await expect(tap(deny)).resolves.toBe(true);
+    await expect(tap(reply("a", "a"))).resolves.toBe(true);
+    await expect(tap(deny)).resolves.toBe(true);
+    await expect(tap(reply("a", "a"))).resolves.toBe(true);
+    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledTimes(2);
+    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ approvalId: "exec-b", decision: "deny", senderId: "+15551230000" }),
+    );
+    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ approvalId: "exec-a", decision: "allow-once" }),
+    );
+  });
+
+  it("applies the approver check to button replies, not the supplied participant", async () => {
+    const remoteJid = "15551230001@s.whatsapp.net";
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      await registerWhatsAppApprovalReactionTarget({
+        accountId: "default",
+        remoteJid,
+        messageId: "prompt",
+        approvalId: "exec-1",
+        approvalKind: "exec",
+        allowedDecisions: ["allow-once"],
+        buttonToken: "secret",
+        ttlMs: 100,
+      });
+      const msg = proto.WebMessageInfo.fromObject({
+        key: { remoteJid, participant: "15551230000@s.whatsapp.net", fromMe: false },
+        message: {
+          buttonsResponseMessage: {
+            selectedButtonId: approvalButtonId("secret", "allow-once"),
+            contextInfo: { stanzaId: "prompt" },
+          },
+        },
+      }) as WAMessage;
+      const tap = (allowFrom: string[]) =>
+        maybeResolveWhatsAppApprovalReaction({
+          accountId: "default",
+          cfg: approvalConfig(allowFrom),
+          msg,
+          resolveInboundJid: resolveJidToE164,
+        });
+      await expect(tap(["+15551230000"])).resolves.toBe(true);
+      await expect(tap([])).resolves.toBe(true);
+      now.mockReturnValue(100);
+      await expect(tap(["+15551230001"])).resolves.toBe(true);
+      expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("registers reaction state when only allow-always is available", async () => {
@@ -409,37 +525,74 @@ describe("WhatsApp approval reactions", () => {
       eventRemoteJid: "276853659042038:1@lid",
       actorId: "+15551230001",
     },
-  ])("resolves direct approval reactions across PN/LID target drift: $name", async (testCase) => {
-    await registerExecApprovalTarget({ remoteJid: testCase.storedRemoteJid });
-    const lidLookup: LidLookup = {
-      getLIDForPN: vi.fn().mockResolvedValue(testCase.lidForPn ?? null),
-      getPNForLID: vi.fn().mockResolvedValue(testCase.pnForLid ?? null),
-    };
+    {
+      name: "hosted phone with a device suffix",
+      storedRemoteJid: "15551230001@hosted",
+      eventRemoteJid: "15551230001:3@hosted",
+      actorId: "+15551230001",
+    },
+    {
+      name: "hosted LID with a device suffix",
+      storedRemoteJid: "276853659042038@hosted.lid",
+      eventRemoteJid: "276853659042038:3@hosted.lid",
+      actorId: "+15551230001",
+    },
+  ])(
+    "resolves authorized reactions and taps across direct chat aliases: $name",
+    async (testCase) => {
+      const lidLookup: LidLookup = {
+        getLIDForPN: vi.fn().mockResolvedValue(testCase.lidForPn ?? null),
+        getPNForLID: vi.fn().mockResolvedValue(testCase.pnForLid ?? null),
+      };
 
-    const handled = await maybeResolveWhatsAppApprovalReaction({
-      cfg: approvalConfig([testCase.actorId]),
-      accountId: "default",
-      msg: buildReactionMessage({
+      const reaction = buildReactionMessage({
         remoteJid: testCase.eventRemoteJid,
         reactionRemoteJid: testCase.reactionRemoteJid,
-      }),
-      resolveInboundJid: async (jid) => (jid === testCase.eventRemoteJid ? testCase.actorId : null),
-      resolveReactionTargetJids: async (jid) =>
-        resolveEquivalentWhatsAppDirectChatJids(jid, { lidLookup }),
-    });
-
-    expect(handled).toBe(true);
-    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledWith({
-      cfg: approvalConfig([testCase.actorId]),
-      approvalId: "exec-direct",
-      approvalKind: "exec",
-      decision: "allow-once",
-      channel: "whatsapp",
-      accountId: "default",
-      senderId: testCase.actorId,
-      conversationId: testCase.storedRemoteJid,
-    });
-  });
+      });
+      const tap = proto.WebMessageInfo.fromObject({
+        key: { remoteJid: testCase.eventRemoteJid, fromMe: false },
+        message: {
+          templateButtonReplyMessage: {
+            selectedId: approvalButtonId("card", "deny"),
+            contextInfo: { stanzaId: "approval-message" },
+          },
+        },
+      }) as WAMessage;
+      for (const [msg, decision] of [
+        [reaction, "allow-once"],
+        [tap, "deny"],
+      ] as const) {
+        await registerExecApprovalTarget({
+          remoteJid: testCase.storedRemoteJid,
+          buttonToken: "card",
+        });
+        const resolve = (approver: string) =>
+          maybeResolveWhatsAppApprovalReaction({
+            cfg: approvalConfig([approver]),
+            accountId: "default",
+            msg,
+            resolveInboundJid: async (jid) =>
+              jid === testCase.eventRemoteJid ? testCase.actorId : null,
+            resolveReactionTargetJids: (jid) =>
+              resolveEquivalentWhatsAppDirectChatJids(jid, { lidLookup }),
+          });
+        resolverMocks.resolveWhatsAppApproval.mockClear();
+        await expect(resolve("+15551230002")).resolves.toBe(true);
+        expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+        await expect(resolve(testCase.actorId)).resolves.toBe(true);
+        expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledExactlyOnceWith({
+          cfg: approvalConfig([testCase.actorId]),
+          approvalId: "exec-direct",
+          approvalKind: "exec",
+          decision,
+          channel: "whatsapp",
+          accountId: "default",
+          senderId: testCase.actorId,
+          conversationId: testCase.storedRemoteJid,
+        });
+      }
+    },
+  );
 
   it.each(["15551230000@s.whatsapp.net", "120363401234567891@g.us"])(
     "does not settle a group reaction against a different chat: %s",

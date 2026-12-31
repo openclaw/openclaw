@@ -5,6 +5,7 @@ import type {
   NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
+import type { WhatsAppApprovalCard } from "../approval-buttons.js";
 import type { WhatsAppIdentity, WhatsAppReplyContext, WhatsAppSelfIdentity } from "../identity.js";
 import type { WhatsAppQuotedMessageKey } from "../quoted-message.js";
 import type { WhatsAppInboundAdmission } from "./admission.js";
@@ -17,6 +18,7 @@ export type WebListenerCloseReason = {
 };
 
 export type ActiveWebSendOptions = {
+  approvalCard?: WhatsAppApprovalCard;
   quotedMessageKey?: WhatsAppQuotedMessageKey;
   gifPlayback?: boolean;
   accountId?: string;

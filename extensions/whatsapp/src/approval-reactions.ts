@@ -20,11 +20,23 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeUniqueTrimmedStringList,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
+import {
+  approvalButtonId,
+  formatWhatsAppApprovalFallback,
+  readWhatsAppApprovalButton,
+} from "./approval-buttons.js";
 import { listWhatsAppDeliveredMessageIdentities } from "./inbound/send-result.js";
-import { isWhatsAppGroupJid, normalizeWhatsAppTarget } from "./normalize-target.js";
+import {
+  isDirectUserJid,
+  isWhatsAppGroupJid,
+  normalizeWhatsAppTarget,
+} from "./normalize-target.js";
 import { buildWhatsAppReactionTargetKey } from "./reaction-target.js";
 import { getOptionalWhatsAppRuntime } from "./runtime.js";
 
@@ -41,6 +53,7 @@ type WhatsAppApprovalReactionResolution = {
 
 type WhatsAppApprovalReactionTarget = ApprovalReactionTargetRecord & {
   approvalKind: ChannelApprovalKind;
+  buttonToken?: string;
 };
 
 type ResolvedWhatsAppApprovalReactionTarget = WhatsAppApprovalReactionResolution & {
@@ -61,7 +74,12 @@ const whatsappApprovalReactionTargets =
     defaultTtlMs: DEFAULT_REACTION_TARGET_TTL_MS,
     openStore: (storeParams) => getOptionalWhatsAppRuntime()?.state.openKeyedStoreV2(storeParams),
     logPersistentError: reportPersistentApprovalReactionError,
-    readPersistedTarget: readApprovalReactionTargetRecord,
+    readPersistedTarget: (value) => {
+      const target = readApprovalReactionTargetRecord(value);
+      return target && isRecord(value) && typeof value.buttonToken === "string"
+        ? { ...target, buttonToken: value.buttonToken }
+        : target;
+    },
   });
 
 function reportApprovalBindingCorrelationMismatch(binding: {
@@ -85,7 +103,8 @@ function visibleApprovalBindingMatches(
   text: string | null | undefined,
   binding: ApprovalReactionDeliveryBinding,
 ): boolean {
-  const lines = (text ?? "").split(/\r?\n/).map((line) => line.replace(/\*\*/g, ""));
+  const body = text?.trimEnd() ?? "";
+  const lines = body.split(/\r?\n/).map((line) => line.replace(/\*\*/g, ""));
   const kindMatches = lines
     .map((line) => line.match(APPROVAL_KIND_LINE_RE))
     .filter((match): match is RegExpMatchArray => Boolean(match));
@@ -93,12 +112,19 @@ function visibleApprovalBindingMatches(
     .map((line) => line.match(APPROVAL_ID_LINE_RE))
     .filter((match): match is RegExpMatchArray => Boolean(match));
   const visibleKind = kindMatches[0]?.[1]?.toLowerCase();
-  if (
-    kindMatches.length !== 1 ||
-    idMatches.length !== 1 ||
-    visibleKind !== binding.approvalKind ||
-    idMatches[0]?.[1] !== binding.approvalId
-  ) {
+  if (kindMatches.length !== 1 || visibleKind !== binding.approvalKind) {
+    return false;
+  }
+  if (binding.approvalKind === "exec") {
+    const expected = formatWhatsAppApprovalFallback(binding.approvalId, binding.allowedDecisions);
+    if (
+      idMatches.length !== 0 ||
+      !body.endsWith(`\n${expected}`) ||
+      lines.filter((line) => /^\s*(?:Reply with:\s*)?\/approve\b/i.test(line)).length !== 1
+    ) {
+      return false;
+    }
+  } else if (idMatches.length !== 1 || idMatches[0]?.[1] !== binding.approvalId) {
     return false;
   }
 
@@ -166,6 +192,7 @@ export async function registerWhatsAppApprovalReactionTarget(params: {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
+  buttonToken?: string;
   ttlMs?: number;
 }): Promise<WhatsAppApprovalReactionTarget | null> {
   const key = buildWhatsAppReactionTargetKey(params);
@@ -187,6 +214,7 @@ export async function registerWhatsAppApprovalReactionTarget(params: {
     approvalId,
     approvalKind: params.approvalKind,
     allowedDecisions,
+    ...(params.buttonToken ? { buttonToken: params.buttonToken } : {}),
   };
   await whatsappApprovalReactionTargets.register(key, target, { ttlMs: params.ttlMs });
   return target;
@@ -254,15 +282,26 @@ export async function resolveWhatsAppApprovalReactionTargetWithPersistence(param
   remoteJid: string;
   messageId: string;
   reactionKey: string;
+  buttonId?: string;
 }): Promise<WhatsAppApprovalReactionResolution | null> {
   const key = buildWhatsAppReactionTargetKey(params);
   if (!key) {
     return null;
   }
-  const resolved = resolveTypedApprovalReactionTarget({
-    target: await whatsappApprovalReactionTargets.lookup(key),
-    reactionKey: params.reactionKey,
-  });
+  const target = await whatsappApprovalReactionTargets.lookup(key);
+  if (params.buttonId) {
+    const token = target?.buttonToken;
+    if (!token || target?.approvalKind !== "exec") {
+      return null;
+    }
+    const decision = target.allowedDecisions.find(
+      (choice) => approvalButtonId(token, choice) === params.buttonId,
+    );
+    return decision
+      ? { approvalId: target.approvalId, approvalKind: target.approvalKind, decision }
+      : null;
+  }
+  const resolved = resolveTypedApprovalReactionTarget({ target, reactionKey: params.reactionKey });
   return resolved
     ? {
         approvalId: resolved.approvalId,
@@ -284,20 +323,30 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
 }): Promise<boolean> {
   const { msg, selfJid, selfLid } = params;
   const reaction = msg.message?.reactionMessage;
+  const button = readWhatsAppApprovalButton(msg.message);
+  if (!reaction && !button) {
+    return false;
+  }
   const reactionKey = reaction?.text?.trim() ?? "";
-  const messageId = reaction?.key?.id?.trim() ?? "";
+  const messageId = button ? button.messageId : reaction?.key?.id?.trim();
   const conversationId = normalizeWhatsAppTarget(msg.key?.remoteJid ?? "");
+  if (
+    button &&
+    (reaction || messageId !== messageId?.trim() || !isDirectUserJid(msg.key?.remoteJid ?? ""))
+  ) {
+    return true;
+  }
   const remoteJids = normalizeUniqueTrimmedStringList([
     reaction?.key?.remoteJid,
     msg.key?.remoteJid,
   ]);
   const actorJid =
-    msg.key?.participant?.trim() ||
+    (!button && msg.key?.participant?.trim()) ||
     (msg.key?.fromMe
       ? (selfLid?.trim() ?? selfJid?.trim() ?? "")
       : (msg.key?.remoteJid?.trim() ?? ""));
-  if (!reactionKey || !messageId || remoteJids.length === 0 || !actorJid) {
-    return false;
+  if ((!button && !reactionKey) || !messageId || remoteJids.length === 0 || !actorJid) {
+    return Boolean(button);
   }
   const { accountId, resolveReactionTargetJids, logVerboseMessage } = params;
   const candidateRemoteJids: string[] = [];
@@ -325,6 +374,7 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
       remoteJid,
       messageId,
       reactionKey,
+      buttonId: button?.id,
     });
     if (candidateTarget) {
       matchedTarget = { ...candidateTarget, remoteJid };
@@ -333,7 +383,7 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
   }
   const target = matchedTarget;
   if (!target) {
-    return false;
+    return Boolean(button);
   }
 
   const actorId = await params.resolveInboundJid(actorJid);

@@ -124,6 +124,7 @@ export async function sendMessageWhatsApp(
     forceDocument?: boolean;
     accountId?: string;
     quotedMessageKey?: WhatsAppQuotedMessageKey;
+    approvalCard?: ActiveWebSendOptions["approvalCard"];
     preserveLeadingWhitespace?: boolean;
     onDeliveryResult?: (result: {
       messageId: string;
@@ -239,9 +240,18 @@ export async function sendMessageWhatsApp(
         (chunk): chunk is string => Boolean(chunk),
       );
       const reportProgress = trailingTextChunks.length > 0 ? options.onDeliveryResult : undefined;
+      const approvalCard =
+        !hasMedia && !options.quotedMessageKey && !trailingTextChunks.length
+          ? options.approvalCard
+          : undefined;
       const sendOptions: ActiveWebSendOptions | undefined =
-        options.gifPlayback || forceDocumentDelivery || accountId || documentFileName
+        options.gifPlayback ||
+        forceDocumentDelivery ||
+        accountId ||
+        documentFileName ||
+        approvalCard
           ? {
+              ...(approvalCard ? { approvalCard } : {}),
               ...(options.gifPlayback ? { gifPlayback: true } : {}),
               ...(forceDocumentDelivery ? { asDocument: true } : {}),
               ...(documentFileName ? { fileName: documentFileName } : {}),

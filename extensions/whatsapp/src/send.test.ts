@@ -1,9 +1,13 @@
+import { proto, type WASocket } from "baileys";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildWhatsAppApprovalCard } from "./approval-buttons.js";
+import { createWebSendApi } from "./inbound/send-api.js";
 import { createAcceptedWhatsAppSendResult } from "./inbound/send-result.test-helper.js";
 import type { ActiveWebListener } from "./inbound/types.js";
 import { imageMarkdownDeliveryCases } from "./markdown-image.test-support.js";
+import { createWhatsAppSocketOperationTimeoutAdapter } from "./socket-timing.js";
 
 const hoisted = vi.hoisted(() => ({
   loadOutboundMediaFromUrl: vi.fn(),
@@ -161,6 +165,63 @@ describe("web outbound", () => {
     ).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
     expect(sendMessage).toHaveBeenCalledOnce();
     expect(onDeliveryResult).not.toHaveBeenCalled();
+  });
+
+  it("relays a single native approval with a round-trippable opaque quick reply", async () => {
+    const approvalCard = buildWhatsAppApprovalCard({
+      view: {
+        approvalId: "private-request",
+        approvalKind: "exec",
+        phase: "pending",
+        metadata: [],
+        actions: [],
+        title: "Approval",
+        commandText: "/usr/bin/hostname",
+        host: "gateway",
+        expiresAtMs: 60_000,
+      },
+      agentName: "Scout",
+      nowMs: 0,
+      decisions: ["allow-once", "deny"],
+    });
+    const relayMessage = vi.fn<WASocket["relayMessage"]>(async () => "accepted");
+    const plainSend = vi.fn();
+    const sock = createWhatsAppSocketOperationTimeoutAdapter(
+      {
+        user: { id: "15550001@s.whatsapp.net" },
+        relayMessage,
+        sendMessage: plainSend,
+        sendPresenceUpdate: vi.fn(),
+      },
+      10_000,
+    );
+    const api = createWebSendApi({ sock, defaultAccountId: "default" });
+    hoisted.controllerListeners.set("default", listener({ sendMessage: api.sendMessage }));
+    const result = await sendText("manual /approve private-request deny", { approvalCard });
+    expect(plainSend).not.toHaveBeenCalled();
+    expect(relayMessage).toHaveBeenCalledTimes(1);
+    const [jid, message, options] = relayMessage.mock.calls[0]!;
+    expect(jid).toBe("1555@s.whatsapp.net");
+    expect(options.messageId).toBeTruthy();
+    expect(result.messageId).toBe(options.messageId);
+    expect(options.additionalNodes?.[0]).toMatchObject({
+      tag: "biz",
+      content: [{ tag: "interactive", attrs: { type: "native_flow" } }],
+    });
+    const decoded = proto.Message.decode(proto.Message.encode(message).finish());
+    const card = decoded.interactiveMessage;
+    expect(card?.header?.title).toBe("Scout requests permission");
+    expect(card?.body?.text).toContain("```\n/usr/bin/hostname\n```");
+    expect(JSON.stringify(decoded)).not.toContain("private-request");
+    expect(card?.nativeFlowMessage?.buttons?.map((b) => JSON.parse(b.buttonParamsJson!))).toEqual([
+      { display_text: "Allow once", id: `oc:exec:${approvalCard?.token}:allow-once` },
+      { display_text: "Deny", id: `oc:exec:${approvalCard?.token}:deny` },
+    ]);
+    relayMessage.mockRejectedValueOnce(new Error("delivery uncertain"));
+    await expect(sendText("manual fallback", { approvalCard })).rejects.toThrow(
+      "delivery uncertain",
+    );
+    expect(plainSend).not.toHaveBeenCalled();
   });
 
   it("still sends when composing presence fails", async () => {
