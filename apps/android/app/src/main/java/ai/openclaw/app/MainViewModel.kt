@@ -115,6 +115,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class ChatDraftPlacement {
   Replace,
   BeforeExisting,
+  AfterExisting,
 }
 
 internal data class ChatDraft(
@@ -1345,6 +1346,16 @@ class MainViewModel internal constructor(
     if (!isCurrentChatComposerOwner(owner)) return
     pendingAssistantAutoSendMutable.value = null
     setChatDraft(ChatDraft(text = value, placement = ChatDraftPlacement.BeforeExisting, owner = owner))
+  }
+
+  /** Adds a passage below what is already written, without sending. */
+  internal fun quoteInChatDraft(
+    text: String,
+    owner: ChatComposerOwner,
+  ) {
+    if (!isCurrentChatComposerOwner(owner)) return
+    pendingAssistantAutoSendMutable.value = null
+    setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.AfterExisting, owner = owner))
   }
 
   /** Claims an assistant prompt before sending so Compose effect restarts cannot dispatch it twice. */
