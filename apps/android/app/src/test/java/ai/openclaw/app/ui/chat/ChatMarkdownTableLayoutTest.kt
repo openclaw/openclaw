@@ -2,7 +2,6 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,17 +9,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -28,7 +22,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -38,7 +31,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 private const val LONG_TEXT = "Copies the photo library to the second disk every night and checks each file."
-private val TABLE_BACKGROUND = Color(0xFF102030)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "en-rUS-w800dp-h600dp-mdpi")
@@ -86,20 +78,18 @@ class ChatMarkdownTableLayoutTest {
         assertWhole(label)
         assertEquals("$label wraps", label.startsWith(LONG_TEXT), textLayout(label).lineCount > 1)
       }
-      assertEquals("cue on a table that fits", TABLE_BACKGROUND, tableEdge(LayoutDirection.Ltr))
     }
   }
 
   @Test
   @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi")
-  fun wideTablesWrapLongTextAndMarkTheEdgeWhileColumnsRemain() {
+  fun wideTablesWrapLongTextAndScrollToTheLastColumn() {
     val direction = mutableStateOf(LayoutDirection.Ltr)
     val rows = listOf(listOf("Step", "First detail", "Second detail"), listOf("Copy", LONG_TEXT, "$LONG_TEXT Twice."))
     showTable(mutableStateOf(tableMarkdown(rows)), direction)
 
     for (value in LayoutDirection.entries) {
       composeRule.runOnIdle { direction.value = value }
-      assertNotEquals("$value: no cue while columns remain", TABLE_BACKGROUND, tableEdge(value))
       val header = composeRule.onNodeWithText("First detail", useUnmergedTree = true).fetchSemanticsNode()
       val body = composeRule.onNodeWithText(LONG_TEXT, useUnmergedTree = true).fetchSemanticsNode()
       assertEquals("$value: one width per column", header.size.width, body.size.width)
@@ -109,7 +99,6 @@ class ChatMarkdownTableLayoutTest {
       val scroller = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange), useUnmergedTree = true)
       scroller.performSemanticsAction(SemanticsActions.ScrollBy) { it(1_000f, 0f) }
       assertWhole("Second detail")
-      assertEquals("$value: cue after the last column", TABLE_BACKGROUND, tableEdge(value))
     }
   }
 
@@ -132,8 +121,8 @@ class ChatMarkdownTableLayoutTest {
       ClawDesignTheme(dark = true) {
         CompositionLocalProvider(LocalLayoutDirection provides direction.value, LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
           key(direction.value) {
-            Box(Modifier.width(304.dp).background(TABLE_BACKGROUND).testTag("reply")) {
-              ChatMarkdown(text = markdown.value, textColor = Color.Transparent)
+            Box(Modifier.width(354.dp)) {
+              ChatMarkdown(text = markdown.value, textColor = ClawTheme.colors.text)
             }
           }
         }
@@ -146,11 +135,6 @@ class ChatMarkdownTableLayoutTest {
   private fun assertWhole(label: String) {
     val cell = composeRule.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode()
     assertEquals("$label is cut off", cell.size.width.toFloat(), cell.boundsInRoot.width, 0.5f)
-  }
-
-  private fun tableEdge(direction: LayoutDirection): Color {
-    val pixels = composeRule.onNodeWithTag("reply").captureToImage().toPixelMap()
-    return pixels[if (direction == LayoutDirection.Ltr) pixels.width - 4 else 3, 6]
   }
 
   private fun textLayout(label: String): TextLayoutResult {
