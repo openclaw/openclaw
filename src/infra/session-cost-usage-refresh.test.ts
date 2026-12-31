@@ -2249,6 +2249,23 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   expect(completed).toEqual(["first", "second"]);
 });
 
+it("reports refreshing when the second read still selects work for handoff", async () => {
+  await withRefreshFixture(
+    async ({ agentId, refresh, scope, files }) => {
+      refresh.mockResolvedValue("refreshed");
+      const onPendingRefresh = vi.fn();
+      const result = await scope.track(() =>
+        loadSummary({ config, agentId, startMs: 0, endMs: Date.now(), onPendingRefresh }),
+      );
+      expect(onPendingRefresh).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ agentId, sessionFiles: expect.arrayContaining(files) }),
+      );
+      expect(result.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: files.length });
+    },
+    { fakeTimers: false },
+  );
+});
+
 test.for(["same", "separate"] as const)(
   "repairs only stale files without an active publication at zero wait (%s scope)",
   async (phase, { usage: { agentId, files, refresh, newScope, dirty } }) => {
@@ -2606,14 +2623,56 @@ test.for(["full", "retry", "reader"] as const)(
   },
 );
 
+test("hands off only the uncovered file when an aggregate report runs out of time", async ({
+  usage: { agentId, dirty, files, newScope, refresh, request },
+}) => {
+  refresh.mockResolvedValue("refreshed");
+  dirty(files[0]);
+  const report = newScope();
+  const pending: Parameters<typeof requestRefresh>[0][] = [];
+  const summary = await report.track(() =>
+    loadSummary({
+      config,
+      agentId,
+      startMs: 0,
+      endMs: Date.now(),
+      publicationDeadline: 0,
+      onPendingRefresh: (target) => pending.push(target),
+    }),
+  );
+  expect(summary.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 2 });
+  expect(pending).toEqual([expect.objectContaining({ agentId, sessionFiles: [files[1]] })]);
+  report.beginClose();
+  await vi.advanceTimersByTimeAsync(0);
+  await report.drain();
+  const beforeHandoff = refresh.mock.calls.length;
+  request(pending[0]);
+  await tick(0, beforeHandoff + 1);
+  for (const [params] of refresh.mock.calls) {
+    expect(params.sessionFiles).toEqual([files[1]]);
+  }
+  await tick(29_999, beforeHandoff + 1);
+  await tick(1, beforeHandoff + 2);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([files[0]]);
+});
+
 it("reports an existing publication in another scope after the aggregate deadline", async () => {
   await withRefreshFixture(
     async ({ agentId, dirty, newScope, refresh }) => {
       refresh.mockResolvedValue("refreshed");
       dirty();
+      const onPendingRefresh = vi.fn();
       const summary = await newScope().track(() =>
-        loadSummary({ config, agentId, startMs: 0, endMs: Date.now(), publicationDeadline: 0 }),
+        loadSummary({
+          config,
+          agentId,
+          startMs: 0,
+          endMs: Date.now(),
+          publicationDeadline: 0,
+          onPendingRefresh,
+        }),
       );
+      expect(onPendingRefresh).not.toHaveBeenCalled();
       expect(summary.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
       await tick(29_999, 0);
       await tick(1, 1);

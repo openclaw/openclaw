@@ -95,6 +95,6 @@ Bot credentials are stored under the OpenClaw state directory. Protect and back 
 ## Related
 
 - [Channels Overview](/channels) - all supported channels
-- [Zalo](/channels/zalo) - the bundled Zalo Bot Creator / Marketplace channel
+- [Zalo](/channels/zalo) - the Zalo Bot Creator / Marketplace channel
 - [Pairing](/channels/pairing) - DM authentication and pairing flow
 - [Plugins](/tools/plugin) - installing and managing plugins

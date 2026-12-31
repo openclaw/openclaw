@@ -176,7 +176,7 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  replyExpectation?: "optional";
+  replyExpectation?: "optional" | "allow-silence";
   assertCurrent?: () => void;
   recoverScriptWake?: {
     row: SessionPendingInputRow;

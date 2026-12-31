@@ -47,7 +47,7 @@ struct ChatPeerAuthorsTests {
             spacing.bottom(cells[index]) + spacing.top(cells[index + 1])
         }
         #expect(gap(after: 0) == 3)
-        #expect(gap(after: 3) == 18)
+        #expect(gap(after: 3) == 24)
         #expect(gap(after: 4) == gap(after: 3))
         #expect(gap(after: 5) == gap(after: 3))
 

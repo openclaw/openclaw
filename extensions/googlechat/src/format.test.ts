@@ -39,6 +39,89 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("\\`one\\` and \\`two\\`")).toBe("｀one｀ and ｀two｀");
   });
 
+  it.each([
+    {
+      name: "between bullets",
+      input: "- Install:\n\n  ```bash\n  npm i\n  ```\n- Restart",
+      expected: "* Install:\n\n```\nnpm i\n```\n* Restart",
+    },
+    {
+      name: "before a nested bullet",
+      input: "- Install:\n  ```\n  npm i\n  ```\n  - Check",
+      expected: "* Install:\n```\nnpm i\n```\n    * Check",
+    },
+    {
+      name: "between numbered steps",
+      input: "1. Install:\n   ```\n   npm i\n   ```\n2. Restart",
+      expected: "1. Install:\n```\nnpm i\n```\n2. Restart",
+    },
+    {
+      name: "inside a quoted list",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n> - Restart",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\n> * Restart",
+    },
+    {
+      name: "in a quote that ends before the next bullet",
+      input: "- Install:\n  > ```\n  > npm i\n  > ```\n- Restart",
+      expected: "* Install:\n> ```\n> npm i\n> ```\n* Restart",
+    },
+    {
+      name: "in a quoted list that ends before more text",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n\nDone",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\nDone",
+    },
+    {
+      name: "in a quote before an unquoted code block",
+      input: "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\necho outside\n```\n* Done",
+    },
+    {
+      name: "with a trailing blank line in a quote before an unquoted code block",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  >\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> \n> ```\n```\necho outside\n```\n* Done",
+    },
+    {
+      name: "in a quote before an unquoted code block that starts with blank lines",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n\n\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\n\n\necho outside\n```\n* Done",
+    },
+  ])("closes a list code block $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
+  it("keeps a code block that ends a quote in one piece", () => {
+    expect(formatGoogleChatText("> Run:\n> ```\n> npm i\n> ```\n\nDone")).toBe(
+      "> Run:\n> \n> ```\n> npm i\n> ```\nDone",
+    );
+  });
+
+  it.each([
+    {
+      name: "when the block is empty",
+      input: "> ```\n> ```\n\nDone",
+      expected: "> ```\n> \n> ```\nDone",
+    },
+    {
+      name: "after an earlier quote",
+      input: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+      expected: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+    },
+    {
+      name: "after an unquoted code block",
+      input: "- Run:\n  ```\n  echo outside\n  ```\n  > ```\n  > echo quoted\n  > ```\n  > Last",
+      expected: "* Run:\n```\necho outside\n```\n> ```\n> echo quoted\n> ```\n> Last",
+    },
+    {
+      name: "inside another quote",
+      input: "> Outer\n>\n> > ```\n> > npm i\n> > ```\n>\n> Last",
+      expected: "> Outer\n> \n> > ```\n> > npm i\n> > ```\n> Last",
+    },
+  ])("keeps quoted code at its depth $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
   it("keeps dense bullet-list formatting work bounded", () => {
     const input = Array.from({ length: 1_000 }, (_, index) => `- row ${index}`).join("\n");
     const expected = input.replace(/^- /gmu, "* ");
@@ -109,10 +192,25 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("````\nbefore\n```\nafter\n````")).toBe("before\n｀｀｀\nafter\n");
   });
 
+  it.each(["\uE001 Check", "\uE002 Check", "\uE003 Check", "\uE003Check"])(
+    "keeps a bullet that starts with a private-use character: %j",
+    (text) => {
+      expect(formatGoogleChatText(`- ${text}`)).toBe(`* ${text}`);
+    },
+  );
+
   it("does not collide with private-use characters in authored text", () => {
-    const privateUse = Array.from({ length: 0x1900 }, (_, index) =>
+    const everyCharacter = Array.from({ length: 0x1900 }, (_, index) =>
       String.fromCharCode(0xe000 + index),
-    ).join("");
+    );
+    const firstMarkers = [
+      "\uE000\uEC80",
+      "\uE000\uEC81",
+      "\uE000\uEC82",
+      "\uE000\uEC83",
+      "\uE000\uEC84",
+    ];
+    const privateUse = [...everyCharacter, ...firstMarkers].join("");
     expect(formatGoogleChatText(`${privateUse}\n- item`)).toBe(`${privateUse}\n\n* item`);
   });
 });

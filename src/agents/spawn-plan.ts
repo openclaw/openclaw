@@ -361,7 +361,7 @@ function resolveSpawnCapacity(
 
 export function createSpawnAdmission(
   params: Omit<SpawnAdmissionParams, "collector" | "additionalActiveChildren"> & {
-    readCollector?: () => SpawnAdmissionParams["collector"];
+    readCollector?: (pendingRunIds?: ReadonlySet<string>) => SpawnAdmissionParams["collector"];
     countAdditionalActiveChildren?: (pendingChildSessionKeys?: ReadonlySet<string>) => number;
   },
 ) {
@@ -372,7 +372,7 @@ export function createSpawnAdmission(
   ): SpawnAdmissionResult => {
     const current = {
       ...params,
-      collector: params.readCollector?.(),
+      collector: params.readCollector?.(pendingChildSessionKeys),
       additionalActiveChildren:
         pendingChildren + (params.countAdditionalActiveChildren?.(pendingChildSessionKeys) ?? 0),
     };
