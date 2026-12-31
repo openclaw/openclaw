@@ -12,6 +12,11 @@
   min-width: 0;
 }
 
+.chat-inter-session-message > .muted {
+  margin-top: var(--space-1);
+  font-size: var(--control-ui-text-sm);
+}
+
 .chat-group--inter-session .chat-reply-attribution {
   max-width: 100%;
 }

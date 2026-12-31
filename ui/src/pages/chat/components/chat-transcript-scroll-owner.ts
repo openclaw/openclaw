@@ -26,7 +26,7 @@ type ScrollOwnerHost = {
   readonly indicators: Iterable<HTMLElement>;
   readonly arriving: { readonly size: number };
   readonly messages: Iterable<HTMLElement>;
-  updateWindow(): boolean;
+  updateWindow(moving: boolean): boolean;
   leaveEnd(): void;
 };
 
@@ -104,6 +104,7 @@ export class TranscriptScrollOwner {
   #viewHeight = 0;
   #movedAt = 0;
   #stillFrames = 0;
+  #movingFrame = false;
   #written: number | null = null;
   #seen: number | null = null;
   #restPublished = false;
@@ -558,7 +559,8 @@ export class TranscriptScrollOwner {
     this.#frame ||= requestAnimationFrame(() => {
       this.#frame = 0;
       this.#stillFrames++;
-      if (this.host.updateWindow()) {
+      this.#movingFrame = this.moving;
+      if (this.host.updateWindow(this.#movingFrame)) {
         this.schedule();
       } else {
         this.finishFrame();
@@ -569,7 +571,8 @@ export class TranscriptScrollOwner {
   finishFrame(): void {
     const interacting = this.#releaseControl();
     this.#hold();
-    if (this.#resizeBox() || interacting || (this.moving && !this.touching)) {
+    const moving = this.#movingFrame || this.moving;
+    if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
     } else if (!this.#frame && !this.#restPublished) {
       this.#restPublished = true;

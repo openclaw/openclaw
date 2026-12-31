@@ -45,6 +45,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import * as gitExec from "../../infra/git-exec.js";
+import { withGitWorkerContext } from "../../infra/git-worker-context.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -58,7 +59,8 @@ import {
 import { createLocalWorkspaceBaselineTree } from "./local-workspace-manifest-tree.js";
 import { prewarmLocalWorkspaceTemplates } from "./local-workspace-prewarm.js";
 import { prepareLocalWorkspaceTemplate } from "./local-workspace-template.js";
-import { captureWorkspaceManifestDocument } from "./workspace-manifest-worker.js";
+import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import * as manifestWorker from "./workspace-manifest-worker.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const mocks = vi.hoisted(() => ({
@@ -239,7 +241,7 @@ async function fixture(signal: AbortSignal) {
       clonedDevice: (await fs.stat(destination, { bigint: true })).dev,
     });
     expect(manifest).toMatchObject(
-      await captureWorkspaceManifestDocument({
+      await manifestWorker.captureWorkspaceManifestDocument({
         root: destination,
         baseCommit: commit,
         buildCacheInputs: new Set(),
@@ -500,6 +502,204 @@ it.for(["exit-nonzero", "timeout", "no-output-timeout", "signal", "output-trunca
   },
 );
 
+async function warmTemplate(signal: AbortSignal, repo: string, commit: string) {
+  const root = directories.make("warm-template-");
+  const options = {
+    source: repo,
+    repoRoot: repo,
+    temporaryRoot: root,
+    templateRoot: root,
+    env,
+    sandbox,
+    buildCacheInputs: [],
+    guard: {
+      signal,
+      commitGuard: () => signal.throwIfAborted(),
+      requireDiskSpace: async () => {},
+    },
+  };
+  const seed = await prepareLocalWorkspaceTemplate({ ...options, baseCommit: commit });
+  assert(seed);
+  await seed.record.release();
+  return options;
+}
+
+async function advancingTree(signal: AbortSignal, count: number) {
+  const repo = directories.make("advancing-source-");
+  await git(source, "clone", "--quiet", "--no-checkout", source, repo);
+  await git(repo, "checkout", "--quiet", baseCommit);
+  const commit = async () => {
+    await git(repo, "add", "-A");
+    await git(
+      repo,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "generation",
+    );
+    return git(repo, "rev-parse", "HEAD");
+  };
+  const update = async (limit: number, prefix: string) => {
+    for (let i = 0; i < limit; i++) {
+      await write(repo, `src/file-${i}`, `${prefix}-${i}\n`);
+    }
+  };
+  await update(count, "a");
+  const prior = await commit();
+  const options = await warmTemplate(signal, repo, prior);
+  await update(10, "b");
+  const advance = await commit();
+  await update(count, "c");
+  await write(repo, "src/file-0", "a-0\n");
+  await write(repo, "src/file-2", "a-2\n");
+  await fs.rename(path.join(repo, "src/file-0"), path.join(repo, "renamed file"));
+  await fs.unlink(path.join(repo, "src/file-1"));
+  await fs.chmod(path.join(repo, "src/file-2"), 0o755);
+  await fs.symlink("renamed file", path.join(repo, "alias"));
+  const rewrite = await commit();
+  await git(repo, "replace", advance, prior);
+  await write(repo, "untracked.txt", "local\n");
+  await write(repo, "build/output.js", "ignored\n");
+  return { options, prior, advance, rewrite };
+}
+
+it.skipIf(process.platform === "win32")(
+  "hashes only changed files when a warm template advances and matches a full scan",
+  async ({ signal }) => {
+    const { options, prior, advance, rewrite } = await advancingTree(signal, 128);
+    const capture = manifestWorker.captureTemplateWorkspaceManifest;
+    const metrics = { contentHashCount: 0, memoHitCount: 0 };
+    using _ = vi
+      .spyOn(manifestWorker, "captureTemplateWorkspaceManifest")
+      .mockImplementation((...args) =>
+        withGitWorkerContext(
+          {
+            consumeInput() {},
+            notify() {},
+            async request() {
+              throw new Error("Manifest capture unexpectedly requested a host operation");
+            },
+          },
+          () => withWorkspaceHashMemo(new Map(), () => capture(...args), metrics),
+        ),
+      );
+    for (const [name, target, hashes] of [
+      ["advance", advance, 10],
+      ["rewrite", rewrite, 127],
+    ] as const) {
+      const destination = path.join(options.templateRoot, name);
+      const selected = await prepareLocalWorkspaceTemplate({
+        ...options,
+        baseCommit: target,
+        requestForAgent: "main",
+      });
+      assert(selected);
+      try {
+        expect(selected.record.sourceCommit).toBe(prior);
+        metrics.contentHashCount = 0;
+        const manifest = await selected.clone({
+          ...options,
+          baseCommit: target,
+          branch: name,
+          destination,
+        });
+        expect(metrics.contentHashCount).toBe(hashes);
+        expect(manifest).toMatchObject(
+          await manifestWorker.captureWorkspaceManifestDocument({
+            root: destination,
+            baseCommit: target,
+            buildCacheInputs: new Set(),
+            signal,
+          }),
+        );
+        await expectMissing(destination, "untracked.txt", "build/output.js");
+        expect(await read(destination, dependencyFile)).toBe(firstLock);
+        if (target === rewrite) {
+          await expectMissing(destination, "src/file-0", "src/file-1");
+          expect(await fs.readlink(path.join(destination, "alias"))).toBe("renamed file");
+          expect((await fs.stat(path.join(destination, "src/file-2"))).mode & 0o111).not.toBe(0);
+        }
+      } finally {
+        await selected.record.release();
+      }
+    }
+    expect(mocks.install).toHaveBeenCalledOnce();
+  },
+);
+
+it("rescans after a missing or incomplete diff and never returns a failed checkout", async ({
+  signal,
+}) => {
+  const options = await warmTemplate(signal, source, baseCommit);
+  const selected = await prepareLocalWorkspaceTemplate({
+    ...options,
+    baseCommit: sourceCommit,
+    requestForAgent: "main",
+  });
+  assert(selected);
+  try {
+    const shallow = directories.make("shallow-source-");
+    await git(shallow, "init", "--quiet", "--template=");
+    using captures = vi.spyOn(manifestWorker, "captureTemplateWorkspaceManifest");
+    const clone = (branch: string, repo: string) =>
+      selected.clone({
+        ...options,
+        source: repo,
+        baseCommit: sourceCommit,
+        branch,
+        destination: path.join(options.templateRoot, branch),
+      });
+    await expect(clone("dropped", path.join(shallow, "absent"))).rejects.toThrow();
+    await expect(clone("missing-target", shallow)).rejects.toThrow(/file enumeration failed/);
+    await git(shallow, "fetch", "--quiet", "--depth=1", source, sourceCommit);
+    expect((await worktreeGit.runGit(shallow, ["cat-file", "-e", baseCommit])).code).not.toBe(0);
+    const execute = gitExec.executeGitCommand;
+    {
+      using _ = vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, opts) => {
+        if (args.includes("checkout")) {
+          return Promise.resolve({
+            ...createCommandResult({ code: null, termination: "signal" }),
+            timeoutMs: 0,
+          });
+        }
+        return execute(cwd, args, opts);
+      });
+      await expect(clone("interrupted", source)).rejects.toThrow(/checkout/);
+    }
+    expect(captures).not.toHaveBeenCalled();
+    for (const scenario of ["missing", "truncated", "incomplete", "interrupted-probe"]) {
+      using _ = vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, opts) => {
+        if (args.includes("diff-tree") && scenario !== "missing") {
+          return Promise.resolve({
+            ...createCommandResult({
+              stdout: scenario === "incomplete" ? "sour" : "",
+              stdoutTruncatedBytes: scenario === "truncated" ? 1 : undefined,
+              termination: scenario === "interrupted-probe" ? "signal" : "exit",
+            }),
+            timeoutMs: 0,
+          });
+        }
+        return execute(cwd, args, opts);
+      });
+      const manifest = await clone(scenario, scenario === "missing" ? shallow : source);
+      expect(captures.mock.lastCall?.[0].previous).toBeUndefined();
+      expect(manifest).toMatchObject(
+        await manifestWorker.captureWorkspaceManifestDocument({
+          root: path.join(options.templateRoot, scenario),
+          baseCommit: sourceCommit,
+          buildCacheInputs: new Set(),
+          signal,
+        }),
+      );
+    }
+  } finally {
+    await selected.record.release();
+  }
+});
+
 it("retains dependencies without credentials or install debris", async ({ signal }) => {
   const rm = fs.rm;
   using _ = vi.spyOn(fs, "rm").mockImplementation((target, options) => {
@@ -589,7 +789,7 @@ it.for(["none", "same", "previous"])(
       expect(initial.preparedDirectories).not.toContain(".agents");
       const cached = parseWorkerWorkspaceManifest(initial.rawManifest, initial.manifestRef);
       expect(cached.directories).not.toContain(".agents");
-      const fresh = await captureWorkspaceManifestDocument({
+      const fresh = await manifestWorker.captureWorkspaceManifestDocument({
         root: projectionPath,
         baseCommit,
         buildCacheInputs: new Set(),
@@ -1100,7 +1300,7 @@ it("joins background preparation through the allocation owner", async ({ signal 
     const cloning = warmed.clone("first-session", selectedCommit, signal);
     release.resolve();
     expect(await cloning).toMatchObject(
-      await captureWorkspaceManifestDocument({
+      await manifestWorker.captureWorkspaceManifestDocument({
         root: destination,
         baseCommit: selectedCommit,
         buildCacheInputs: new Set(),

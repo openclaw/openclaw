@@ -332,6 +332,10 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   messages: readonly SessionTranscriptTurnMessageAppend[];
+  /** Saves all messages or none. Requires expectedSessionId. */
+  atomicGroup?: boolean;
+  /** Live assistant stream items that the saved assistant text replaces on screen. */
+  assistantItemIds?: readonly string[];
   runId?: string;
   onMessageCommitted?: (
     result: TranscriptMessageAppendResult<unknown>,

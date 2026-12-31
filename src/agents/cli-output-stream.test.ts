@@ -10,7 +10,9 @@ import {
   claudeTextDelta,
   localCliBackend,
 } from "./cli-output.test-helpers.js";
+import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
+import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 
 type ParserOptions = Cli.CliJsonlStreamingParserOptions;
 type ExpectedOutput = Pick<Cli.CliOutput, "text"> & Partial<Cli.CliOutput>;
@@ -469,9 +471,13 @@ it.each<
   },
 );
 
-it.each([false, true])(
-  "preserves narration positions after a held reply and a discarded draft (omit: %s)",
-  (omitPreToolText) => {
+it.each([
+  [false, "Interim."],
+  [true, "Interim."],
+  [false, "NO_REPLY"],
+] as const)(
+  "preserves narration positions after a held reply and a discarded draft (omit: %s, held: %s)",
+  (omitPreToolText, held) => {
     const answer = "    The file names two colors.";
     const chunks: string[] = [];
     const native: string[] = [];
@@ -483,12 +489,12 @@ it.each([false, true])(
     finishFrames(
       parser,
       init("indented-reply"),
-      ...message("Interim."),
-      { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
+      ...message(held),
+      { ...assistant([{ type: "text", text: held }]), uuid: "saved-interim" },
       toolStart("first-read", 1),
       claudeStreamEvent({ type: "content_block_stop", index: 1 }),
       messageStop,
-      result("Interim.", { openclaw_interim_result: true }),
+      result(held, { openclaw_interim_result: true }),
       ...draftMessage,
       ...message("First.\n\n"),
       { ...assistant([{ type: "text", text: "First.\n\n" }]), uuid: "saved-prefix" },
@@ -501,23 +507,27 @@ it.each([false, true])(
       result(answer),
     );
     expect(chunks.join("")).toBe(
-      "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
+      `${held}\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.`,
     );
     const streamed = "First.\n\nReading the file.\n\n    The file names two colors.";
     const output = parser.getOutput();
     assert(output);
     expect(output).toMatchObject({
-      text: `Interim.\n${omitPreToolText ? answer.trim() : streamed}`,
-      ...(omitPreToolText ? { streamedTextParts: ["Interim.", streamed] } : {}),
+      text: `${held}\n${omitPreToolText ? answer.trim() : streamed}`,
+      ...(omitPreToolText ? { streamedTextParts: [held, streamed] } : {}),
       rawFinalText: answer,
-      preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
+      preToolText: [{ offset: `${held}\n\nFirst.\n\n`.length, text: "Reading the file." }],
     });
-    expect(native).toEqual(["Interim.", "First.", answer]);
+    expect(native).toEqual([held, "First.", answer]);
     const mapped = transformCliResultText(output, [{ from: "file", to: "document" }]);
+    const prepared = prepareCliRunTerminalReply(
+      buildPreparedCliRunContext({ provider: "claude-cli" }),
+      mapped,
+    );
     expect(
       resolveCliAssistantRows({
         output: mapped,
-        deliveryText: (mapped.streamedTextParts ?? mapped.textParts)?.join("\n\n"),
+        deliveryText: (mapped.streamedTextParts ?? prepared.textParts)?.join("\n\n"),
         finalMessageText: answer,
         cliSessionId: "indented-reply",
         sourceReplyWasDelivered: false,
