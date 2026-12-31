@@ -27,6 +27,7 @@ import {
   adoptStagedWorkerWorkspaceHistory,
   deleteStagedWorkerWorkspaceResult,
   isWorkerWorkspaceResultCleanupRef,
+  markWorkerWorkspaceResultReplaced,
   moveStagedWorkerWorkspaceResultToCleanup,
 } from "./workspace-result-staging.js";
 
@@ -188,7 +189,7 @@ export async function finalizeWorkspaceResultConflicts(params: {
     supersededConflict &&
     supersededConflict.stagedResultRef !== params.stagedResultRef
   ) {
-    await deleteStagedWorkerWorkspaceResult({
+    await markWorkerWorkspaceResultReplaced({
       root: sessionWorkspaceRoot(params.workspace),
       stagedResultRef: supersededConflict.stagedResultRef,
       assertCurrent: params.assertCurrent,

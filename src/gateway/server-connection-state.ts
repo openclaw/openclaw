@@ -187,38 +187,36 @@ export function createGatewayConnectionState(params: {
       if (!projection) {
         return undefined;
       }
-      return (eventScope.prepareSessionProjection ?? prepareSessionEventProjection(projection))(
-        event,
-        payload,
-        eventScope,
-        {
-          isCurrentProjection: (owner) => owner === sessionRowProjection,
-          resolveAgentScope: (key, agentId) =>
-            resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
-          forgetAncestors: (key) => {
-            if (key !== undefined) {
-              forgetAncestor(key);
-            } else {
-              clearAncestors();
-            }
-          },
-          references: (client) => {
-            let references = connectionRows.get(client);
-            if (!references) {
-              references = new ConnectionSessionRows();
-              connectionRows.set(client, references);
-            }
-            return references;
-          },
-          createRunProjector: () =>
-            createVisibleActiveSessionRunProjector(
-              projection.state.rowContext.projectedAgentRuns,
-              undefined,
-              params.resolveGatewayContext,
-              projection.physicalPaths,
-            ),
+      return (
+        eventScope.prepareSessionProjection ??
+        prepareSessionEventProjection(projection, undefined, { reuseEnvelope: true })
+      )(event, payload, eventScope, {
+        isCurrentProjection: (owner) => owner === sessionRowProjection,
+        resolveAgentScope: (key, agentId) =>
+          resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
+        forgetAncestors: (key) => {
+          if (key !== undefined) {
+            forgetAncestor(key);
+          } else {
+            clearAncestors();
+          }
         },
-      );
+        references: (client) => {
+          let references = connectionRows.get(client);
+          if (!references) {
+            references = new ConnectionSessionRows();
+            connectionRows.set(client, references);
+          }
+          return references;
+        },
+        createRunProjector: () =>
+          createVisibleActiveSessionRunProjector(
+            projection.state.rowContext.projectedAgentRuns,
+            undefined,
+            params.resolveGatewayContext,
+            projection.physicalPaths,
+          ),
+      });
     },
     onBroadcast: (event, payload, opts) =>
       notifications.handleEvent(

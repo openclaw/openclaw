@@ -3,13 +3,17 @@ import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.test-support.js";
-import type { PresenceReset } from "../../packages/gateway-protocol/src/presence-deltas.js";
+import type {
+  PresenceDelta,
+  PresenceReset,
+} from "../../packages/gateway-protocol/src/presence-deltas.js";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
+import type { PresenceEntry } from "../../packages/gateway-protocol/src/schema/snapshot.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { issueDevicePairSetupBootstrapToken } from "../infra/device-bootstrap.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { upsertPresence, type SystemPresence } from "../infra/system-presence.js";
+import { upsertPresence } from "../infra/system-presence.js";
 import { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import {
   connectReq,
@@ -35,8 +39,9 @@ type ObservedFrame = {
   payload?: {
     base?: number;
     type?: string;
-    presence?: SystemPresence[];
-    snapshot?: { presence?: SystemPresence[] };
+    presence?: PresenceEntry[];
+    upsert?: PresenceDelta["upsert"];
+    snapshot?: { presence?: PresenceEntry[] };
   };
 };
 
@@ -82,11 +87,16 @@ function presenceReasons(frames: ObservedFrame[], instanceId: string) {
     .map((entry) => entry.reason);
 }
 
-function waitForPresence(socket: WebSocket, matches: (entry: SystemPresence) => boolean) {
-  return onceMessage<ObservedFrame>(
-    socket,
-    (frame) => frame.event === "presence" && frame.payload?.presence?.some(matches) === true,
-  );
+function waitForPresence(socket: WebSocket, matches: (entry: PresenceEntry) => boolean) {
+  return onceMessage<ObservedFrame>(socket, (frame) => {
+    if (frame.event !== "presence") {
+      return false;
+    }
+    const rows =
+      frame.payload?.presence ??
+      frame.payload?.upsert?.flatMap((row) => ("presence" in row ? [row.presence] : []));
+    return rows?.some(matches) === true;
+  });
 }
 
 test("publishes an HTTP node replacing an undelivered WebSocket presence row", async () => {

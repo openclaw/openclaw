@@ -28,6 +28,8 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "kimi/k3.2-flash": kimiK3(false),
+  "kimi/kimi-for-coding": kimiK3(false),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
@@ -43,12 +45,20 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     defaultLevel: "medium",
   },
   "mistral/zai-glm-5-3": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-5": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-latest": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/glm-5-latest": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/glm-5-latest-short": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/zai-glm-5-3-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
   "openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "openai/gpt-6.2-cyber": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
@@ -62,6 +72,22 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "moonshot/kimi-k3": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro-highspeed": { levels: ["max"], defaultLevel: "max" },
+  "stencil/openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-astra": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "tencent-tokenhub/hy4": {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",
@@ -501,23 +527,23 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
     });
   }
 
-  for (const modelId of [
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-argon",
-    "gemini-helium",
-    "gemini-flash-lite-latest",
-    "gemini-3-flash-preview",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
-    "gemma-4-26b-a4b-it",
-  ]) {
+  for (const [modelId, fallbackLevel] of [
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-hydrogen", "high"],
+    ["gemini-4-neon", "medium"],
+    ["gemini-4-argon", "medium"],
+    ["gemini-helium", "high"],
+    ["gemini-flash-lite-latest", "medium"],
+    ["gemini-3-flash-preview", "medium"],
+    ["gemini-3.1-pro-preview", "medium"],
+    ["gemini-3.1-flash-lite", "medium"],
+    ["gemini-3.5-flash", "medium"],
+    ["gemini-3.5-flash-lite", "medium"],
+    ["gemini-3.6-flash", "medium"],
+    ["gemini-3.7-flash", "medium"],
+    ["gemini-3.8-flash", "medium"],
+    ["gemma-4-26b-a4b-it", "medium"],
+  ] as const) {
     const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
     expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
     expect(
@@ -529,8 +555,72 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
       }),
     ).toEqual({
       requestedLevel: "adaptive",
-      level: "medium",
+      level: fallbackLevel,
       supported: false,
     });
   }
+
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"] as const) {
+    const providerCatalog = Array.from(catalog, (entry) => Object.assign({}, entry, { provider }));
+    for (const [modelId, expectedDefault] of [
+      ["gemini-4-hydrogen", "high"],
+      ["gemini-helium", "high"],
+      ["gemini-4-neon", "medium"],
+    ] as const) {
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: modelId,
+          catalog: providerCatalog,
+        }).level,
+      ).toBe(expectedDefault);
+    }
+  }
+});
+
+it("honors a saved High model profile on Gemini Neon without overriding explicit thinking", () => {
+  const provider = "google";
+  const model = "gemini-4-neon";
+  const profileId = "openclaw/google-gemini-4-high";
+  const loaded = loadPluginManifest(path.join(repoRoot, "extensions/google"));
+  if (!loaded.ok) {
+    throw new Error(`failed to load google manifest: ${loaded.error}`);
+  }
+  const row = expectDefined(
+    loaded.manifest.modelCatalog?.providers?.google?.models?.find((entry) => entry.id === model),
+    model,
+  );
+  const candidate = {
+    provider,
+    modelId: model,
+    wireModelId: row.id,
+    selectedModel: row,
+    runtime: "openclaw",
+  };
+  const prepared = prepareCandidateModelProfile({
+    ...candidate,
+    config: { agents: { defaults: { modelProfile: profileId } } },
+  });
+  expect(prepared.modelProfile.resolved.profileId).toBe(profileId);
+  const query = {
+    provider,
+    model,
+    catalog: [{ ...row, provider }],
+    agentRuntime: "openclaw",
+  };
+  expect(
+    resolveThinkingSelectionForModel({
+      ...query,
+      preparedModelProfile: prepareCandidateModelProfile(candidate),
+    }),
+  ).toEqual({ requestedLevel: "medium", level: "medium", supported: true });
+  expect(
+    resolveThinkingSelectionForModel({ ...query, preparedModelProfile: prepared, level: "low" }),
+  ).toEqual({ requestedLevel: "low", level: "low", supported: true });
+  expect(resolveThinkingSelectionForModel({ ...query, preparedModelProfile: prepared })).toEqual({
+    requestedLevel: "high",
+    level: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
 });

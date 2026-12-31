@@ -54,28 +54,20 @@ openclaw automations runs <jobId> --limit 20
 openclaw logs --follow
 ```
 
-Check that scheduling is enabled and the job has a next run. Its own
-`activeHours`, `idleOnly`, and `payload.skipIfScratchEmpty` policies can prevent
-an immediate start. Empty scratch means an explicitly stored checklist containing
-only blank lines, comments, headings, fence markers, or empty checklist stubs;
-missing scratch does not skip the run.
+Check that scheduling is on and the job has a next run. Then look for these causes:
 
-`cron: scheduler disabled; jobs will not run automatically` means the scheduler
-is disabled. `Automation migration is incomplete; run openclaw doctor --fix`
-means Doctor still has work to finish before the converted job can run. A
-`cron: timer tick failed` error needs inspection of the accompanying runtime or
-storage error.
+- **Job settings:** `activeHours`, `idleOnly`, and `payload.skipIfScratchEmpty` can stop a run. `skipIfScratchEmpty` applies when the stored checklist exists but has no real items.
+- **No destination:** the job runs, but the missing route is recorded. Check its channel, account, and recipient.
+- **`delivery.directPolicy: "block"`:** DMs are turned off on purpose.
+- **Nothing to report:** a quiet run can be a success.
 
-A missing owner DM no longer skips execution: ordinary automation delivery
-records the unavailable route. Review the job's channel, account, and owner or
-explicit recipient. `delivery.directPolicy: "block"` intentionally suppresses
-DM delivery; a successful quiet result is also distinct from a delivery failure.
-Do not restore retired `agents.defaults.heartbeat` settings to repair the job.
+| Log message                                                     | What to do                     |
+| --------------------------------------------------------------- | ------------------------------ |
+| `cron: scheduler disabled; jobs will not run automatically`     | Turn the scheduler on.         |
+| `Automation migration is incomplete; run openclaw doctor --fix` | Run that command.              |
+| `cron: timer tick failed`                                       | Read the error logged with it. |
 
-A session event rejected by ordinary admission reports the reason. Resolve it
-before submitting another event, since a failed turn may already have performed
-work. Outbound messages already held by the durable delivery queue retain their
-own recovery policy.
+Before you run a failed job again, check what it already did. Do not add the retired `agents.defaults.heartbeat` settings back.
 
 Related:
 
@@ -107,13 +99,7 @@ Common signatures:
 - `*_PERMISSION_REQUIRED` / `LOCATION_PERMISSION_REQUIRED` → missing OS permission.
 - `SYSTEM_RUN_DENIED: approval required` → exec approval pending.
 - `SYSTEM_RUN_DENIED: allowlist miss` → command blocked by allowlist.
-
-If you see `Computer close still pending`, the embedded chat turn stopped
-waiting for its retired computer execution to acknowledge close. The next chat
-message can run once normal turn settlement finishes. This does not mean the
-desktop is ready for new computer actions: its provider still owns the close.
-Debug logs in `agents/computer/cleanup` show the disposer start, each binding's
-close start, and any late close completion. Match records by execution ID.
+- `Computer close still pending` → a computer session is still closing. You can keep chatting, but new computer actions may have to wait.
 
 Related:
 
@@ -148,14 +134,14 @@ Look for:
     - `browser.executablePath not found` → configured path is invalid.
     - `browser.cdpUrl must be http(s) or ws(s)` → the configured CDP URL uses an unsupported scheme such as `file:` or `ftp:`.
     - `browser.cdpUrl has invalid port` → the configured CDP URL has a bad or out-of-range port.
-    - `Playwright is not available in this gateway build; '<feature>' is unsupported.` → the current gateway install lacks the core browser runtime dependency; reinstall or update OpenClaw, then restart the gateway. ARIA snapshots and basic page screenshots can still work, but navigation, AI snapshots, CSS-selector element screenshots, and PDF export stay unavailable.
+    - `Playwright is not available in this gateway build; '<feature>' is unsupported.` → Playwright is missing. Reinstall or update OpenClaw, then restart the Gateway. Until then, navigation, AI snapshots, element screenshots, and PDF export do not work.
 
   </Accordion>
   <Accordion title="Chrome MCP / existing-session signatures">
-    - `Could not find DevToolsActivePort for chrome` → Chrome MCP existing-session could not attach to the selected browser data dir yet. Open the browser inspect page, enable remote debugging, keep the browser open, approve the first attach prompt, then retry. If signed-in state is not required, prefer the managed `openclaw` profile.
+    - `Could not find DevToolsActivePort for chrome` → OpenClaw could not attach to your Chrome. Open the browser inspect page, enable remote debugging, keep the browser open, approve the first attach prompt, then retry. If signed-in state is not required, prefer the managed `openclaw` profile.
     - `No browser tabs found for profile="user"` → the Chrome MCP attach profile has no open local Chrome tabs.
     - `Remote CDP for profile "<name>" is not reachable` → the configured remote CDP endpoint is not reachable from the gateway host.
-    - `Browser attachOnly is enabled ... not reachable` or `Browser attachOnly is enabled and CDP websocket ... is not reachable` → attach-only profile has no reachable target, or the HTTP endpoint answered but the CDP WebSocket still could not be opened.
+    - `Browser attachOnly is enabled ... not reachable` or `Browser attachOnly is enabled and CDP websocket ... is not reachable` → OpenClaw could not connect to the browser you are running. Check that it is open and its debugging port is reachable.
 
   </Accordion>
   <Accordion title="Element / screenshot / upload signatures">
@@ -164,9 +150,9 @@ Look for:
     - `existing-session file uploads do not support element selectors; use ref/inputRef.` → Chrome MCP upload hooks need snapshot refs, not CSS selectors.
     - `existing-session file uploads currently support one file at a time.` → send one upload per call on Chrome MCP profiles.
     - `existing-session dialog handling does not support timeoutMs.` → dialog hooks on Chrome MCP profiles do not support timeout overrides.
-    - `existing-session type does not support timeoutMs overrides.` → omit `timeoutMs` for `act:type` on `profile="user"` / Chrome MCP existing-session profiles, or use a managed/CDP browser profile when a custom timeout is required.
+    - `existing-session type does not support timeoutMs overrides.` → omit `timeoutMs`, or use a managed or CDP profile.
     - `response body is not supported for existing-session profiles yet.` → `responsebody` still requires a managed browser or raw CDP profile.
-    - Stale viewport / dark-mode / locale / offline overrides on attach-only or remote CDP profiles → run `openclaw browser stop --browser-profile <name>` to close the active control session and release Playwright/CDP emulation state without restarting the whole gateway.
+    - Stale viewport / dark-mode / locale / offline overrides on attach-only or remote CDP profiles → run `openclaw browser stop --browser-profile <name>` to reset them without restarting the Gateway.
 
   </Accordion>
 </AccordionGroup>

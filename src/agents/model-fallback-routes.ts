@@ -8,7 +8,10 @@ import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
-import { resolveConfiguredImageModelRefs } from "./image-model-config.js";
+import {
+  findConfiguredImageModelRefs,
+  resolveConfiguredImageModelRefs,
+} from "./image-model-config.js";
 import type {
   ModelCandidate,
   ModelFallbackCandidate,
@@ -25,6 +28,7 @@ import {
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
+import { resolveConfiguredOpenRouterCompatAlias } from "./model-selection-shared.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 
 const log = createSubsystemLogger("model-selection");
@@ -81,13 +85,26 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
   const { candidates, addCandidate } = createModelCandidateCollector();
 
   const resolve = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
-    const resolved = resolveModelRefFromString({
+    const selection = {
       cfg: params.cfg,
       raw,
       defaultProvider,
       aliasIndex,
       manifestPlugins: params.manifestPlugins,
-    });
+    };
+    let resolved = resolveModelRefFromString(selection);
+    if (
+      routeOrigin !== "requested" &&
+      resolved &&
+      !resolved.alias &&
+      !raw.includes("/") &&
+      !resolveConfiguredOpenRouterCompatAlias(selection)
+    ) {
+      const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
+      if (matches.length === 1 && matches[0]) {
+        resolved = resolveModelRefFromString({ ...selection, raw: matches[0] });
+      }
+    }
     if (!resolved) {
       log.warn(
         `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,

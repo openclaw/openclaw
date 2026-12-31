@@ -441,7 +441,16 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll", "queued exec", "queued process poll"])(
+  it.for([
+    "exec",
+    "process poll",
+    "queued exec",
+    "queued long exec",
+    "queued short execs",
+    "queued exec with a longer limit",
+    "queued exec with a shorter limit",
+    "queued process poll",
+  ])(
     "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
@@ -454,12 +463,33 @@ describe("Code Mode agent-loop error recovery", () => {
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
       const release = ${JSON.stringify(release)};
-      fs.watchFile(release, { interval: 20 }, (stat) => {
-        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
-      });
-      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
-      fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-      const waitForCommand = waitKind === "queued exec";
+      // Check presence, not changes: directory events can be lost and Bun's first
+      // watchFile sample can already include the release.
+      const deadline = performance.now() + 10000;
+      fs.appendFileSync(${JSON.stringify(started)}, "started");
+      function checkRelease() {
+        if (fs.statSync(release, { throwIfNoEntry: false })?.isFile()) {
+          console.log("original result");
+          return;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error("Missing release signal");
+        setTimeout(checkRelease, Math.min(20, remaining));
+      }
+      checkRelease();`);
+      const longerLimit = waitKind === "queued exec with a longer limit";
+      const shorterLimit = waitKind === "queued exec with a shorter limit";
+      if (longerLimit || shorterLimit) {
+        vi.stubEnv(
+          "OPENCLAW_TIMEOUTS",
+          JSON.stringify({ "code-mode.steered-command": longerLimit ? 60_000 : 50 }),
+        );
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const waitForCommand = waitKind === "queued exec" || longerLimit;
+      let steeredAt = 0;
       const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";
       let session!: AgentSession;
@@ -469,7 +499,13 @@ describe("Code Mode agent-loop error recovery", () => {
         embeddedSession: true,
         execInput: {
           code: !polling
-            ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+            ? waitKind === "queued short execs"
+              ? `const held = exec({command:${JSON.stringify(command)}});
+                 let done = false;
+                 held.then(() => { done = true; });
+                 while (!done) await exec({command:${JSON.stringify(nodeCommand("setTimeout(() => {}, 400)"))}});
+                 return (await held).aggregated;`
+              : `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
             : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
              while (result.status === "running") {
@@ -482,6 +518,9 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
+            if (shorterLimit) {
+              expect(performance.now() - steeredAt).toBeLessThan(2_500);
+            }
             if (waitForCommand) {
               return undefined;
             }
@@ -508,6 +547,7 @@ describe("Code Mode agent-loop error recovery", () => {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const accepted = createDeferred<boolean>();
+      steeredAt = performance.now();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
         ...(waitKind.startsWith("queued")
@@ -516,6 +556,11 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       if (waitForCommand) {
         expect(await accepted.promise).toBe(true);
+        if (longerLimit) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 3_500);
+          });
+        }
         await writeFile(release, "finish");
       }
       const { agent } = await run;

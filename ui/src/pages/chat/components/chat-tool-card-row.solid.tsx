@@ -1,7 +1,8 @@
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolCallView, type ToolCallView } from "../../../lib/chat/tool-call-view.ts";
@@ -14,8 +15,11 @@ import {
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
+import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import {
   addressedSession,
   resolveSessionLaunchPresentation,
@@ -78,12 +82,64 @@ function ToolRowLink(props: {
   );
 }
 
+function ReviewStatus(props: { id: string }) {
+  const app = useOptionalApplication();
+  if (!app) {
+    return <>{t("chat.toolCards.reviewUnavailable")}</>;
+  }
+  const client = projectOwner(
+    app.gateway,
+    (gateway) =>
+      canCallGatewayMethod(gateway.snapshot, "reef.reviews.get", "operator.admin")
+        ? gateway.snapshot.client
+        : null,
+    Object.is,
+  );
+  const reviews = projectOwner(app.sidebarAttention, (inbox) => inbox.reefReviews, Object.is);
+  const status = createMemo<{
+    client: ReturnType<typeof client.read>;
+    value?: string;
+  }>(async (previous) => {
+    const current = client.read();
+    if (previous?.client === current && previous?.value && previous.value !== "pending") {
+      return previous;
+    }
+    if (current && reviews.read()?.some((review) => review.id === props.id)) {
+      return { client: current, value: "pending" };
+    }
+    const result = await current
+      ?.request<{ status: string }>("reef.reviews.get", { id: props.id })
+      .catch(() => null);
+    return { client: current, value: result?.status };
+  });
+  const label = () => {
+    switch (status().value) {
+      case "approved":
+        return t("chat.toolCards.reviewApproved");
+      case "rejected":
+        return t("chat.toolCards.reviewRejected");
+      case "unconfirmed":
+        return t("chat.toolCards.reviewUnconfirmed");
+      case "denied":
+        return t("chat.toolCards.reviewDenied");
+      case "none":
+        return t("chat.toolCards.reviewHeld");
+      case "pending":
+        return t("chat.toolCards.waitingForReview");
+      default:
+        return t("chat.toolCards.reviewUnavailable");
+    }
+  };
+  return <Loading fallback={t("common.loading")}>{label()}</Loading>;
+}
+
 function ToolRowContent(props: {
   card: ToolCard;
   view: ToolCallView;
   outcome: ToolCardOutcome;
   running: boolean;
-  label: string;
+  label: JSX.Element;
+  labelText?: string;
   addressed?: { name?: string; names?: string[] };
   workspaceFilePath: string | null;
   onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
@@ -104,6 +160,7 @@ function ToolRowContent(props: {
       fallback={
         <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
           {props.label}
+          <ShimmerLight active={props.running} text={props.labelText} />
         </span>
       }
     >
@@ -113,6 +170,10 @@ function ToolRowContent(props: {
             {resolveToolOperationLabel(props.card, props.outcome)}
           </span>{" "}
           <span class="chat-tool-row__subagent-name">{props.addressed?.name}</span>
+          <ShimmerLight active={props.running}>
+            <span data-text={`${resolveToolOperationLabel(props.card, props.outcome)} `} />
+            <span class="chat-tool-row__subagent-name" data-text={props.addressed?.name} />
+          </ShimmerLight>
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
@@ -135,10 +196,14 @@ function ToolRowContent(props: {
         </span>
         <code class={["chat-tool-row__cmd", { "text-shimmer": props.running }]}>
           <HighlightedCommand command={shellCommandPreview(props.view.command!)} />
+          <ShimmerLight active={props.running} text={shellCommandPreview(props.view.command!)} />
         </code>
       </Match>
       <Match when={verb() && props.view.target}>
-        <span class={["chat-tool-row__verb", { "text-shimmer": props.running }]}>{verb()}</span>
+        <span class={["chat-tool-row__verb", { "text-shimmer": props.running }]}>
+          {verb()}
+          <ShimmerLight active={props.running} text={verb()} />
+        </span>
         <Show
           when={props.workspaceFilePath && props.onOpenWorkspaceFile}
           fallback={<span class="chat-tool-row__target">{target()}</span>}
@@ -304,7 +369,12 @@ export function ToolCardRow(props: ToolCardProps) {
   };
   const linkedRow = () => (workspaceFilePath() ? "file" : canOpenSubagent() ? "subagent" : null);
   const Row = dynamic(() => (linkedRow() ? "div" : "button"));
-  const toggle = () => props.options.onToggleExpanded(card().id);
+  const toggle = () => {
+    if (!props.options.expanded && !hasSubagentAvatar()) {
+      props.options.pluginToolIcons?.open?.(display().name);
+    }
+    props.options.onToggleExpanded(card().id);
+  };
   const rowContent = () => (
     <>
       <Show when={!hasSubagentAvatar()}>
@@ -333,7 +403,12 @@ export function ToolCardRow(props: ToolCardProps) {
               view={view()}
               outcome={outcome()}
               running={running()}
-              label={rowLabel()}
+              label={
+                <Show when={operation()?.reviewId} keyed fallback={rowLabel()}>
+                  {(id) => <ReviewStatus id={id} />}
+                </Show>
+              }
+              labelText={operation()?.reviewId ? undefined : rowLabel()}
               addressed={addressed()}
               workspaceFilePath={workspaceFilePath()}
               onOpenWorkspaceFile={props.options.onOpenWorkspaceFile}
@@ -462,12 +537,15 @@ function ToolMessageSummary(props: {
       aria-expanded={props.state.toolMessageExpanded ? "true" : "false"}
       onPointerEnter={syncOverflow}
       onFocus={syncOverflow}
-      onClick={() =>
+      onClick={() => {
+        if (!props.state.toolMessageExpanded && props.state.expandsSingleToolCard) {
+          props.options.pluginToolIcons?.open?.(summary().singleToolDisplay!.name);
+        }
         props.options.onToggleToolMessageExpanded?.(
           props.state.toolMessageDisclosureId,
           props.state.toolMessageExpanded,
-        )
-      }
+        );
+      }}
     >
       <span class="chat-tool-msg-summary__icon">
         <Show when={summary().singleToolDisplay} fallback={<Icon name="zap" />}>

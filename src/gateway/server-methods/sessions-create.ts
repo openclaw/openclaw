@@ -57,7 +57,12 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
-import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
+import {
+  INCOMPLETE_RECORDING_MESSAGE,
+  initialAudioInspection,
+  hasChatPhotoReference,
+  recordingAdmissionError,
+} from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -274,6 +279,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    if (p.attachments?.some(hasChatPhotoReference)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Send a new chat's first photo inline.");
+      return;
+    }
     const initialTurn = resolveSessionCreateInitialTurn(p);
     const hasRecording = p.attachments?.some((item) => item.type === "native-audio") === true;
     if (!initialTurn) {
@@ -292,14 +301,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;
     }
-    if (hasRecording && attachments) {
+    const attachmentMaxBytes = resolveChatAttachmentMaxBytes(cfg);
+    const inspectAudio = attachments && initialAudioInspection(attachments, attachmentMaxBytes);
+    if (inspectAudio?.length) {
       diagnostics?.mark("recordingInspection");
       const { initialRecordingError } = await import("../chat-attachments.js");
-      const error = await initialRecordingError(
-        attachments,
-        resolveChatAttachmentMaxBytes(cfg),
-        signal,
-      );
+      const error = await initialRecordingError(inspectAudio, attachmentMaxBytes, signal);
       commitGuard();
       if (error) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, error);
@@ -509,6 +516,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             commitGuard();
             spawn?.signal?.throwIfAborted();
           },
+          markEffects: options.markSessionCreateEffects,
         })(target);
       };
     }
@@ -578,6 +586,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
           signal,
           commitGuard,
+          markEffects: options.markSessionCreateEffects,
           onTitleError: (error) =>
             sessionLog.warn(`worktree title failed: ${formatErrorMessage(error)}`),
           onTitleStateChanged: () =>
@@ -652,6 +661,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
+      markEffects: options.markSessionCreateEffects,
       onLifecycleCleanupError: (error) =>
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,
@@ -674,6 +684,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         emitCommandHooks: p.emitCommandHooks,
       }),
       succeedsParent: p.succeedsParent,
+      sidebarRoot: p.sidebarRoot,
       emitCommandHooks: p.emitCommandHooks,
       resetMainWhenUnspecified: !hasInitialTurn,
       commandSource: "webchat",
@@ -778,6 +789,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           }),
           session,
           initialTurn,
+          resolvedWorktreeBase: preparedWorktree?.pendingWorktree?.baseCommit,
           request: p,
           runId: initialRunId,
           assertCurrent: assertSessionCreateCurrent,

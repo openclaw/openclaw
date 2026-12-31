@@ -26,7 +26,10 @@ import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
-import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
+import {
+  localWorkspaceProjectionPathIn,
+  localWorkspaceProjectionRoot,
+} from "./local-workspace-paths.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
@@ -130,10 +133,10 @@ export async function localWorkspaceProjectionPath(owner: {
   worktree: { id: string };
   env?: NodeJS.ProcessEnv;
 }) {
-  if (!/^[a-f0-9-]{36}$/u.test(owner.worktree.id)) {
-    throw new Error("Invalid managed worktree identity");
-  }
-  return path.join(await localWorkspaceProjectionRoot(owner.env), owner.worktree.id, "workspace");
+  return localWorkspaceProjectionPathIn(
+    await localWorkspaceProjectionRoot(owner.env),
+    owner.worktree.id,
+  );
 }
 
 export async function prepareLocalWorkspaceCheckout(
@@ -172,6 +175,7 @@ export async function prepareLocalWorkspaceCheckout(
         env: cleanEnv,
         input,
         signal,
+        killProcessTree: true,
         beforeRun: current,
         stateOwnerPath: params.workerAuthority?.stateOwnerPath,
       });
@@ -197,7 +201,7 @@ export async function prepareLocalWorkspaceCheckout(
         "--object-format=" + (params.baseCommit.length === 40 ? "sha1" : "sha256"),
       ]);
     }
-    const pack = await withWorktreeGitConfig(
+    const preparedPack = await withWorktreeGitConfig(
       params.source,
       true,
       {
@@ -210,21 +214,41 @@ export async function prepareLocalWorkspaceCheckout(
         sourceGit.withContentEnvironment(async (baseEnv) => {
           await prepare();
           current();
-          return prepareWorkerWorkspaceGitPack({
-            root: params.source,
-            baseCommit: params.baseCommit,
-            retainedCommit: params.retainedCommit,
-            fastLocalPack: !params.retainedCommit,
-            temporaryRoot: temporary,
-            outputPackPath: staged && `${staged}.pack`,
-            signal,
-            baseEnv,
-            idleIoPriority: params.idleIoPriority,
-          });
+          if (staged) {
+            return await prepareWorkerWorkspaceGitPack({
+              root: params.source,
+              baseCommit: params.baseCommit,
+              retainedCommit: params.retainedCommit,
+              fastLocalPack: !params.retainedCommit,
+              temporaryRoot: temporary,
+              outputPackPath: `${staged}.pack`,
+              outputPackPrefix: staged,
+              signal,
+              baseEnv,
+              idleIoPriority: params.idleIoPriority,
+            });
+          }
+          return {
+            packPath: await prepareWorkerWorkspaceGitPack({
+              root: params.source,
+              baseCommit: params.baseCommit,
+              retainedCommit: params.retainedCommit,
+              fastLocalPack: !params.retainedCommit,
+              temporaryRoot: temporary,
+              signal,
+              baseEnv,
+              idleIoPriority: params.idleIoPriority,
+            }),
+          };
         }),
     );
+    const pack = preparedPack.packPath;
+    let packId = preparedPack.indexedPackId;
+    if (staged && packId) {
+      staged = `${staged}-${packId}`;
+    }
     phases.mark(`${RECONCILE_PHASE}.checkout.index`);
-    {
+    if (!packId) {
       await using input = staged ? undefined : await openCommandStdinFile(pack);
       const indexArgs = staged ? [pack] : ["--stdin", "--fix-thin"];
       await prepare();
@@ -254,48 +278,50 @@ export async function prepareLocalWorkspaceCheckout(
         throw commandError("git index-pack", result);
       }
       if (staged) {
-        const packId = result.stdout.trim();
-        if (packId.length !== params.baseCommit.length || !/^[a-f0-9]+$/u.test(packId)) {
-          throw new Error("Git returned an invalid workspace pack identity");
-        }
-        const installed = path.join(packDirectory, `pack-${packId}`);
-        await prepare();
-        current();
-        {
-          await using packFile = await fs.open(pack, "r");
-          await prepare();
-          current();
-          await packFile.sync();
-        }
-        await prepare();
-        current();
-        const modePath = `${staged}.mode`;
-        let mode: number;
-        {
-          await using probe = await fs.open(modePath, "wx", 0o444);
-          mode = (await probe.stat()).mode & 0o777;
-        }
-        await prepare();
-        current();
-        await fs.unlink(modePath);
-        for (const extension of [".pack", ".rev", ".idx"]) {
-          const file = `${staged}${extension}`;
-          await prepare();
-          current();
-          try {
-            await fs.chmod(file, mode);
-          } catch (error) {
-            if (extension !== ".rev" || !hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            continue;
-          }
-          await prepare();
-          current();
-          await fs.rename(file, `${installed}${extension}`);
-        }
-        staged = undefined;
+        packId = result.stdout.trim();
       }
+    }
+    if (staged) {
+      if (!packId || packId.length !== params.baseCommit.length || !/^[a-f0-9]+$/u.test(packId)) {
+        throw new Error("Git returned an invalid workspace pack identity");
+      }
+      const installed = path.join(packDirectory, `pack-${packId}`);
+      await prepare();
+      current();
+      {
+        await using packFile = await fs.open(pack, "r");
+        await prepare();
+        current();
+        await packFile.sync();
+      }
+      await prepare();
+      current();
+      const modePath = `${staged}.mode`;
+      let mode: number;
+      {
+        await using probe = await fs.open(modePath, "wx", 0o444);
+        mode = (await probe.stat()).mode & 0o777;
+      }
+      await prepare();
+      current();
+      await fs.unlink(modePath);
+      for (const extension of [".pack", ".rev", ".idx"]) {
+        const file = `${staged}${extension}`;
+        await prepare();
+        current();
+        try {
+          await fs.chmod(file, mode);
+        } catch (error) {
+          if (extension !== ".rev" || !hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          continue;
+        }
+        await prepare();
+        current();
+        await fs.rename(file, `${installed}${extension}`);
+      }
+      staged = undefined;
     }
     await prepare();
     current();
@@ -304,6 +330,8 @@ export async function prepareLocalWorkspaceCheckout(
       mode: 0o600,
     });
     await git([
+      "-c",
+      "checkout.workers=0",
       "checkout",
       "--quiet",
       params.retainedCommit ? "-B" : "-b",

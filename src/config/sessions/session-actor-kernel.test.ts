@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
@@ -330,9 +331,7 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
       expect(reads[0]).not.toContain("message_json");
       expect(reads[0]).not.toContain("origin_source_json");
       const postimage = projectSessionActorHotState(working);
-      expect(postimage.pendingInputs).toMatchObject([
-        { input_id: "accepted-input", state: "queued" },
-      ]);
+      expect(postimage.hasUnconsumedInputs).toBe(true);
       expect(postimage.transcript.modelContext).toEqual({
         kind: "unavailable",
         reason: "projection",
@@ -363,7 +362,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
     expect(detached.version).toBe(state.hot.version);
     expect(detached.participants).toBe(state.hot.participants);
     expect(detached.members).toBe(state.hot.members);
-    detached.pendingInputs[0]!.input_id = "caller edit";
     detached.transcript.version.rawSeq = -1;
     detached.transcript.watermark.maxSeq = -1;
     expect(state).toEqual(retained);
@@ -415,7 +413,7 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
       );
     });
     const completedPostimage = projectSessionActorHotState(completed);
-    expect(completedPostimage.pendingInputs).toEqual([]);
+    expect(completedPostimage.hasUnconsumedInputs).toBe(false);
     expect(readSessionInputCompletion(database, pending)).toBeDefined();
     const rehydrated = hydrateSessionActorState(
       database,
@@ -450,12 +448,13 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
     let freshChecks = 0;
     const context = f.context((_stage, facts) => {
       if (
-        facts &&
-        typeof facts === "object" &&
-        "kind" in facts &&
+        isRecord(facts) &&
         facts.kind === "session-message" &&
-        "check" in facts &&
-        facts.check === "fresh"
+        (facts.check === "fresh" ||
+          (Array.isArray(facts.deferredChecks) &&
+            facts.deferredChecks.some(
+              (deferred) => isRecord(deferred) && deferred.check === "fresh",
+            )))
       ) {
         freshChecks += 1;
         if (rejectFresh) {

@@ -10,17 +10,31 @@ import { readChatHistoryMessageId } from "./session-history-tail.js";
 const PREFIX = "history-page:";
 const MAX_CURSOR_CHARS = 4096;
 const cursorSchema = z.object({
+  historical: z.literal(true).optional(),
   sessionId: z.string().min(1).max(1024),
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
   direction: z.enum(["older", "newer"]),
 });
+const encodedCursorSchema = z.union([
+  cursorSchema,
+  cursorSchema
+    .omit({ historical: true, direction: true })
+    .extend({ history: cursorSchema.shape.direction })
+    .transform(({ history, ...anchor }) => ({
+      ...anchor,
+      direction: history,
+      historical: true as const,
+    })),
+]);
 
 function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | undefined {
   if (!cursorSchema.safeParse(cursor).success) {
     return undefined;
   }
-  const encoded = PREFIX + Buffer.from(JSON.stringify(cursor)).toString("base64url");
+  const { historical, direction, ...anchor } = cursor;
+  const payload = historical ? { ...anchor, history: direction } : { ...anchor, direction };
+  const encoded = PREFIX + Buffer.from(JSON.stringify(payload)).toString("base64url");
   return encoded.length <= MAX_CURSOR_CHARS ? encoded : undefined;
 }
 
@@ -34,7 +48,7 @@ export function decodeChatHistoryPageCursor(
     return null;
   }
   try {
-    const parsed = cursorSchema.safeParse(
+    const parsed = encodedCursorSchema.safeParse(
       JSON.parse(Buffer.from(cursor.slice(PREFIX.length), "base64url").toString("utf8")),
     );
     return parsed.success ? parsed.data : null;
@@ -82,6 +96,7 @@ export function resolveChatHistoryPageCursors(
     encodeChatHistoryPageCursor({
       sessionId: anchor.sessionId,
       source: anchor.source,
+      ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,
     });

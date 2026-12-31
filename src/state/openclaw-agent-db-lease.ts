@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { isatty } from "node:tty";
 import { threadId } from "node:worker_threads";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
@@ -338,6 +339,7 @@ export function releaseOpenClawAgentDatabaseLease(
       log.info(
         `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}; blockingLeaseKind=${blockingLeaseKind}` : ""}${phases ? `; db=${dbHash}; thread=${threadId}; close=${JSON.stringify(phases)}` : ""}`,
         {
+          ...(threadId !== 0 && isatty(2) ? { consoleMessage: false } : {}),
           agentId: held?.agent_id,
           path: held?.path,
           leaseId,

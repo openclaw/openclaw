@@ -58,6 +58,29 @@ async function createReadVault() {
 }
 
 describe("wiki query page reads", () => {
+  it.each(["\n", "\r\n", "\r"])(
+    "paginates wiki pages across Markdown line endings (%j)",
+    async (eol) => {
+      const { get, rootDir } = await createReadVault();
+      const relativePath = "reports/lines.md";
+      await fs.writeFile(
+        path.join(rootDir, relativePath),
+        ["First", "Second", "", "Fourth", ""].join(eol),
+      );
+
+      await expect(get(relativePath, 2, 2)).resolves.toMatchObject({
+        content: "Second\n",
+        totalLines: 4,
+        truncated: true,
+      });
+      await expect(get(relativePath, 4, 1)).resolves.toMatchObject({
+        content: "Fourth",
+        totalLines: 4,
+        truncated: false,
+      });
+    },
+  );
+
   it.each(["NFC", "NFD"] as const)(
     "matches canonically equivalent %s text in live pages and compiled metadata",
     async (form) => {
@@ -125,6 +148,30 @@ describe("wiki query page reads", () => {
       }
     },
   );
+
+  it("reads IDs and claims after a dash-prefixed key with body-only snippets", async () => {
+    const { config, get, search, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      [
+        "---",
+        "tags: [example]",
+        "---draft: true",
+        "id: source.release",
+        "title: Release checklist",
+        "claims:",
+        "  - id: claim.release",
+        "    text: Ready to ship.",
+        "---",
+        "# Release",
+      ].join("\r\n"),
+    );
+    const page = { id: "source.release", title: "Release checklist", path: relativePath };
+    await expect(get(page.id)).resolves.toMatchObject({ ...page, content: "# Release" });
+    await expect(search("example")).resolves.toMatchObject([{ ...page, snippet: "# Release" }]);
+    await compileMemoryWikiVault(config);
+    await expect(get("claim:claim.release")).resolves.toMatchObject(page);
+  });
 
   it("preserves compiled claim precedence over a matching canonical page path", async () => {
     const { page, config, get, relativePath } = await createReadVault();

@@ -19,6 +19,12 @@ import {
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
+import {
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+} from "../../code-mode-control-tools.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasMessagingToolDeliveryEvidence,
@@ -35,6 +41,7 @@ import {
   hasVisibleCompletionResult,
 } from "../../internal-event-contract.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
+import { stripOpenClawMcpToolPrefix } from "../../tool-display-call.js";
 import {
   failedBeforeVisibleReply,
   summarizeDeliveryError,
@@ -139,10 +146,20 @@ export function resolveDirectAnnounceResponse(
     facts.requesterFinished &&
     !hasVisibleNonSilentGatewayPayload
   ) {
-    return buildRequesterCompletionDeliveryResult(
+    const delivered = buildRequesterCompletionDeliveryResult(
       hasFinalMessagingToolDelivery,
       directAnnounceResult?.meta?.finalAssistantVisibleText,
     );
+    if (
+      directAnnounceResult &&
+      !hasFinalMessagingToolDelivery &&
+      !automaticFinalDelivered &&
+      !automaticEvidence.mayHaveSent &&
+      sentNothing(directAnnounceResult)
+    ) {
+      delivered.requesterVisibleFinalDelivered = false;
+    }
+    return delivered;
   }
   if (
     requiresAutomaticFinalReceipt &&
@@ -344,16 +361,52 @@ export function resolvePrivateCompletionDeliveryResult(
   const result = getGatewayAgentResult(response);
   if (
     delivery.delivered &&
-    origin?.channel &&
-    origin.to &&
     result &&
     result.meta?.yielded !== true &&
-    result.meta?.continuationPending !== true &&
-    hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true })
+    result.meta?.continuationPending !== true
   ) {
-    delivery.requesterVisibleFinalDelivered = true;
+    const sentFinal =
+      origin?.channel &&
+      origin.to &&
+      hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true });
+    if (sentFinal) {
+      delivery.requesterVisibleFinalDelivered = true;
+    } else if (sentNothing(result)) {
+      delivery.requesterVisibleFinalDelivered = false;
+    }
   }
   return delivery;
+}
+
+const TOOLS_THAT_RUN_TOOLS: ReadonlySet<string> = new Set([
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+  TOOL_CALL_RAW_TOOL_NAME,
+]);
+
+function sentNothing(result: {
+  didDeliverSourceReplyViaMessageTool?: unknown;
+  didSendViaMessagingTool?: unknown;
+  messagingToolSentMediaUrls?: unknown;
+  messagingToolSentTargets?: unknown;
+  messagingToolSentTexts?: unknown;
+  messagingToolSourceReplyPayloads?: unknown;
+  meta?: {
+    agentMeta?: { agentHarnessId?: unknown };
+    toolSummary?: { calls?: unknown; tools?: unknown };
+  };
+}): boolean {
+  const tools = result.meta?.toolSummary?.tools;
+  const listsInnerCalls = result.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID;
+  const mayHaveUsedMessage = (tool: unknown) => {
+    const name = typeof tool === "string" ? stripOpenClawMcpToolPrefix(tool) : "";
+    return name === "message" || (!listsInnerCalls && TOOLS_THAT_RUN_TOOLS.has(name));
+  };
+  return (
+    !hasCommittedSourceReplyDeliveryEvidence(result) &&
+    !hasMessagingToolDeliveryEvidence(result) &&
+    !(Array.isArray(tools) && tools.some(mayHaveUsedMessage))
+  );
 }
 
 function buildRequesterCompletionDeliveryResult(

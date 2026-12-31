@@ -9,9 +9,12 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
+import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { readTranscriptMessageIdempotencyKey } from "../session-transcript-entry-message.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
 import type { GatewayRequestContext } from "./types.js";
@@ -37,6 +40,22 @@ export async function prepareChatAbortSessionSnapshot(
 }
 
 export type AbortedPartialSnapshot = ReturnType<typeof captureAbortedPartial>;
+
+export function requireCapturedSessionStore(
+  session: ChatAbortSessionSnapshot,
+  target: { storeScope: string; physicalStorePath?: string } | undefined,
+): ChatAbortSessionSnapshot {
+  return session.ok &&
+    target &&
+    (session.value.storePath !== target.storeScope ||
+      (target.physicalStorePath !== undefined &&
+        session.value.readSource?.path !== target.physicalStorePath))
+    ? {
+        ok: false,
+        error: new Error("Aborted partial target does not match the captured store"),
+      }
+    : session;
+}
 
 export type QueuedCollectorAbortOutcome = Result<
   { aborted: boolean; runIds: string[] },
@@ -150,13 +169,14 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
-    if (!isAgentRunDirectAbortReason(reason)) {
+    if (!isAgentRunDirectAbortReason(reason) && !(reason instanceof SessionWatchdogError)) {
       return;
     }
     fired = true;
     disarm();
     try {
-      const { text, displayText } = context.chatRunState.resolveBuffer(runId, { final: true });
+      const readBuffer = context.chatRunState.captureStoppedBuffer(runId);
+      const { text } = readBuffer();
       if (!text?.trim()) {
         return;
       }
@@ -166,6 +186,20 @@ export function armAbortedPartialFallback(params: {
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
       const savePartial = async () => {
         let warning: string | undefined;
+        const savedItemIds: string[] = [];
+        const stopListening = onInternalSessionTranscriptUpdate((update) => {
+          if (
+            update.target?.sessionKey !== sessionKey ||
+            (agentId && update.target.agentId !== agentId)
+          ) {
+            return;
+          }
+          const messageKey = readTranscriptMessageIdempotencyKey(update.message);
+          savedItemIds.push(
+            ...(update.assistantItemIds ?? []),
+            ...(messageKey ? [messageKey] : []),
+          );
+        });
         try {
           const session = prepareChatAbortSessionSnapshot({
             cfg: context.getRuntimeConfig(),
@@ -176,23 +210,14 @@ export function armAbortedPartialFallback(params: {
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
-          const selected = await session;
-          if (
-            selected.ok &&
-            target &&
-            (selected.value.storePath !== target.storeScope ||
-              (target.physicalStorePath !== undefined &&
-                selected.value.readSource?.path !== target.physicalStorePath))
-          ) {
-            throw new Error("Aborted partial target does not match the captured store");
-          }
+          const selected = requireCapturedSessionStore(await session, target);
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,
             sessionId,
             agentId,
             text,
-            displayText,
+            displayText: readBuffer(savedItemIds).displayText,
             abortOrigin,
             session: selected,
           });
@@ -203,6 +228,8 @@ export function armAbortedPartialFallback(params: {
             `chat.abort deferred transcript append failed: ${formatErrorMessage(error)}`,
           );
           warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
+        } finally {
+          stopListening();
         }
         if (warning) {
           try {

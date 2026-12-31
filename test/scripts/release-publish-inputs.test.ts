@@ -59,7 +59,7 @@ it.each([
     }
     return Response.json({
       versions: { "2026.9.5": {}, ...(row.published ? { [version]: {} } : {}) },
-      "dist-tags": { latest: row.latest, beta: row.latest },
+      "dist-tags": { latest: row.latest, beta: row.coreBeta ? row.latest : "2026.9.6-beta.3" },
     });
   });
   const sealed = await seal(input, fetchImpl);

@@ -31,11 +31,7 @@ function firstVisibleMessage(thread: Locator) {
     const viewport = element.getBoundingClientRect();
     for (const bubble of element.querySelectorAll<HTMLElement>(".chat-bubble[data-entry-id]")) {
       const rect = bubble.getBoundingClientRect();
-      if (
-        !bubble.closest('[data-prepared-row="true"]') &&
-        rect.bottom > viewport.top &&
-        rect.top < viewport.bottom
-      ) {
+      if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
         return { id: bubble.dataset.entryId, top: rect.top };
       }
     }
@@ -84,6 +80,47 @@ suite.define(() => {
       await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
       await search.fill("Folio 1 · meadow");
       await pane.locator('.chat-bubble[data-entry-id="folio-1"]').waitFor();
+    });
+  });
+
+  it("shows that nothing matches after reading far up, then returns to the same message", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        sessions: [{ key: "agent:main:main", sessionId: "find-session" }],
+        methodResponses: {
+          "chat.startup": {
+            sessionId: "find-session",
+            messages: historyMessages,
+            totalMessages: historyMessages.length,
+            hasMore: false,
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      await pane.getByText("Folio 78 · orchard", { exact: true }).waitFor();
+      const thread = pane.locator(".chat-thread");
+      await thread.hover();
+      await expect
+        .poll(async () => {
+          await page.mouse.wheel(0, -400);
+          return chatThreadDistanceFromBottom(page);
+        })
+        .toBeGreaterThan(2500);
+      await waitForTranscriptScrollIdle(thread);
+      const reading = await firstVisibleMessage(thread);
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("nothing says this");
+      const empty = thread.locator(".agent-chat__empty");
+      await empty.waitFor();
+      await browserExpect(empty).toBeInViewport({ ratio: 1 });
+      await search.press("Escape");
+      await pane.locator(`.chat-bubble[data-entry-id="${reading.id}"]`).waitFor();
+      await waitForTranscriptScrollIdle(thread);
+      const returned = await firstVisibleMessage(thread);
+      expect(returned.id).toBe(reading.id);
+      expect(Math.abs(returned.top - reading.top)).toBeLessThan(1);
     });
   });
 

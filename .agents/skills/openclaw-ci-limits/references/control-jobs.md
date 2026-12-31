@@ -33,8 +33,9 @@
 - Baseline ratchets and Node rows start independently after preflight. Keep
   the standalone job and exact merge-parent/base checks. The final gate
   requires the selected checks to pass. Same-repository hybrid first attempts
-  use `blacksmith-2vcpu-ubuntu-2404` for baseline ratchets. Preserve the hosted
-  fallbacks and deadline.
+  use the 16-GB `blacksmith-4vcpu-ubuntu-2404` tier for baseline ratchets
+  after the ratchet job exhausted the 8-GB tier. Preserve Boat
+  allocation, hosted fallbacks, and the deadline.
 - The existing `check-plan` prerequisite uses the 16-class for shared compiler
   snapshot memory on canonical automatic first attempts with an unset,
   `blacksmith`, or `hybrid` backend, excluding fork PRs. Same-repository hybrid

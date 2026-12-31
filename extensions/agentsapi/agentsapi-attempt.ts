@@ -74,17 +74,18 @@ export async function runAgentsApiAttempt(
     state: cancellationState,
   });
   const { controller } = cancellation;
-  const assertCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, controller.signal);
+  const assertCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, () =>
+    controller.signal.throwIfAborted(),
+  );
   let finalizingProjection = false;
   let finalizingProjectionSignal: AbortSignal | undefined;
-  const assertProjectionCurrent = () => {
-    assertOwnerCurrent();
+  const assertProjectionCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, () => {
     if (finalizingProjection) {
       finalizingProjectionSignal?.throwIfAborted();
     } else {
       controller.signal.throwIfAborted();
     }
-  };
+  });
   let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
   let toolTerminalObserved = false;
   const observeToolTerminal = params.observeToolTerminal;
@@ -678,7 +679,7 @@ export async function runAgentsApiAttempt(
     },
   };
   assertHarnessCurrent();
-  await hooks.complete(result);
+  await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
 }
 
