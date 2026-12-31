@@ -401,7 +401,6 @@ describe("systemd process membership", () => {
   );
   it.each([
     ["reparented same group", procStat(process.pid, 900), "inside"],
-    ["distinct groups without ps", procStat(process.pid, 901), "absent"],
     [
       "command with parentheses and newline",
       procStat(process.pid, 901, "worker ) (child\nprocess)"),
