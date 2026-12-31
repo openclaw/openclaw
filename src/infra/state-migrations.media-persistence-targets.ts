@@ -1,10 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import {
-  isLeftoverFolder,
-  resolveAgentSessionDirsFromAgentsDirSync,
-} from "../agents/session-dirs.js";
+import { resolveAgentSessionDirsFromAgentsDirSync } from "../agents/session-dirs.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
@@ -40,7 +37,6 @@ type CandidateTarget = Omit<AgentDatabaseMigrationTarget, "realPath">;
 export type PreparedAgentDatabaseMigrationDiscovery = {
   preparedTranscriptArchives?: Set<string>;
   versionMigrations?: readonly { path: string; foundVersion: number }[];
-  excludeLeftoverFolders?: boolean;
   stateDir: string;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
@@ -52,15 +48,12 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases?: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
-  excludeLeftoverFolders?: boolean;
 }): PreparedAgentDatabaseMigrationDiscovery {
   const stateDir = resolveStateDir(params.env);
-  const previous =
-    params.preparedDiscovery?.stateDir === stateDir ? params.preparedDiscovery : undefined;
-  const excludeLeftoverFolders = params.excludeLeftoverFolders ?? previous?.excludeLeftoverFolders;
   const preparedJournal =
-    previous?.discovery.deletionJournal.status === "unavailable"
-      ? previous.discovery.deletionJournal
+    params.preparedDiscovery?.stateDir === stateDir &&
+    params.preparedDiscovery.discovery.deletionJournal.status === "unavailable"
+      ? params.preparedDiscovery.discovery.deletionJournal
       : undefined;
   const snapshot =
     params.registeredAgentDatabases && preparedJournal
@@ -78,17 +71,15 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
     stateDir,
     configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets,
     registeredAgentDatabases,
-    excludeLeftoverFolders,
     discovery: discoverAgentDatabaseMigrationTargets({
       ...params,
-      excludeLeftoverFolders,
       registeredAgentDatabases,
       deletionJournal,
     }),
-    ...(previous
+    ...(params.preparedDiscovery?.stateDir === stateDir
       ? {
-          preparedTranscriptArchives: previous.preparedTranscriptArchives,
-          versionMigrations: previous.versionMigrations,
+          preparedTranscriptArchives: params.preparedDiscovery.preparedTranscriptArchives,
+          versionMigrations: params.preparedDiscovery.versionMigrations,
         }
       : {}),
   };
@@ -99,7 +90,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
   deletionJournal?: AgentDeletionJournalDisposition;
   env: NodeJS.ProcessEnv;
-  excludeLeftoverFolders?: boolean;
 }) {
   const warnings: string[] = [];
   const externalWarnings: string[] = [];
@@ -169,9 +159,10 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   ];
   const activeStateDir = resolveStateDir(params.env);
   const agentsDir = path.join(activeStateDir, "agents");
-  const configuredAgentIds = params.configuredAgentDatabaseTargets.map(({ agentId }) => agentId);
+  const configured = params.configuredAgentDatabaseTargets.map((target) => target.agentId);
   try {
-    for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(agentsDir)) {
+    const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+    for (const sessionsDir of dirs) {
       const agentDir = path.dirname(sessionsDir);
       const databaseDir = path.join(agentDir, "agent");
       const agentId = normalizeAgentId(path.basename(agentDir));
@@ -297,17 +288,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       );
       continue;
     }
-    if (
-      params.excludeLeftoverFolders &&
-      candidate.source === "disk" &&
-      !deletion &&
-      isInsideActiveStateDir
-    ) {
-      const agentDir = path.dirname(path.dirname(pathname));
-      if (path.dirname(agentDir) === agentsDir && isLeftoverFolder(agentDir, configuredAgentIds)) {
-        continue;
-      }
-    }
     const targetIdentity =
       typeof deletion === "string"
         ? JSON.stringify([normalizeAgentId(candidate.agentId), pathname])
@@ -420,7 +400,6 @@ export function resolveAgentDatabaseMigrationTargets(params: {
     ...params,
     registeredAgentDatabases: snapshot?.registeredAgentDatabases ?? [],
     deletionJournal,
-    excludeLeftoverFolders: true,
   });
   for (const removed of discovery.registryRemovals) {
     unregisterOpenClawAgentDatabase({ ...removed, env: params.env });

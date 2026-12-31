@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
@@ -18,7 +16,6 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
-import { createPrivateSqliteTempDirectory } from "../../infra/sqlite-private-directory.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
   addAgentInventoryPaths,
@@ -76,7 +73,6 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
-import { withUpdateEnv } from "./update-command-service-env.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
 
 type UpdateDryRunFailure = {
@@ -486,6 +482,7 @@ export async function preflightUpdateCommandSchemas(params: {
   };
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
+  const databaseRefusals = new Set<string>();
   let service: PreManagedServiceStop | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
@@ -532,40 +529,23 @@ export async function preflightUpdateCommandSchemas(params: {
       const installedContexts = candidateAdmissionChecks?.includes("database-schema")
         ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
         : admission.contexts;
-      if (opts.dryRun && installedContexts.length > 0) {
+      if (opts.dryRun) {
         const [{ discoverDatabases }, { resolveDatabaseEngineSelection }] = await Promise.all([
           import("../../state/state-upgrade-databases.js"),
           import("../../infra/database-engine/config.js"),
         ]);
-        const scratch = await createPrivateSqliteTempDirectory(
-          tmpdir(),
-          "openclaw-update-preview-",
-        );
-        try {
-          await withUpdateEnv(
-            { TMPDIR: scratch, TMP: scratch, TEMP: scratch, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
-            async () => {
-              for (const context of installedContexts) {
-                await resolveDatabaseEngineSelection(context.config, context.env)
-                  .then((selection) =>
-                    withDatabaseEngineSelection(selection, () =>
-                      withArtifactPreservingStateReads(() =>
-                        discoverDatabases(
-                          resolveStateDir(context.env),
-                          context.config,
-                          context.env,
-                        ),
-                      ),
-                    ),
-                  )
-                  .catch((error: unknown) =>
-                    preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
-                  );
-              }
-            },
-          );
-        } finally {
-          await fs.rm(scratch, { recursive: true, force: true });
+        for (const context of installedContexts) {
+          try {
+            const selection = await resolveDatabaseEngineSelection(context.config, context.env);
+            await withDatabaseEngineSelection(selection, () =>
+              withArtifactPreservingStateReads(
+                () => discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+                { agentDatabases: true, temporary: true },
+              ),
+            );
+          } catch (error) {
+            databaseRefusals.add(`Would refuse update: ${formatErrorMessage(error)}`);
+          }
         }
       }
       const target =
@@ -594,10 +574,23 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
-      packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
-        target.schemaVersions,
-        installedContexts,
-      );
+      const inspectSchemas = () =>
+        checkTargetDatabaseSchemasForContexts(target.schemaVersions, installedContexts);
+      if (opts.dryRun) {
+        try {
+          packageSchemaPreflight = await withArtifactPreservingStateReads(inspectSchemas, {
+            agentDatabases: true,
+            temporary: true,
+          });
+        } catch (error) {
+          if (error instanceof UpdatePreMutationError) {
+            throw error;
+          }
+          databaseRefusals.add(`Would refuse update: ${formatErrorMessage(error)}`);
+        }
+      } else {
+        packageSchemaPreflight = await inspectSchemas();
+      }
       if (opts.dryRun && updateInstallKind === "git") {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
@@ -704,8 +697,13 @@ export async function preflightUpdateCommandSchemas(params: {
       packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
   }
-  if (hasSchemaRefusal(packageSchemaPreflight)) {
-    const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");
+  preflightNotes.push(...databaseRefusals);
+  const schemaRefused = hasSchemaRefusal(packageSchemaPreflight);
+  if (schemaRefused || databaseRefusals.size) {
+    const message = [
+      ...databaseRefusals,
+      ...(schemaRefused ? formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun) : []),
+    ].join("\n");
     if (!opts.dryRun) {
       await refuseUpdate("database-schema-preflight", message);
       return undefined;

@@ -30,6 +30,7 @@ import {
   isSqliteCorruptionError,
   isSqliteNotADatabaseError,
 } from "../infra/sqlite-error-diagnostics.js";
+import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -200,11 +201,7 @@ export async function discoverDatabases(
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
-        try {
-          image = inspect(prepared.location);
-        } finally {
-          await prepared.cleanupAsync();
-        }
+        image = await withPreparedSqliteSnapshot(prepared, inspect);
       } else {
         image = inspect(pathname);
       }

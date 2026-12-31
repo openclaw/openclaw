@@ -496,7 +496,6 @@ export async function migrateLegacyMediaPersistence(
       env,
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery: params.preparedDiscovery,
-      excludeLeftoverFolders: true,
     });
     for (const corrupt of preparedDiscovery.discovery.corruptTargets) {
       refusedAgentDatabasePaths.push(corrupt.path);

@@ -581,6 +581,7 @@ async function assertStartupStateReady(params: {
       resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
         env: params.env,
         registeredDatabases,
+        includeLeftoverFolders: true,
       }).filter(
         (target) => !readAgentDatabaseAdmissionRefusal(target.agentId, { env: params.env }),
       ),

@@ -146,6 +146,7 @@ export function inspectOrphanSessionStoreEndpoints(params: {
     const paths = resolveAllAgentSessionStoreCandidateTargetsSync(params.config, {
       env: params.env,
       registeredDatabases: params.registeredDatabases,
+      includeLeftoverFolders: true,
     }).map((target) => target.storePath);
     for (const agentId of params.pluginSessionStoreAgentIds) {
       paths.push(

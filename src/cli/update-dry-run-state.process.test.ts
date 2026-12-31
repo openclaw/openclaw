@@ -15,6 +15,7 @@ import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../infra/update-control-
 import { getUpdateRun } from "../infra/update-run-ledger.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createIndex } from "../plugins/manifest-registry-installed.test-helpers.js";
+import { seedLegacyAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -83,7 +84,7 @@ async function createPrivateTempEnv(root: string) {
   // A group-writable umask would make the CLI refuse both roots before inspecting the database.
   await fs.mkdir(cache, { mode: 0o700 });
   await fs.mkdir(temporary, { mode: 0o700 });
-  return { XDG_CACHE_HOME: cache, TMPDIR: temporary };
+  return { XDG_CACHE_HOME: cache, TMPDIR: temporary, TEMP: temporary, TMP: temporary };
 }
 
 function runPreview(root: string, env: NodeJS.ProcessEnv) {
@@ -479,6 +480,47 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     },
   );
 
+  it.each([false, true])(
+    "prints the update plan with unavailable temporary storage (database present: %s)",
+    async (populated) => {
+      const { root, stateDir, configPath } = await createStateFixture("openclaw-update-no-tmp-");
+      if (populated) {
+        const store = path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
+        await fs.mkdir(path.dirname(store), { recursive: true });
+        using db = new DatabaseSync(store);
+        db.exec("PRAGMA journal_mode = WAL; CREATE TABLE witness (value)");
+      }
+      const before = await snapshotTree(stateDir, true);
+      const result = await runPreview(root, {
+        TMPDIR: configPath,
+        TMP: configPath,
+        TEMP: configPath,
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const plan = JSON.parse(result.stdout);
+      expect(plan.dryRun).toBe(true);
+      const refusals = (plan.notes ?? []).filter((note: string) =>
+        note.startsWith("Would refuse update:"),
+      );
+      if (populated) {
+        const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+        expect(refusals).toContainEqual(expect.stringContaining(configPath));
+        expect(refusals).toContainEqual(
+          expect.stringContaining(`set ${variable} to a writable filesystem`),
+        );
+        expect(plan.failures).toContainEqual(
+          expect.objectContaining({
+            reason: "database-schema-preflight",
+            message: expect.stringContaining(configPath),
+          }),
+        );
+      } else {
+        expect(refusals).not.toContainEqual(expect.stringContaining(configPath));
+      }
+      expect(await snapshotTree(stateDir, true)).toEqual(before);
+    },
+  );
+
   it("previews the refusal the real update would hit for a malformed agent store", async () => {
     const { root, stateDir } = await createStateFixture("openclaw-update-malformed-agent-");
     const tempEnv = await createPrivateTempEnv(root);
@@ -546,29 +588,75 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     await expectUnrecordedPreview(root, treeBefore);
   });
 
-  it("leaves an offline WAL agent database untouched during preview", async () => {
-    const { root, stateDir } = await createStateFixture("openclaw-update-offline-wal-");
+  it.each(["native", "custom"])("preserves offline WAL for %s stores", async (layout) => {
+    const { root, stateDir, configPath } = await createStateFixture("openclaw-update-offline-wal-");
     const tempEnv = await createPrivateTempEnv(root);
     openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } });
     await closeOpenClawStateDatabaseAsync();
-    const offlineStore = path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
+    const custom = layout === "custom";
+    const offlineStore = custom
+      ? path.join(stateDir, "offline", "history.sqlite")
+      : path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
+    if (custom) {
+      await writeFixture(configPath, {
+        session: { store: path.join(stateDir, "offline", "history.json") },
+      });
+    }
     await fs.mkdir(path.dirname(offlineStore), { recursive: true });
     {
       using db = new DatabaseSync(offlineStore);
-      db.exec(
-        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; CREATE TABLE witness (value); INSERT INTO witness VALUES (1)",
-      );
+      if (custom) {
+        seedLegacyAgentFixture(db, "main");
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA application_id = 817364");
+      } else {
+        db.exec(
+          "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; PRAGMA application_id = 817364; CREATE TABLE witness (value); INSERT INTO witness VALUES (1)",
+        );
+      }
     }
+    await fs.mkdir(path.join(stateDir, "agents", "empty"), { recursive: true });
+    const observer = path.join(root, "observe-offline-wal.mjs");
+    await fs.writeFile(
+      observer,
+      `import { DatabaseSync } from "node:sqlite";
+const prepare = DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare = function (sql) {
+  const statement = prepare.call(this, sql);
+  if (sql === "PRAGMA user_version") {
+    const database = this;
+    const get = statement.get;
+    statement.get = function (...args) {
+      const row = get.apply(this, args);
+      if (Number(row?.user_version) === ${custom ? 24 : 1}) {
+        const identity = prepare.call(database, "PRAGMA application_id");
+        try {
+          if (identity.get()?.application_id === 817364) {
+            process.stderr.write("OFFLINE_WAL_INSPECTED\\n");
+          }
+        } finally {
+          identity[Symbol.dispose]?.();
+        }
+      }
+      return row;
+    };
+  }
+  return statement;
+};
+`,
+    );
+    const cacheBefore = await snapshotTree(tempEnv.XDG_CACHE_HOME, true);
+    const tempBefore = await snapshotTree(tempEnv.TMPDIR, true);
     const before = await fs.stat(path.dirname(offlineStore), { bigint: true });
     const treeBefore = await snapshotTree(path.dirname(offlineStore), true);
     const result = await runUpdateProcess(
       root,
       ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"],
       tempEnv,
-      undefined,
+      observer,
       resolveTestNodeExecPath(),
     );
     expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain("OFFLINE_WAL_INSPECTED");
     expect(JSON.parse(result.stdout)).toMatchObject({
       runId: expect.any(String),
       dryRun: true,
@@ -580,6 +668,8 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       before.ctimeNs,
     );
     expect(await snapshotTree(path.dirname(offlineStore), true)).toEqual(treeBefore);
+    expect(await snapshotTree(tempEnv.XDG_CACHE_HOME, true)).toEqual(cacheBefore);
+    expect(await snapshotTree(tempEnv.TMPDIR, true)).toEqual(tempBefore);
   });
 
   it.each([false, true])(

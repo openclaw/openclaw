@@ -104,10 +104,7 @@ function resolvePhysicalStores(params: {
   ownerAgentId?: string;
 }): ResolvedPhysicalStores {
   const logicalTargets = [
-    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
-      env: params.env,
-      excludeLeftoverFolders: true,
-    }),
+    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env }),
     ...resolveAgentSessionStoreTargetsSync(params.cfg, params.legacyAgentId, { env: params.env }),
     {
       agentId: params.legacyAgentId,

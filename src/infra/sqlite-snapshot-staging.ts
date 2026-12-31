@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { tryReadDiskSpace } from "./disk-space.js";
 import {
@@ -96,7 +97,12 @@ export function sqliteSnapshotStagingError(
       capacityDetail = `; estimated ${estimatedBytes} bytes needed; ${availableBytes === undefined ? "available bytes unknown" : `${availableBytes} bytes available`}; source ${liveWal ? "has live WAL sidecars" : "has no live WAL sidecars"}`;
     } catch {}
   }
-  const selector = process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? "TMPDIR" : "XDG_CACHE_HOME";
+  const temporaryVariable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const selector =
+    process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ||
+    (allocation ? tempDir : path.dirname(tempDir)) === tmpdir()
+      ? temporaryVariable
+      : "XDG_CACHE_HOME";
   const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${allocation ? tempDir : path.dirname(tempDir)}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
   const error =
     capacity && !cleanupFailure && readSqliteInspectionOperation(cause) !== "source"

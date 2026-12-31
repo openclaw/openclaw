@@ -8,12 +8,13 @@ import {
   hasLegacySessionProviderState,
 } from "../config/sessions/session-entry-state-format.js";
 import { stripRuntimeOnlySessionSkillsFields } from "../config/sessions/store-entry-shape.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
-  listExistingAgentDatabaseTargets,
+  projectExistingAgentDatabaseTargets,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
 import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
@@ -105,7 +106,14 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
   const signal = resolveSqliteInspectionSignal();
   const targets = (
     params.targets ??
-    listExistingAgentDatabaseTargets(params.cfg, params.env, params.registeredDatabases)
+    projectExistingAgentDatabaseTargets(
+      resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
+        env: params.env,
+        ...(params.registeredDatabases ? { registeredDatabases: params.registeredDatabases } : {}),
+      }),
+      params.env,
+      params.cfg,
+    )
   ).filter((target) => !params.excludedDatabasePaths?.has(target.sqlitePath));
   const inspectedTargets: Array<ExistingAgentDatabaseTarget & { canonicalPath: string }> = [];
   const pending: Array<{

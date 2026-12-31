@@ -240,7 +240,6 @@ export function resolveDoctorSessionSqliteTargets(params: {
   ) {
     const sessionCandidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
       env: params.env,
-      excludeLeftoverFolders: true,
     });
     const candidates =
       params.mode === "recover"
@@ -264,10 +263,7 @@ export function resolveDoctorSessionSqliteTargets(params: {
   }
   if (params.allAgents) {
     const candidates = discoversHistory
-      ? resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
-          env: params.env,
-          excludeLeftoverFolders: true,
-        })
+      ? resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env })
       : resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env });
     const targets = candidates.map((target) => ({
       target,
