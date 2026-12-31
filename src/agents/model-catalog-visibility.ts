@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { canYieldCurrentReadAuthority } from "../shared/current-read-authority.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type {
   ModelAuthAvailabilityEvaluation,
@@ -30,49 +29,23 @@ import {
 } from "./openai-model-routes.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 
-const CATALOG_SCAN_YIELD_BUDGET_MS = 8;
+const CATALOG_SCAN_SLICE_MS = 8;
 
-function assertCatalogCurrent(current: boolean | undefined) {
-  if (!current) {
-    throw new PreparedModelRuntimePublicationSupersededError(
-      "Model catalog changed while preparing this result. Retry the request.",
-    );
+export function createCatalogScanPause(canYield = false, isCurrent?: () => boolean) {
+  if (!canYield || !isCurrent?.()) {
+    return () => undefined;
   }
-}
-
-export function mapCatalogCooperatively<TInput, TOutput>(
-  entries: readonly TInput[],
-  fences: ReadonlyArray<() => boolean>,
-  mapEntry: (entry: TInput) => TOutput,
-  getEpoch?: () => number,
-  onComplete?: (rows: TOutput[]) => void,
-): TOutput[] | Promise<TOutput[]> {
-  if (!canYieldCurrentReadAuthority() || entries.length === 0 || fences.some((check) => !check())) {
-    const rows = entries.map(mapEntry);
-    onComplete?.(rows);
-    return rows;
-  }
-  const scan = (
-    epoch: number | undefined,
-    iterator = entries.values(),
-    rows: TOutput[] = [],
-  ): TOutput[] | Promise<TOutput[]> => {
-    const deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
-    for (const entry of iterator) {
-      rows.push(mapEntry(entry));
-      if (performance.now() >= deadline || getEpoch?.() !== epoch) {
-        return setImmediate().then(() => {
-          assertCatalogCurrent(!fences.some((check) => !check()));
-          const nextEpoch = getEpoch?.();
-          return nextEpoch === epoch ? scan(epoch, iterator, rows) : scan(nextEpoch);
-        });
-      }
+  let deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
+  const pause = async () => {
+    await setImmediate();
+    if (!isCurrent()) {
+      throw new PreparedModelRuntimePublicationSupersededError(
+        "Model catalog changed while preparing this result. Retry the request.",
+      );
     }
-    assertCatalogCurrent(!fences.some((check) => !check()));
-    onComplete?.(rows);
-    return rows;
+    deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
   };
-  return scan(getEpoch?.());
+  return () => (performance.now() < deadline ? undefined : pause());
 }
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";
@@ -140,6 +113,7 @@ export async function resolveLogicalVisibleModelCatalog(
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     projection?: "entry" | "runtimeEntry";
+    canYield?: boolean;
     prepareEntry(
       entry: ModelCatalogEntry,
       routeVariants: readonly ModelCatalogEntry[],
@@ -183,30 +157,21 @@ export async function prepareLogicalVisibleModelCatalog(
           ...retained,
         ];
   const readers = new Map<string, () => LogicalModelCatalogEntryState>();
-  const canYield = params.isCurrent?.() === true && canYieldCurrentReadAuthority();
-  const assertVisibleCurrent = () => assertCatalogCurrent(!canYield || params.isCurrent?.());
-  let deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
+  const pauseIfDue = createCatalogScanPause(params.canYield, params.isCurrent);
   for (const entry of candidates) {
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
-      if (canYield && readers.size > 0 && performance.now() >= deadline) {
-        await setImmediate();
-        assertVisibleCurrent();
-        deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
+      const pause = pauseIfDue();
+      if (pause) {
+        await pause;
       }
       const variants = catalogView.variantsOf(entry, key) ?? [entry];
       const prepared = params.prepareEntry(variants[0] ?? entry, variants);
-      const synchronous = typeof prepared === "function";
-      readers.set(key, synchronous ? prepared : await prepared);
-      if (!synchronous) {
-        assertVisibleCurrent();
-        deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
-      }
+      readers.set(key, typeof prepared === "function" ? prepared : await prepared);
     }
   }
   const { buildManifestBuiltInModelSuppressionResolver } =
     await import("../plugins/manifest-model-suppression.js");
-  assertVisibleCurrent();
   const suppression = buildManifestBuiltInModelSuppressionResolver({
     config: params.cfg,
     workspaceDir: params.workspaceDir,

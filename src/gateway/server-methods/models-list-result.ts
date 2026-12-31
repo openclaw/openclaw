@@ -711,9 +711,10 @@ export async function prepareModelsListResult({
             ),
           ];
     const projectPublic = createPublicProjector(projector, catalog);
-    const readCatalog = await withCurrentReadAuthority(authority, () =>
+    const readCatalog = await withCurrentReadAuthority(authority, (canYield) =>
       prepareLogicalVisibleModelCatalog({
         cfg,
+        canYield,
         projection: "runtimeEntry",
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,

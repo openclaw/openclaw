@@ -48,7 +48,7 @@ import {
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
 import {
-  mapCatalogCooperatively,
+  createCatalogScanPause,
   resolveLogicalModelCatalogEntryState,
 } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
@@ -583,13 +583,12 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
-      withCurrentReadAuthority(authority, () => {
+      withCurrentReadAuthority(authority, (canYield) => {
         if (projectedCatalog) {
           return projectedCatalog;
         }
         const view = createModelCatalogSnapshotView(params.cfg, snapshot);
-        const cacheable = !authority && isCurrent();
-        const map = (entry: ModelCatalogEntry) => {
+        const project = (entry: ModelCatalogEntry) => {
           const routeVariants = view.variantsOf(entry) ?? [entry];
           const host = evaluateEntry(entry, routeVariants);
           const evaluation = evaluateNative(entry, host);
@@ -605,12 +604,26 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           const selected = selectModelCatalogRuntimeEntry({ entry, routeVariants, runtimeId });
           return view.project(selected.entry, evaluation, selected.variants).runtimeEntry;
         };
-        const save = (rows: ModelCatalogEntry[]) => {
-          if (cacheable && isCurrent()) {
-            projectedCatalog = rows;
+        const scan = async (): Promise<ModelCatalogEntry[]> => {
+          const scanEpoch = epoch;
+          const pauseIfDue = createCatalogScanPause(canYield, isCurrent);
+          const projection: ModelCatalogEntry[] = [];
+          for (const entry of view.logicalEntries) {
+            const pause = pauseIfDue();
+            if (pause) {
+              await pause;
+              if (epoch !== scanEpoch) {
+                return scan();
+              }
+            }
+            projection.push(project(entry));
           }
+          if (!authority) {
+            projectedCatalog = projection;
+          }
+          return projection;
         };
-        return mapCatalogCooperatively(view.logicalEntries, [isCurrent], map, () => epoch, save);
+        return scan();
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
