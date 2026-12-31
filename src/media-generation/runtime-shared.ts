@@ -188,11 +188,35 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       (!resolveAgentModelPrimaryValue(modelConfig) &&
         !resolveAgentModelFallbackValues(modelConfig).length));
   const policy = params.operatorAuthority?.modelPolicy;
+  const allowedLegacyDefault = (
+    candidate: ParsedProviderModelRef,
+    provider: TProvider | undefined,
+  ) => {
+    if (!implicitModel || !provider) {
+      return undefined;
+    }
+    const model = params.resolveLegacyDefault?.(provider, candidate.model);
+    if (
+      !model ||
+      candidates.some((entry) => entry.provider === candidate.provider && entry.model === model)
+    ) {
+      return undefined;
+    }
+    const legacy = { provider: candidate.provider, model };
+    return !policy || policy.allows({ ...legacy, configuredDefault: true }) ? legacy : undefined;
+  };
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
-    candidates = candidates.filter((candidate) =>
-      policy.allows({ ...candidate, configuredDefault }),
-    );
+    candidates = candidates.flatMap((candidate) => {
+      if (policy.allows({ ...candidate, configuredDefault })) {
+        return [candidate];
+      }
+      const legacy =
+        implicitModel && params.resolveLegacyDefault
+          ? allowedLegacyDefault(candidate, params.getProvider(candidate.provider))
+          : undefined;
+      return legacy ? [legacy] : [];
+    });
     assertOperatorModelAllowed(
       params.operatorAuthority,
       candidates[0] && { ...candidates[0], configuredDefault },
@@ -243,16 +267,9 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
         (error.status === 400 || error.status === 404) &&
         error.code === "model_not_found"
       ) {
-        const model = params.resolveLegacyDefault?.(provider, candidate.model);
-        if (
-          model &&
-          !candidates.some(
-            (entry) => entry.provider === candidate.provider && entry.model === model,
-          ) &&
-          (!policy ||
-            policy.allows({ provider: candidate.provider, model, configuredDefault: true }))
-        ) {
-          candidates.splice(index + 1, 0, { provider: candidate.provider, model });
+        const legacy = allowedLegacyDefault(candidate, provider);
+        if (legacy) {
+          candidates.splice(index + 1, 0, legacy);
         }
       }
     }

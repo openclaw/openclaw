@@ -88,6 +88,34 @@ describe("image-generation runtime", () => {
     },
   );
 
+  it.each([true, false])(
+    "only substitutes an allowed legacy default for an implicit selection (implicit=%s)",
+    async (implicitModel) => {
+      const { run, requests } = imageRuntime({
+        id: "sample",
+        defaultModel: "stable",
+        resolveLegacyDefault: () => "preview",
+      });
+      const authority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: {},
+          policy: { sourceAgent: "main", allow: ["sample/preview"] },
+          manifestPlugins: [],
+        }),
+      });
+      const result = run({ cfg: imageConfig("sample/stable"), implicitModel }, authority);
+      if (implicitModel) {
+        await result;
+        expect(requests.map((request) => request.model)).toEqual(["preview"]);
+      } else {
+        await expect(result).rejects.toThrow("Your operator role cannot use this model.");
+        expect(requests).toHaveLength(0);
+      }
+    },
+  );
+
   it("checks the admitted policy before trying a legacy default", async () => {
     const { run, requests } = imageRuntime({
       id: "sample",
