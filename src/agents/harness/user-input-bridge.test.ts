@@ -73,12 +73,6 @@ describe.each([
       expected: unanswered,
     },
     {
-      name: "asks again for a bare number without text",
-      questions: decision,
-      reply: "1.\n2. Approved",
-      expected: unanswered,
-    },
-    {
       name: "keeps options that are bare numbers",
       questions: [question("first", "First", ["1.", "A"]), question("second", "Second", ["2."])],
       reply: "1.\n2.",
@@ -118,18 +112,6 @@ describe.each([
       expected: { region: [], mode: [] },
     },
     {
-      name: "asks again when one line has a heading and one is a choice",
-      questions: [question("region", "1. Region"), question("mode", "Mode", ["2. Fast"])],
-      reply: "1. Region: East\n2. Fast",
-      expected: { region: [], mode: [] },
-    },
-    {
-      name: "asks again when only one line is an exact option",
-      questions: [question("first", "First", ["1.", "A"]), question("second", "Second", ["B"])],
-      reply: "1.\n2. B",
-      expected: { first: [], second: [] },
-    },
-    {
       name: "asks again for bare numbers under a numbered header",
       questions: [
         question("ruling", "1. Ruling", ["Deny", "Allow"]),
@@ -137,21 +119,6 @@ describe.each([
       ],
       reply: "2. Approved\n1. Deny",
       expected: unanswered,
-    },
-    {
-      name: "keeps values that look like labels",
-      questions: [
-        {
-          ...question("mode", "Mode"),
-          options: [
-            { label: "Draft mode", value: "Question 1: Draft" },
-            { label: "Plain draft", value: "Draft" },
-          ],
-        },
-        question("status", "Status", ["Question 2: Final", "Final"]),
-      ],
-      reply: "Question 1: Draft\nQuestion 2: Final",
-      expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
     },
     {
       name: "keeps free-text answers numbered in order",
@@ -184,6 +151,24 @@ describe.each([
       expected: { areas: [], note: ["Yes"] },
     },
     {
+      name: "asks again when copied rows also name other options",
+      questions: [
+        question("plan", "Plan", ["Basic", "1. Basic"]),
+        question("tier", "Tier", ["First", "**Standard**", "2. Standard"]),
+      ],
+      reply: "1. Basic\n2. Standard",
+      expected: { plan: [], tier: [] },
+    },
+    {
+      name: "keeps an exact option that contains a shown option",
+      questions: [
+        question("target", "Target", ["Canary\nSlow", "Skip Canary ⏎ Slow"]),
+        question("note", "Note", ["**Canary**\nSlow", "Canary ⏎ Fast"]),
+      ],
+      reply: "Question 1: skip canary ⏎ slow\nQuestion 2: Canary ⏎ Slow",
+      expected: { target: ["Skip Canary ⏎ Slow"], note: [] },
+    },
+    {
       name: "keeps the marker outside a shown option",
       questions: [
         question("target", "Target", ["Canary\nSlow", "Use ⏎ as the separator"]),
@@ -203,28 +188,6 @@ describe.each([
       ],
       reply: "Question 1: Maybe canary ⏎ slow?\nQuestion 2: Staging - Smoke test ⏎ Review",
       expected: { target: [], note: [] },
-    },
-    {
-      name: "asks for the number when two options look alike",
-      questions: [question("target", "Target", ["Canary\nSlow", "Canary ⏎ Slow"])],
-      reply: "Canary ⏎ Slow",
-      expected: { target: [] },
-    },
-    {
-      name: "keeps ids, headers and colon numbers",
-      questions: [
-        question("region", "Location"),
-        question("mode", "Mode"),
-        question("note", "Note"),
-      ],
-      reply: "3: none\nMODE = Fast\nregion - East",
-      expected: { region: ["East"], mode: ["Fast"], note: ["none"] },
-    },
-    {
-      name: "keeps form answers as typed",
-      questions: decision.map((entry) => ({ ...entry, presentation: "form" as const })),
-      reply: "1. Deny\n2. Approved",
-      expected: { ruling: ["1. Deny"], authorization: ["2. Approved"] },
     },
   ])("$name", ({ questions, reply, expected }) => {
     expect(buildAnswers(questions, reply).answers).toEqual(

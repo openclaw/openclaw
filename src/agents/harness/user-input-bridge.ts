@@ -1,6 +1,7 @@
 import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
 import { runWithQuestionChannelDeliveries } from "../../infra/question-channel-runtime.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import { stripMarkdown } from "../../shared/text/strip-markdown.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import type {
   AgentHarnessQuestionGatewayCall,
@@ -94,16 +95,22 @@ function flatten(text: string): string {
   return text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ ");
 }
 
+function toShownText(text: string): string {
+  const inline = stripMarkdown(`x ${flatten(text)}`, { linkStyle: "label" });
+  return inline.slice(2).trim().toLowerCase();
+}
+
 function listFlattenedTexts(
   { options }: AgentHarnessUserInputQuestion,
   labelWord: string | undefined,
 ): string[] {
-  return (labelWord ? (options ?? []) : []).flatMap(({ label, description = "" }) => {
-    const shown = /[\r\n]/.test(label)
-      ? flatten(label).replace(/\s+\(recommended\)$/iu, "")
-      : `${label} - ${flatten(description)}`;
-    return /[\r\n]/.test(`${label}${description}`) ? [shown.trim().toLowerCase()] : [];
-  });
+  return (labelWord ? (options ?? []) : [])
+    .filter(({ label, description }) => /[\r\n]/.test(`${label}${description ?? ""}`))
+    .map(({ label, description }) =>
+      /[\r\n]/.test(label)
+        ? toShownText(label).replace(/\s+\(recommended\)$/u, "")
+        : toShownText(`${label} - ${description}`),
+    );
 }
 
 function formatOptions(
@@ -324,10 +331,16 @@ export function buildPendingQuestionAnswers(
 ): AgentHarnessUserInputAnswers {
   const readText = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
   const labelWord = questionLabelWord(questions);
-  const readAnswer: UserInputAnswerReader = (answer, question) =>
-    listFlattenedTexts(question, labelWord).some((text) => answer.toLowerCase().includes(text))
-      ? []
-      : readText(answer, question);
+  const readAnswer: UserInputAnswerReader = (answer, question) => {
+    const flattened = answer.includes("⏎") ? listFlattenedTexts(question, labelWord) : [];
+    const isShown = [answer, ...splitChoices(answer, question)].some((part) =>
+      flattened.includes(toShownText(part)),
+    );
+    const isQuoted =
+      !isCompleteChoice(answer, question, readText) &&
+      flattened.some((text) => toShownText(answer).includes(text));
+    return isShown || isQuoted ? [] : readText(answer, question);
+  };
   const labeled = readLabeledReply(questions, inputText, readAnswer);
   return labeled
     ? {
@@ -423,6 +436,23 @@ function readLabeledReply(
   });
 }
 
+function splitChoices(text: string, { multiSelect }: AgentHarnessUserInputQuestion): string[] {
+  return multiSelect ? text.split(/[,;]/u).filter((part) => part.trim()) : [];
+}
+
+function isCompleteChoice(
+  text: string,
+  question: AgentHarnessUserInputQuestion,
+  readAnswer: UserInputAnswerReader,
+): boolean {
+  const isChoice = (part: string) => {
+    const [answer] = readAnswer(part, { ...question, multiSelect: false });
+    return question.options?.some(({ label, value }) => (value ?? label) === answer) ?? false;
+  };
+  const parts = splitChoices(text, question);
+  return isChoice(text) || (parts.length > 0 && parts.every(isChoice));
+}
+
 function isCompleteReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   lines: readonly string[],
@@ -441,18 +471,22 @@ function isCompleteReply(
   ) {
     return true;
   }
-  const isChoice = (text: string, question: AgentHarnessUserInputQuestion) => {
-    const [answer] = readAnswer(text, { ...question, multiSelect: false });
-    return question.options?.some(({ label, value }) => (value ?? label) === answer);
-  };
-  const areChoices = questions.every((question, index) => {
-    const line = lines[index] ?? "";
-    const parts = question.multiSelect ? line.split(/[,;]/u).filter((part) => part.trim()) : [];
-    return (
-      isChoice(line, question) ||
-      (parts.length > 0 && parts.every((part) => isChoice(part, question)))
-    );
+  const rows = questions.flatMap(({ options }, index) => {
+    const [, number, text = ""] = lines[index]?.match(NUMBERED_LINE) ?? [];
+    const option = options?.[Number(number) - 1];
+    const isRow =
+      option &&
+      [option.label, `${option.label} - ${option.description}`].some(
+        (shown) => toShownText(shown) === toShownText(text),
+      );
+    return isRow ? [[option.value ?? option.label]] : [];
   });
+  if (rows.length === questions.length && JSON.stringify(rows) !== JSON.stringify(read)) {
+    return false;
+  }
+  const areChoices = questions.every((question, index) =>
+    isCompleteChoice(lines[index] ?? "", question, readAnswer),
+  );
   if (areChoices) {
     const choices = questions.map((question, index) => readAnswer(lines[index] ?? "", question));
     return JSON.stringify(choices) === JSON.stringify(read);
