@@ -633,6 +633,126 @@ it.each<[string, boolean, string, string]>([
     );
   }
 });
+it("sends DM voice ack reaction once before preflight transcription resolves", async () => {
+  const cfg = audioConfig();
+  cfg.messages = { ackReaction: "👀", ackReactionScope: "direct" };
+  const transcriptionStarted = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const ackSent = createDeferred<void>();
+  const message = { ...voiceMessage(false), message_id: 910, message_thread_id: 77 };
+  apiCalls.mockImplementation((method, payload) => {
+    if (
+      method === "setMessageReaction" &&
+      expect.objectContaining({ message_id: message.message_id }).asymmetricMatch(payload)
+    ) {
+      ackSent.resolve();
+    }
+  });
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = receive(await inputBot(cfg, true), message);
+  await transcriptionStarted.promise;
+  await ackSent.promise;
+  expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toEqual([
+    [
+      "setMessageReaction",
+      expect.objectContaining({
+        chat_id: chat.id,
+        message_id: message.message_id,
+        reaction: [{ type: "emoji", emoji: "👀" }],
+      }),
+    ],
+  ]);
+  finishTranscription.resolve("voice note before ack");
+  await pending;
+  expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toHaveLength(1);
+  expectVoiceInput(
+    {
+      OriginatingTo: "telegram:42001",
+      MessageSid: "910",
+      ChatType: "direct",
+      MessageThreadId: 77,
+    },
+    '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "voice note before ack"',
+  );
+});
+
+it("sends status-reaction queued fallback for DM voice notes before transcription resolves", async () => {
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const ackSent = createDeferred<void>();
+  const message = { ...voiceMessage(false), message_id: 911, message_thread_id: 77 };
+  apiCalls.mockImplementation((method, payload) => {
+    if (
+      method === "setMessageReaction" &&
+      expect.objectContaining({ message_id: message.message_id }).asymmetricMatch(payload)
+    ) {
+      ackSent.resolve();
+    }
+  });
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = receive(await inputBot(cfg, true), message);
+  await transcriptionStarted.promise;
+  await ackSent.promise;
+  expect(apiCalls).toHaveBeenCalledWith(
+    "setMessageReaction",
+    expect.objectContaining({
+      chat_id: chat.id,
+      message_id: message.message_id,
+      reaction: [{ type: "emoji", emoji: "👀" }],
+    }),
+  );
+  finishTranscription.resolve("status fallback voice note");
+  await pending;
+  expect(
+    apiCalls.mock.calls.filter(
+      ([method, payload]) =>
+        method === "setMessageReaction" &&
+        expect
+          .objectContaining({
+            message_id: message.message_id,
+            reaction: [{ type: "emoji", emoji: "👀" }],
+          })
+          .asymmetricMatch(payload),
+    ),
+  ).toHaveLength(1);
+});
+
+it("does not send group voice ack reaction before or after unmentioned transcription", async () => {
+  const cfg = audioConfig(mentionConfig(["assistant"], config({ requireMention: true })));
+  cfg.messages = {
+    ...cfg.messages,
+    ackReaction: "👀",
+    ackReactionScope: "group-mentions",
+  };
+  transcribe.mockResolvedValue("just chatting without mention");
+  await receive(await inputBot(cfg), { ...voiceMessage(true), message_id: 912 });
+  expect(transcribe).toHaveBeenCalledOnce();
+  expect(apiCalls).not.toHaveBeenCalledWith("setMessageReaction", expect.anything());
+  expect(harness.replySpy).not.toHaveBeenCalled();
+});
+
+it("does not transcribe or react for a disabled DM voice note", async () => {
+  const cfg = audioConfig();
+  cfg.channels!.telegram!.dmPolicy = "disabled";
+  cfg.messages = { ackReaction: "👀", ackReactionScope: "direct" };
+  await receive(await inputBot(cfg), { ...voiceMessage(false), message_id: 913 });
+  expect(transcribe).not.toHaveBeenCalled();
+  expect(apiCalls).not.toHaveBeenCalledWith("setMessageReaction", expect.anything());
+  expect(harness.replySpy).not.toHaveBeenCalled();
+});
+
 it("passes a shared checklist to the agent and preserves it in a reply", async () => {
   const bot = await inputBot();
   const list = mediaMessage(

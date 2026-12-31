@@ -100,6 +100,7 @@ export async function resolveTelegramInboundBody(params: {
   requireMention?: boolean;
   isBotOwnedThread?: boolean;
   requireMentionInBotThreads?: boolean;
+  onBeforePreflightTranscription?: () => void | Promise<void>;
   options?: TelegramMessageContextOptions;
   logger: TelegramLogger;
 }) {
@@ -254,6 +255,9 @@ export async function resolveTelegramInboundBody(params: {
         senderAllowedForAudioPreflight));
 
   if (needsPreflightTranscription) {
+    if (!isGroup && !privateTopicTitleUpdate) {
+      await params.onBeforePreflightTranscription?.();
+    }
     try {
       const { transcribeFirstAudio } = await loadMediaUnderstandingRuntime();
       const tempCtx: MsgContext = {
