@@ -39,6 +39,22 @@ export async function prepareChatAbortSessionSnapshot(
 
 export type AbortedPartialSnapshot = ReturnType<typeof captureAbortedPartial>;
 
+export function requireCapturedSessionStore(
+  session: ChatAbortSessionSnapshot,
+  target: { storeScope: string; physicalStorePath?: string } | undefined,
+): ChatAbortSessionSnapshot {
+  return session.ok &&
+    target &&
+    (session.value.storePath !== target.storeScope ||
+      (target.physicalStorePath !== undefined &&
+        session.value.readSource?.path !== target.physicalStorePath))
+    ? {
+        ok: false,
+        error: new Error("Aborted partial target does not match the captured store"),
+      }
+    : session;
+}
+
 export type QueuedCollectorAbortOutcome = Result<
   { aborted: boolean; runIds: string[] },
   ErrorShape
@@ -177,16 +193,7 @@ export function armAbortedPartialFallback(params: {
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
-          const selected = await session;
-          if (
-            selected.ok &&
-            target &&
-            (selected.value.storePath !== target.storeScope ||
-              (target.physicalStorePath !== undefined &&
-                selected.value.readSource?.path !== target.physicalStorePath))
-          ) {
-            throw new Error("Aborted partial target does not match the captured store");
-          }
+          const selected = requireCapturedSessionStore(await session, target);
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,

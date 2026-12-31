@@ -27,12 +27,14 @@ import {
   type SystemRunApprovalPlan,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
+  requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
+  matchesWindowsPowerShellScriptRule,
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
-  type AllowAlwaysPattern,
 } from "../infra/exec-approvals.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
@@ -40,10 +42,11 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
-import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   parsePreparedSystemRunPayload,
+  type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
 } from "../infra/system-run-approval-context.js";
 import {
@@ -61,7 +64,7 @@ import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js"
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
+import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import type { ExecMachine } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -77,7 +80,7 @@ type NodeExecutionTarget = {
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
+type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -86,6 +89,9 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   sessionKey: string | undefined;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
+  execHost?: "app";
+  unverifiedCompanion?: boolean;
+  companionProbeMs?: number;
 };
 
 type NodeApprovalAnalysis = {
@@ -94,6 +100,7 @@ type NodeApprovalAnalysis = {
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
+  renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
@@ -108,11 +115,6 @@ type NodePolicyCommandEval = {
   command: string;
   cwd: string | undefined;
   allowlistEval: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
-};
-
-type NodeAllowAlwaysCoverage = {
-  complete: boolean;
-  patterns: AllowAlwaysPattern[];
 };
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
@@ -277,25 +279,33 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
+}): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
+    resolveNodeExecTimeouts(
+      request.timeoutSec,
+      request.defaultTimeoutSec,
+      prepared.execHost,
+      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+    );
   const machine = params.target.machine;
   if (machine) {
-    return async () => {
+    const invoke = async () => {
       const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
       return runSshMachineCommand({
         machine: resolveCurrentSshMachine({ machine, agentId: request.agentId }),
         argv: prepared.argv,
-        timeoutMs: prepared.runTimeoutMs,
+        timeoutMs: runTimeoutMs,
         signal: request.signal,
       });
     };
+    return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  return {
+  const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: prepared.invokeDeadlineMs,
+    timeoutMs: invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -304,7 +314,8 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: prepared.runTimeoutMs,
+      timeoutMs: runTimeoutMs,
+      ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -326,6 +337,7 @@ export function buildNodeSystemRunInvoke(params: {
     },
     idempotencyKey: crypto.randomUUID(),
   };
+  return { invoke, invokeWaitMs };
 }
 
 export async function dispatchNodeSystemRun(params: {
@@ -401,7 +413,6 @@ export async function prepareNodeSystemRun(params: {
     const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
     const { argv } = params.target;
     return {
-      ...resolveNodeExecTimeouts(params.request.timeoutSec, params.request.defaultTimeoutSec),
       plan: {
         argv,
         commandText: rawCommand,
@@ -428,12 +439,14 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
+  const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
   const prepareRaw = await callGatewayTool(
     "node.invoke",
-    { timeoutMs: 15_000 },
+    { timeoutMs: prepareTimeoutMs },
     {
       nodeId: params.target.nodeId,
       command: "system.run.prepare",
+      timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
         security: params.request.security,
@@ -448,17 +461,16 @@ export async function prepareNodeSystemRun(params: {
       },
       idempotencyKey: crypto.randomUUID(),
     },
+    { signal: params.request.signal },
   );
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
   if (!prepared) {
     throw new Error("invalid system.run.prepare response");
   }
   return {
-    ...resolveNodeExecTimeouts(
-      params.request.timeoutSec,
-      params.request.defaultTimeoutSec,
-      prepared.execHost,
-    ),
+    execHost: prepared.execHost,
+    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
+    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
@@ -556,6 +568,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
+  let renewalHint: string | undefined;
   const inlineEvalHit =
     params.request.strictInlineEval === true
       ? (policyCommandEvals
@@ -627,21 +640,42 @@ export async function analyzeNodeApprovalRequirement(params: {
             });
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
+            const preparedCoverage = params.prepared.allowAlwaysCoverage;
+            const savedWindowsScript =
+              allowlistEligible &&
+              isNodeTransport &&
+              isWindowsNodePlatform(params.target.platform) &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              snapshotRules !== undefined &&
+              preparedCoverage?.patterns.length === 1 &&
+              preparedCoverage.patterns.every((rule) =>
+                matchesWindowsPowerShellScriptRule(
+                  allowlistEval.segments,
+                  entry.cwd,
+                  rule,
+                  transport,
+                  preparedCoverage.windowsScriptBinding,
+                ),
+              );
             if (
               !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
+              (savedWindowsScript ||
+                hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
-                if (rule.source !== "allow-always") {
+                if (
+                  rule.source !== "allow-always" ||
+                  requiresExecApprovalRenewal(rule, params.target.platform)
+                ) {
                   continue;
                 }
                 matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
               }
               const coverage =
-                params.prepared.allowAlwaysCoverage ??
+                preparedCoverage ??
                 (await resolveAllowAlwaysPatternCoverage({
                   segments: [...entry.allowlistEval.segments],
                   cwd: entry.cwd,
@@ -683,6 +717,9 @@ export async function analyzeNodeApprovalRequirement(params: {
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
+        if (!allowlistSatisfied && !remoteAllowlistSatisfied && !durableApprovalSatisfied) {
+          renewalHint = execApprovalRenewalHint(allowlist, params.target.platform);
+        }
       }
     } catch {}
   }
@@ -695,7 +732,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     isWindowsShellWrapperAllowlistBlocked({
       security: params.prepared.execPolicy?.security ?? params.hostSecurity,
       shellWrapperInvocation: preparedShellPayload !== null,
-      isWindows: normalizeLowercaseStringOrEmpty(params.target.platform).startsWith("win"),
+      isWindows: isWindowsNodePlatform(params.target.platform),
       cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
     })
   ) {
@@ -735,6 +772,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     allowlistSatisfied,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
+    renewalHint,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
@@ -756,6 +794,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
+      unverifiedCompanion: params.prepared.unverifiedCompanion,
     }),
     autoReviewArgv,
   };

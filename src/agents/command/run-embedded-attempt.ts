@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -18,6 +19,7 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -45,6 +47,7 @@ import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
+  createAgentRunDeadlineError,
   createAgentRunRestartAbortError,
   isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -90,7 +93,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   const controller = new AbortController();
   const parent = params.opts.abortSignal;
   const abortSignal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-  const expire = () => controller.abort(new DOMException("Subagent run timed out", "TimeoutError"));
+  const expire = () => controller.abort(createAgentRunDeadlineError());
   const timer = setTimeout(expire, runTimeoutOverrideMs);
   timer.unref();
   const remaining = () => {
@@ -267,14 +270,14 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  let boundaryMemoryFlushAttempted = false;
+  const turnWatchdog = getCurrentSessionControllerOwner()?.watchdog;
+  let boundaryMemoryFlushFailed = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
-    if (boundaryMemoryFlushAttempted) {
-      return "skipped: already attempted this turn";
+    if (boundaryMemoryFlushFailed) {
+      return "skipped: already failed this turn";
     }
-    boundaryMemoryFlushAttempted = true;
     assertTrajectoryCurrent();
     const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
       await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
@@ -291,6 +294,7 @@ async function runCommandAttempts(
       return "skipped: source session changed";
     }
     assertTrajectoryCurrent();
+    boundaryMemoryFlushFailed = true;
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
       followupRun: createCommandMaintenanceFollowup({
@@ -301,6 +305,7 @@ async function runCommandAttempts(
         model: recovery.model,
         thinkLevel: effectiveTurnThinkLevel,
         thinkingCatalog: effectiveTurnThinkingCatalog,
+        fastMode: params.opts.fastMode,
         profiles: {
           authProfileId: recovery.authProfileId,
           authProfileIdSource: recovery.authProfileIdSource,
@@ -310,6 +315,10 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      preflightAdmission: recovery.preflightAdmission,
+      onlyAccount: recovery.onlyAccount,
+      servedSpeed: recovery.servedSpeed,
+      reuseChatPrompt: recovery.reuseChatPrompt,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,
@@ -317,10 +326,12 @@ async function runCommandAttempts(
       sessionKey,
       runtimePolicySessionKey: params.opts.runtimePolicySessionKey,
       storePath,
+      watchdog: turnWatchdog,
       abortSignal: logicalTurnOpts.abortSignal,
       attemptSignal: recovery.signal,
       opts: { runId },
     });
+    boundaryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
     return flushed.outcome;
   };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();
@@ -620,6 +631,11 @@ async function runCommandAttempts(
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
               resolvedThinkLevel: plan.thinkLevel,
               thinkingExplicit: plan.thinkingExplicit,
+              thinkingTurnExplicit:
+                !runOptions.isFallbackRetry &&
+                normalizeProviderId(providerOverride) === normalizeProviderId(provider) &&
+                modelOverride === model &&
+                params.modelSelection.strictPrimaryThinking === true,
               fastMode,
               fastModeStartedAtMs,
               fastModeAutoOnSeconds:

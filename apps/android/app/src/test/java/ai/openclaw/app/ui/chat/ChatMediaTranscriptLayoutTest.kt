@@ -88,7 +88,7 @@ class ChatMediaTranscriptLayoutTest {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).testTag("full-chat")) {
             CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
-              ChatScreen(model, false, true, {}, {}, {}, {})
+              ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
             }
           }
         }

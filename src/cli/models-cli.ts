@@ -683,7 +683,12 @@ export function registerModelsCli(program: Command) {
       )
       .option("--agent <id>", mutationAgentHelp)
       .requiredOption("--provider <name>", `Provider id (e.g. ${exampleProvider})`)
-      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)");
+      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)", (value) => {
+        if (!value.trim()) {
+          throwExpectedCliError("--profile-id must not be blank");
+        }
+        return value;
+      });
     if (name === "paste-token") {
       paste.option(
         "--expires-in <duration>",

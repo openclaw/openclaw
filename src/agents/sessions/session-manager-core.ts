@@ -757,6 +757,30 @@ export class SessionManagerCore extends SessionManagerNavigation {
     };
   }
 
+  /** Whether a summary written in the background now would be ready before the guard compacts. */
+  isNearHistoryGuard(defaultLimits: { maxBytes: number; maxEvents: number }): boolean {
+    this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    return (
+      stored !== undefined && (stored.bytes >= maxBytes * 0.7 || stored.events >= maxEvents * 0.7)
+    );
+  }
+
+  /** Whether history kept from this entry on leaves enough room under the guard to go on. */
+  fitsHistoryGuardFrom(entryId: string, defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const start = branch.findIndex((entry) => entry.id === entryId);
+    const kept = start < 0 ? [] : branch.slice(start);
+    const bytes = kept.reduce(
+      (total, entry) =>
+        total + Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1,
+      0,
+    );
+    return kept.length > 0 && kept.length < maxEvents / 2 && bytes < maxBytes / 2;
+  }
+
   /**
    * Whether the stored size is over its limit mostly through a tool batch with images that the
    * model has not seen. Compacting would free little, and a summary cannot carry the images.

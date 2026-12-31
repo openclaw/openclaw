@@ -34,6 +34,8 @@ afterEach(() => {
   vi.doUnmock("openclaw/plugin-sdk/provider-stream-shared");
   vi.doUnmock("./stream-wrappers.js");
   vi.doUnmock("./live-model-projection.js");
+  vi.doUnmock("./usage.js");
+  vi.doUnmock("./provider-discovery.js");
   vi.resetModules();
 });
 
@@ -79,6 +81,10 @@ it("registers callable provider hooks before loading execution runtimes", async 
   vi.doMock("./stream-wrappers.js", failImport("stream execution loaded"));
   // mock-isolation: importing the real catalog would bypass the eager-load tripwire.
   vi.doMock("./live-model-projection.js", failImport("live catalog loaded"));
+  // mock-isolation: importing usage runtime during registration must fail.
+  vi.doMock("./usage.js", failImport("usage runtime loaded"));
+  // mock-isolation: importing provider discovery during registration must fail.
+  vi.doMock("./provider-discovery.js", failImport("provider discovery loaded"));
   const providers: ProviderPlugin[] = [];
   await register({
     registerProvider: (provider) => providers.push(provider),
@@ -95,5 +101,21 @@ it("registers callable provider hooks before loading execution runtimes", async 
   const auth = { provider: "anthropic", store: { version: 1, profiles: {} } };
   await expect(provider.buildAuthDoctorHint!(auth)).rejects.toMatchObject({
     cause: { message: "auth execution loaded" },
+  });
+  await expect(
+    provider.resolveUsageAuth!({
+      config: {},
+      env: {},
+      provider: "anthropic",
+      resolveApiKeyFromConfigAndStore: () => undefined,
+      resolveOAuthToken: async () => null,
+    }),
+  ).rejects.toMatchObject({
+    cause: { message: "usage runtime loaded" },
+  });
+  await expect(
+    provider.prepareSyntheticAuth!({ config: {}, env: {}, provider: "claude-cli" }),
+  ).rejects.toMatchObject({
+    cause: { message: "provider discovery loaded" },
   });
 });

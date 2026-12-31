@@ -4,6 +4,7 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../../agents/cli-execution-auth.js";
+import { readCliExitUsage } from "../../agents/cli-runner/exit-usage.js";
 import { resolveCliRuntimeToolsAllow } from "../../agents/cli-runner/tool-policy.js";
 import { settleCliSessionResult } from "../../agents/cli-session-store.js";
 import {
@@ -19,6 +20,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import {
   keepsLearning,
   scheduledKnowledgeScribeBindings,
+  scheduledScribe,
 } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
@@ -43,7 +45,11 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
-import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import {
+  resolveScheduledRunMemoryReceipt,
+  resolveScheduledRunOwner,
+} from "../execution-context-registry.js";
+import { resolveCronSavedSubscription } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -223,7 +229,6 @@ export function createCronPromptExecutor(
       runSessionKey: params.runSessionKey,
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
-      operatorAuthority: params.operatorAuthority,
     });
     const ownerSender = params.occurrence.ownerSender?.();
     const runToolPolicy =
@@ -233,7 +238,6 @@ export function createCronPromptExecutor(
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
-      operatorAuthority: params.operatorAuthority,
       // A read-only ceiling inherited from the scheduling conversation applies to this run.
       executionGrant:
         params.cronSession.sessionEntry.permissionMode === "read-only"
@@ -341,8 +345,12 @@ export function createCronPromptExecutor(
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
         const liveAuth = resolveLiveAuth(providerOverride);
+        const savedSubscription = liveAuth
+          ? resolveCronSavedSubscription(job, providerOverride, runOptions)
+          : undefined;
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
+        params.beforeCandidate?.();
         if (params.abortSignal?.aborted) {
           throw new Error(params.abortReason());
         }
@@ -520,11 +528,15 @@ export function createCronPromptExecutor(
                   : storedBinding;
                 const authProfileId = allowCliAuthProfileForwarding
                   ? await resolveCliExecutionAuthProfileId({
+                      signal: cliAbortSignal,
+                      assertRefreshAdmission: assertSettlementCurrent,
+                      modelId: modelOverride,
                       cliExecutionProvider: executionProvider,
                       authProfileProvider: providerOverride,
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
+                      savedSubscription,
                       selected: liveAuth?.authProfileId
                         ? {
                             authProfileId: liveAuth.authProfileId,
@@ -589,6 +601,7 @@ export function createCronPromptExecutor(
             );
             return result;
           } catch (error) {
+            params.onFailedCandidateUsage?.(readCliExitUsage(error));
             deferredLifecycle.signal.throwIfAborted();
             throw error;
           } finally {
@@ -622,6 +635,7 @@ export function createCronPromptExecutor(
           verboseLevel: params.resolvedVerboseLevel,
           runTimeoutOverrideMs: params.runTimeoutOverrideMs,
           toolsAllow: params.agentPayload?.toolsAllow,
+          savedSubscription,
           scheduledRuntimeAuthority: params.job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired:
             params.job.runtimeAuthorityRecoveryRequired === true,
@@ -651,7 +665,10 @@ export function createCronPromptExecutor(
         return result;
       },
     };
-    const runEntry = () => runEmbeddedAgentEntry(entryParams);
+    const runEntry = () =>
+      scheduledScribe.run(job.declarationKey?.startsWith("knowledge:scribe:"), () =>
+        runEmbeddedAgentEntry(entryParams),
+      );
     const fallbackResult = await runEntry()
       .catch((error: unknown) => {
         if (
@@ -699,6 +716,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      ...resolveScheduledRunOwner(scheduledExecution.result),
       carriedExecDenial: resolveCarriedExecDenial(),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,

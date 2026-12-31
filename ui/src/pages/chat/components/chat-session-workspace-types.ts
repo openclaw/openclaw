@@ -27,6 +27,8 @@ export type SessionWorkspaceArtifacts = {
 
 export type SessionWorkspaceState = {
   fileLinksRevision?: number;
+  fileLinksRetired?: boolean;
+  retireFileLinks?: () => void;
   readResult?: Promise<void>;
   catalogNavigation?: SessionWorkspaceNavigation;
   pendingPreview?: { id: string; disposition: "pinned" | "preview" };

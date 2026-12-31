@@ -5,6 +5,7 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as hostMemory from "./host-memory.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createPrivateSqliteDirectory,
@@ -45,7 +46,10 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
   };
 });
 
-import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
+import {
+  configureSqliteSnapshotReadCache,
+  createVerifiedSqliteSnapshot,
+} from "./sqlite-snapshot.js";
 
 function isDirectoryOpen(flags: string | number | undefined): boolean {
   return (
@@ -911,6 +915,56 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it("reserves more index pages only after repeated disk reads on a large snapshot", () => {
+    const mib = 1024 ** 2;
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 1024 * mib,
+      limitBytes: Infinity,
+    });
+    const image = {
+      sourceBytes: 512 * mib,
+      publishedBytes: 512 * mib,
+      sourceDiskReadBytes: 1024 * mib,
+    };
+    execSource("CREATE TABLE records(value TEXT);");
+    using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    using ordinary = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    const cacheSize = () => reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    configureSqliteSnapshotReadCache(reader, image);
+    configureSqliteSnapshotReadCache(ordinary);
+    expect(ordinary.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
+    expect(cacheSize()).toBe(-65536);
+    const mapping = ordinary.prepare("PRAGMA mmap_size").get()?.mmap_size;
+    if (mapping !== undefined) {
+      expect(reader.prepare("PRAGMA mmap_size").get()?.mmap_size).toBe(
+        Math.min(Number(mapping), 192 * mib),
+      );
+    }
+    for (const sample of [
+      undefined,
+      { ...image, sourceBytes: 256 * mib },
+      { ...image, publishedBytes: 256 * mib },
+      { ...image, sourceDiskReadBytes: image.sourceDiskReadBytes - 1 },
+    ]) {
+      configureSqliteSnapshotReadCache(reader, sample);
+      expect(cacheSize()).toBe(-16384);
+    }
+    expect(memory).toHaveBeenCalledTimes(1);
+    memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
+    configureSqliteSnapshotReadCache(reader, image);
+    expect(cacheSize()).toBe(-65536);
+    for (const sample of [
+      { availableBytes: undefined, limitBytes: Infinity },
+      { availableBytes: 512 * mib, limitBytes: Infinity },
+      { availableBytes: 4096 * mib, limitBytes: 512 * mib },
+      { availableBytes: 4096 * mib, limitBytes: 0 },
+    ]) {
+      memory.mockReturnValue(sample);
+      configureSqliteSnapshotReadCache(reader, image);
+      expect(cacheSize()).toBe(-16384);
+    }
+  });
+
   it("validates source and transformed isolated snapshot", async () => {
     const removedValue = `removed-secret-${"x".repeat(256)}`;
     const source = new sqlite.DatabaseSync(sourcePath);
@@ -926,9 +980,7 @@ describe("createVerifiedSqliteSnapshot", () => {
         database.prepare("INSERT INTO records VALUES (?)").run("new");
       },
       validate: (database, label) => {
-        if (label === targetPath) {
-          expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
-        }
+        expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
         validatedValues.set(label, database.prepare("SELECT value FROM records").get()?.value);
       },
     });

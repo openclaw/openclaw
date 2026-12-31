@@ -7,6 +7,7 @@ import {
   writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
 import { runCommandWithRuntime } from "../cli/cli-utils.js";
+import { readConfigFileSnapshotForWrite, type replaceConfigFile } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { listSessionEntriesReadOnly } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -15,6 +16,7 @@ import * as localCronService from "../cron/local-service.js";
 import { loadCronStore, resolveCronJobsStorePath, saveCronStore } from "../cron/store.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { defaultRuntime } from "../runtime.js";
 import { reconstructAgentDeletionJournal } from "../state/agent-deletion-journal-recovery.js";
@@ -38,11 +40,17 @@ import {
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { trajectoryLogPath } from "../trajectory/runtime-log.js";
+import { VERSION } from "../version.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
+
+type ReplaceSourceConfigParams = Extract<
+  Parameters<typeof replaceConfigFile>[0],
+  { sourceConfig: OpenClawConfig }
+>;
 
 const configMocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
-  replaceConfigFile: vi.fn<(params: { sourceConfig: OpenClawConfig }) => Promise<void>>(),
+  replaceConfigFile: vi.fn<(params: ReplaceSourceConfigParams) => Promise<void>>(),
 }));
 const moveToTrash = vi.hoisted(() => vi.fn(async (target: string) => `${target}.trashed`));
 const gatewayMocks = vi.hoisted(() => ({ callGateway: vi.fn() }));
@@ -56,13 +64,13 @@ const wizardMocks = vi.hoisted(() => ({ createClackPrompter: vi.fn() }));
 vi.mock("../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../config/config.js")>("../config/config.js")),
   readConfigFileSnapshot: configMocks.readConfigFileSnapshot,
-  readConfigFileSnapshotForWrite: async () => {
+  readConfigFileSnapshotForWrite: vi.fn(async () => {
     const snapshot = await configMocks.readConfigFileSnapshot();
     return {
       snapshot: { ...snapshot, sourceConfig: snapshot.sourceConfig ?? snapshot.config },
       writeOptions: {},
     };
-  },
+  }),
   replaceConfigFile: configMocks.replaceConfigFile,
 }));
 vi.mock("../gateway/call.js", async (importOriginal) => ({
@@ -208,6 +216,7 @@ describe("agents delete command", () => {
     );
     vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
     configMocks.readConfigFileSnapshot.mockReset();
+    vi.mocked(readConfigFileSnapshotForWrite).mockReset();
     configMocks.replaceConfigFile.mockReset().mockResolvedValue(undefined);
     moveToTrash.mockReset().mockImplementation(async (target) => `${target}.trashed`);
     workspaceStateMocks.deleteWorkspaceState.mockReset();
@@ -414,6 +423,52 @@ describe("agents delete command", () => {
     },
   );
 
+  it("persists offline agent deletion despite a large config size drop", async ({ state }) => {
+    const configPath = path.join(state.stateDir, "openclaw.json");
+    const avatar = `data:image/png;base64,${"A".repeat(4096)}`;
+    const cfg = {
+      meta: {
+        lastTouchedVersion: VERSION,
+        migrations: {
+          modelPolicyAllowlist: true,
+          utilityModelSeparation: true,
+          skillWorkshopPlugin: true,
+          skillLibraryToolSplit: true,
+        },
+      },
+      gateway: { mode: "local" },
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          systemAgent: { agentId: "main" },
+          authInheritance: { agentId: "main" },
+        },
+        entries: {
+          main: { workspace: path.join(state.stateDir, "workspace-main") },
+          ops: { workspace: path.join(state.stateDir, "workspace-ops"), identity: { avatar } },
+        },
+      },
+      tools: { deny: ["exec"] },
+      bindings: [{ type: "route", agentId: "main", match: { channel: "telegram" } }],
+    } satisfies OpenClawConfig;
+    await state.setup({ cfg });
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+    const { readConfigFileSnapshotForWrite: readForWrite, replaceConfigFile: replace } =
+      await vi.importActual<typeof import("../config/config.js")>("../config/config.js");
+    vi.mocked(readConfigFileSnapshotForWrite).mockImplementationOnce(readForWrite);
+    configMocks.replaceConfigFile.mockImplementationOnce(async (params) => {
+      await replace(params);
+    });
+
+    await removeAgent();
+
+    expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual({
+      ...cfg,
+      agents: { defaults: cfg.agents.defaults, entries: { main: cfg.agents.entries.main } },
+    });
+  });
+
   it.for(["gateway", "remote JSON", "local"] as const)(
     "reports %s cleanup failure without undoing the committed deletion",
     async (mode, { state }) => {
@@ -556,11 +611,18 @@ describe("agents delete command", () => {
     registerOpenClawAgentDatabase({ agentId: "ops", path: sharedDatabasePath });
     await recordAgentProvenance("main", { createdVia: "operator" });
     await recordAgentProvenance("child", { createdVia: "agent", creatorAgentId: "main" });
+    const survivingDatabase = path.join(state.stateDir, "agents/ops/agent/openclaw-agent.sqlite");
+    const openDatabases = () => [...captureSqliteDatabaseDescriptorCustodyLocations()];
+    expect(openDatabases()).toEqual(expect.arrayContaining([mainDatabase, survivingDatabase]));
+    const openDuringTrash: string[] = [];
     moveToTrash.mockImplementation(async (target) => {
+      openDuringTrash.push(...openDatabases());
       await fs.rename(target, `${target}.trashed`);
       return `${target}.trashed`;
     });
     await removeAgent({ id: "main", json: true });
+    expect(openDuringTrash).toContain(survivingDatabase);
+    expect(openDuringTrash).not.toContain(mainDatabase);
     expect(runtime.exit).not.toHaveBeenCalled();
     const written = configMocks.replaceConfigFile.mock.calls[0]?.[0].sourceConfig;
     expect(Object.keys(written?.agents?.entries ?? {})).toEqual(["ops"]);

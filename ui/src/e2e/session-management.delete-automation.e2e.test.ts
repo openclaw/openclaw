@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
@@ -13,24 +14,30 @@ const suite = support.createSessionManagementE2eSuite();
 
 suite.define(() => {
   it.each(["sidebar", "list"] as const)(
-    "warns without stopping automations when deleting from the %s",
+    "pauses a lasting source automation only after confirmation from the %s",
     (surface) =>
       suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const main = sessionRow("agent:main:main", "Main", 1);
         const target = sessionRow("agent:main:backup", "Backup maintenance", 2, {
           label: "",
-          hasAutomation: true,
+          hasAutomation: false,
         });
         const gateway = await ui.installSessionRows(page, [main, target], {
+          featureMethods: [...defaultControlUiFeatureMethods, "cron.list", "cron.update"],
           sessionKey: main.key,
           methodDelays: { "users.list": "forever" },
           methodResponses: {
             "sessions.delete": { ok: true, deleted: true },
+            "cron.update": { id: "nightly-backup", enabled: false },
             "cron.list": cronListResponseFixture({
               jobs: [
                 {
                   id: "nightly-backup",
                   name: "Nightly backup",
+                  lifetime: "lasting",
+                  configRevision: "backup-rev",
+                  sessionRelation: "source",
+                  canManage: true,
                   enabled: true,
                   createdAtMs: 1,
                   updatedAtMs: 1,
@@ -83,11 +90,7 @@ suite.define(() => {
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );
           const dialog = await support.waitForConfirmModal(page);
-          await dialog
-            .getByRole("listitem")
-            .filter({ hasText: "Nightly backup" })
-            .getByText("Nightly backup", { exact: true })
-            .waitFor();
+          await dialog.getByText("Nightly backup", { exact: true }).waitFor();
           return dialog;
         };
         let dialog = await openDelete();
@@ -102,23 +105,36 @@ suite.define(() => {
         );
         const text = await dialog.textContent();
         expect.soft(text).toContain("Delete “Backup maintenance”?");
-        expect
-          .soft(text)
-          .toContain(
-            'Automations linked to "Backup maintenance" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
-          );
+        expect.soft(text).toContain("Pausing (1)");
+        expect.soft(text).toContain("Pauses still apply if deletion fails.");
+        expect.soft(text).not.toContain("may keep running");
+        expect.soft(text).toContain("Edit or delete automations to remove copied chat text");
+        expect(await gateway.waitForRequest("cron.list")).toMatchObject({
+          params: {
+            sessionKey: target.key,
+            sessionId: target.sessionId,
+            includeDisabled: true,
+            enabled: "all",
+          },
+        });
         await ui.button(dialog, "Cancel").click();
         await dialog.waitFor({ state: "detached" });
         await expectRequestCountStable(gateway, "sessions.delete", 0);
+        await ui.expectNoRequests(gateway, "cron.update");
         dialog = await openDelete();
         await gateway.setSessionsListResponse(support.sessionsListResponse([main]));
-        await ui.button(dialog, "Delete anyway").click();
+        await ui.button(dialog, "Delete chat").click();
+        expect((await gateway.waitForRequest("cron.update")).params).toEqual({
+          id: "nightly-backup",
+          expectedConfigRevision: "backup-rev",
+          patch: { enabled: false },
+        });
         expect(await gateway.waitForRequest("sessions.delete")).toMatchObject({
           params: { key: target.key, expectedSessionId: target.sessionId, deleteTranscript: true },
         });
         await row.waitFor({ state: "detached" });
         await expectRequestCountStable(gateway, "sessions.delete", 1);
-        await ui.expectNoRequests(gateway, "cron.update", "cron.remove", "cron.run");
+        await ui.expectNoRequests(gateway, "cron.remove", "cron.run");
       }),
   );
 });
