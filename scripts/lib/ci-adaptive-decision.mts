@@ -6,9 +6,11 @@ import { captureAdaptiveModelRanking } from "./ci-adaptive-model.mts";
 import { planAdaptiveSelection } from "./ci-adaptive-selection.mjs";
 import {
   collectTestObservations,
+  decodeTestObservations,
   isObservationPath,
   observationContext,
 } from "./ci-test-observations.mjs";
+import { isRecord } from "./record-shared.mjs";
 
 type Observations = ReturnType<typeof collectTestObservations>;
 type Prior = {
@@ -19,7 +21,14 @@ type Prior = {
   archiveSha256: string;
   memberPath: string;
   memberSha256: string;
-  observations: { observations: Observations };
+  observations: { observations: unknown };
+  comparison: {
+    baseRevision: string;
+    baseTree: string;
+    headRevision: string;
+    headTree: string;
+    changedFiles: string[];
+  };
 };
 const sha = /^[a-f0-9]{64}$/;
 const date = (value: unknown): value is string =>
@@ -32,8 +41,6 @@ const sameRuntime = (
     (key) => a[key] === b[key],
   );
 
-// This record is captured from the native inventory callback, before any tests run.
-// It describes a graph proposal; the runner always keeps the original inventory.
 export function captureAdaptiveGraphDecision(options: {
   repositoryRoot: string;
   observations: Observations;
@@ -51,7 +58,7 @@ export function captureAdaptiveGraphDecision(options: {
     recordedAt,
     selector: "dependency-graph-v1",
     bundleSha256: null as string | null,
-    prior: null as Omit<Prior, "observations"> | null,
+    prior: null as Omit<Prior, "observations" | "comparison"> | null,
     comparison: null as { revision: string; tree: string; changedFiles: string[] } | null,
     graph: null as ReturnType<typeof planAdaptiveSelection> | null,
     ranking: null as ReturnType<typeof captureAdaptiveModelRanking> | null,
@@ -82,6 +89,7 @@ export function captureAdaptiveGraphDecision(options: {
       bundle.consumer?.runId !== env.GITHUB_RUN_ID ||
       bundle.consumer?.runAttempt !== env.GITHUB_RUN_ATTEMPT ||
       bundle.consumer?.revision !== current.context.revision ||
+      bundle.consumer?.tree !== current.context.tree ||
       !date(bundle.restoredAt) ||
       !date(bundle.cutoffAt) ||
       Date.parse(bundle.cutoffAt) > Date.parse(bundle.restoredAt) ||
@@ -117,15 +125,21 @@ export function captureAdaptiveGraphDecision(options: {
         ) {
           throw new Error("Invalid prior identity");
         }
-        const baseline = prior.observations.observations;
-        const context = observationContext(baseline.context);
+        const raw = prior.observations.observations;
+        const context = observationContext(isRecord(raw) ? raw.context : null);
+        if (
+          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
+            (key) => context[key] === current.context[key],
+          )
+        ) {
+          fallbackReasons.push("incompatible-prior");
+          continue;
+        }
+        const baseline = decodeTestObservations(raw);
         if (
           baseline.version !== 1 ||
           !Array.isArray(baseline.invocations) ||
           baseline.invocations.length !== current.invocations.length ||
-          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
-            (key) => context[key] === current.context[key],
-          ) ||
           !baseline.invocations.every((invocation, index) =>
             sameRuntime(invocation, current.invocations[index]!),
           )
@@ -133,24 +147,20 @@ export function captureAdaptiveGraphDecision(options: {
           fallbackReasons.push("incompatible-prior");
           continue;
         }
-        // Never silently fetch history or reuse the preflight diff for a different prior.
-        git("merge-base", "--is-ancestor", context.revision, current.context.revision);
-        if (git("rev-parse", `${context.revision}^{tree}`).trim() !== context.tree) {
-          throw new Error("Prior source mismatch");
-        }
-        const output = git(
-          "diff",
-          "--no-renames",
-          "--name-only",
-          "-z",
-          context.revision,
-          current.context.revision,
-          "--",
-        );
-        const changedFiles = output ? output.split("\0").slice(0, -1) : [];
-        if (changedFiles.some((file) => !isObservationPath(file))) {
+        const comparison = prior.comparison;
+        if (
+          comparison?.baseRevision !== context.revision ||
+          comparison.baseTree !== context.tree ||
+          comparison.headRevision !== current.context.revision ||
+          comparison.headTree !== current.context.tree ||
+          !Array.isArray(comparison.changedFiles) ||
+          comparison.changedFiles.length >= 600 ||
+          comparison.changedFiles.some((file) => !isObservationPath(file)) ||
+          new Set(comparison.changedFiles).size !== comparison.changedFiles.length
+        ) {
           throw new Error("Invalid prior comparison");
         }
+        const changedFiles = comparison.changedFiles;
         const graph = planAdaptiveSelection(baseline, {
           version: 1,
           context: current.context,

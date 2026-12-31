@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -71,7 +72,10 @@ function connected<P extends object>(
   overrides: Partial<CallRecord> = {},
 ) {
   const call = createCall(overrides);
-  return { call, ctx: { ...createContext(call), provider, config } };
+  return {
+    call,
+    ctx: { ...createContext(call), provider, config: { streaming: { enabled: false }, ...config } },
+  };
 }
 
 function dial<T extends object>(config: T, name = "twilio", providerCallId = "provider-1") {
@@ -125,6 +129,43 @@ beforeEach(() => {
   persist.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+
+it("persists the placing sender's non-owner ceiling before dialing", async () => {
+  const { place } = dial({});
+  const callId = expectPlaced(await place({ senderIsOwner: false }));
+  expect(persist.mock.calls[0]?.[1]).toMatchObject({ callId, metadata: { senderIsOwner: false } });
+});
+
+it.each([
+  ["a callee turn of a group-placed call", "outbound", "agent:main:telegram:group:-1"],
+  ["a callee turn of an inbound call", "inbound", undefined],
+] as const)(
+  "records the originating conversation for a call placed from %s",
+  async (_name, direction, origin) => {
+    const callee = "agent:main:voice:15550001111";
+    const { ctx, place } = dial({});
+    const placing = createCall({
+      callId: "call-placing",
+      direction,
+      sessionKey: callee,
+      metadata: { requesterSessionKey: "agent:main:telegram:group:-1" },
+    });
+    ctx.activeCalls.set(placing.callId, placing);
+
+    const placed = (opts: OutboundCallOptions) => place(opts).then(expectPlaced);
+    const nested = ctx.activeCalls.get(
+      await placed({ requesterSessionKey: callee, placingCallId: placing.callId }),
+    );
+    // Another turn of the same session that is not answering that call keeps today's policy.
+    const sameSession = ctx.activeCalls.get(await placed({ requesterSessionKey: callee }));
+
+    expect(nested?.metadata?.senderIsOwner).toBe(direction === "inbound" ? false : undefined);
+    expect(sameSession?.metadata?.senderIsOwner).toBeUndefined();
+    expect(nested?.metadata?.requesterSessionKey).toBe(callee);
+    expect(nested?.metadata?.originRequesterSessionKey).toBe(origin);
+    expect(sameSession?.metadata?.originRequesterSessionKey).toBeUndefined();
+  },
+);
 
 it("guards initiateCall when provider, webhook, capacity, or fromNumber are missing", async () => {
   const { ctx } = dial({ maxConcurrentCalls: 1, fromNumber: "" });
@@ -277,6 +318,52 @@ it("reports telephony queue overflow without starting a silent listening turn", 
   expect(call.state).toBe("listening");
 });
 
+it("starts the response budget only after interrupted prompt and listening setup settle", async () => {
+  const playback = createDeferred<{ interrupted: true }>();
+  const listening = createDeferred<void>();
+  const promptStarted = createDeferred<void>();
+  const listeningStarted = createDeferred<void>();
+  const startListening = vi.fn(async () => {
+    listeningStarted.resolve();
+    await listening.promise;
+  });
+  const { call, ctx } = connected(
+    {
+      name: "twilio",
+      isConversationStreamConnectEnabled: () => true,
+      playTts: vi.fn(() => {
+        promptStarted.resolve();
+        return playback.promise;
+      }),
+      startListening,
+      stopListening: vi.fn(async () => {}),
+    },
+    { streaming: { enabled: true } },
+  );
+  timers.waitForFinalTranscript.mockResolvedValueOnce("Caller answer.");
+  const continuation = continueCall(ctx as never, "call-1", "A question.");
+  try {
+    await promptStarted.promise;
+    expect(timers.waitForFinalTranscript).not.toHaveBeenCalled();
+    playback.resolve({ interrupted: true });
+    await Promise.race([listeningStarted.promise, continuation]);
+    expect(startListening).toHaveBeenCalledOnce();
+    expect(call.state).toBe("listening");
+    expect(call.transcript).toEqual([]);
+    expect(timers.waitForFinalTranscript).not.toHaveBeenCalled();
+    listening.resolve();
+    expect(await continuation).toEqual({ success: true, transcript: "Caller answer." });
+    expect(timers.waitForFinalTranscript).toHaveBeenCalledWith(ctx, "call-1", expect.any(String));
+    expect(startListening).toHaveBeenCalledWith(
+      expect.objectContaining({ turnToken: timers.waitForFinalTranscript.mock.calls[0]?.[2] }),
+    );
+  } finally {
+    playback.resolve({ interrupted: true });
+    listening.resolve();
+    await continuation;
+  }
+});
+
 it.each([
   ["twilio", "inbound", "alloy"],
   ["twilio", "outbound", "coral"],
@@ -306,6 +393,9 @@ it.each([
     providerCallId: "provider-1",
     text: "hello",
     voice,
+    tts: expect.objectContaining({
+      providers: provider === "telnyx" ? { telnyx: { voiceId: voice } } : { openai: { voice } },
+    }),
     listenAfterPlayback: true,
   });
   expect(call).toMatchObject({

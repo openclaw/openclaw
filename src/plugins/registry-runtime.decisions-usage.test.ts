@@ -32,7 +32,6 @@ const preparation = vi.hoisted(() => ({
   billing: undefined as PreparedDecisionBillingFacts["billing"],
 }));
 
-// The registered provider host, lifecycle, SDK wrapper and accounting stay real.
 // mock-isolation: Supply prepared adapter outcomes; real provider validation has integration proof.
 vi.mock("../agents/decision-inference.js", () => ({
   executePreparedDecision: (

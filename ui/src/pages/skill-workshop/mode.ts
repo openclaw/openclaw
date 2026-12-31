@@ -15,7 +15,6 @@ export function resolveWorkshopMode(
   if (!config) {
     return null;
   }
-  // The Gateway defaults an absent mode to auto; any other value learns nothing.
   const entry = asRecord(asRecord(asRecord(config.plugins)?.entries)?.["skill-workshop"]);
   const configured = asRecord(asRecord(entry?.config)?.autonomous)?.mode;
   if (configured === undefined || configured === "auto") {
@@ -24,7 +23,11 @@ export function resolveWorkshopMode(
   return configured === "propose" ? "propose" : "off";
 }
 
-/** Patch the plugin's own config key; returns an error message or null on success. */
+export function arePluginsDisabled(runtimeConfig: RuntimeConfigCapability | undefined): boolean {
+  const config = resolveEditableSnapshotConfig(runtimeConfig?.state.configSnapshot);
+  return asRecord(config?.plugins)?.enabled === false;
+}
+
 export async function setWorkshopMode(
   runtimeConfig: RuntimeConfigCapability,
   mode: SkillWorkshopMode,

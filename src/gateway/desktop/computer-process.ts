@@ -26,7 +26,6 @@ const MAX_MESSAGE_CHARS = 32 * 1024 * 1024;
 
 export type ComputerHostProcess = ReturnType<typeof startComputerHostProcess>;
 
-/** The native driver inherits one desktop environment for its entire process lifetime. */
 export function startComputerHostProcess(params: {
   env: NodeJS.ProcessEnv;
   pluginIds: string[];
@@ -71,7 +70,6 @@ export function startComputerHostProcess(params: {
     ready.reject(closedError);
     pending.rejectAll(closedError);
     closing = (async () => {
-      // Launch publishes native custody; readiness can fail while custody still needs cleanup.
       await launch;
       let exit: RunExit | undefined;
       let waitFailure: Error | undefined;
@@ -157,7 +155,6 @@ export function startComputerHostProcess(params: {
     () => clearTimeout(startupTimer),
     () => clearTimeout(startupTimer),
   );
-  // Return cleanup custody before deferred admission can acquire a native process.
   const launch = Promise.resolve().then(async () => {
     if (!active) {
       return;
@@ -168,7 +165,6 @@ export function startComputerHostProcess(params: {
       run = await supervisor.spawn({
         scopeKey,
         mode: "child",
-        // The desktop PATH never selects the runtime: Bun hosts run the worker on Bun.
         argv: [process.execPath, ...resolveRuntimeWorkerArgv(worker)],
         env: params.env,
         exactEnv: true,

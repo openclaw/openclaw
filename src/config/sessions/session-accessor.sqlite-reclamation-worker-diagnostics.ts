@@ -9,7 +9,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 const log = createSubsystemLogger("session-sqlite");
 const SLOW_RECLAMATION_WORKER_MS = 1_000;
 
-/** A commit guard saw newer inputs; the caller owns the retry, so the Worker did not fail. */
 export class SqliteReclamationInputsChangedError extends Error {
   constructor(message: string) {
     super(message);

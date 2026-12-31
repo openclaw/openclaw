@@ -1,32 +1,42 @@
+import { t } from "../i18n/index.ts";
+import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import "../lib/sessions/session-mutation-operations.runtime.ts";
 import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
+import { notifyArchiveOutcome } from "./session-automation-outcome.ts";
 import { requireSessionMutationAccess } from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
 
+registerSessionOrganizationSharedEnglish();
+
 export async function patchSession(
   host: SessionActionHost,
   session: SessionActionRow,
-  patch: SidebarSessionPatch,
+  requested: SidebarSessionPatch,
   scope: SidebarSessionMutationScope,
   refresh: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
+    previewSidebarRoot?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
-    /** Return true when the caller presents this attempt's rejection locally. */
     handleError?: (error: unknown) => boolean;
   } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
   }
+  const patch =
+    requested.sidebarParentKey === undefined
+      ? requested
+      : { ...expectedSessionPlacement(session), ...requested };
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const requestParams = {
     key: session.key,
@@ -40,7 +50,7 @@ export async function patchSession(
   ) {
     host.sessionData.publishSessionMutationError(
       scope,
-      "Session lifecycle action requires a durable session identity.",
+      t("sessionsView.lifecycleIdentityRequired"),
     );
     return "failed";
   }
@@ -67,10 +77,12 @@ export async function patchSession(
         agentId,
         ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
         ...(refresh.deferListRefresh ? { deferListRefresh: true } : {}),
+        ...(refresh.previewSidebarRoot ? { previewSidebarRoot: true } : {}),
         ...(queuedArchive || refresh.onConfirmed
           ? {
               onConfirmed: (result) => {
-                if (queuedArchive) {
+                if (queuedArchive && host.sessionData.isSessionMutationScopeCurrent(scope)) {
+                  notifyArchiveOutcome(result.automationPause, session.hasAutomation);
                   host.pruneSidebarSessionEntry(session.key);
                 }
                 refresh.onConfirmed?.(result);
@@ -100,6 +112,9 @@ export async function patchSession(
     }
     if ("queued" in patched) {
       return "completed";
+    }
+    if (!queuedArchive && patch.archived) {
+      notifyArchiveOutcome(patched.automationPause, session.hasAutomation);
     }
     if (patch.pinned === false || patch.archived === true) {
       host.pruneSidebarSessionEntry(session.key);

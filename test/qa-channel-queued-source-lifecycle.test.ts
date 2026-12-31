@@ -71,8 +71,6 @@ it.for([
       run.abortSignal?.throwIfAborted();
       effects.push(run.prompt);
     };
-    // Inject only dispatch/effects. HTTP receipts, source adoption, retries and
-    // terminal correlation cleanup use the real QA and queue owners.
     vi.mocked(runtime.channel.inbound.dispatch).mockImplementation(async (plan) => {
       const run = createQueueTestRun(
         {
@@ -141,7 +139,6 @@ it.for([
     });
     if (failure === "deadline") {
       const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-      // Keep the real node:http deadline error, with a controlled clock signal.
       vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs) =>
         timeoutMs === 10_010 ? deadline.signal : nativeTimeout(timeoutMs),
       );
@@ -206,8 +203,6 @@ it.for([
       if (failure === "deadline") {
         deadline.abort(new DOMException("QA poll deadline", "TimeoutError"));
       } else if (!stopRequested) {
-        // The held main poll fails after adoption's exact error was captured.
-        // It must neither replace that first failure nor keep its source alive.
         failPoll = true;
         releasePoll.resolve();
         await withinTest(pollFailed.promise, signal);
@@ -231,7 +226,6 @@ it.for([
           expect(await outcome).toEqual(new Error("QA poll refused"));
         }
         expect(adoptionAttempts).toBe(0);
-        // Dormant cancellation settles custody without inventing an adoption failure.
         await expect(settlement).resolves.toBeUndefined();
       }
       expect(run.controllerInput?.phase).toBe("consumed");
@@ -247,9 +241,8 @@ it.for([
         { kind: "inbound-message", message: { id: message.id } },
       ]);
     } finally {
-      // Cleanup must not be what settles the source used by the assertions above.
       releasePoll.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       controller.abort();
       await outcome;
       await bus.stop();

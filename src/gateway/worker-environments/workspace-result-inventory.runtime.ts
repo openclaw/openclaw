@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { runGitBuffered } from "../../agents/worktrees/git.js";
 import { ownedWorkerBytes } from "../../infra/worker-transfer-bytes.js";
 import { isStagedInputPath, stagedInputDirectoriesFromEntries } from "../../media/staged-inputs.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
+import { WorkspaceResultLimitError } from "./workspace-inventory-limits.js";
 import { manifestNodes, parseChangedWorkspaceResult } from "./workspace-manifest-comparison.js";
 import {
   MAX_RECONCILIATION_FILE_BYTES,
@@ -32,6 +36,7 @@ export async function loadStagedWorkerWorkspace(
   root: string,
   stagedResultRef: string,
   buildCacheInputs?: string[],
+  reconciliation?: { baseManifestRef: string; alreadyAccepted?: boolean },
 ): Promise<
   Omit<StagedWorkerWorkspaceInventory, "reconciliation"> & {
     nodes: {
@@ -45,6 +50,11 @@ export async function loadStagedWorkerWorkspace(
     timeoutMs: PATCH_TIMEOUT_MS,
     maxOutputBytes: STAGED_RESULT_METADATA_LIMIT,
   });
+  if (rawCommit.termination === "output-limit") {
+    throw new WorkspaceResultLimitError(
+      "Worker workspace result metadata exceeds its 128 MiB safety limit.",
+    );
+  }
   if (rawCommit.termination !== "exit" || rawCommit.code !== 0) {
     throw new Error(rawCommit.stderr.toString("utf8").trim() || "git cat-file failed");
   }
@@ -114,11 +124,17 @@ export async function loadStagedWorkerWorkspace(
   ) {
     throw new Error("Cloud workspace staged Git history is invalid");
   }
-  // Shipped v1 refs carry a complete current tree and predate the conservative
-  // manifest worst-case record gate. Recovery still validates their manifests,
-  // tree shape, and changed payload bytes; the apply owner caps actual records.
   const nodes = { baseNodes: manifestNodes(base), currentNodes: manifestNodes(current) };
-  const changedResult = parseChangedWorkspaceResult(base, current, version !== 1, nodes);
+  const changedResult = parseChangedWorkspaceResult(
+    base,
+    current,
+    Boolean(
+      reconciliation &&
+      !reconciliation.alreadyAccepted &&
+      reconciliation.baseManifestRef === baseManifestRef,
+    ),
+    nodes,
+  );
   const changedEntries = changedResult.entries;
   const treeEntries =
     version === 1
@@ -142,8 +158,6 @@ export async function loadStagedWorkerWorkspace(
       throw new Error("Cloud workspace staged result tree is invalid");
     }
     const entryPath = parsed[3]!;
-    // Older receipts can contain caches that the authenticated manifest reader
-    // now excludes. Apply the same rule without rewriting the retained result.
     if (
       isDerivedWorkspacePath(
         entryPath,
@@ -212,14 +226,13 @@ export async function readStagedWorkerWorkspaceEntries(params: {
     }
     bytes += size;
   }
-  if (params.entries.length > 1 && bytes > STAGED_WORKSPACE_READ_MAX_BYTES) {
+  if (bytes > STAGED_WORKSPACE_READ_MAX_BYTES) {
     throw new Error("Cloud workspace staged result batch exceeds its byte limit");
   }
   if (params.entries.length === 0) {
     return Buffer.alloc(0);
   }
 
-  // Only verified OIDs enter the line protocol; filenames remain in the manifest.
   const result = await runGitBuffered(params.root, ["cat-file", "--batch"], {
     input: Buffer.from(params.entries.map(({ object }) => `${object.objectId}\n`).join("")),
     timeoutMs: PATCH_TIMEOUT_MS,
@@ -261,8 +274,62 @@ export async function readStagedWorkerWorkspaceEntries(params: {
   if (offset !== result.stdout.byteLength) {
     throw new Error("Cloud workspace staged result contains unexpected payload bytes");
   }
-  // Links are validated above; their filesystem representation uses the manifest target.
   return contents.length === 1 ? contents[0]! : Buffer.concat(contents);
+}
+
+export async function materializeStagedWorkerWorkspace(
+  root: string,
+  stagingRoot: string | undefined,
+  snapshot: Pick<StagedWorkerWorkspaceInventory, "changedEntries" | "objectsByPath">,
+): Promise<void> {
+  let nextEntry = 0;
+  const symlinks: (() => Promise<void>)[] = [];
+  while (nextEntry < snapshot.changedEntries.length) {
+    const entries: StagedWorkerWorkspaceReadEntry[] = [];
+    let bytes = 0;
+    while (nextEntry < snapshot.changedEntries.length) {
+      const entry = snapshot.changedEntries[nextEntry]!;
+      const size = stagedWorkspaceEntryBytes(entry);
+      if (
+        entries.length === STAGED_WORKSPACE_READ_MAX_ENTRIES ||
+        (entries.length > 0 && bytes + size > STAGED_WORKSPACE_READ_MAX_BYTES)
+      ) {
+        break;
+      }
+      entries.push(resolveStagedWorkspaceReadEntry(snapshot.objectsByPath, entry));
+      bytes += size;
+      nextEntry++;
+    }
+    const contents = await readStagedWorkerWorkspaceEntries({ root, entries });
+    if (!stagingRoot) {
+      continue;
+    }
+    let offset = 0;
+    const tasks = entries.map(({ entry }) => {
+      const content =
+        entry.type === "file" ? contents.subarray(offset, offset + entry.size) : undefined;
+      offset += entry.type === "file" ? entry.size : 0;
+      const target = path.join(stagingRoot, entry.path);
+      if (entry.type === "symlink") {
+        symlinks.push(() => fs.symlink(entry.target, target));
+      }
+      return async () => {
+        await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+        if (entry.type === "file") {
+          await fs.writeFile(target, content!, { mode: entry.mode, flag: "wx" });
+          await fs.chmod(target, entry.mode);
+        }
+      };
+    });
+    const result = await runTasksWithConcurrency({ tasks, limit: 4, errorMode: "stop" });
+    if (result.hasError) {
+      throw result.firstError;
+    }
+  }
+  const result = await runTasksWithConcurrency({ tasks: symlinks, limit: 4, errorMode: "stop" });
+  if (result.hasError) {
+    throw result.firstError;
+  }
 }
 
 export async function collectStagedWorkerArtifacts(

@@ -1,6 +1,3 @@
-// Regressions for the ClawSweeper review of the protocol package (openclaw/openclaw#191469):
-// untrusted signatures and strings never throw, owner-device removal tears down the tunnel key
-// W (not only D), and envelopes carry no nested certificate chains.
 import { describe, expect, it } from "vitest";
 import { submitStatement } from "./authority/apply.js";
 import { signDiscoveryRequest, verifyDiscoveryRequest } from "./discovery/request-signing.js";
@@ -29,7 +26,6 @@ describe("ClawSweeper review regressions", () => {
     expect(parseStatement(lone, "OwnerDeviceCert")).toMatchObject({ ok: false, code: "malformed" });
     const paired = { ...world.cert2, body: { ...world.cert2.body, label: "lobster \ud83e\udd9e" } };
     expect(parseStatement(paired, "OwnerDeviceCert")).toMatchObject({ ok: true });
-    // An untrusted change whose body was altered after signing to carry a lone surrogate.
     const change = await signChange(world.state, world.device1.signer, {
       op: "add",
       account_id: "acct_bob",
@@ -54,6 +50,8 @@ describe("ClawSweeper review regressions", () => {
     const revocation = await signStatement(
       "Revocation",
       {
+        claw_id: world.state.claw_id,
+        seq: world.state.seq,
         target_fp: await fingerprint(world.device2.pub),
         target_kind: "owner_device",
         reason: "lost",
@@ -72,7 +70,6 @@ describe("ClawSweeper review regressions", () => {
 
   it("refuses an envelope that carries a certificate chain, without walking it", async () => {
     const world = await buildWorld();
-    // Deeply nested input must be refused at the top level, not recursed into.
     let nested: unknown = [];
     for (let depth = 0; depth < 10_000; depth += 1) {
       nested = [{ ...world.cert1, chain: nested }];

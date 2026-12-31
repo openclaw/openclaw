@@ -8,6 +8,52 @@ import Testing
 @Suite(.testWaitLimit)
 @MainActor
 struct QuickChatPresentationTests {
+    func checkConnectionStatusSurvivesModelCatalogFailure() async throws {
+        for (gate, message) in [
+            (QuickChatConnectionGate.unconfigured, "Not configured"),
+            (.paused, "OpenClaw is paused"),
+            (.disconnected, "Gateway disconnected"),
+            (.available, "Couldn't load model settings."),
+        ] {
+            let model = QuickChatModel(
+                sessionKeyProvider: { "agent:main:main" },
+                agentsProvider: { throw URLError(.notConnectedToInternet) },
+                agentIdentityProvider: { _ in .placeholder },
+                permissionStatusProvider: { _ in [:] },
+                connectionGateProvider: { gate },
+                modelControlsProvider: { _ in throw URLError(.notConnectedToInternet) },
+                modelCatalogEventsProvider: { AsyncStream { $0.finish() } })
+            let controller = QuickChatController(
+                enableUI: true, model: model, monitoringEnabled: false,
+                hotkeyRegistrar: { _ in }, hotkeyRemover: {})
+            defer { controller.stop() }
+            controller.present()
+            try await TestWait.state("failed model controls") { model.modelControlStatusMessage != nil }
+            let panel = try #require(AppKitTestSupport.application.windows.first {
+                ($0.contentView as? NSHostingView<QuickChatView>)?.rootView.model === model
+            })
+            var renderedMessages = Set<String>()
+            var stableSince = ContinuousClock.now
+            try await TestWait.state("settled Quick Chat status") {
+                let elements = try await AppKitTestSupport.accessibilityElements(in: panel)
+                let labels = Set(elements.compactMap {
+                    let value: Any? = $0.accessibilityValue?()
+                    return (value as? String) ?? AppKitTestSupport.accessibilityName(of: $0)
+                })
+                let nextMessages = labels.intersection([
+                    "Not configured", "OpenClaw is paused", "Gateway disconnected", "Couldn't load model settings.",
+                ])
+                if nextMessages != renderedMessages {
+                    renderedMessages = nextMessages
+                    stableSince = .now
+                }
+                // An outgoing status can remain accessible during SwiftUI's transition.
+                return !renderedMessages.isEmpty && stableSince.duration(to: .now) >= .milliseconds(350)
+            }
+            #expect(renderedMessages == [message])
+        }
+    }
+
     func checkConversationDisclosurePreservesOneComposerAndItsDraft() async throws {
         let application = AppKitTestSupport.application
         let suiteName = "ai.openclaw.quickchat-proof.\(UUID().uuidString)"
@@ -94,6 +140,12 @@ struct QuickChatPresentationTests {
         }
         let contextValue: Any? = contextControl.accessibilityValue?()
         #expect(contextValue as? String == "46 percent of the context window used")
+        try await self.waitForDisclosure(in: panel, expanded: true)
+        let scroll = try #require(self.overflowingTranscript(in: content))
+        let document = try #require(scroll.documentView)
+        let visible = scroll.documentVisibleRect
+        let below = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+        #expect(below <= 1, "Quick Chat must open at the end of the latest reply")
         model.text = "Can you show me what changed?"
         try await self.captureQuickChat(content, name: "expanded")
         #expect(self.composerCount(in: content) == 1, "Expanded Quick Chat must keep a single composer")
@@ -179,7 +231,7 @@ struct QuickChatPresentationTests {
         try await TestWait.observed("selected notes session") { model.sessionKey == "agent:main:notes" }
         #expect(controller.replyBinding.route == nil)
         #expect(controller.replyBinding.viewModel == nil, "Hidden replies cannot retain another conversation's context")
-        #expect(model.text == "Keep this next draft.")
+        #expect(model.text.isEmpty)
     }
 
     private func waitForDisclosure(
@@ -205,6 +257,15 @@ struct QuickChatPresentationTests {
             let hasExpectedSize = expanded ? frame.height > 400 : frame.height < 200
             return hasExpectedSize && stableSince.duration(to: .now) >= .milliseconds(350)
         }
+    }
+
+    private func overflowingTranscript(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, let document = scroll.documentView,
+           document.bounds.height > scroll.contentSize.height
+        {
+            return scroll
+        }
+        return view.subviews.lazy.compactMap { self.overflowingTranscript(in: $0) }.first
     }
 
     private func composerCount(in view: NSView) -> Int {
@@ -399,6 +460,7 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
         if let historyRelease = self.historyRelease {
             await historyRelease.wait()
         }
+        let summary = (1...12).map { "Session \($0) is still active." }.joined(separator: "\n\n")
         let messages = [
             AnyCodable([
                 "role": "user", "content": [["type": "text", "text": "Clean up the confirmed test sessions."]],
@@ -408,7 +470,7 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
             AnyCodable([
                 "role": "assistant", "content": [[
                     "type": "text",
-                    "text": "Done. I removed the two confirmed test sessions and verified that your active conversations are untouched.",
+                    "text": "I removed both test sessions.\n\n\(summary)",
                 ]],
                 "timestamp": 1_789_859_605_000,
             ]),

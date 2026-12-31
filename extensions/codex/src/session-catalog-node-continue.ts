@@ -131,7 +131,6 @@ export async function listPairedNode(params: {
         nodeId: params.node.nodeId,
         command: CODEX_APP_SERVER_THREADS_LIST_COMMAND,
         params: {
-          // Released nodes still require the Gateway route hint; native readers ignore it.
           agentId: params.agentId,
           cursor: params.query.cursors?.[hostId],
           limit: params.query.limitPerHost,
@@ -157,7 +156,6 @@ export async function listPairedNode(params: {
       };
     })
     .catch(failedHost);
-  // Retain publication through cold discovery without extending the fail-soft response.
   publishSessionCatalogHost(params, eventualHost);
   return await withTimeout(
     eventualHost,
@@ -189,8 +187,6 @@ function requireContinuableNodeRecord(record: CodexSessionCatalogSession): void 
     throw new CatalogParamsError("Codex session is not a non-archived interactive Codex session");
   }
   if (record.status === "idle" || record.status === "notLoaded") {
-    // The node App Server is a passive catalog reader, so stored native Codex
-    // sessions normally report notLoaded. Node resume serializes OpenClaw turns.
     return;
   }
   if (record.status === "active") {
@@ -305,13 +301,11 @@ async function continueNodeCodexSessionInner(params: {
       detachHint: "Start a new chat to leave the paired-node Codex session.",
       data: createCodexCliNodeConversationBindingData({
         nodeId,
-        // CLI resume resolves a UUID as its exact thread; family session IDs can select a sibling.
         sessionId: params.threadId,
         agentId: adopted.agentId,
         cwd: record.cwd,
       }),
     },
-    // Unarchive/finalize follows binding installation so failure cannot expose an unrouted session.
     afterConversationBound: async () =>
       await finalizeNodeAdoptedSession({ api: params.api, adopted, marker }),
   };
@@ -326,9 +320,6 @@ export async function continueNodeCodexSession(params: {
   sourceHomeId?: string;
   clientScopes?: readonly string[];
 }) {
-  // Bound turns run native Codex on the node and pass canMutateCodexHost only
-  // for owners/admins; gate before the dedupe join so a non-admin caller can
-  // neither mint an always-rejected session nor ride an admin's operation.
   if (params.clientScopes?.includes("operator.admin") !== true) {
     throw new CatalogParamsError("continuing a paired-node Codex session requires operator.admin");
   }
@@ -347,8 +338,6 @@ export async function continueNodeCodexSession(params: {
       ? nodeAdoptedSourceKey(`node:${nodeId}`, params.threadId, params.sourceHomeId)
       : sourceKey,
   );
-  // Explicit homes cannot share an adoption result. Keep node/thread FIFO across
-  // source changes so each queued operation verifies its source after earlier work.
   return await continueNodeAdoption({
     sourceKey: operationKey,
     findExisting: () => undefined,

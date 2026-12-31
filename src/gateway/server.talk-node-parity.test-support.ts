@@ -9,11 +9,10 @@ import {
 import type { NodeInvokeRequestPayload } from "../node-host/invoke-types.js";
 import { prepareNodeHostRuntime } from "../node-host/runtime.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
-import type { RealtimeVoiceBrowserSessionCreateRequest } from "../talk/provider-types.js";
+import type { RealtimeVoiceBrowserSessionCreateRequest } from "../talk/provider-contexts.js";
 import { pairDeviceIdentity } from "./device-authz.test-helpers.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
-// Use the signed CLI/native runtime, not fabricated plans, approvals or result frames.
 export async function createTalkParityNodeFixture(
   config: OpenClawConfig,
   port: number,
@@ -86,7 +85,6 @@ export async function createTalkParityNodeFixture(
   };
 }
 
-// Replace only voice transport; the registered handler retains admission and ownership.
 export async function installTalkParityProviderFixture(publicOnly = false) {
   const plugins = await import("../plugins/runtime.js");
   const snapshot = plugins.captureActivePluginRegistrySnapshot();

@@ -220,7 +220,6 @@ it("upgrades a persisted owned snapshot through refresh, release, and one destin
   const { store, keyedStore, close } = await persistentBeamTestStore();
   const releases: Array<() => void> = [];
   try {
-    // Pre-handoff receivers stored owned snapshots without generation or binding fields.
     const upload = sampleUpload();
     const original = {
       ...upload,
@@ -240,6 +239,7 @@ it("upgrades a persisted owned snapshot through refresh, release, and one destin
     expect((await catalog.list({ agentId: "main" }))[0]?.sessions[0]).toMatchObject({
       threadId: upload.beamId,
       canContinue: false,
+      continuationUnavailableReasonCode: "source-handoff-required",
     });
     expect((await catalog.read(params)).items).toHaveLength(upload.items.length);
     expect(await catalog.resolveGatewayConversation!(params)).toBeUndefined();
@@ -263,6 +263,9 @@ it("upgrades a persisted owned snapshot through refresh, release, and one destin
       id: refreshed.publicationId,
       accepted: true,
     });
+    const handedOff = (await catalog.list({ agentId: "main" }))[0]?.sessions[0];
+    expect(handedOff?.canContinue).toBe(true);
+    expect(handedOff).not.toHaveProperty("continuationUnavailableReasonCode");
     const first = (await catalog.copyToGatewaySession!(params)).continuation!;
     releases.push(first.release);
     expect(await first.beginCreate(() => {})).toBe(true);
@@ -322,7 +325,6 @@ it.each(["complete", "rollback"] as const)(
       const reconciled = await store.reserveContinuation(retained, "main", () => {});
       releases.push(reconciled.release);
       if (action === "complete") {
-        // A new lease completes only after core verifies the existing destination's provenance.
         await reconciled.complete(() => {});
         expect((await store.get(source.beamId))?.continuation?.ready).toBe(true);
         await expect(reconciled.rollback()).rejects.toThrow("did not create");

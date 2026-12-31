@@ -1,39 +1,7 @@
-/**
- * Provider-update owner probe (1,000 history entries, 40 tools; no live services).
- * Run unchanged on base and candidate, alternating order for at least five pairs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-stream-update-measure.ts --mode timing --events 3000 --turns 200 --warmup 20
- * Repeat with --mode allocation; timing under the sampler is diagnostic only.
- * --snapshots false exercises partial-free text deltas instead of checkpoints.
- * --async-fragments true --events 4 --turns 5000 --warmup 250 replays async tool fragments
- * followed by a text tail; compare allocation and CPU per committed fragment.
- * --event-type text_delta|thinking_delta|toolcall_delta selects snapshot updates.
- * --transforms 1 (or 3) installs real adjacent stream-event decorators. Compare
- * against --transforms 0 to separate wrapper cost from the fixture generator.
- * --plugin-bound includes a registered plugin's iterator membrane; --owner can
- * select a frozen stream-wrapper.ts module for paired decorator measurements.
- * --mode promises counts Node promise initialization separately from timing.
- * --mode verify replays a fixed multi-turn recording with all update kinds, async
- * fragments and a blocking tool; hashes include provider request contexts.
- * Compare outputSha256 across revisions.
- * --layer responses-observer selects an isolated real iterator owner instead.
- * --layer all --mode promises inventories real layers using the promise-count
- * slope between 32 and --events reads; see agent-stream-update-measure.md.
- * --profile /path/profile.json saves allocation stacks. Use --no-turbo-inlining
- * for attribution only, and normal optimization for the paired measurements.
- * --dispatch session includes Agent state and AgentSession listener dispatch with
- * an in-memory transcript. Compare to --dispatch loop (the default) to attribute
- * listener promises. Session runs reset agent history before each prompt.
- * --extensions 40 loads unrelated session extensions to measure delta handler scans.
- * --dispatch tool-end isolates completion delivery to an asynchronous listener;
- * metrics are per completed tool rather than per streamed update.
- * Accept lower allocation or CPU/update with identical delivery counts; report tradeoffs.
- * this measures the real agent loop, not whole-Gateway throughput or latency.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
@@ -55,6 +23,7 @@ import type { MutableAssistantMessageEventStream } from "../../src/agents/stream
 import { PluginInstance } from "../../src/plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { createPluginRecord } from "../../src/plugins/status.test-helpers.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -229,7 +198,6 @@ async function createSession() {
     resourceLoader,
     modelRegistry: ModelRegistry.inMemory(AuthStorage.inMemory()),
     allowedToolNames: [],
-    cleanupProviderSessionResourcesOnDispose: false,
   });
   agent.state.tools = tools;
   result.subscribe(onEvent);
@@ -279,8 +247,6 @@ async function run() {
     streamFn,
   );
 }
-// Record checkpoints before replay so provider fixture allocation is not confused
-// with the owner. Freeze time only in this separate byte-equality pass.
 async function verifyRecording() {
   const asyncCall = { ...makeCall("synthetic_0", "async-call"), async: true as const };
   const blockingCall = makeCall("synthetic_1", "blocking-call");
@@ -383,12 +349,7 @@ globalThis.gc?.();
 const allocation = values.mode === "allocation";
 const inspector = new Session();
 if (allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 512,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 512);
 }
 const hostLoad = loadavg();
 let promises = 0;
@@ -419,9 +380,7 @@ if (allocation) {
   if (values.profile) {
     writeFileSync(values.profile, JSON.stringify(profile));
   }
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
 }
 assert.equal(deliveries, events * turns);
 if (values.dispatch === "tool-end") {

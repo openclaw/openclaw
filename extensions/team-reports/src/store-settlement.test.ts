@@ -9,7 +9,6 @@ import { buildRoster } from "./roster.js";
 import { createSqliteWorkerBackend, openTeamReportsDatabase } from "./store.worker.js";
 
 const captured = vi.hoisted(() => ({ databases: [] as DatabaseSync[] }));
-// Observe the native handle while keeping real schema setup, SQL, and close behavior.
 vi.mock("openclaw/plugin-sdk/sqlite-worker-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/sqlite-worker-runtime")>();
   return {

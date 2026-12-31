@@ -1,4 +1,3 @@
-/** Tests system.run allowlist planning, output truncation, and argv resolution. */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -253,9 +252,10 @@ describe("resolveSystemRunExecArgv", () => {
   it.runIf(process.platform !== "win32")(
     "rewrites safe-bin shell payloads that end in whitespace",
     async () => {
-      const { safeBins, safeBinProfiles, trustedSafeBinDirs } = resolveExecSafeBinRuntimePolicy({
-        global: { safeBins: ["head"] },
-      });
+      const { safeBins, safeBinProfiles, trustedSafeBinDirs } =
+        await resolveExecSafeBinRuntimePolicy({
+          global: { safeBins: ["head"] },
+        });
       const approvals = resolveExecApprovalsFromFile({
         agentId: "main",
         file: {

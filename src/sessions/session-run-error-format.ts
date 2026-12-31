@@ -15,7 +15,6 @@ function sanitizeErrorText(text: string): string {
 }
 
 export function sanitizeSessionRunError(error: unknown): string {
-  // Display copy can replace or truncate the cause before the diagnostic bound applies.
   return sanitizeErrorText(
     sanitizeUserFacingText(formatErrorMessage(error), { errorContext: true }),
   );
@@ -28,7 +27,6 @@ export function truncateSessionRunError(
   if (error.length <= maxChars) {
     return error;
   }
-  // Keep both the operation and terminal diagnosis when warnings fill the middle.
   const marker = " ... ";
   const headChars = Math.floor((maxChars - marker.length) / 3);
   const tailChars = maxChars - marker.length - headChars;

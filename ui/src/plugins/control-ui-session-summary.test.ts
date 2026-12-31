@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AgentIdentityResult } from "../api/types.ts";
 import {
@@ -7,7 +7,7 @@ import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
 } from "../app/gateway-store.test-support.ts";
-import { t } from "../i18n/index.ts";
+import { i18n, t } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import type { ChatHistoryResponse } from "../pages/chat/chat-history-snapshot.ts";
 import "./control-ui-session-summary.tsx";
@@ -19,6 +19,11 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+const READER_HELLO = {
+  ...GATEWAY_STORE_TEST_HELLO,
+  auth: { role: "operator", scopes: ["operator.sessions.read"] },
+};
+
 function setup(
   identity?: () => AgentIdentityResult,
   progressRead: () => Promise<unknown> = async () => ({ card: null }),
@@ -26,10 +31,7 @@ function setup(
   const { gateway, current } = createGatewayStoreTestStore();
   onTestFinished(() => gateway.stop());
   gateway.start();
-  current().testOptions.onHello?.({
-    ...GATEWAY_STORE_TEST_HELLO,
-    auth: { role: "operator", scopes: ["operator.sessions.read"] },
-  });
+  current().testOptions.onHello?.({ ...READER_HELLO });
   const requests: Array<{
     params: unknown;
     resolve: (history: ChatHistoryResponse) => void;
@@ -166,7 +168,7 @@ it.each(["session", "agent", "connection", "gateway"] as const)(
       element.session = { sessionKey: "agent:main:one", agentId: "other" };
     } else {
       current().testOptions.onClose?.({ code: 1006, reason: "socket lost", willRetry: true });
-      current().testOptions.onHello?.(GATEWAY_STORE_TEST_HELLO);
+      current().testOptions.onHello?.({ ...READER_HELLO });
     }
     await vi.waitFor(() => expect(nextRequests).toHaveLength(2));
     expect(committedText.length).toBeGreaterThan(0);
@@ -237,27 +239,24 @@ it("retains its successful history and cursor when retrying a failed refresh", a
   expect(element.textContent).not.toContain("Retained reply");
 });
 
-it("paces durable events and retains one catch-up during a pending load", async () => {
+it("ignores summary-only changes and retains paced transcript catch-up", async () => {
   useClock();
-  const { element, requests, emit, reply, settled } = setup();
-  const gateway = element.gateway;
-  assert(gateway);
-  const subscribe = gateway.subscribe.bind(gateway);
-  let subscriptions = 0;
-  vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
-    subscriptions += 1;
-    const stop = subscribe(listener);
-    return () => {
-      subscriptions -= 1;
-      stop();
-    };
-  });
+  const { current, element, requests, emit, reply, settled } = setup();
   await reply(0, "Initial reply");
-  expect(subscriptions).toBeGreaterThan(0);
 
   emit("session.message", "agent:other:one", "other");
   emit("chat");
   await settled(1);
+
+  current().testOptions.onEvent?.(
+    createGatewayEvent("sessions.changed", {
+      sessionKey: "agent:main:one",
+      agentId: "main",
+      reason: "activity-summary",
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(requests).toHaveLength(1);
 
   emit("session.message");
   await vi.advanceTimersByTimeAsync(4_000);
@@ -266,7 +265,7 @@ it("paces durable events and retains one catch-up during a pending load", async 
   await vi.waitFor(() => expect(requests).toHaveLength(2));
   expect(element.textContent).toContain("Initial reply");
   emit("sessions.changed");
-  emit("session.message");
+  emit("sessions.changed");
   await settled(2);
   requests[1]!.resolve(history("Intermediate reply"));
   await vi.advanceTimersByTimeAsync(0);
@@ -279,7 +278,6 @@ it("paces durable events and retains one catch-up during a pending load", async 
   await settled(3);
   await Promise.resolve();
   flush();
-  expect(subscriptions).toBe(0);
   emit("session.message");
   await vi.advanceTimersByTimeAsync(10_000);
   await element.updateComplete;
@@ -287,7 +285,6 @@ it("paces durable events and retains one catch-up during a pending load", async 
   expect(element.textContent).toBe("");
   element.presented = true;
   await reply(3, "Reply received while hidden");
-  expect(subscriptions).toBeGreaterThan(0);
 });
 
 it("catches up with cursors, retains a bounded tail, and replaces it after a reset", async () => {
@@ -378,7 +375,7 @@ it("rejects an old session response and reloads after reconnect without a parent
 
   current().testOptions.onClose?.({ code: 1006, reason: "socket lost", willRetry: true });
   await element.updateComplete;
-  current().testOptions.onHello?.(GATEWAY_STORE_TEST_HELLO);
+  current().testOptions.onHello?.({ ...READER_HELLO });
   await reply(2, "Reconnected session");
 });
 
@@ -430,4 +427,18 @@ it("keeps the saved plan but reports unknown runtime during a failed history ref
     },
   });
   await vi.waitFor(() => expect(runtime()).toContain(t("sessionProgressCard.runtime.delegated")));
+});
+
+it("formats plugin message times and tooltips with the UI locale", async () => {
+  vi.spyOn(i18n, "getLocale").mockReturnValue("de");
+  const timestamp = Date.UTC(2026, 0, 2, 12, 34, 56);
+  const { element, reply } = setup();
+  await reply(0, "Dated message", {
+    messages: [{ role: "assistant", timestamp, content: [textBlock("Dated message")] }],
+  });
+  const time = element.querySelector("time");
+  expect(time?.title).toBe(new Date(timestamp).toLocaleString("de"));
+  expect(time?.textContent).toBe(
+    new Date(timestamp).toLocaleTimeString("de", { hour: "numeric", minute: "2-digit" }),
+  );
 });

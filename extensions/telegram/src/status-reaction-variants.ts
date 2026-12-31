@@ -138,7 +138,6 @@ export function buildTelegramStatusReactionVariants(
 }
 
 export function resolveTelegramReactionEmoji(emoji: string): TelegramReactionEmoji | undefined {
-  // Telegram omits presentation selectors from reaction emoji but preserves joiner sequences.
   return TELEGRAM_SUPPORTED_REACTION_EMOJIS.get(emoji.trim().replace(/[\uFE0E\uFE0F]/gu, ""));
 }
 
@@ -147,7 +146,6 @@ function extractTelegramAllowedReactions(
 ): TelegramAllowedReaction[] | null | undefined {
   const availableReactions = chat?.available_reactions;
   if (availableReactions == null) {
-    // Null allows all reactions; missing metadata still needs getChat resolution.
     return availableReactions;
   }
   if (!Array.isArray(availableReactions)) {
@@ -184,7 +182,6 @@ export async function resolveTelegramAllowedReactions(params: {
     return fromMessage;
   }
 
-  // If unavailable, assume no explicit restriction.
   return params.getChat
     ? (extractTelegramAllowedReactions(await params.getChat(params.chatId)) ?? null)
     : null;

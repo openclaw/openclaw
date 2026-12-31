@@ -1,9 +1,9 @@
 import { For } from "solid-js";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
-import { formatMs } from "../../lib/format.ts";
+import { formatDateTimeRangeMs, formatMs } from "../../lib/reactive/format.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import type { ParsedSessionLog } from "./helpers.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import type { UsageSessionEntry } from "./types.ts";
 import { renderInsightList } from "./view-overview.tsx";
 
@@ -17,17 +17,11 @@ export function renderSessionSummary(
     return <div class="usage-empty-block">{t("usage.details.noUsageData")}</div>;
   }
 
-  // One compact span: the date once, then both times when the session stayed within a day.
   const formatActivitySpan = (first?: number, last?: number): string => {
     if (!first || !last) {
       return first || last ? formatMs((first || last)!) : t("usage.common.emptyValue");
     }
-    const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    const sameDay = day.format(first) === day.format(last);
-    return sameDay
-      ? `${day.format(first)}, ${time.format(first)} – ${time.format(last)}`
-      : `${day.format(first)}, ${time.format(first)} → ${day.format(last)}, ${time.format(last)}`;
+    return formatDateTimeRangeMs(first, last);
   };
   const hasInterval = filteredLogs !== undefined;
   const datedLogs = filteredLogs?.filter(({ log }) => log.timestamp > 0);
@@ -54,12 +48,10 @@ export function renderSessionSummary(
     session.model && `model:${session.model}`,
   ].filter(Boolean);
 
-  // Always use the full tool list for stable layout; update counts when filtering
   const baseTools = usage.toolUsage?.tools.slice(0, 6) ?? [];
   let toolCounts: Map<string, number> | undefined;
   if (datedLogs?.length) {
     toolCounts = new Map();
-    // Result rows carry tool names for filtering, but only assistant rows record calls.
     for (const { toolInfo } of datedLogs.filter(({ log }) => log.role === "assistant")) {
       for (const [name, count] of toolInfo.tools) {
         toolCounts.set(name, (toolCounts.get(name) ?? 0) + count);
@@ -87,7 +79,7 @@ export function renderSessionSummary(
   const modelItems =
     usage.modelUsage?.slice(0, 6).map((entry) => ({
       label: entry.model ?? t("usage.common.unknown"),
-      value: formatUsageCost(entry.totals.totalCost),
+      value: formatPartialCost(entry.totals.totalCost, entry.totals.missingCostEntries > 0),
       weight: entry.totals.totalCost || entry.totals.totalTokens / 1e9,
       sub: formatUsageTokens(entry.totals.totalTokens),
     })) ?? [];

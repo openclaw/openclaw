@@ -99,8 +99,6 @@ async function setupMatrixEncryption(params: {
       status,
     };
   } finally {
-    // Publishing enables Gateway crypto startup; release every CLI client first.
-    // Keep the configured encryption choice even when bootstrap or status fails.
     if (encryptionChanged) {
       await publishConfig((current) =>
         updateMatrixAccountConfig(current, accountId, { encryption: true }),

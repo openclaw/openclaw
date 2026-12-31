@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { constants, zstdCompressSync } from "node:zlib";
 import * as fileReads from "@openclaw/fs-safe/advanced";
 import { afterEach, expect, test, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { realisticTranscriptText } from "../../test/helpers/session-archive.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { ArchivedTranscriptReader } from "./session-transcript-archive-reader.js";
@@ -156,27 +159,38 @@ function sourcePage(reader: ArchivedTranscriptReader, cursor?: SessionTranscript
   return reader.readSourcePage({ mode: "page", cursor }, archiveSnapshot);
 }
 
-test("prepares cold source pages incrementally before selecting the final archive branch and reset", async () => {
+test("falls back from late archive corruption within each source page's preparation budget", async () => {
+  const content = (index: number) => `prompt ${index} ${realisticTranscriptText(4096, index + 1)}`;
   const rows = Array.from({ length: 260 }, (_, index) =>
-    message(`message-${index}`, `prompt ${index}`, index === 0 ? null : `message-${index - 1}`),
+    message(`message-${index}`, content(index), index === 0 ? null : `message-${index - 1}`),
   );
-  const file = await fixture([
+  const plainFile = await fixture([
+    { type: "session", id: "test" },
     ...rows,
     { type: "leaf", id: "leaf", parentId: "message-259", targetId: "message-100" },
     { type: "reset", id: "reset", parentId: "message-100", firstKeptEntryId: "message-99" },
     message("after-reset", "new reply", "reset", "assistant"),
   ]);
-  const reader = new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: file });
+  const file = `${plainFile}.reset.2026-07-12T18-00-00.000Z.zst`;
+  const newer = `${plainFile}.reset.2026-07-12T19-00-00.000Z.zst`;
+  const stored = zstdCompressSync(fs.readFileSync(plainFile));
+  const damaged = zstdCompressSync(Buffer.from("corrupt suffix"), {
+    params: { [constants.ZSTD_c_checksumFlag]: 1 },
+  });
+  damaged[damaged.length - 1] = damaged.readUInt8(damaged.length - 1) ^ 1;
+  fs.writeFileSync(file, stored);
+  fs.writeFileSync(newer, Buffer.concat([stored, damaged]));
+  const reader = new ArchivedTranscriptReader({ sessionId: "test", sessionFile: plainFile });
   const parse = vi.spyOn(recordParser, "parseTranscriptRecord");
   let page = await sourcePage(reader);
   expect(page).toMatchObject({
     messages: [],
-    nextCursor: { kind: "archive", position: 0, path: file },
+    nextCursor: { kind: "archive", position: 0, path: newer },
   });
   expect(parse.mock.calls.length).toBeLessThanOrEqual(128);
   const messages: unknown[] = [];
   let pulls = 0;
-  while (page.nextCursor && pulls++ < 10) {
+  while (page.nextCursor && pulls++ < 12) {
     parse.mockClear();
     page = await sourcePage(reader, page.nextCursor);
     expect(parse.mock.calls.length).toBeLessThanOrEqual(128);
@@ -184,11 +198,16 @@ test("prepares cold source pages incrementally before selecting the final archiv
   }
   expect(page.nextCursor).toBeUndefined();
   expect(messages).toMatchObject([
-    { content: "prompt 99" },
-    { content: "prompt 100" },
+    { content: content(99) },
+    { content: content(100) },
     { __openclaw: { kind: "reset", id: "reset" } },
     { content: "new reply" },
   ]);
+  await expect(
+    new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: newer }).readById(
+      "message-0",
+    ),
+  ).rejects.toMatchObject({ code: "ZSTD_error_checksum_wrong" });
 });
 
 test("rejects an oversized source line before decoding while retaining ordinary image recovery", async () => {
@@ -197,7 +216,7 @@ test("rejects an oversized source line before decoding while retaining ordinary 
   const reader = new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: file });
   const parse = vi.spyOn(recordParser, "parseTranscriptRecord");
   const reads = vi.spyOn(fileReads, "readFileWindowFully");
-  const oversized = "Transcript source message exceeds the 8388608-byte page limit";
+  const oversized = "Chat history message exceeds the 8388608-byte page limit";
   await expect(sourcePage(reader)).rejects.toThrow(oversized);
   expect(parse).not.toHaveBeenCalled();
   expect(
@@ -219,27 +238,25 @@ test("rejects an oversized source line before decoding while retaining ordinary 
 test("source preparation does not wait for an ordinary archive index scan", async ({ signal }) => {
   const file = await fixture(message("first", "prompt"));
   const reader = new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: file });
-  const started = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const actual = fileReads.readFileWindowFully;
   vi.spyOn(fileReads, "readFileWindowFully").mockImplementationOnce(async (...args) => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     return actual(...args);
   });
   const ordinary = reader.readById("first");
   try {
-    await withinTest(started.promise, signal);
+    await withinTest(gate.entered, signal);
     const pending = await withinTest(sourcePage(reader), signal);
     expect(pending).toMatchObject({ messages: [], nextCursor: { kind: "archive", position: 0 } });
-    release.resolve();
+    gate.release();
     await expect(ordinary).resolves.toMatchObject({ found: true, message: { content: "prompt" } });
     await expect(sourcePage(reader, pending.nextCursor)).resolves.toMatchObject({
       messages: [{ content: "prompt" }],
       nextCursor: undefined,
     });
   } finally {
-    release.resolve();
+    gate.release();
     await ordinary;
   }
 });

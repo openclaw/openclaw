@@ -7,18 +7,18 @@ read_when:
 title: "Migrating from Hermes"
 ---
 
-The bundled Hermes migration provider follows `HERMES_HOME` and the active Hermes profile, falling back to `~/.hermes` on macOS/Linux or `%LOCALAPPDATA%\hermes` on Windows. It previews every change before applying and redacts secrets in plans and reports. Standalone `openclaw migrate` writes a verified backup; the fresh onboarding path stages config, credentials, and files and publishes them only after imported inference verifies. An explicit `--from` path always wins.
+Import your models, MCP servers, prompts, memory, and skills from Hermes. You see a preview first, with secrets hidden, and your Hermes files do not change. `openclaw migrate` also makes a verified backup of OpenClaw.
+
+OpenClaw looks for your active Hermes profile in `HERMES_HOME`, then `~/.hermes` on macOS and Linux or `%LOCALAPPDATA%\hermes` on Windows. `--from` overrides this.
 
 <Note>
-Imports require a fresh OpenClaw setup. If you already have local OpenClaw state, reset config, credentials, sessions, and the workspace first, or use `openclaw migrate apply hermes` directly with `--overwrite` after reviewing the plan.
+Onboarding can import only into a fresh OpenClaw setup. If you already use OpenClaw, use `openclaw migrate` instead.
 </Note>
 
 ## Two ways to import
 
 <Tabs>
   <Tab title="Onboarding wizard">
-    Detects the active Hermes home/profile and shows a preview before applying.
-
     ```bash
     openclaw onboard --flow import
     ```
@@ -31,14 +31,12 @@ Imports require a fresh OpenClaw setup. If you already have local OpenClaw state
 
   </Tab>
   <Tab title="CLI">
-    Use `openclaw migrate` for scripted or repeatable runs. See [`openclaw migrate`](/cli/migrate) for the full reference.
+    See [`openclaw migrate`](/cli/migrate) for all options.
 
     ```bash
     openclaw migrate hermes --dry-run    # preview only
     openclaw migrate apply hermes --yes  # apply with confirmation skipped
     ```
-
-    Add `--from <path>` to override Hermes home/profile discovery.
 
   </Tab>
 </Tabs>
@@ -47,36 +45,36 @@ Imports require a fresh OpenClaw setup. If you already have local OpenClaw state
 
 <AccordionGroup>
   <Accordion title="Model configuration">
-    - Default model selection from Hermes `config.yaml`. With `--agent <id>`, the imported model belongs to that agent; shared defaults and other agents keep their models.
-    - Configured model providers and custom endpoints from `model`, `providers`, and `custom_providers`, including Hermes transport aliases, camelCase provider fields, and model lists with per-model metadata.
+    - Default model selection from Hermes `config.yaml`. With `--agent <id>`, only that agent gets the model.
+    - Model providers and custom endpoints from `model`, `providers`, and `custom_providers`.
 
   </Accordion>
   <Accordion title="MCP servers">
-    MCP server definitions from `mcp_servers` or `mcp.servers`, including disabled state, timeouts, parallel-tool support, OAuth scope, compatible TLS fields, and native/resource/prompt tool policy. Literal environment variables and headers require credential-import consent. Hermes-only lifecycle, sampling, elicitation, preflight, keepalive, CA-bundle, password-protected client-key, and pre-registered OAuth-client settings become manual-review items instead of invalid OpenClaw config.
+    Servers from `mcp_servers` or `mcp.servers`. Environment variables and headers with literal values are imported only if you agree to import credentials. Settings that OpenClaw does not have are listed for manual review.
 
-    An empty `tools.include` keeps native tools disabled while preserving the resource and prompt utility settings. OpenClaw tool filters support exact names and `*`; Hermes `?` and bracket patterns need manual review. Unsupported include patterns are omitted, and a server with unsupported exclusion patterns is imported disabled until you replace its filter and enable it.
+    OpenClaw tool filters support exact names and `*`, not Hermes `?` and bracket patterns. If an exclude filter uses those, the server is imported disabled. Fix the filter, then enable the server.
 
   </Accordion>
   <Accordion title="Workspace files">
     - `SOUL.md` and `AGENTS.md` are copied into the OpenClaw agent workspace.
     - `memories/MEMORY.md` and `memories/USER.md` are **appended** to the matching OpenClaw memory files instead of overwriting them.
-    - Memory-only surfaces behave differently: the onboarding memory page and the Control UI Memory import page copy these two files under `memory/imports/hermes/` for indexed recall and leave existing workspace memory untouched.
+    - The memory import pages in onboarding and the Control UI instead copy these two files to `memory/imports/hermes/`.
 
   </Accordion>
   <Accordion title="Memory configuration">
-    Memory config defaults for OpenClaw file memory. External memory providers such as Honcho are recorded as archive or manual-review items so you can move them deliberately.
+    OpenClaw file memory is set up. External memory providers such as Honcho are listed for manual review.
   </Accordion>
   <Accordion title="Skills">
-    Skills with a `SKILL.md` file under active directories in `skills/` are discovered recursively, flattened into the OpenClaw workspace skill directory, and copied with their support files. Per-skill config values from `skills.config` and global disabled state from `skills.disabled` are preserved. With `--skill`, only the selected skills' config and disabled state are imported. Only the organization mirror selected by `_org/.active_org` is imported.
+    Skills with a `SKILL.md` file under `skills/`, with their support files, `skills.config` values, and `skills.disabled` state. For organization skills, only the active organization is imported. Use `--skill` to import only some skills.
   </Accordion>
   <Accordion title="Auth credentials">
-    Interactive `openclaw migrate` asks before importing auth credentials, with yes selected by default. Accepted imports include current Hermes OpenAI Codex OAuth entries, OpenCode OpenAI OAuth and GitHub Copilot entries, and the [supported Hermes `.env` keys](/cli/migrate#supported-env-keys). Use `--include-secrets` for non-interactive import, `--no-auth-credentials` to skip credentials, or onboarding's `--import-secrets` flag. After importing Hermes OAuth, do not keep Hermes and OpenClaw using the same refresh grant; reauthenticate one side before running both.
+    Only if you agree. See [Secrets](#secrets).
   </Accordion>
 </AccordionGroup>
 
 ## What stays archive-only
 
-The provider copies these into the migration report directory for manual review, but does **not** load them into live OpenClaw config or credentials:
+These are copied to the migration report for you to review. OpenClaw does **not** use them:
 
 - `plugins/`
 - `sessions/`
@@ -87,7 +85,7 @@ The provider copies these into the migration report directory for manual review,
 - `pairing/` and `platforms/` stores, plus gateway routing/process state
 - `state.db`, `hermes_state.db`, `projects.db`, `response_store.db`, `memory_store.db`, `verification_evidence.db`, `kanban.db`, and `retaindb_queue.db`
 
-OpenClaw refuses to execute or trust this state automatically because formats and trust assumptions can drift between systems. Move what you need by hand after reviewing the archive.
+Move what you need by hand.
 
 ## Recommended flow
 
@@ -97,7 +95,7 @@ OpenClaw refuses to execute or trust this state automatically because formats an
     openclaw migrate hermes --dry-run
     ```
 
-    The plan lists everything that will change, including conflicts, skipped items, and sensitive items. Nested secret-looking keys are redacted in the output.
+    The plan lists everything that will change, plus conflicts and skipped items.
 
   </Step>
   <Step title="Apply with backup">
@@ -105,15 +103,13 @@ OpenClaw refuses to execute or trust this state automatically because formats an
     openclaw migrate apply hermes --yes
     ```
 
-    OpenClaw creates and verifies a backup before applying. This non-interactive example imports non-secret state only. Run without `--yes` to answer the credential prompt interactively, or add `--include-secrets` to include supported credentials in an unattended run.
+    OpenClaw makes a verified backup first. With `--yes`, credentials are not imported unless you add `--include-secrets`.
 
   </Step>
   <Step title="Run doctor">
     ```bash
     openclaw doctor
     ```
-
-    [Doctor](/gateway/doctor) reapplies any pending config migrations and checks for issues introduced during the import.
 
   </Step>
   <Step title="Restart and verify">
@@ -122,31 +118,30 @@ OpenClaw refuses to execute or trust this state automatically because formats an
     openclaw status
     ```
 
-    Confirm the gateway is healthy and your imported model, memory, and skills are loaded.
+    Check that your model, memory, and skills are there.
 
   </Step>
 </Steps>
 
 ## Conflict handling
 
-Apply refuses to continue when the plan reports conflicts (a file or config value already exists at the target).
+The import stops if a file or config value already exists in OpenClaw. The plan shows each conflict.
 
 <Warning>
-Rerun with `--overwrite` only when replacing the existing target is intentional. Providers may still write item-level backups for overwritten files in the migration report directory.
+Rerun with `--overwrite` only when replacing the existing target is intentional.
 </Warning>
 
-Conflicts are unusual on a fresh install. They typically show up when you re-run the import against a setup that already has user edits.
-
-If a conflict surfaces mid-apply (for example, an unexpected race on a config file), that item is reported as a conflict while independent files, skills, credentials, archives, and config entries continue. Resolve the conflicted item and rerun the import; repeating an identical memory import does not create duplicates.
+If one item fails during the import, the others still continue. Fix it and run the import again. Memory is not duplicated.
 
 ## Secrets
 
 Interactive `openclaw migrate` asks whether to import detected auth credentials, with yes selected by default.
 
-- Accepting imports current Hermes OpenAI Codex OAuth entries, OpenCode OpenAI OAuth and GitHub Copilot entries, and the [supported `.env` keys](/cli/migrate#supported-env-keys).
+- OpenClaw can import Hermes OpenAI Codex OAuth entries, OpenCode OpenAI OAuth and GitHub Copilot entries, and the [supported `.env` keys](/cli/migrate#supported-env-keys).
 - Use `--no-auth-credentials`, or answer no at the prompt, to import non-secret state only.
 - Use `--include-secrets` to import credentials in an unattended `--yes` run.
-- Use the onboarding wizard's `--import-secrets` flag to import credentials from the wizard.
+- Use `--import-secrets` with onboarding.
+- After you import an OAuth sign-in, Hermes and OpenClaw cannot both use it. Sign in again in one of them before you run both.
 
 ## JSON output for automation
 
@@ -155,32 +150,22 @@ openclaw migrate hermes --dry-run --json
 openclaw migrate apply hermes --json --yes
 ```
 
-`openclaw migrate hermes --json` without `--yes` prints the plan without applying it. Non-interactive `migrate apply` requires `--yes`. A partial apply failure returns the complete JSON report and exits with code `1`.
+`openclaw migrate hermes --json` without `--yes` only prints the plan. Without an interactive terminal, `migrate apply` needs `--yes`. If some items fail, it exits with code `1` and prints the full report.
 
 ## Troubleshooting
 
-If source directory inspection or skill listing fails, preview stops with the filesystem error instead of silently omitting files. Resolve the reported access or storage problem and rerun the preview before applying.
-
-Hermes config, dotenv, and credential files must be valid UTF-8. Migration refuses malformed encoding before importing settings or credentials and names the source file. Re-save or re-encode that file as UTF-8, then rerun the migration; the original source remains unchanged.
-
-Text inputs and existing memory append targets must be ordinary files. Migration
-does not wait for a writer on a named pipe or read a device as a text stream.
-Replace an unexpected special file with an ordinary file, then rerun the preview
-or import. Symlinks to ordinary source text files remain supported; optional
-profile and organization selectors keep their unreadable-file behavior.
-
 <AccordionGroup>
-  <Accordion title="Apply refuses with conflicts">
-    Inspect the plan output. Each conflict identifies the source path and the existing target. Decide per item whether to skip, edit the target, or rerun with `--overwrite`.
+  <Accordion title="A Hermes file cannot be read">
+    The import stops before it changes anything. Fix the file or folder named in the error: check its permissions, and save config, `.env`, and credential files as UTF-8. Then try again.
   </Accordion>
   <Accordion title="Hermes lives outside ~/.hermes">
     Pass `--from /actual/path` (CLI) or `--import-source /actual/path` (onboarding).
   </Accordion>
   <Accordion title="Onboarding refuses to import on an existing setup">
-    Onboarding imports require a fresh setup. Either reset state and re-onboard, or use `openclaw migrate apply hermes` directly, which supports `--overwrite` and explicit backup control.
+    Use `openclaw migrate apply hermes`.
   </Accordion>
   <Accordion title="API keys did not import">
-    Interactive `openclaw migrate` imports API keys only when you accept the credential prompt. Non-interactive `--yes` runs need `--include-secrets`; onboarding imports need `--import-secrets`. Only the [supported `.env` keys](/cli/migrate#supported-env-keys) are recognized — other `.env` variables are ignored.
+    Agree to the credential question, or pass `--include-secrets` (CLI) or `--import-secrets` (onboarding). Only the [supported `.env` keys](/cli/migrate#supported-env-keys) are imported.
   </Accordion>
 </AccordionGroup>
 

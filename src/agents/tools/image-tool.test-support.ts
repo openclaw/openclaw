@@ -47,7 +47,6 @@ export async function executeImplicitImageTool(
       return { text: "inspected", model: request.model };
     });
   const provider = vi.spyOn(registry, "getMediaUnderstandingProvider").mockReturnValue(undefined);
-  // Routing keeps image bytes real; independent compression cases own metadata.
   const compression = vi
     .spyOn(execution, "prepareImageCompressionPolicy")
     .mockImplementation(async ({ imageCount }) => ({ imageCount }));
@@ -169,8 +168,6 @@ export function createLargeColorBlockPng(size: number): Buffer {
 }
 
 export function readJpegDimensions(buffer: Buffer): { width: number; height: number } {
-  // The tests inspect JPEG SOF markers directly so resize assertions do not
-  // depend on an external decoder.
   let offset = 2;
   while (offset + 9 < buffer.length) {
     if (buffer[offset] !== 0xff) {

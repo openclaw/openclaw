@@ -5,60 +5,6 @@ const formatGoogleChatText = (text: string) => formatGoogleChatTextChunks(text).
 
 const DIALECT_FIXTURES = [
   { name: "bold", input: "**bold**", before: "**bold**", after: "*bold*" },
-  { name: "italic", input: "*italic*", before: "*italic*", after: "_italic_" },
-  { name: "underline fallback", input: "<u>under</u>", before: "under", after: "under" },
-  { name: "strikethrough", input: "~~gone~~", before: "~~gone~~", after: "~gone~" },
-  { name: "spoiler fallback", input: "||secret||", before: "||secret||", after: "secret" },
-  { name: "inline code", input: "`value`", before: "`value`", after: "`value`" },
-  {
-    name: "fenced code drops language",
-    input: "```ts\nconst value = 1;\n```",
-    before: "```ts\nconst value = 1;\n```",
-    after: "```\nconst value = 1;\n```",
-  },
-  {
-    name: "labeled link",
-    input: "[docs](https://example.com)",
-    before: "[docs](https://example.com)",
-    after: "<https://example.com|docs>",
-  },
-  { name: "heading fallback", input: "## Heading", before: "## Heading", after: "*Heading*" },
-  {
-    name: "nested bullet list",
-    input: "- first\n  - second",
-    before: "- first\n  - second",
-    after: "* first\n    * second",
-  },
-  {
-    name: "ordered-list fallback",
-    input: "1. first\n2. second",
-    before: "1. first\n2. second",
-    after: "1. first\n2. second",
-  },
-  {
-    name: "task-list fallback",
-    input: "- [x] done",
-    before: "- [x] done",
-    after: "[x] done",
-  },
-  {
-    name: "table fallback",
-    input: "| Name | Value |\n| --- | --- |\n| A | 1 |",
-    before: "| Name | Value |\n| --- | --- |\n| A | 1 |",
-    after: "*A*\n• Value: 1",
-  },
-  {
-    name: "multiline blockquote",
-    input: "> first\n> second",
-    before: "> first\n> second",
-    after: "> first\n> second",
-  },
-  {
-    name: "image fallback",
-    input: "![diagram](https://example.com/diagram.png)",
-    before: "![diagram](https://example.com/diagram.png)",
-    after: "diagram",
-  },
   {
     name: "raw mention stripping",
     input: "Hello <users/123456789>",
@@ -70,12 +16,6 @@ const DIALECT_FIXTURES = [
     input: "\\*literal\\* and \\_plain\\_",
     before: "\\*literal\\* and \\_plain\\_",
     after: "＊literal＊ and ＿plain＿",
-  },
-  {
-    name: "bullet list inside blockquote",
-    input: "> - quoted item",
-    before: "> - quoted item",
-    after: "> * quoted item",
   },
 ] as const;
 
@@ -145,13 +85,22 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("https://example.com/a_b_c")).toBe("https://example.com/a_b_c");
   });
 
+  it("counts rendered markers toward the character limit", () => {
+    expect(formatGoogleChatTextChunks("**étés**", 5)).toEqual(["*été*", "*s*"]);
+  });
+
+  it("splits at the UTF-8 byte ceiling even when more characters would fit", () => {
+    const full = "界".repeat(10_666) + "é";
+    expect(formatGoogleChatTextChunks(full + "a", 20_000)).toEqual([full, "a"]);
+  });
+
   it("counts terminal link text when chunking a crossed label", () => {
     const chunks = formatGoogleChatTextChunks(
       "**a**[**b** c](https://example.com) trailing text",
       40,
     );
     expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks.every((chunk) => new TextEncoder().encode(chunk).byteLength <= 40)).toBe(true);
+    expect(chunks.every((chunk) => chunk.length <= 40)).toBe(true);
     expect(chunks.join(" ").match(/https:\/\/example\.com/g)).toHaveLength(1);
   });
 

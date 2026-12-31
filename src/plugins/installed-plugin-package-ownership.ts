@@ -77,8 +77,6 @@ function ownershipError(pluginId: string, detail: string): InstalledPluginPackag
   };
 }
 
-// Reuse only while the index and package paths are unchanged in one synchronous
-// phase. After yielding or replacing paths, create a fresh resolver.
 export function createInstalledPluginOwnershipResolver(
   index: InstalledPluginIndex,
   env: NodeJS.ProcessEnv = process.env,
@@ -103,7 +101,6 @@ export function createInstalledPluginOwnershipResolver(
     if (Object.hasOwn(index.installRecords, target.pluginId)) {
       return target.pluginId;
     }
-    // Discovery names multi-entry children <manifest-id>/<entry>; installs retain the manifest id.
     const childSeparator = target.pluginId.lastIndexOf("/");
     if (childSeparator <= 0) {
       return undefined;
@@ -166,7 +163,6 @@ export function createInstalledPluginOwnershipResolver(
         `package owner "${installOwner}" has no authoritative runtime child list`,
       );
     }
-    // Each result owns its child list; callers cannot mutate the prepared order.
     const pluginIds: [string, ...string[]] = [firstPluginId, ...remainingPluginIds];
     const hasUnsafePackageEntry =
       unsafeOwners.get(installOwner) ??
@@ -204,8 +200,6 @@ export function createInstalledPluginOwnershipResolver(
     if (hasConflictingEntry) {
       return ownership;
     }
-    // Cleanup and pre-update planning may act on an exact durable tombstone.
-    // Replacement reconciliation keeps using the strict package resolver.
     return {
       ok: true,
       value: { kind: "orphan", installOwner: pluginId, installRecord, pluginIds: [] },
@@ -250,22 +244,40 @@ export function createInstalledPluginOwnershipResolver(
     pluginId: string,
   ): Result<
     | InstalledPluginLifecycleOwnership
-    | { kind: "discovered"; pluginIds: [string]; installOwner?: never },
+    | { kind: "discovered"; pluginIds: string[]; installOwner?: never },
     string
   > {
     const target = targets.get(pluginId);
-    // Reload can replace a discovered runtime without mutating its source files.
-    // Bundled selection can shadow an install record; path and owner claims stay strict.
     if (
       target &&
-      !isInstalledPluginIndexInstallOwnerAmbiguous(target) &&
       !resolveInstalledPluginIndexInstallOwner(target) &&
-      (target.origin === "bundled" || !Object.hasOwn(index.installRecords, pluginId)) &&
       !Object.values(index.installRecords).some((record) =>
         matchesPluginRoot(record, target.rootDir),
       )
     ) {
-      return { ok: true, value: { kind: "discovered", pluginIds: [pluginId] } };
+      const packageJson = target.packageJson;
+      const entries = packageJson
+        ? [...targets.values()].filter(
+            (entry) =>
+              entry.rootDir === target.rootDir && entry.packageJson?.path === packageJson.path,
+          )
+        : [target];
+      if (
+        entries.every(
+          (entry) =>
+            !isInstalledPluginIndexInstallOwnerAmbiguous(entry) &&
+            !resolveInstalledPluginIndexInstallOwner(entry) &&
+            (entry.origin === "bundled" || !Object.hasOwn(index.installRecords, entry.pluginId)),
+        )
+      ) {
+        return {
+          ok: true,
+          value: {
+            kind: "discovered",
+            pluginIds: entries.map((entry) => entry.pluginId).toSorted(),
+          },
+        };
+      }
     }
     return resolveLifecycle(pluginId);
   }
@@ -324,8 +336,6 @@ function createInstallRecordPathMatcher(
       recordPaths.set(record, candidates);
     }
     for (const candidate of candidates) {
-      // Canonical POSIX descendants share a prefix; defer actual containment and
-      // all Windows namespace/case rules to the path owner.
       if (process.platform !== "win32" && !resolvedRoot.startsWith(candidate)) {
         continue;
       }
@@ -347,9 +357,6 @@ export function hasMissingInstalledPluginOwnerMetadata(
   }
   const installRecords = Object.entries(index.installRecords);
   const matchesPluginRoot = createInstallRecordPathMatcher(env, realpathCache);
-  // An orphaned owner record (for example, package code removed out of band) is
-  // already closed by the lifecycle resolver. It must not make every unrelated
-  // config read attempt an impossible registry migration with no discoverable rows.
   return index.plugins.some(
     (plugin) =>
       isInstalledPluginIndexInstallOwnerAmbiguous(plugin) ||

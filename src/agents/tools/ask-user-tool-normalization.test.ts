@@ -9,6 +9,23 @@ const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
 });
 
+it("accepts question and manual-step text longer than 140 characters without truncation", () => {
+  const text = `Which of these documented deployment approaches should we use? ${"Additional decision context. ".repeat(8)}[Details](https://example.test/docs)`;
+  expect(normalizeAskUserParams(withQuestion({ question: text })).questions[0]?.question).toBe(
+    text,
+  );
+  const action = {
+    reason: "The external browser still requires a manual sign-in. ".repeat(4).trim(),
+    instructions: "Complete the supported sign-in step in the existing browser. ".repeat(8).trim(),
+    url: "https://example.test/sign-in",
+  };
+  const result = normalizeAskUserParams({ requiredAction: action });
+  expect(result.requiredAction).toBe(true);
+  expect(result.questions[0]?.question).toBe(
+    `${action.reason}\n\n${action.instructions}\n\n${action.url}`,
+  );
+});
+
 it("normalizes headers, forces free text, and clamps timeout", () => {
   const normalized = normalizeAskUserParams({ ...validArgs, timeoutSeconds: 5 });
 
@@ -30,12 +47,16 @@ it("normalizes headers, forces free text, and clamps timeout", () => {
   expect(normalized.questions[0]).not.toHaveProperty("isSecret");
 });
 
-it("repeats the structured-choice contract in the model-visible schema", () => {
-  const schema = JSON.stringify(AskUserToolSchema);
-
-  expect(schema).toContain("Put all selectable choices in options");
-  expect(schema).toContain("Every selectable choice");
-  expect(schema).toContain("True only when the user may choose several options at once");
+it("explains selectable choices and automatic free text in the model-visible schema", () => {
+  const { questions, requiredAction } = AskUserToolSchema.properties;
+  expect(questions).toHaveProperty("description", expect.stringContaining("one question"));
+  expect(requiredAction).toHaveProperty(
+    "description",
+    expect.stringContaining("Verify the result"),
+  );
+  const options = questions.items.properties.options;
+  expect(options).toHaveProperty("description", expect.stringContaining("(Recommended)"));
+  expect(options).toHaveProperty("description", expect.stringContaining("Free-text answers"));
 });
 
 it.each([
@@ -65,4 +86,83 @@ it.each([
   ],
 ])("rejects %s", (_name, args, error) => {
   expect(() => normalizeAskUserParams(args)).toThrow(error);
+});
+
+it("represents a required manual step through the existing attributed question contract", () => {
+  const result = normalizeAskUserParams({
+    requiredAction: {
+      reason: "The desktop is waiting for a manual device step.",
+      instructions: "Complete the visible step, then return for a fresh check.",
+      url: "https://example.test/manual-step",
+      desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+    },
+  });
+  expect(result).toMatchObject({
+    requiredAction: true,
+    questions: [
+      {
+        questionId: "required_action",
+        header: "Manual step",
+        url: "https://example.test/manual-step",
+        desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+        isOther: false,
+        options: [{ label: "Ready to recheck" }, { label: "Stop this task" }],
+      },
+    ],
+  });
+  expect(result.questions[0]?.question).toContain("manual device step");
+});
+
+it.each([
+  { kind: "host" },
+  { kind: "node", nodeId: "exact-node" },
+  { kind: "environment", environmentId: "exact-environment" },
+])("preserves the exact selected desktop source: %j", (source) => {
+  const result = normalizeAskUserParams({
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Complete the visible manual step",
+      desktop: { source },
+    },
+  });
+  expect(result.questions[0]?.desktop?.source).toEqual(source);
+});
+
+it.each([
+  ...[
+    { kind: "other" },
+    { kind: "host", nodeId: "unexpected" },
+    { kind: "node", nodeId: "" },
+    { kind: "node", nodeId: " " },
+    { kind: "node" },
+    { kind: "environment", environmentId: " " },
+    { kind: "environment", environmentId: "" },
+  ].map((source) => ({
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Complete the manual step",
+      desktop: { source },
+    },
+  })),
+  {
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Do the manual step",
+      url: "javascript:alert(1)",
+    },
+  },
+  {
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Do the manual step",
+      url: "https://user:***@example.test/",
+    },
+  },
+  {
+    questions: [question],
+    requiredAction: { reason: "Blocked", instructions: "Do the manual step" },
+  },
+  { requiredAction: { reason: " ", instructions: "Do the manual step" } },
+])("does not offer an invalid or ambiguous recovery action: %j", (args) => {
+  expect(() => normalizeAskUserParams(args)).toThrow();
 });

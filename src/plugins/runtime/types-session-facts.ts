@@ -2,7 +2,6 @@ import type { SessionPerson } from "../../../packages/gateway-protocol/src/schem
 import type { SessionsListParams } from "../../../packages/gateway-protocol/src/schema/sessions-list.js";
 import type { SessionObserverHealth } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 
-/** Bounded, current session facts for trusted background plugin classifiers. */
 export type RuntimeSessionFacts = {
   key: string;
   sessionId: string;
@@ -24,7 +23,6 @@ export type RuntimeSessionFacts = {
     url?: string;
     title?: string;
   }>;
-  /** Unknown or stale PR state must not be interpreted as a confirmed empty list. */
   pullRequestsUnavailable?: boolean;
   pullRequestsRateLimited?: true;
   archived: boolean;
@@ -34,6 +32,7 @@ export type RuntimeSessionFacts = {
 export type RuntimeSessionFactsResult = {
   sessions: RuntimeSessionFacts[];
   warnings?: string[];
+  confirmedAbsentSessionKeys?: readonly string[];
 };
 
 export type RuntimeSessionFactsSelection = Pick<
@@ -42,21 +41,22 @@ export type RuntimeSessionFactsSelection = Pick<
   | "includeGlobal"
   | "includeUnknown"
   | "excludeDock"
+  | "excludeSubagents"
   | "excludeCron"
   | "excludeSystem"
   | "archived"
   | "sortBy"
   | "activeMinutes"
   | "agentId"
+  | "group"
+  | "projectId"
   | "involvingMe"
   | "involvingProfileId"
   | "includePeople"
->;
+> & { sessionKeys?: readonly string[]; titleContains?: string };
 
 export type RuntimeSessionFactsSelectionResult = {
-  /** Stable viewer and query identity; only reusable inside the current callback. */
   scope: string | undefined;
-  /** Changes when the selected immutable facts, people, or activity deadline change. */
   revision: string;
   sessions: Array<
     RuntimeSessionFacts & {
@@ -68,6 +68,5 @@ export type RuntimeSessionFactsSelectionResult = {
   people?: SessionPerson[];
   activityExpiresAt?: number;
   retryAt?: number;
-  /** Selected identities omitted by the current facts owner, distinct from failed reads. */
   missingSessionKeys?: readonly string[];
 };

@@ -107,15 +107,17 @@ struct GatewayConnectionControlUIAuthTests {
                 deviceAuthGatewayID: gatewayID,
                 revision: 1)
             let source = GatewayConnectionEndpointSource(endpoint: endpoint)
-            let reconnectGate = GatewayConnectionSuspensionGate()
-            let reconnectChallenges = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let checkDisconnected = LockIsolated<(@Sendable () async -> Void)?>(nil)
             let session = makeControlUIAuthSession(
                 scopes: ["operator.read"],
                 method: method,
                 reconnectGrant: ("reconnected-device-grant", ["operator.read", "operator.write"]),
                 beforeReconnectChallenge: {
-                    reconnectChallenges.continuation.yield(())
-                    await reconnectGate.suspend()
+                    let check = checkDisconnected.withValue { check in
+                        defer { check = nil }
+                        return check
+                    }
+                    await check?()
                 })
             let connection = GatewayConnection(
                 endpointProvider: { source.snapshot() },
@@ -156,22 +158,14 @@ struct GatewayConnectionControlUIAuthTests {
                 #expect(session.snapshotMakeCount() == 1)
                 let deliveries = await connection.subscribe()
                 let socket = try #require(session.latestTask())
+                checkDisconnected.setValue {
+                    #expect(!original.isCurrent())
+                    #expect(await connection.captureServerLease() == nil)
+                    await #expect(throws: CancellationError.self) {
+                        try await provider("disconnected-challenge", 124)
+                    }
+                }
                 socket.emitReceiveFailure()
-                var challenge = reconnectChallenges.stream.makeAsyncIterator()
-                guard await challenge.next() != nil, !Task.isCancelled else {
-                    Issue.record("Still waiting for reconnect challenge")
-                    throw CancellationError()
-                }
-                // The replacement physical socket is waiting for its challenge,
-                // so no old hello or prepared reply can authorize the web view.
-                #expect(!original.isCurrent())
-                #expect(await connection.captureServerLease() == nil)
-                await #expect(throws: CancellationError.self) {
-                    try await provider("disconnected-challenge", 124)
-                }
-                // The replacement hello issues the renewed grant through the
-                // channel's normal persistence path, not a test-side store write.
-                await reconnectGate.open()
                 var successor: GatewayConnection.ServerLease?
                 for await delivery in deliveries {
                     if case .snapshot = delivery.push, delivery.isCurrent,
@@ -214,8 +208,7 @@ struct GatewayConnectionControlUIAuthTests {
             } catch {
                 result = .failure(error)
             }
-            reconnectChallenges.continuation.finish()
-            await reconnectGate.open()
+            checkDisconnected.setValue(nil)
             manager.close()
             await connection.shutdown()
             try result.get()
@@ -418,8 +411,7 @@ struct GatewayConnectionControlUIAuthTests {
 
     @Test(arguments: ["bootstrap-token", "tailscale", "trusted-proxy", "none"], [true, false])
     func `nonshared accepted native auth needs a scoped issued grant`(method: String, hasGrant: Bool) async throws {
-        let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let stateDir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: stateDir) }
         try await DeviceIdentityStore.withStateDirectory(stateDir) {
             let endpoint = try GatewayConnection.EndpointSnapshot(
@@ -447,6 +439,72 @@ struct GatewayConnectionControlUIAuthTests {
                         try await connection.controlUiNativeAuth(endpoint: endpoint, nonce: "nonce", signedAt: 123)
                     }
                 }
+            }
+        }
+    }
+
+    @Test func `remote ingress signs the dashboard proof without a credential`() async throws {
+        let stateDir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        try await DeviceIdentityStore.withStateDirectory(stateDir) {
+            let endpoint = try GatewayConnection.EndpointSnapshot(
+                config: controlUIRoute("ws://ingress.invalid"), routeAuthority: 1, deviceAuthGatewayID: "ingress")
+            let connection = GatewayConnection(
+                endpointProvider: { endpoint },
+                supportsSharedEndpointRecovery: false,
+                activationBindingKeyProvider: { nil },
+                sessionBox: WebSocketSessionBox(session: makeControlUIAuthSession(
+                    scopes: ["operator.read"], method: "remote-ingress")))
+            try await withControlUIConnection(connection) {
+                _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+                let signed = try await connection.controlUiNativeAuth(endpoint: endpoint, nonce: "nonce", signedAt: 123)
+                let value = try #require(JSONSerialization.jsonObject(with: signed.json) as? [String: Any])
+                #expect(value["auth"] as? [String: String] == [:])
+                #expect((value["device"] as? [String: Any])?["nonce"] as? String == "nonce")
+                #expect(try await connection.controlUiLegacyCredentials(endpoint: endpoint).credentials.isEmpty)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `OpenClaw ID tunnel signs the dashboard proof without exporting a stored grant`(hasGrant: Bool) async throws {
+        let stateDir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        try await DeviceIdentityStore.withStateDirectory(stateDir) {
+            let identity = DeviceIdentityStore.loadOrCreate()
+            let gatewayID = "openclaw-id-tunnel"
+            if hasGrant {
+                _ = DeviceAuthStore.storeToken(
+                    deviceId: identity.deviceId,
+                    role: "operator",
+                    token: "owner-device-grant",
+                    scopes: GatewayChannelActor.defaultOperatorConnectScopes,
+                    gatewayID: gatewayID)
+            }
+            let session = WebSocketSessionBox(session: makeControlUIAuthSession(
+                scopes: ["operator.read"], method: "trusted-proxy"))
+            let endpoint = try GatewayConnection.EndpointSnapshot(
+                config: controlUIRoute("wss://claw.invalid"),
+                routeAuthority: 1,
+                deviceAuthGatewayID: gatewayID,
+                openClawIDTransport: .native(session))
+            let connection = GatewayConnection(
+                endpointProvider: { endpoint },
+                supportsSharedEndpointRecovery: false,
+                activationBindingKeyProvider: { nil })
+            let dashboardEndpoint = GatewayConnection.EndpointSnapshot(config: endpoint.config, routeAuthority: nil)
+            try await withControlUIConnection(connection) {
+                _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+                let signed = try await connection.controlUiNativeAuth(
+                    endpoint: dashboardEndpoint, nonce: "nonce", signedAt: 123)
+                let value = try #require(JSONSerialization.jsonObject(with: signed.json) as? [String: Any])
+                #expect(value["auth"] as? [String: String] == [:])
+                #expect(value["scopes"] as? [String] == ["operator.read"])
+                let device = try #require(value["device"] as? [String: Any])
+                #expect(device["id"] as? String == identity.deviceId)
+                #expect(device["nonce"] as? String == "nonce")
+                #expect(signed.isCurrent())
+                #expect(try await connection.controlUiLegacyCredentials(endpoint: endpoint).credentials.isEmpty)
             }
         }
     }

@@ -57,7 +57,6 @@ export function installPollingStallWatchdogHarness() {
       }
       return timer;
     });
-  // Accelerate polling stop grace only; worker admission and execution keep real deadlines.
   const setTimeoutSpy = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementation((fn, delay, ...args) =>

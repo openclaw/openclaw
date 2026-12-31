@@ -28,7 +28,6 @@ export type MockGatewayRequest = {
 
 export type ControlUiMockGatewayInstallOptions = {
   requestHandlers?: Record<string, (params: unknown) => unknown>;
-  /** Run probes after the mock WebSocket is installed, in the same init script. */
   afterInitScript?: string;
 };
 
@@ -51,8 +50,6 @@ export type MockGatewayControls = {
   getRequests: AsyncMethod<ControlUiMockGateway["findRequests"]>;
   getSocketCount: AsyncMethod<ControlUiMockGateway["socketCount"]>;
   getSocketUrls: AsyncMethod<ControlUiMockGateway["socketUrls"]>;
-  /** Without `after`, returns the latest prior match. Use the pre-action scoped
-   * `getRequests(method, match)` count as `after` to wait for the next request. */
   waitForRequest: (
     method: string,
     options?: RequestMatch & { after?: number },
@@ -68,13 +65,13 @@ export type ControlUiMockRequestHandler = (request: {
 type GatewayMethods = {
   closeLatest: (code?: number, reason?: string) => void;
   deliverLatest: (frame: unknown) => void;
-  /** Returns the matching request count captured when deferral is armed. */
   deferNext: (
     method: string,
     match?: Record<string, unknown>,
     options?: { exactParams?: boolean },
   ) => number;
   getSessionRow: (key: string) => ControlUiSessionFixture;
+  setSessionRow: (row: ControlUiSessionFixture) => void;
   rejectDeferred: (
     method: string,
     error?: { code?: string; message?: string; details?: unknown; retryable?: boolean },
@@ -88,6 +85,7 @@ type GatewayMethods = {
   setOperatorScopes: (scopes: string[]) => void;
   setHistoryMessages: (messages: unknown[]) => void;
   setMethodResponse: (method: string, payload: unknown) => void;
+  setMethodDelay: (method: string, delayMs: number | "forever" | null) => void;
   setSessionsListResponse: (payload: MockSessionsListResponse) => void;
   setSessionSharingPolicy: (policy: {
     allowedSessionVisibilities: Array<"shared" | "read-only" | "suggest" | "draft">;
@@ -96,9 +94,13 @@ type GatewayMethods = {
 };
 
 export type ControlUiMockGateway = GatewayMethods & {
-  /** Commit one fixture-owned visibility change without replacing the canonical roster. */
   setSessionVisibility: ReturnType<typeof createControlUiSessionFixtures>["setVisibility"];
   readonly online: boolean;
+  readonly sessionListResponseFacts: {
+    replies: readonly { child: boolean; rows: number }[];
+    truncated: boolean;
+    unavailableReplies: number;
+  };
   requests: MockGatewayRequest[];
   emit: (event: string, payload?: unknown) => void;
   findRequests: (

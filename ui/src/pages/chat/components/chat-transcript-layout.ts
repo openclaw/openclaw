@@ -9,9 +9,15 @@ import type { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 
 export type TranscriptContent = GuardedTranscriptItem | JSX.Element;
 
-export type TranscriptRow<T = unknown> =
+export type TranscriptRow<T = unknown> = {
+  compactActivity?: true;
+  estimatedSize?: number;
+  prewarm?: boolean;
+  streaming?: boolean;
+} & (
   | { kind: "item"; key: string; item: T; revision?: string }
-  | { kind: "content"; key: string; content: TranscriptContent };
+  | { kind: "content"; key: string; content: TranscriptContent }
+);
 
 export type TranscriptLayoutProps = {
   applicationContext?: ApplicationContext;
@@ -19,12 +25,10 @@ export type TranscriptLayoutProps = {
   rows: readonly TranscriptRow[];
   getContent: (index: number) => TranscriptContent;
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
-  overlay: JSX.Element;
   header: JSX.Element;
   scrollElementRef: (element?: Element) => void;
   captureInteractionResize: (event: Event) => void;
   measureRowRefFor: (key: string) => (element?: Element) => void;
-  measureRows: boolean;
   initialPositionPending: () => boolean;
   layout: TranscriptLayoutOwner;
   headerHeight: number;

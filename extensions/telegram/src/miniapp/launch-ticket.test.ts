@@ -1,9 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTelegramMiniAppLaunchTickets } from "./launch-ticket.js";
+import { createTelegramMiniAppLaunchTickets, issueTelegramMiniAppUrl } from "./launch-ticket.js";
 
 describe("Telegram Mini App launch tickets", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("does not issue a ticket when no Mini App origin is available", async () => {
+    const issue = vi.fn(createTelegramMiniAppLaunchTickets().issue);
+    const url = await issueTelegramMiniAppUrl({
+      cfg: {},
+      issue,
+      accountId: "ops",
+      userId: "123",
+      portalId: "p3000",
+    });
+    expect(url).toBeUndefined();
+    expect(issue).not.toHaveBeenCalled();
   });
 
   it("binds one use to the issuing account and owner", () => {

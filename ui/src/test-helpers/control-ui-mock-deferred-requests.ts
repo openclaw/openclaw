@@ -1,4 +1,3 @@
-// Serialized into the page with the mock Gateway. Keep every dependency explicit.
 export function createControlUiMockDeferredRequests<
   TResponse extends { method: string; params?: unknown },
 >(

@@ -71,6 +71,8 @@ describe("extension package PR selection", () => {
     'export type { Value } from "openclaw/plugin-sdk/value";',
     'export type Result = import("openclaw/plugin-sdk/value").Value;',
     'export const load = () => import("openclaw/plugin-sdk/value");',
+    String.raw`export type { Value } from "openclaw/plugin-sdk/\u0076alue";`,
+    String.raw`export type { Value } from "openclaw\u002fplugin-sdk/value";`,
   ])("selects direct public-entry consumers for %s", (source) => {
     const { select } = fixture({
       "extensions/consumer/index.ts": source,
@@ -127,7 +129,6 @@ describe("extension package PR selection", () => {
     expect(selected.mode).toBe("affected");
     expect(selectedPackages(selected)).toEqual(["consumer", ...smoke]);
     expect(missing.reason).toContain("comparison base unavailable in checkout");
-    // Another fetched parent is not the pinned main contribution boundary.
     checkoutGit("fetch", "--no-tags", "--depth=1", "origin", pullHead);
     expect(select(pullHead).mode).toBe("full");
   });

@@ -5,13 +5,11 @@ import type {
 import { normalizeBasePath } from "../app-route-paths.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
-import { isHttpArtifactDownloadUrl } from "./artifact-download.ts";
+import { isHttpArtifactDownloadUrl } from "./artifact-download-url.ts";
 import type { GatewayBrowserClient } from "./gateway.ts";
 
 export type SessionFileDownload = Pick<SessionsFilesDownloadResult, "url" | "filename">;
 
-/** Files chooses and authorizes the bytes; the browser never converts a preview into a download. */
-// Download UI callers own registration of the lazy file-preview catalog.
 export async function downloadSessionFile(
   state: {
     client: GatewayBrowserClient | null;

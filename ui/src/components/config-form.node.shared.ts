@@ -46,37 +46,26 @@ export type ConfigNodeRenderParams = {
   controlIdentity?: unknown;
   structuredDraftOwner?: boolean;
   showLabel?: boolean;
-  /** Description rendered by the surrounding field layout. */
+  ariaLabelledBy?: string;
   descriptionId?: string;
-  /** Compact editors show effective defaults and inline collection controls. */
   compact?: boolean;
   commitOnBlur?: boolean;
-  /** The nearest visible heading, whose name a row's label need not repeat. */
   contextLabel?: string;
-  /** Help of an enclosing object that renders no row of its own. */
   helpContext?: readonly string[];
-  /** The surrounding section heading names this object, and its "?" carries lifted help. */
   sectionRoot?: boolean;
-  /** The long form of a string-or-object setting: with no fields left, the setting is unset. */
   shorthandObject?: boolean;
-  /** This object renders its fields in place: a lone setting, or the only group at its level. */
   inlineObject?: "lone-setting" | "only-group";
-  /** Section shells own the title while collection rows still own help/default metadata. */
   showHeaderMeta?: boolean;
-  /** Keep every nested group of settings closed until it is opened. */
   collapseObjects?: boolean;
-  /** State worth reading without opening a nested group, shown on its summary row. */
+  progressive?: boolean;
   summarizeObject?: (path: Array<string | number>, value: unknown) => JSX.Element;
   searchCriteria?: ConfigSearchCriteria;
   revealSensitive?: boolean;
   maskSensitive?: boolean;
   isSensitivePathRevealed?: (path: Array<string | number>) => boolean;
   onToggleSensitivePath?: (path: Array<string | number>) => void;
-  /** Switches this page to its Raw tab; absent where the page has none. */
   onOpenRaw?: () => void;
-  /** Secret-marked fields hold their edit here and write through their own Save. */
   secretFields?: ConfigSecretFields;
-  /** The form's own Save writes these edits, so a stored secret can be typed over. */
   replaceStoredSecrets?: StoredSecretSources;
   onPatch: (path: Array<string | number>, value: unknown) => boolean | void;
   onRemove?: (path: Array<string | number>) => boolean | void;
@@ -94,6 +83,7 @@ export function configChildRenderOptions(params: ConfigNodeRenderParams) {
     compact: params.compact,
     commitOnBlur: params.commitOnBlur,
     collapseObjects: params.collapseObjects,
+    progressive: params.progressive,
     summarizeObject: params.summarizeObject,
     revealSensitive: params.revealSensitive,
     isSensitivePathRevealed: params.isSensitivePathRevealed,
@@ -112,6 +102,10 @@ export function resolveConfigFieldPresentation(params: ConfigNodeRenderParams) {
     title: configLabelInContext(label, params.contextLabel),
     help,
     showLabel,
+    usingDefault:
+      params.value === undefined &&
+      (params.schema.default !== undefined ||
+        hintForPath(params.path, params.hints)?.inheritedDefault === true),
     placement: params.compact ? undefined : ("column" as const),
     path: params.path,
     helpContext: params.helpContext,
@@ -176,15 +170,11 @@ export function getSensitiveRenderState(params: {
   isSensitivePathRevealed?: (path: Array<string | number>) => boolean;
 }) {
   const isSensitive = hasSensitiveConfigData(params.value, params.path, params.hints);
-  // The server never sends plaintext secrets: a stored secret arrives as the
-  // redaction sentinel. Revealing it would display the sentinel as an editable
-  // value; any edit then overwrites the real credential with mangled text.
   const sentinel = params.value === REDACTED_SENTINEL;
   const isRevealed =
     isSensitive &&
     !sentinel &&
     (params.revealSensitive || (params.isSensitivePathRevealed?.(params.path) ?? false));
-  // The path or hint is sensitive even when it does not hold a value yet.
   const isSensitiveField =
     hintForPath(params.path, params.hints)?.sensitive ||
     isSensitiveConfigPath(configPathKey(params.path));
@@ -196,7 +186,6 @@ export function getSensitiveRenderState(params: {
       !params.revealSensitive &&
       !isRevealed &&
       (params.value === undefined || typeof params.value === "string") &&
-      // An env placeholder such as ${TOKEN} names a variable; it is not a secret to hide.
       !(typeof params.value === "string" && isEnvPlaceholder(params.value)) &&
       (isSensitiveField || isSensitive),
     isRedacted: isSensitive && !isRevealed,

@@ -76,7 +76,6 @@ function* readDelimiters(text: string, scanner: Scanner): Iterable<Delimiter> {
         break;
       case "label":
         if ((char >= "A" && char <= "Z") || char === " ") {
-          // The label is unbounded; only its fixed terminal phrase matters.
           scanner.suffix = (scanner.suffix + char).slice(-"PRIVATE KEY".length);
         } else if (char === "-" && scanner.suffix === "PRIVATE KEY") {
           scanner.phase = "close";
@@ -91,7 +90,6 @@ function* readDelimiters(text: string, scanner: Scanner): Iterable<Delimiter> {
         } else if (++scanner.dashes === 5) {
           scanner.phase = "search";
           scanner.suffix = "";
-          // An unmatched delimiter can share these dashes with the next opener.
           yield {
             kind: scanner.keyword === "BEGIN " ? "begin" : "end",
             start: scanner.start,
@@ -113,7 +111,6 @@ function consumeDelimiter(
     }
     return undefined;
   }
-  // The public expression requires at least one character between delimiters.
   if (delimiter.kind !== "end" || delimiter.start <= state.open.end) {
     return undefined;
   }
@@ -202,8 +199,6 @@ export const PEM_REDACT_MATCHER = {
             }
           },
           finish() {
-            // At a newline boundary only open/closed survives. Compose this earlier
-            // block with the suffix for both possible histories, including overlaps.
             const nextClosed = closed.open ? whenOpen : whenClosed;
             const nextOpen = open.open ? whenOpen : whenClosed;
             whenClosed = nextClosed;

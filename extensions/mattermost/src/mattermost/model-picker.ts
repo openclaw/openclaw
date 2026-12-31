@@ -55,7 +55,6 @@ function splitModelRef(modelRef?: string | null): { provider: string; model: str
     return null;
   }
   const provider = normalizeProviderId(rawProvider);
-  // Mattermost copy should normalize accidental whitespace around the model.
   const model = normalizeOptionalString(match[2]);
   if (!provider || !model) {
     return null;
@@ -92,7 +91,6 @@ function buildButton(params: {
 
   const digest = createHash("sha256").update(JSON.stringify(baseState)).digest("hex").slice(0, 12);
   return {
-    // Mattermost requires action IDs to be unique within a post.
     id: `${ACTION_IDS[baseState.action]}${digest}`,
     text: params.text,
     ...(params.style ? { style: params.style } : {}),
@@ -182,8 +180,11 @@ export async function resolveMattermostModelPickerCurrentModel(params: {
   route: { agentId: string; sessionKey: string };
   data: ModelsProviderData;
   sessionEntry: SessionEntry | undefined;
-}): Promise<string> {
-  const fallback = `${params.data.resolvedDefault.provider}/${params.data.resolvedDefault.model}`;
+}): Promise<string | undefined> {
+  const resolvedDefault = params.data.resolvedDefault;
+  const fallback = resolvedDefault
+    ? `${resolvedDefault.provider}/${resolvedDefault.model}`
+    : undefined;
   try {
     const storePath = resolveStorePath(params.cfg.session?.store, {
       agentId: params.route.agentId,
@@ -199,13 +200,13 @@ export async function resolveMattermostModelPickerCurrentModel(params: {
       sessionEntry,
       sessionKey: params.route.sessionKey,
       parentSessionKey: sessionEntry?.parentSessionKey,
-      defaultProvider: params.data.resolvedDefault.provider,
+      defaultProvider: resolvedDefault?.provider,
       loadSessionEntry,
     });
     if (!override?.model) {
       return fallback;
     }
-    const provider = (override.provider || params.data.resolvedDefault.provider).trim();
+    const provider = (override.provider || resolvedDefault?.provider || "").trim();
     return provider ? `${provider}/${override.model}` : fallback;
   } catch {
     return fallback;
@@ -248,7 +249,7 @@ export function renderMattermostProviderPickerView(params: {
     buildButton({
       action: "list",
       ownerUserId: params.ownerUserId,
-      text: `${provider} (${params.data.byProvider.get(provider)?.size ?? 0})`,
+      text: `${params.data.providerNames?.get(provider) ?? provider} (${params.data.byProvider.get(provider)?.size ?? 0})`,
       provider,
       page: 1,
       style: provider === currentProvider ? "primary" : "default",
@@ -346,7 +347,7 @@ export function renderMattermostModelsPickerView(params: {
 
   return {
     text: [
-      `Models (${provider}) - ${models.length} available`,
+      `Models (${params.data.providerNames?.get(provider) ?? provider}) - ${models.length} available`,
       formatCurrentModelLine(params.currentModel),
       `Page ${page}/${totalPages}`,
       "Select a model to switch immediately.",

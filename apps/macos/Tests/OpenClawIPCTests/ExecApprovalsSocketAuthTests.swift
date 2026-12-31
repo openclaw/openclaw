@@ -1,9 +1,65 @@
+import CryptoKit
 import Foundation
 import OpenClawKit
 import Testing
 @testable import OpenClaw
 
 struct ExecApprovalsSocketAuthTests {
+    @Test
+    func `only authenticated format checks confirm the writer without prompting or running`() async throws {
+        let root = temporaryDirectoryForTests().appendingPathComponent(String(UUID().uuidString.prefix(12)))
+        try FileManager().createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager().removeItem(at: root) }
+        let socketPath = root.appendingPathComponent("exec.sock").path
+        let server = ExecApprovalsSocketServer(
+            socketPath: socketPath,
+            token: "test-token",
+            onPrompt: { _ in
+                Issue.record("format check requested approval")
+                return .deny
+            },
+            onExec: { _ in
+                Issue.record("format check executed a command")
+                return ExecHostResponse(type: "exec-res", id: "test", ok: false, payload: nil, error: nil)
+            },
+            onUnexpectedStop: { _ in })
+        do {
+            try #require(await server.start())
+            for (format, token, expected) in [
+                ("sha256:cwd-argv:v2:", "test-token", true),
+                ("sha256:cwd-argv:v1:", "test-token", false),
+                ("sha256:cwd-argv:v2:", "wrong", false),
+            ] {
+                let json = try #require(String(data: JSONEncoder().encode(format), encoding: .utf8))
+                let nonce = UUID().uuidString
+                let ts = Int(Date().timeIntervalSince1970 * 1000)
+                let mac = HMAC<SHA256>.authenticationCode(
+                    for: Data("\(nonce):\(ts):\(json)".utf8),
+                    using: SymmetricKey(data: Data(token.utf8)))
+                let request = ExecHostSocketRequest(
+                    type: "exec-approval-format",
+                    id: UUID().uuidString,
+                    nonce: nonce,
+                    ts: ts,
+                    hmac: mac.map { String(format: "%02x", $0) }.joined(),
+                    requestJson: json)
+                let response = try await ExecApprovalsSocketTestSupport.roundTrip(
+                    socketPath: socketPath, message: request, response: ExecHostResponse.self)
+                #expect(response.id == request.id)
+                #expect(response.ok == expected)
+                if token == "wrong" {
+                    #expect(response.error?.reason == "hmac")
+                } else {
+                    #expect(response.type == "exec-approval-format-res")
+                }
+            }
+        } catch {
+            await server.stop().value
+            throw error
+        }
+        await server.stop().value
+    }
+
     @Test
     func `timing safe hex compare matches equal strings`() {
         #expect(timingSafeHexStringEquals(String(repeating: "a", count: 64), String(repeating: "a", count: 64)))
@@ -21,8 +77,8 @@ struct ExecApprovalsSocketAuthTests {
         #expect(!timingSafeHexStringEquals(String(repeating: "a", count: 64), "deadbeef"))
     }
 
-    @Test
-    func `minimum timestamp is rejected before authentication without overflow`() async throws {
+    @Test(arguments: [false, true])
+    func `minimum timestamp is rejected before authentication without overflow`(atRequestLimit: Bool) async throws {
         #expect(!execHostTimestampIsFresh(nowMs: 1_700_000_000_000, requestMs: Int.min))
         let root = try ExecApprovalsSocketTestSupport.makeRoot()
         defer { try? FileManager().removeItem(at: root) }
@@ -32,15 +88,21 @@ struct ExecApprovalsSocketAuthTests {
             try #require(await server.start())
             let payload = try JSONEncoder().encode(ExecHostRequest(command: ["/usr/bin/true"]))
             let requestJson = try #require(String(data: payload, encoding: .utf8))
+            var message = ExecHostSocketRequest(
+                type: "exec",
+                id: "timestamp-test",
+                nonce: "nonce",
+                ts: Int.min,
+                hmac: "unauthenticated",
+                requestJson: requestJson)
+            if atRequestLimit {
+                let overhead = try JSONEncoder().encode(message).count
+                message.requestJson += String(repeating: " ", count: 1_048_576 - overhead)
+                #expect(try JSONEncoder().encode(message).count == 1_048_576)
+            }
             let response = try await ExecApprovalsSocketTestSupport.roundTrip(
                 socketPath: socketPath,
-                message: ExecHostSocketRequest(
-                    type: "exec",
-                    id: "timestamp-test",
-                    nonce: "nonce",
-                    ts: Int.min,
-                    hmac: "unauthenticated",
-                    requestJson: requestJson),
+                message: message,
                 response: ExecHostResponse.self)
             #expect(response.type == "exec-res")
             #expect(response.id == "timestamp-test")

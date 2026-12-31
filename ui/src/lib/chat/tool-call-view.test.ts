@@ -34,8 +34,22 @@ it.each([
   ["edit", { oldText: "a", newText: "b" }, "generic"],
   ["apply_patch", {}, "generic"],
   ["fetch", {}, "generic"],
+  ["mcp__openclaw__apply_patch", { changes: [{ path: "a", kind: "update", diff: "+x" }] }, "edit"],
+  ["mcp__openclaw__tool_call", { id: "exec", args: { command: "ls" } }, "command"],
 ] as const)("classifies %s with args %o as %s", (name, args, kind) => {
   expect(resolve(name, args).kind).toBe(kind);
+});
+
+it("uses the reported exec host ahead of the requested SSH name", () => {
+  const args = { command: "hostname", node: "ssh:Lab" };
+  expect(resolve("exec", args).target).toBe("SSH · Lab");
+  expect(resolve("node_exec", { command: "hostname" }, { nodeId: "ssh:Lab" }).target).toBe(
+    "SSH · Lab",
+  );
+  expect(resolve("gateway_exec", { command: "hostname" }, { host: "gateway" }).target).toBe(
+    "Local",
+  );
+  expect(resolve("exec", args, { host: "gateway" }).target).toBe("Local");
 });
 
 it("unwraps shell commands", () => {

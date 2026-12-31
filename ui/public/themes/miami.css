@@ -1,9 +1,4 @@
-/* Miami palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="miami"] {
-  /*
-   * Accent — hot magenta and cyan on violet-black.
-   */
   --ring: #f472b6;
   --accent: #f472b6;
   --accent-hover: #f78fc5;
@@ -54,9 +49,6 @@
 }
 
 :root[data-theme="miami-light"] {
-  /*
-   * Accent — deep magenta on lightly tinted daylight.
-   */
   --ring: #b0246f;
   --accent: #b0246f;
   --accent-hover: #971d5e;
@@ -76,7 +68,6 @@
   --card-foreground: #241c2b;
   --card-highlight: rgba(60, 30, 60, 0.02);
   --popover-foreground: #241c2b;
-  --session-hovercard-surface: var(--card);
 
   --text: #3c3244;
   --text-strong: #241c2b;

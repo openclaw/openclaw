@@ -19,7 +19,6 @@ export type WorkerLocalMcpCall = (
   signal?: AbortSignal,
 ) => Promise<McpResult>;
 
-/** Only an admitted tool handle crosses the private, turn-scoped supervisor pipe. */
 export function createWorkerLocalMcpClient(
   turnId: string,
   write: (message: WorkerProcessMessage) => Promise<void>,

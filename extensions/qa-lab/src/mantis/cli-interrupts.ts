@@ -25,16 +25,11 @@ function requestMantisShutdownGrace(): void {
     return;
   }
   try {
-    // scripts/run-node.mts owns the matching bounded launcher contract. The
-    // lane charges interruption-to-cleanup time to that same cleanup budget;
-    // the extra grace leaves time for error.txt and stderr after cleanup.
     process.send({
       graceMs: MANTIS_WORKTREE_CLEANUP_TIMEOUT_MS + MANTIS_INTERRUPT_REPORTING_GRACE_MS,
       type: RUN_NODE_SHUTDOWN_GRACE_MESSAGE_TYPE,
     });
-  } catch {
-    // Direct CLI entrypoints have no IPC parent; Mantis still owns its cleanup.
-  }
+  } catch {}
 }
 
 function isExpectedMantisInterrupt(
@@ -85,8 +80,6 @@ export async function runWithMantisCliInterrupts(
   const onSigterm = () => interrupt("SIGTERM");
   const onSighup = () => interrupt("SIGHUP");
 
-  // Mantis commands own detached POSIX process groups, so retain repeated
-  // signal ownership until AbortSignal cleanup finishes.
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
   process.on("SIGHUP", onSighup);
