@@ -6324,3 +6324,29 @@ tsdown heap, host load, elapsed time, total child CPU and maximum process RSS.
 RSS is not aggregate VM memory. Summaries report median, p95 and min/max; with
 five samples, p95 is the observed maximum. Keep source and host limits fixed,
 run serially, and investigate any 20% regression before continuing.
+
+## Gateway responsiveness during `models.list`
+
+`models-list-responsiveness-measure.mjs` starts a loopback Gateway with 1,000
+synthetic models and probes `/healthz` and the `health` RPC while it lists them.
+Run `pnpm build:runtime` in both checkouts first; it needs an idle Linux host.
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/models-list-responsiveness-measure.mjs \
+  --baseline <checkout> --candidate <checkout> [--runs 6] [--warm 5] \
+  [--view provider-config] [--no-control-ui] [--auth none] [--replace]
+```
+
+The first list of each Gateway is cold. Warm lists send `refresh: true`, because a
+plain repeat can skip the scan. Latency counts from the scheduled time, and CPU
+covers exactly 3 s from each request. `NODE_OPTIONS` reaches the Gateway.
+
+Acceptance: for warm lists, the candidate medians of the worst `/healthz` and of
+the worst `health` RPC latency are at most 80% of baseline, at least 50 ms lower,
+and lower in 5 of 6 pairs. Lists are identical, no probe fails, and list duration,
+main-thread time and RSS stay less than 20% worse.
+
+`--replace` instead swaps one model in the config five times. Ordinary reads and
+refreshes share one connection, so replies are judged in the order they were sent.
+Each reply is the complete old or new list or a retryable error, no old list follows
+a new one, and in every round a refresh crosses the announced switch.
