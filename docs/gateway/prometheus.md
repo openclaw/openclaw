@@ -34,7 +34,6 @@ For traces, logs or OTLP push, see [OpenTelemetry export](/gateway/opentelemetry
         ```json5
         {
           plugins: {
-            allow: ["diagnostics-prometheus"],
             entries: {
               "diagnostics-prometheus": { enabled: true },
             },
@@ -51,6 +50,9 @@ For traces, logs or OTLP push, see [OpenTelemetry export](/gateway/opentelemetry
         ```
       </Tab>
     </Tabs>
+
+    If using `plugins.allow`, add `diagnostics-prometheus`.
+
   </Step>
   <Step title="Restart the Gateway">
     ```bash
