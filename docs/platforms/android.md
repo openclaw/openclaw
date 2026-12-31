@@ -123,6 +123,8 @@ See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` a
 
 The app shows a persistent notification and reconnects on launch. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
+During a prolonged outage, the selected Gateway waits five to eight seconds between failed reconnect attempts while the app is visible. In the background, and for other paired Gateways, retries keep longer waits to reduce battery and network use. A slow connection attempt can still take longer than the retry wait.
+
 ### 4. Approve pairing (CLI)
 
 On the Gateway machine:
