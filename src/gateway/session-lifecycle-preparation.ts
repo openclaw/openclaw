@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
@@ -5,6 +6,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import { isEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { worktreePathExists } from "../agents/worktrees/git.js";
 import { prepareSessionEntryMutationDatabases } from "../config/sessions/session-accessor.entry-mutation.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -40,6 +42,7 @@ import {
 } from "./session-sharing-preparation.js";
 import type { SessionFactsRequest } from "./session-sharing-target.types.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import { createSessionWorktreeBinding } from "./session-worktree-binding.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 type PreparedLifecycleTarget = {
@@ -563,30 +566,44 @@ export async function ensureSessionWorkspaceForPlacement(params: {
           "Worker execution needs a session-owned workspace; create a managed-workspace session rather than dropping the current workspace.",
         );
       }
+      let prepared: PreparedGatewaySessionLifecycle;
       if (params.reuseOnly) {
         const { managedWorktrees } = await loadWorkerPlacementSessionRuntimeModule();
         const live = await managedWorktrees.findLiveByOwner("session", target.canonicalKey);
-        if (!live || !(await worktreePathExists(live.path))) {
+        if (
+          !live ||
+          !(await worktreePathExists(live.path)) ||
+          !(await isEmptyWorktreeSource({
+            env: process.env,
+            ownerId: target.canonicalKey,
+            repoRoot: live.repoRoot,
+            signal: params.signal,
+            commitGuard: params.assertCurrent,
+          }))
+        ) {
           return entry;
         }
-      }
-      const prepared = await prepareSessionWorktree({
-        cfg: params.cfg,
-        target: { ...target, key: target.canonicalKey, entry },
-        workspace: { kind: "empty" },
-        runSetupScript: false,
-        signal: params.signal,
-        commitGuard: params.assertCurrent,
-      });
-      if (!prepared.ok) {
-        throw new Error(prepared.error.message);
-      }
-      if (params.reuseOnly && prepared.value.rollback) {
-        await prepared.value.rollback();
-        return entry;
+        prepared = {
+          spawnedCwd: live.path,
+          sessionRoot: await fs.realpath(live.path),
+          worktree: createSessionWorktreeBinding(live, live.repoRoot, entry.worktree),
+        };
+      } else {
+        const result = await prepareSessionWorktree({
+          cfg: params.cfg,
+          target: { ...target, key: target.canonicalKey, entry },
+          workspace: { kind: "empty" },
+          runSetupScript: false,
+          signal: params.signal,
+          commitGuard: params.assertCurrent,
+        });
+        if (!result.ok) {
+          throw new Error(result.error.message);
+        }
+        prepared = result.value;
       }
       return await commitPreparedSessionWorkspace({
-        prepared: prepared.value,
+        prepared,
         signal: params.signal,
         onCommitted: params.onCommitted,
         target: { ...target, sessionKey: target.canonicalKey },

@@ -989,7 +989,7 @@ test.each(["failed", "reclaimed"] as const)(
   },
 );
 
-test.each(["live", "removed", "deleted from disk"] as const)(
+test.each(["live", "removed", "deleted from disk", "retired while preparing"] as const)(
   "a returning session rebinds only a %s worktree to its active placement",
   async (checkout) => {
     const { storePath } = await createSessionStoreDir();
@@ -1028,8 +1028,21 @@ test.each(["live", "removed", "deleted from disk"] as const)(
         reason: "test-cleanup",
         allowSnapshotLoss: true,
       });
-    } else {
+    } else if (checkout === "deleted from disk") {
       await fs.rm(live.path, { recursive: true, force: true });
+    } else {
+      ownedWorktrees.add(live.id);
+      const prepareWorktree = sessionWorktreePreparation.prepareSessionWorktree;
+      vi.spyOn(sessionWorktreePreparation, "prepareSessionWorktree").mockImplementation(
+        async (params) => {
+          await managedWorktrees.remove({
+            id: live.id,
+            reason: "test-cleanup",
+            allowSnapshotLoss: true,
+          });
+          return await prepareWorktree(params);
+        },
+      );
     }
     if (unrelated) {
       await config.writeConfigFile({
@@ -1076,7 +1089,16 @@ test.each(["live", "removed", "deleted from disk"] as const)(
       return resolved.workspace;
     });
 
-    if (checkout === "live") {
+    if (checkout === "retired while preparing") {
+      const settled = await Promise.allSettled([turn]);
+      expect(
+        await managedWorktrees.findLiveByOwner("session", "agent:main:required-unrelated"),
+      ).toMatchObject({ id: unrelated?.id });
+      expect(settled[0]).toEqual({
+        status: "fulfilled",
+        value: { kind: "local", path: live.path },
+      });
+    } else if (checkout === "live") {
       await expect(turn).resolves.toEqual({ kind: "local", path: live.path });
     } else {
       await expect(turn).rejects.toThrow("dispatch requires a session-owned workspace");
