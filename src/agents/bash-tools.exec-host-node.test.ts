@@ -1727,8 +1727,9 @@ describe("executeNodeHostCommand", () => {
       await runNode({ timeoutSec });
       expectSystemRunInvoke({ invokeDeadlineMs, invokeWaitMs, runTimeoutMs });
       const prepare = requireGatewayCommand("system.run.prepare");
-      expect(prepare.params?.timeoutMs).toBeUndefined();
       expect(prepare.options.timeoutMs).toBe(15_000);
+      expect(prepare.params?.timeoutMs).toBe(prepare.options.timeoutMs);
+      expect(prepare.params?.params).not.toHaveProperty("timeoutMs");
     },
   );
 

@@ -184,7 +184,7 @@ export async function resolveNextResponsesEncryptedContentAttempt<
     : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
-const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
+export const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
 
 type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
 
@@ -224,11 +224,19 @@ function mergeResponsesSseTextDeltas(
   return true;
 }
 
-function* decodeResponsesSseEvents(
+export function* decodeResponsesSseEvents(
   response: Response,
+  framing?: { done: boolean; unterminated: boolean },
 ): Generator<unknown, void, ReadableStreamReadResult<Uint8Array>> {
   let firstFrame = true;
-  const decoder = decodeSseFrames((frame) => frame);
+  const decoder = decodeSseFrames(
+    framing
+      ? (frame, terminated) => {
+          framing.unterminated = !terminated;
+          return frame;
+        }
+      : (frame) => frame,
+  );
   for (let next = decoder.next(); !next.done;) {
     if (next.value === undefined) {
       next = decoder.next(yield undefined);
@@ -276,6 +284,9 @@ function* decodeResponsesSseEvents(
         continue;
       }
       if (data === "[DONE]") {
+        if (framing) {
+          framing.done = true;
+        }
         return;
       }
       let event: unknown;

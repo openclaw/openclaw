@@ -7,6 +7,7 @@
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -18,6 +19,10 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import {
+  runWithChildDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   createExecRequestOwner,
@@ -57,6 +62,7 @@ type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Pr
 
 export type OwedWake = {
   owed: Owed;
+  diagnosticTrace?: DiagnosticTraceContext;
   /** Whose permission the turn needs. One requester's results always keep their order. */
   requester: string;
   /**
@@ -164,8 +170,10 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       standIn,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(requestOwners, () =>
-        withhold(wake.owed, stopCause(requestOwners)),
+      releaseRequest: holdExecRequestOwners(
+        requestOwners,
+        () => withhold(wake.owed, stopCause(requestOwners)),
+        gateway,
       ),
     });
   }
@@ -244,7 +252,12 @@ async function wakeOnce(
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
     }
-    const turn = runTurn(head, target);
+    if (gateway.aborted) {
+      return finish(waiting, head, false);
+    }
+    const turn = runWithChildDiagnosticTraceContext(head.diagnosticTrace, () =>
+      runTurn(head, target),
+    );
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;
@@ -466,12 +479,13 @@ const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
 
 const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
 
-const isStopped = (item: Waiting) =>
-  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
+const isStoppedOwner = ({ signal }: ExecRequestOwner) =>
+  signal.aborted && !isAgentRunRestartAbortReason(signal.reason);
+
+const isStopped = (item: Waiting) => isWithdrawn(item) || ownersOf(item).some(isStoppedOwner);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
-  resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
-  "user-stop";
+  resolveStoppedResultEndCause(owners.find(isStoppedOwner)?.signal.reason) ?? "user-stop";
 
 async function end(
   waiting: Waiting[],
