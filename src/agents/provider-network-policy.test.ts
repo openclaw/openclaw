@@ -85,6 +85,34 @@ describe("withModelProviderNetworkRemediation local refusal", () => {
     expect(remediated).toBe(error);
   });
 
+  it.each(["ETIMEDOUT", "ECONNREFUSED"] as const)(
+    "keeps guidance generic when a socket outside the configured endpoint fails with %s beside a loopback refusal",
+    (outsideCode) => {
+      const refused = Object.assign(new Error("connect ECONNREFUSED ::1:45000"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+        address: "::1",
+        port: 45000,
+      });
+      const outside = Object.assign(new Error(`connect ${outsideCode} 93.184.216.34:45000`), {
+        code: outsideCode,
+        syscall: "connect",
+        address: "93.184.216.34",
+        port: 45000,
+      });
+      const error = Object.assign(new TypeError("fetch failed"), {
+        cause: new AggregateError([refused, outside], ""),
+      });
+      expect(
+        withModelProviderNetworkRemediation(error, {
+          baseUrl: "http://localhost:45000/v1",
+          providerId: "proofsrv",
+          url: "http://localhost:45000/v1/chat/completions",
+        }),
+      ).toBe(error);
+    },
+  );
+
   it("marks a localhost refusal when every address-family attempt refuses", () => {
     const refusedV6 = Object.assign(new Error("connect ECONNREFUSED ::1:45000"), {
       code: "ECONNREFUSED",

@@ -22,12 +22,16 @@ vi.mock("node:dns/promises", async (importOriginal) => {
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 // mock-isolation: Exercise the real guarded transport with deterministic external HTTP responses.
-vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {}, dispatch: vi.fn() }),
-  createHttp1EnvHttpProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
-  createHttp1ProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
-  loadUndiciRuntimeDeps: () => ({ fetch: mocks.fetch }),
-}));
+vi.mock("../infra/net/undici-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/net/undici-runtime.js")>();
+  return {
+    ...actual,
+    createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {}, dispatch: vi.fn() }),
+    createHttp1EnvHttpProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
+    createHttp1ProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
+    loadUndiciRuntimeDeps: () => ({ fetch: mocks.fetch }),
+  };
+});
 // mock-isolation: This transport suite controls OAuth results; credential storage has separate proof.
 vi.mock("./mcp-oauth.js", () => ({
   resolveMcpOAuthAccessToken: mocks.token,

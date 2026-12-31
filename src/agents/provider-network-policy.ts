@@ -151,18 +151,25 @@ export function withModelProviderNetworkRemediation(
     params.baseUrl
   ) {
     const baseUrl = params.baseUrl;
-    const endpointAttempts = collectNestedErrorCandidates(error)
+    const socketAttempts = collectNestedErrorCandidates(error)
       .map(asOptionalRecord)
       .filter(
         (candidate): candidate is Record<string, unknown> =>
-          candidate !== undefined && refusalTargetsConfiguredEndpoint(candidate, baseUrl),
+          candidate !== undefined &&
+          typeof candidate.port === "number" &&
+          Number.isFinite(candidate.port) &&
+          typeof candidate.address === "string",
       );
+    const endpointAttempts = socketAttempts.filter((candidate) =>
+      refusalTargetsConfiguredEndpoint(candidate, baseUrl),
+    );
     const refusalRecord = endpointAttempts.find(
       (candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED",
     );
     if (
       refusalRecord &&
-      endpointAttempts.every((candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED")
+      socketAttempts.length === endpointAttempts.length &&
+      socketAttempts.every((candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED")
     ) {
       const message =
         typeof refusalRecord.message === "string" && refusalRecord.message.trim()
