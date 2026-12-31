@@ -144,7 +144,8 @@ vi.mock("../../config/config.js", async () => {
 });
 
 // mock-isolation: Validation fixtures do not read live session delivery metadata.
-vi.mock("../../cron/delivery-preview.js", () => ({
+vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
   resolveCronDeliveryFailurePreview: async () => undefined,
   resolveCronDeliveryPreview,
   resolveCronDeliveryPreviews,

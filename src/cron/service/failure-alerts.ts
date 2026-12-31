@@ -37,6 +37,7 @@ import {
   resolveCronPlanChannel,
   resolveFailureDestination,
 } from "../delivery-plan.js";
+import type { CronReportDestination } from "../delivery-target-validation.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines, cronRefusalDetail } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../host-refusal.js";
@@ -501,6 +502,77 @@ export function prepareDeclaredFailureAlert(
     : { failureAlert };
 }
 
+export function resolveFailureReportSnapshotPlan(
+  state: Parameters<typeof resolveFailureAlertRoute>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  requested: CronJobPatch,
+) {
+  const destination = next.delivery?.failureDestination;
+  if (requested.delivery?.failureDestination?.mode !== "announce" || !destination) {
+    return undefined;
+  }
+  const nestedRoute = (job: CronStoredJob) =>
+    resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false);
+  if (nestedRoute(previous)?.mode !== "webhook") {
+    return undefined;
+  }
+  if (
+    next.failureAlert &&
+    (next.failureAlert.channel !== undefined ||
+      next.failureAlert.to !== undefined ||
+      (next.failureAlert.mode === "webhook" &&
+        resolveFailureAlertRoute(state, next, undefined, false)?.mode === "webhook"))
+  ) {
+    return undefined;
+  }
+  const defaults = resolveCronDeliveryDefaultsScope(
+    state.deps.cronConfig,
+    next,
+    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+  );
+  const inherited = resolveCronFailureAlertDefaults(defaults);
+  const unroutableWebhook =
+    inherited?.mode === "webhook" &&
+    ![inherited.to, destination.to].some((to) => normalizeHttpWebhookUrl(to));
+  if (
+    nestedRoute(next)?.mode !== "webhook" &&
+    !(
+      unroutableWebhook &&
+      !destination.to &&
+      (!destination.channel || destination.channel === "last")
+    )
+  ) {
+    return undefined;
+  }
+  const report = resolveCronDeliveryPlan(next, defaults);
+  if (report.mode !== "announce") {
+    throw new TypeError(
+      "cron failure destination requires an active report route or an explicit chat destination when switching from webhook to announce",
+    );
+  }
+  return {
+    ...report,
+    channel: destination.channel ?? report.channel,
+    to: destination.to ?? report.to,
+    accountId: Object.hasOwn(destination, "accountId") ? destination.accountId : report.accountId,
+    threadId: Object.hasOwn(destination, "threadId") ? destination.threadId : report.threadId,
+  };
+}
+
+export function applyFailureReportSnapshot(job: CronStoredJob, report: CronReportDestination) {
+  const destination = job.delivery?.failureDestination;
+  if (!destination) {
+    throw new Error("cron: failure report snapshot has no destination");
+  }
+  const clearThread = Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
+  Object.assign(destination, {
+    mode: "announce",
+    ...report,
+    threadId: clearThread ? undefined : report.threadId,
+  });
+}
+
 export function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -532,26 +604,38 @@ export function retargetFailureDelivery(
   }
   const alert = patch.failureAlert;
   if (previous.failureAlert && next.failureAlert) {
-    const before =
-      previous.failureAlert.mode ??
-      resolveFailureAlertRoute(state, previous, undefined, false)?.mode;
-    const after =
-      next.failureAlert.mode ?? resolveFailureAlertRoute(state, next, undefined, false)?.mode;
-    if (before !== after) {
+    const before = resolveFailureAlertRoute(state, previous, undefined, false)?.mode;
+    const after = resolveFailureAlertRoute(state, next, undefined, false)?.mode;
+    const changedTransport = before !== after;
+    const clearedUnroutableWebhook =
+      previous.failureAlert.mode === "webhook" &&
+      next.failureAlert.mode !== "webhook" &&
+      before === "announce" &&
+      after === "announce";
+    if (changedTransport || clearedUnroutableWebhook) {
       const failureAlert: CronJobPatch["failureAlert"] = { ...alert };
       if (
+        changedTransport &&
         (!alert || !("to" in alert)) &&
         next.failureAlert.to !== undefined &&
         (after !== "webhook" || !normalizeHttpWebhookUrl(next.failureAlert.to))
       ) {
         failureAlert.to = null;
       }
-      if ((!alert || !("threadId" in alert)) && next.failureAlert.threadId !== undefined) {
+      if (
+        changedTransport &&
+        (!alert || !("threadId" in alert)) &&
+        next.failureAlert.threadId !== undefined
+      ) {
         failureAlert.threadId = null;
       }
-      if (before === "webhook") {
+      if (before === "webhook" || clearedUnroutableWebhook) {
         for (const field of ["channel", "accountId"] as const) {
-          if ((!alert || !(field in alert)) && next.failureAlert[field] !== undefined) {
+          if (
+            (field === "accountId" || !clearedUnroutableWebhook) &&
+            (!alert || !(field in alert)) &&
+            next.failureAlert[field] !== undefined
+          ) {
             failureAlert[field] = null;
           }
         }
@@ -585,45 +669,8 @@ export function retargetFailureDelivery(
         }
       }
     }
-    const jobOwnsTransport =
-      next.failureAlert &&
-      (next.failureAlert.channel !== undefined ||
-        next.failureAlert.to !== undefined ||
-        (next.failureAlert.mode === "webhook" &&
-          resolveFailureAlertRoute(state, next, undefined, false)?.mode === "webhook"));
-    if (before === "webhook" && nested?.mode === "announce" && !jobOwnsTransport) {
-      const defaults = resolveCronDeliveryDefaultsScope(
-        state.deps.cronConfig,
-        next,
-        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-      );
-      const inherited = resolveCronFailureAlertDefaults(defaults);
-      const unroutableWebhook =
-        inherited?.mode === "webhook" &&
-        ![inherited.to, destination.to].some((to) => normalizeHttpWebhookUrl(to));
-      const needsReport =
-        nestedMode(next) === "webhook" ||
-        (unroutableWebhook &&
-          !destination.to &&
-          (!destination.channel || destination.channel === "last"));
-      if (needsReport) {
-        const report = resolveCronDeliveryPlan(next, defaults);
-        if (report.mode !== "announce" || !report.to) {
-          throw new Error(
-            "cron failure destination requires a report recipient or an explicit chat destination when switching from webhook to announce",
-          );
-        }
-        for (const field of ["channel", "to", "accountId"] as const) {
-          if (!Object.hasOwn(destination, field)) {
-            destination[field] = report[field];
-          }
-        }
-        if (!Object.hasOwn(destination, "threadId") && destination.accountId === report.accountId) {
-          destination.threadId = report.threadId;
-        }
-      }
-    }
   }
+
   const direct =
     (clearNested || clearAlert) &&
     next.delivery &&

@@ -3,6 +3,7 @@ import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getRuntimeVisibleChannelPlugin } from "../infra/outbound/runtime-visible-channels.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import {
@@ -13,6 +14,7 @@ import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import {
   cronChatTarget,
+  type CronReportDestination,
   type CronDeliveryChannelRead,
   hasExplicitCronDeliveryTarget,
 } from "./delivery-target-validation.js";
@@ -29,10 +31,43 @@ import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
   hasCanonicalCronDeliveryMode,
 } from "./store/delivery-codec.js";
-import type { CronDeliveryPreview, CronStoredJob } from "./types.js";
+import type { CronDeliveryPlan, CronDeliveryPreview, CronStoredJob } from "./types.js";
 
 type CronDeliveryPreviewJob = Pick<CronStoredJob, "delivery" | "payload" | "sessionTarget"> &
   Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation" | "createdActor">>;
+
+export async function resolveCronReportDestination(params: {
+  cfg: OpenClawConfig;
+  defaultAgentId?: string;
+  job: CronStoredJob;
+  plan: CronDeliveryPlan;
+}): Promise<CronReportDestination> {
+  const agentId = tryResolveCronJobEffectiveAgentId(
+    params.job,
+    params.defaultAgentId ?? tryResolveAmbientOwnerAgentId(params.cfg),
+  );
+  if (!agentId) {
+    throw new TypeError(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
+  }
+  const resolved = await resolveDeliveryTarget(
+    params.cfg,
+    agentId,
+    cronChatTarget(params.job, params.plan),
+    { dryRun: true },
+  );
+  if (!resolved.ok) {
+    throw new TypeError(
+      "cron failure destination could not resolve the report chat: " +
+        formatErrorMessage(resolved.error),
+    );
+  }
+  return {
+    channel: resolved.channel,
+    to: resolved.to,
+    accountId: resolved.accountId ?? DEFAULT_ACCOUNT_ID,
+    threadId: resolved.threadId,
+  };
+}
 
 function formatTarget(channel?: string, to?: string | null, threadId?: string | number): string {
   if (!channel) {

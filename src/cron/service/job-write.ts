@@ -19,6 +19,7 @@ import {
   assertCronHostExecutionAllowed,
   type CronAddOptions,
   type CronDeliveryReader,
+  type CronPreparedDelivery,
   type CronServiceState,
 } from "./state.js";
 import {
@@ -35,16 +36,20 @@ export type CronJobWrite<T> = {
   configuredChannels?: readonly string[];
   deliveryChannel?: CronAddOptions["deliveryChannel"];
   deliveryRead?: { job: CronStoredJob; read: CronDeliveryReader };
-  prepareDelivery?: (previous: CronStoredJob, next: CronStoredJob, lastChannel?: string) => void;
+  prepareDelivery?: (
+    previous: CronStoredJob,
+    next: CronStoredJob,
+    lastChannel?: string,
+    failureDestination?: CronPreparedDelivery["failureDestination"],
+  ) => void;
   validateJob?: CronAddOptions["validateJob"];
   checkDeclarationMatch?: CronAddOptions["checkDeclarationMatch"];
   onPlanRejected?: CronAddOptions["onPlanRejected"];
   commit: (plan: CronJobMutationPlan, snapshot: CronJobMutationSnapshot) => Promise<T>;
 };
 
-type WriteFacts = {
+type WriteFacts = CronPreparedDelivery & {
   expected?: { id: string; revision: string };
-  lastChannel?: string;
   confirmed?: CronJobMutationSnapshot["confirmedChannels"];
 };
 
@@ -91,10 +96,11 @@ export async function runCronJobMutation<T>(
   let step;
   if ("read" in first) {
     const { write, expected } = first;
-    const lastChannel = await first.read((read) => {
+    const delivery = await first.read((read) => {
       write.deliveryChannel = read;
     });
-    step = await locked(state, () => select(write, { lastChannel, expected }));
+    const prepared = typeof delivery === "object" ? delivery : { lastChannel: delivery };
+    step = await locked(state, () => select(write, { ...prepared, expected }));
   } else {
     step = first;
   }
@@ -167,7 +173,8 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
       },
       facts?.confirmed
         ? undefined
-        : (previous, next) => write.prepareDelivery?.(previous, next, facts?.lastChannel),
+        : (previous, next) =>
+            write.prepareDelivery?.(previous, next, facts?.lastChannel, facts?.failureDestination),
     );
     if (facts?.expected && plan.job?.id !== facts.expected.id) {
       throw new CronJobsStoreChangedError(source.storeKey);

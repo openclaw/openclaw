@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { CronConfig } from "../config/types.cron.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
+import { resolveCronReportDestination } from "./delivery-preview.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -60,6 +62,19 @@ type TopicCase = {
   alertDestination?: CronStoredJob["failureAlert"];
   marker?: boolean;
 };
+
+function snapshotConfig(cronConfig: CronConfig): OpenClawConfig {
+  return {
+    cron: cronConfig,
+    channels: {
+      telegram: {
+        botToken: "test-telegram-token",
+        accounts: { "report-account": { botToken: "test-report-token" } },
+      },
+      slack: { botToken: "test-slack-token", appToken: "test-slack-app-token" },
+    },
+  };
+}
 
 const cases: TopicCase[] = [
   {
@@ -295,8 +310,8 @@ const cases: TopicCase[] = [
       failureAlert: { mode: "webhook", to: "https://example.test/global" },
     },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: primary,
-    destination: { ...primary, accountId: undefined },
+    expected: { ...primary, accountId: "default" },
+    destination: { ...primary, accountId: "default" },
   },
   {
     name: "inherit the webhook URL when a job alert keeps its former chat channel",
@@ -608,7 +623,35 @@ const cases: TopicCase[] = [
     initial: { delivery: nestedWebhook },
     config: { failureAlert: { mode: "webhook", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: primary,
+    expected: { ...primary, accountId: "default" },
+  },
+  {
+    name: "keep the active chat topic when clearing a URL-less job webhook mode",
+    initial: {
+      delivery: primary,
+      failureAlert: {
+        mode: "webhook",
+        channel: "telegram",
+        threadId: 41,
+        accountId: "unused-webhook-account",
+      },
+    },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "keep a replacement account when clearing a URL-less job webhook mode",
+    initial: {
+      delivery: primary,
+      failureAlert: {
+        mode: "webhook",
+        channel: "telegram",
+        threadId: 41,
+        accountId: "unused-webhook-account",
+      },
+    },
+    patch: { failureAlert: { mode: "announce", accountId: "chat-account" } },
+    expected: { to: a, threadId: 41, accountId: "chat-account" },
   },
   {
     name: "keep a URL-less webhook's existing chat fallback on an unrelated edit",
@@ -652,14 +695,14 @@ const cases: TopicCase[] = [
     initial: { delivery: nestedWebhook },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: primary,
+    expected: { ...primary, accountId: "default" },
   },
   {
     name: "discard unusable webhook selectors beneath a mode-only job alert",
     initial: { delivery: nestedWebhook, failureAlert: { mode: "announce" } },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: primary,
+    expected: { ...primary, accountId: "default" },
   },
   {
     name: "keep an explicit chat replacement after discarding an unroutable webhook channel",
@@ -779,6 +822,7 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
   const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
   const cronConfig: CronConfig = { failureAlert: { enabled: true, after: 1 }, ...scenario.config };
+  const cfg = snapshotConfig(cronConfig);
   const service = () =>
     new CronService(
       cronTestDeps({
@@ -786,13 +830,15 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
         cronConfig,
         runIsolatedAgentJob: async () => ({ status: "error", error: "timeout" }),
         sendCronFailureAlert: send,
+        resolveReportDestination: (job, plan) =>
+          resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
         runCronFailureRepair: repair,
       }),
     );
   const cron = service();
   const update = async (currentJob: CronStoredJob, patch: CronJobPatch) => {
     const preview = await assertValidCronUpdatePatch({
-      cfg: { cron: cronConfig },
+      cfg,
       defaultAgentId: cron.getDefaultAgentId(),
       currentJob,
       patch: structuredClone(patch),
@@ -880,6 +926,7 @@ it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
       delivery: report,
       failureAlert: { mode: "webhook", to: notify, after: 1, cooldownMs: 0 },
     };
+    const cfg = snapshotConfig(cronConfig);
     const legacy = cronTestJob({
       id: "legacy-failure-route",
       agentId: "main",
@@ -898,6 +945,8 @@ it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
           listConfiguredChannels: () => ["telegram", "slack"],
           runIsolatedAgentJob: async () => ({ status: "error", error: "failure " + ++failure }),
           sendCronFailureAlert: send,
+          resolveReportDestination: (job, plan) =>
+            resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
         }),
       );
     let cron = service();
@@ -929,7 +978,7 @@ it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
       await run({ mode: "webhook", to: notify });
       const patch = { delivery: { failureDestination: { mode: "announce" as const } } };
       const preview = await assertValidCronUpdatePatch({
-        cfg: { cron: cronConfig },
+        cfg,
         defaultAgentId: "main",
         currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
         patch,

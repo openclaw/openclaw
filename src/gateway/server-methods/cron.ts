@@ -439,6 +439,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         lastChannel: origin?.channel,
+        sourceConversation,
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
@@ -681,7 +682,10 @@ export const cronHandlers: GatewayRequestHandlers = {
                     job: nextJob,
                     onChannelResolved,
                   });
-                  return origin?.channel;
+                  return {
+                    lastChannel: origin?.channel,
+                    failureDestination: nextJob.delivery?.failureDestination,
+                  };
                 },
               };
             },

@@ -20,6 +20,7 @@ import {
   resolveCronDeliveryPlan,
   withKnownLastChannel,
 } from "../../cron/delivery-plan.js";
+import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
   requiresExternalCronDelivery,
@@ -34,7 +35,9 @@ import {
 import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import {
+  applyFailureReportSnapshot,
   isFailureAlertEnabled,
+  resolveFailureReportSnapshotPlan,
   retargetFailureDelivery,
 } from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
@@ -161,10 +164,14 @@ export async function assertValidCronUpdatePatch(params: {
   currentJob: CronStoredJob;
   patch: CronJobPatch;
   lastChannel?: string;
+  sourceConversation?: CronStoredJob["sourceConversation"];
   adoptPersonalOwner?: CronStoredJob["owner"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
   const nextJob = structuredClone(params.currentJob);
+  if (params.sourceConversation) {
+    nextJob.sourceConversation = params.sourceConversation;
+  }
   if (params.adoptPersonalOwner) {
     nextJob.owner = params.adoptPersonalOwner;
   }
@@ -186,6 +193,23 @@ export async function assertValidCronUpdatePatch(params: {
     );
   }
   retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
+  const reportPlan = resolveFailureReportSnapshotPlan(
+    alertDeps,
+    previousJob,
+    nextJob,
+    params.patch,
+  );
+  if (reportPlan) {
+    applyFailureReportSnapshot(
+      nextJob,
+      await resolveCronReportDestination({
+        cfg: params.cfg,
+        defaultAgentId: params.defaultAgentId,
+        job: nextJob,
+        plan: reportPlan,
+      }),
+    );
+  }
   assertFailureDestinationSupport(nextJob);
   if (
     "agentId" in params.patch ||
