@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { startSqliteReadOnlyLocationAsync } from "openclaw/plugin-sdk/sqlite-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveCdpControlPolicy } from "./cdp-reachability-policy.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { usesOpenClawMockKeychain } from "./chrome.profile-decoration.js";
@@ -43,6 +45,8 @@ export type ImportSystemProfileResult = {
 };
 
 type CreateProfile = (params: { name: string; driver?: "openclaw" }) => Promise<unknown>;
+
+const log = createSubsystemLogger("browser").child("system-profiles");
 
 const SYSTEM_BROWSER_DIRS: Record<SystemBrowser, string[]> = {
   chrome: ["Google", "Chrome"],
@@ -114,11 +118,15 @@ async function readProfileNames(root: string): Promise<Map<string, string>> {
       await fs.promises.readFile(path.join(root, "Local State"), "utf8"),
     ) as {
       profile?: {
-        info_cache?: Record<string, { name?: unknown; user_name?: unknown; gaia_name?: unknown }>;
+        info_cache?: Record<string, unknown>;
       };
     };
     const names = new Map<string, string>();
     for (const [id, info] of Object.entries(localState.profile?.info_cache ?? {})) {
+      if (!isRecord(info)) {
+        log.warn("Skipping malformed system browser profile metadata entry.");
+        continue;
+      }
       const displayName = [info.name, info.gaia_name, info.user_name].find(
         (value): value is string => typeof value === "string" && value.trim().length > 0,
       );

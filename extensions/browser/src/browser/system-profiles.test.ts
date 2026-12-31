@@ -9,10 +9,28 @@ import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 const profileMocks = vi.hoisted(() => ({
   managedUserDataDir: "",
   tempRoot: "",
+  metadataWarn: vi.fn<(message: string) => void>(),
   cookiesSetManyViaPlaywright: vi.fn(async (params: { cookies: unknown[] }) => ({
     added: params.cookies.length,
   })),
 }));
+
+vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return {
+        ...logger,
+        child: (name: string) =>
+          subsystem === "browser" && name === "system-profiles"
+            ? { ...logger.child(name), warn: profileMocks.metadataWarn }
+            : logger.child(name),
+      };
+    },
+  };
+});
 
 vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>()),
@@ -124,6 +142,7 @@ function expectSnapshotScratchRemoved() {
 beforeEach(() => {
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: "darwin" });
   profileMocks.cookiesSetManyViaPlaywright.mockClear();
+  profileMocks.metadataWarn.mockClear();
   profileMocks.tempRoot = tempDirs.make("openclaw-system-cookies-test-");
   vi.stubEnv("XDG_CACHE_HOME", profileMocks.tempRoot);
 });
@@ -216,3 +235,31 @@ it("imports decrypted and committed WAL cookies without blocking snapshot writes
     writer.close();
   }
 });
+
+it.each([0, 3, 5, null])(
+  "keeps healthy system profiles around malformed entry %s",
+  async (badIndex) => {
+    const home = tempDirs.make("openclaw-system-profile-metadata-");
+    const root = path.join(home, "Library", "Application Support", "Google", "Chrome");
+    fs.mkdirSync(root, { recursive: true });
+    const expected = Array.from({ length: 5 }, (_, index) => ({
+      browser: "chrome",
+      id: `Profile ${index + 1}`,
+      name: `Fixture ${index + 1}`,
+      hasCookies: false,
+    }));
+    const entries: [string, unknown][] = expected.map(({ id, name }) => [id, { name }]);
+    if (badIndex !== null) {
+      entries.splice(badIndex, 0, ["Profile 6", null]);
+    }
+    fs.writeFileSync(
+      path.join(root, "Local State"),
+      JSON.stringify({ profile: { info_cache: Object.fromEntries(entries) } }),
+    );
+    vi.spyOn(os, "homedir").mockReturnValue(home);
+    await expect(listSystemProfiles("chrome")).resolves.toEqual(expected);
+    expect(profileMocks.metadataWarn.mock.calls).toEqual(
+      badIndex === null ? [] : [["Skipping malformed system browser profile metadata entry."]],
+    );
+  },
+);
