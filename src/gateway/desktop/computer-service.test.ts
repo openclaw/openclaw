@@ -7,6 +7,7 @@ import { createComputerRegistry } from "./computer-registry.test-support.js";
 import { createGatewayComputerService, type GatewayComputerService } from "./computer-service.js";
 import { computerCapabilities, observeSettlement, whileHeld } from "./computer.test-support.js";
 import type { HostDesktopService } from "./host-source.js";
+import * as linuxComputer from "./linux-computer.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 vi.mock("./computer-process.js", () => ({ startComputerHostProcess: vi.fn() }));
@@ -295,7 +296,9 @@ describe("Gateway computer service", () => {
     expect((await f.declared()).computerUse?.actions).toContain("list_windows");
     expect(computerUse).toHaveBeenCalledTimes(2);
     f.config.desktop!.computerControl = false;
-    expect(await f.declared()).toEqual({ configured: false, available: false });
+    expect((await f.declared()).configured).toBe(true);
+    f.config.desktop!.host!.enabled = false;
+    expect((await f.declared()).configured).toBe(process.platform !== "linux");
     expect(startComputerHostProcess).not.toHaveBeenCalled();
   });
 
@@ -348,6 +351,35 @@ describe("Gateway computer service", () => {
       f.calls({ act: 0, snapshot: 1, open: 1 });
     },
   );
+
+  it("requires a new observation after the native desktop login changes", async () => {
+    const platform = process.platform;
+    const desktop = vi.spyOn(linuxComputer, "linuxDesktop").mockResolvedValue({ DISPLAY: ":0" });
+    const login = vi.spyOn(linuxComputer, "isLocalX11Login").mockResolvedValue(false);
+    try {
+      Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+      f.config.desktop = { computerControl: true };
+      const first = await f.service.status();
+      expect(first.available).toBe(true);
+      expect((await f.declared()).available).toBe(false);
+      const next = await f.service.status();
+      expect(next.available).toBe(true);
+      expect(next.computerUse!.provider.generation).not.toBe(
+        first.computerUse!.provider.generation,
+      );
+      await expect(
+        f.service.invoke({
+          ...f.click("stale-login"),
+          generation: first.computerUse!.provider.generation,
+        }),
+      ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+      f.calls({ act: 0, start: 2 });
+    } finally {
+      Object.defineProperty(process, "platform", { configurable: true, value: platform });
+      desktop.mockRestore();
+      login.mockRestore();
+    }
+  });
 
   it("does not publish a native computer whose desktop target changes during readiness", async () => {
     f.config.desktop!.host!.enabled = false;

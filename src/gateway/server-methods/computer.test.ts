@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { GatewayComputerService } from "../desktop/computer-service.js";
 import { computerCapabilities } from "../desktop/computer.test-support.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { computerHandlers } from "./computer.js";
@@ -94,6 +96,32 @@ const snapshot = {
 const unavailableStatus = [true, { available: false, configured: false }];
 
 describe("Gateway computer RPC", () => {
+  it("limits the signed-in desktop to the owner's direct and delegated requests", async () => {
+    const service = { ownerOnly: true, status: vi.fn(), invoke: vi.fn(async () => ({})) };
+    for (const client of [createClient(), createClient(createIdentity())]) {
+      expect((await invoke("computer.invoke", snapshot, service, { client }))?.[0]).toBe(false);
+      expect((await invoke("computer.status", {}, service, { client }))?.[0]).toBe(false);
+      client.connect.scopes = ["operator.admin"];
+      expect((await invoke("computer.invoke", snapshot, service, { client }))?.[0]).toBe(true);
+    }
+    const delegated = createClient(createIdentity());
+    delegated.connect.scopes = ["operator.admin"];
+    const scopes = ["operator.write"];
+    delegated.internal = {
+      ...delegated.internal,
+      operatorRunAuthority: createAdmittedRunOperatorAuthority({
+        profileId: "guest",
+        canonicalIdentity: null,
+        scopes,
+        grant: decideTurnGrant(scopes),
+      }),
+    };
+    expect((await invoke("computer.invoke", snapshot, service, { client: delegated }))?.[0]).toBe(
+      false,
+    );
+    expect(service.invoke).toHaveBeenCalledTimes(2);
+    expect(service.status).not.toHaveBeenCalled();
+  });
   it("retains one ingress execution owner across origin-free RPCs and fences deferred input", async () => {
     const grant = new AbortController();
     const binding = createRemoteControlUiIngressTestContext({

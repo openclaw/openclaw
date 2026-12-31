@@ -7,6 +7,10 @@ import type { OnboardOptions } from "./onboard-types.js";
 
 export type GuidedAccessMode = "full" | "guarded";
 
+export function fullAccessHint(hint: string, desktop = false): string {
+  return desktop ? `${hint} ${t("wizard.guided.desktopAccessHint")}` : hint;
+}
+
 export async function persistGuidedAccessMode(mode: GuidedAccessMode): Promise<void> {
   const { mutateConfigFileWithRetry } = await import("../config/config.js");
   await mutateConfigFileWithRetry({
@@ -43,6 +47,7 @@ export async function requestGuidedOnboardingConsent(params: {
   prompter: WizardPrompter;
   config: OpenClawConfig;
   offerQuickstart: boolean;
+  freshDesktop?: boolean;
   persistRiskAcknowledgement?: (config: OpenClawConfig) => Promise<string | void>;
 }): Promise<{ quickstart: boolean; config: OpenClawConfig; securityAcknowledgedAt: string }> {
   const { opts, prompter, config: existingConfig, offerQuickstart } = params;
@@ -58,7 +63,7 @@ export async function requestGuidedOnboardingConsent(params: {
           {
             value: "quick",
             label: t("wizard.guided.laneQuickLabel"),
-            hint: t("wizard.guided.laneQuickHint"),
+            hint: fullAccessHint(t("wizard.guided.laneQuickHint"), params.freshDesktop),
           },
           {
             value: "custom",

@@ -22,6 +22,7 @@ import {
 import { applyComputerDefault, isFreshComputerDesktop } from "./onboard-config.js";
 import { promptFirstOnboardingAgent, showSessionMigrationWarnings } from "./onboard-first-agent.js";
 import {
+  fullAccessHint,
   persistGuidedAccessMode,
   requestGuidedOnboardingConsent,
   type GuidedAccessMode,
@@ -106,6 +107,7 @@ async function runGuidedOnboardingFlow(
     prompter,
     config: existingConfig,
     offerQuickstart,
+    freshDesktop,
     persistRiskAcknowledgement: deps.persistRiskAcknowledgement,
   });
   const { quickstart } = consent;
@@ -177,7 +179,7 @@ async function runGuidedOnboardingFlow(
         {
           value: "full",
           label: t("wizard.guided.accessFullLabel"),
-          hint: t("wizard.guided.accessFullHint"),
+          hint: fullAccessHint(t("wizard.guided.accessFullHint"), freshDesktop),
         },
         {
           value: "guarded",
@@ -556,7 +558,7 @@ async function runGuidedOnboardingFlow(
                 !opts.skipHooks && !skippedInference
                   ? enableDefaultOnboardingInternalHooks(config)
                   : config,
-                freshDesktop && accessMode === "full",
+                freshDesktop && custodianMode && !opts.nonInteractive && accessMode === "full",
               ),
             surface: "cli",
             installDaemon: keepGatewayRunning,

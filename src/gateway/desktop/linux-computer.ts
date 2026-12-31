@@ -88,8 +88,10 @@ async function localLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
 
 export async function isLocalX11Login(env: NodeJS.ProcessEnv): Promise<boolean> {
   try {
-    const { id, active } = await localLogin(env);
-    return (await active()) === id;
+    const { id, active, session } = await localLogin(env);
+    return (
+      typeof lockers[session.Desktop?.toLowerCase() ?? ""] === "string" && (await active()) === id
+    );
   } catch {
     return false;
   }

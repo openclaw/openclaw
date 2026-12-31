@@ -23,6 +23,8 @@ it.skipIf(!process.getuid)(
       expect(await isLocalX11Login(env)).toBe(false);
       query.mockResolvedValueOnce({ stdout: local });
       expect(await isLocalX11Login({ ...env, DISPLAY: ":10" })).toBe(false);
+      query.mockResolvedValueOnce({ stdout: local.replace("xfce", "lxqt") });
+      expect(await isLocalX11Login(env)).toBe(false);
       for (const state of ["b false", "b true", "unknown"]) {
         const responses = [
           local,

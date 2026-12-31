@@ -178,7 +178,8 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
   }
 
   return commitNonInteractiveLocalSetup({
-    freshDesktop: await isFreshComputerDesktop(snapshot.exists),
+    freshDesktop:
+      opts.allowDesktopControl === true && (await isFreshComputerDesktop(snapshot.exists)),
     opts,
     runtime,
     baseConfig,

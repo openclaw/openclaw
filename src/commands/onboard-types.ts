@@ -40,6 +40,7 @@ export type OnboardOptions = OnboardDynamicProviderOptions & {
   team?: boolean;
   nonInteractive?: boolean;
   acceptRisk?: boolean;
+  allowDesktopControl?: boolean;
   reset?: boolean;
   resetScope?: ResetScope;
   authChoice?: AuthChoice;

@@ -202,6 +202,7 @@ export async function runOnboardCommand(
     team: opts.team === true ? true : undefined,
     nonInteractive: Boolean(opts.nonInteractive),
     acceptRisk: Boolean(opts.acceptRisk),
+    ...(opts.allowDesktopControl === true ? { allowDesktopControl: true } : {}),
     classic: Boolean(opts.classic),
     tui: Boolean(opts.tui),
     flow: opts.flow as OnboardOptions["flow"],
@@ -291,6 +292,10 @@ export function registerOnboardCommand(program: Command): void {
     )
     .option("--reset-scope <scope>", "Reset scope: config|config+creds+sessions|full")
     .option("--non-interactive", "Run without prompts", false)
+    .option(
+      "--allow-desktop-control",
+      "Allow the owner's agents to see, type and click on this local Linux X11 desktop without asking again",
+    )
     .option("--modern", "Open inference-gated OpenClaw (kept for compatibility)", false);
   registerOnboardFlowOptions(command);
 

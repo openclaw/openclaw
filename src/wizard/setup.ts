@@ -553,7 +553,8 @@ async function runSetupWizardOnce(
     opts.nonInteractive,
     { skipUi: opts.skipUi },
   );
-  const freshDesktop = await isFreshComputerDesktop(snapshot.exists);
+  const freshDesktop =
+    opts.allowDesktopControl === true && (await isFreshComputerDesktop(snapshot.exists));
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(
     baseConfig,
     requestedWorkspaceDir,

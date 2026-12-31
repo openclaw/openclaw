@@ -44,6 +44,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
   desktopTarget: "native" | "managed";
+  isCurrentLogin?: () => Promise<boolean>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -77,8 +78,17 @@ export function createGatewayComputerService(options: {
       }
     | undefined;
 
+  const configuredDesktopTarget = (): HostRuntime["desktopTarget"] => {
+    const desktop = options.getConfig().desktop?.host;
+    return desktop?.enabled && desktop.managed && desktop.port === undefined ? "managed" : "native";
+  };
+  const nativeControl = () =>
+    configuredDesktopTarget() === "native" && process.platform === "linux"
+      ? options.getConfig().desktop?.computerControl
+      : undefined;
   const configuredProvider = () => {
     const config = options.getConfig();
+    const control = nativeControl();
     const registry = options.getPluginRegistry();
     return registry.nodeHostCommands.find((entry) => {
       const plugin = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
@@ -88,19 +98,14 @@ export function createGatewayComputerService(options: {
         plugin?.enabled === true &&
         plugin.status === "loaded" &&
         config.plugins?.enabled !== false &&
-        config.desktop?.computerControl !== false &&
+        control !== false &&
         (config.plugins?.entries?.[entry.pluginId]?.enabled === true ||
-          (config.desktop?.computerControl === true &&
+          (control === true &&
             plugin.origin === "bundled" &&
             entry.pluginId === "cua-computer" &&
-            config.plugins?.entries?.[entry.pluginId]?.enabled !== false &&
-            process.platform === "linux"))
+            config.plugins?.entries?.[entry.pluginId]?.enabled !== false))
       );
     });
-  };
-  const configuredDesktopTarget = (): HostRuntime["desktopTarget"] => {
-    const desktop = options.getConfig().desktop?.host;
-    return desktop?.enabled && desktop.managed && desktop.port === undefined ? "managed" : "native";
   };
   const assertRuntime = (runtime: HostRuntime) => {
     if (
@@ -192,6 +197,14 @@ export function createGatewayComputerService(options: {
         const existing = current;
         await existing.prepared;
         assertRuntime(existing);
+        if (existing.isCurrentLogin) {
+          const valid = await existing.isCurrentLogin();
+          assertRuntime(existing);
+          if (!valid) {
+            await retire(existing);
+            return await prepare();
+          }
+        }
         return existing;
       }
       await retire(current);
@@ -218,12 +231,10 @@ export function createGatewayComputerService(options: {
           onStop: () => retireForShutdown(runtime),
         });
         env = runtime.desktop.env;
-      } else if (
-        process.platform === "linux" &&
-        options.getConfig().desktop?.computerControl === true
-      ) {
-        const { linuxDesktop } = await import("./linux-computer.js");
+      } else if (nativeControl() === true) {
+        const { linuxDesktop, isLocalX11Login } = await import("./linux-computer.js");
         env = await linuxDesktop(env);
+        runtime.isCurrentLogin = () => isLocalX11Login(env);
       }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
@@ -249,6 +260,9 @@ export function createGatewayComputerService(options: {
   };
 
   return {
+    get ownerOnly() {
+      return nativeControl() === true;
+    },
     async reconcileRuntimePolicy() {
       const runtime = current;
       if (runtime && runtime.desktopTarget !== configuredDesktopTarget()) {
@@ -284,7 +298,7 @@ export function createGatewayComputerService(options: {
         const runtime = probe ? await prepare() : current;
         if (runtime) {
           assertRuntime(runtime);
-          if (runtime.computerUse) {
+          if (runtime.computerUse && (probe || !runtime.isCurrentLogin)) {
             return { configured: true, available: true, computerUse: runtime.computerUse };
           }
         }

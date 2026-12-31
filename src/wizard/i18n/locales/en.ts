@@ -355,6 +355,7 @@ export const en = {
       accessFullHint:
         "I find AI apps and keys on this machine; you choose which connection to test.",
       accessFullLabel: "Full access — find everything automatically",
+      desktopAccessHint: "Agents can see your screen, type and click in apps without asking again.",
       accessGuardedHint: "I ask once before looking around, or you configure manually.",
       accessGuardedLabel: "Ask first — check with me before looking around",
       accessQuestion: "How should I set things up?",

@@ -346,6 +346,7 @@ export const zh_TW = {
         "閘道尚無法連線。請保持此終端機開啟，並執行 {statusCommand} 檢查啟動狀態。",
       accessFullHint: "我會尋找這台機器上的 AI 應用程式與金鑰；由你選擇要測試的連線。",
       accessFullLabel: "完整存取 — 自動找出一切",
+      desktopAccessHint: "代理程式可以查看你的螢幕、在應用程式中輸入文字和點擊，不會再次詢問。",
       accessGuardedHint: "尋找前我會先徵求你的同意，你也可以手動設定。",
       accessGuardedLabel: "先詢問 — 尋找前先與我確認",
       accessQuestion: "我該如何為你完成設定？",

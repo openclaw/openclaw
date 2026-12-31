@@ -344,6 +344,7 @@ export const zh_CN = {
         "网关尚不可达。请保持此终端打开，并运行 {statusCommand} 检查启动状态。",
       accessFullHint: "我会查找这台机器上的 AI 应用和密钥；由你选择要测试的连接。",
       accessFullLabel: "完全访问 — 自动发现一切",
+      desktopAccessHint: "智能体可以查看你的屏幕、在应用中输入文字和点击，无需再次询问。",
       accessGuardedHint: "查找前我会先征求你的同意，你也可以手动配置。",
       accessGuardedLabel: "先询问 — 查找前先和我确认",
       accessQuestion: "我该如何为你完成设置？",

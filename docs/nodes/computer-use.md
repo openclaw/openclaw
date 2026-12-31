@@ -40,7 +40,11 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Gateway desktop
 
-New local Linux installs with full access in an X11 session turn on computer control for the Gateway desktop. Agents with the `computer` tool can see and use your apps without asking before each action. OpenClaw checks the local login and screen locker before acting. If it cannot confirm the desktop is unlocked, it refuses the action. Wayland and remote shell setup do not turn this on.
+On a new local Linux install, **Quick start** or **Full access** turns on control of a supported X11 desktop. Only the Gateway owner and agents acting for the owner can use this access. Agents can see your screen, type and click in apps without asking again. Choose **Custom setup → Ask first** to leave control off.
+
+Run setup from the signed-in desktop. Unattended setup leaves control off unless you pass `--allow-desktop-control` to `openclaw onboard`. The flag does not override an existing configuration, a restricted tool profile or a remote login.
+
+OpenClaw checks the active local login and screen locker before acting. If it cannot confirm the desktop is unlocked, it refuses the action. Xfce, GNOME, KDE Plasma, Cinnamon and MATE on X11 need a recognized locker in the same login session. Wayland and remote shell setup do not turn this on.
 
 To turn off control on this computer without changing paired nodes, cloud desktops or screen sharing, run `openclaw config set desktop.computerControl false` and restart the Gateway.
 
