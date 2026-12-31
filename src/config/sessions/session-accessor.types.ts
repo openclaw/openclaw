@@ -229,6 +229,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
     source?: SessionSourceAssertion;
   };
   expectedTranscript?: SessionTranscriptContextVersion;
+  recordingLeaf?: string | null;
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;

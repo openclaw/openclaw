@@ -1,0 +1,41 @@
+import { expect, it } from "vitest";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { measureEntryBytes, planImageOmissions } from "./image-omission.js";
+import type { SessionEntry } from "./session-manager-types.js";
+
+const entry = (id: string, message: unknown) =>
+  ({ type: "message", id, parentId: null, timestamp: "", message }) as SessionEntry;
+const photo = (id: string) =>
+  entry(id, {
+    role: "user",
+    content: [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }],
+    timestamp: 1,
+  });
+
+it.each([
+  ["a report from the Gateway", "openclaw", "stop", undefined],
+  ["a cancelled reply", "anthropic", "aborted", undefined],
+  ["a failed request", "anthropic", "error", ["seen", "latest"]],
+  ["a reply from the model", "anthropic", "stop", ["seen", "latest"]],
+] as const)("lets the latest image go after %s", (_name, provider, stopReason, expected) => {
+  const plan = planImageOmissions(
+    [
+      photo("seen"),
+      entry("reply", makeAssistantMessageFixture({ provider: "anthropic", stopReason: "stop" })),
+      photo("latest"),
+      entry("last", makeAssistantMessageFixture({ provider, stopReason })),
+    ],
+    new Set(),
+    150,
+  );
+  expect(plan?.map(({ id }) => id)).toEqual(expected);
+});
+
+it.each([
+  ["photo", [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }]],
+  ["photo saved without its data", [{ type: "image", mimeType: "image/png", omitted: true }]],
+  ["plain text among the blocks", ["text", null, { type: "text", text: "ü" }]],
+])("measures a stored %s like its serialized entry", (_name, content) => {
+  const stored = entry("stored", { role: "toolResult", content, timestamp: 1 });
+  expect(measureEntryBytes(stored)).toBe(Buffer.byteLength(JSON.stringify(stored), "utf8"));
+});

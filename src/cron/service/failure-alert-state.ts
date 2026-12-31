@@ -52,6 +52,15 @@ export function reserveRenewalNotice(
   return true;
 }
 
+export const resolvedFailure = {
+  consecutiveErrors: 0,
+  failureAlertIncident: undefined,
+  lastError: undefined,
+  lastFailureAlertAtMs: undefined,
+  lastRunStatus: undefined,
+  lastStatus: undefined,
+};
+
 export function resetFailureNotificationDelivery(job: CronJob): void {
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
