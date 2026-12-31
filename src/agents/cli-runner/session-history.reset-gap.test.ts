@@ -180,7 +180,7 @@ describe("Claude session gaps after a reset", () => {
           })
         )?.openClawHistoryPrompt ?? "";
       if (bounded.includes("PAUSED_FLEET_JOB") || bounded.includes("</prompt-data>")) {
-        expect(bounded).toMatch(/Scheduler notice shown to the user[^\n]*source: cron/);
+        expect(bounded).toMatch(/Scheduler notice shown to the user[^\n]*\(shown /);
       }
     }
   });
