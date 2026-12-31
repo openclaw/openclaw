@@ -829,6 +829,7 @@ class MainViewModel internal constructor(
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
   val chatOutboxItems: StateFlow<List<ChatOutboxItem>> = runtimeState(initial = emptyList()) { it.chat.outboxItems }
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
+  internal val chatAdmittingMessageId: StateFlow<String?> = runtimeState(initial = null) { it.chat.admittingMessageId }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
   internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = prefs.chatDisplayOptions
@@ -2458,6 +2459,13 @@ class MainViewModel internal constructor(
   fun retryChatOutboxCommand(id: String): Unit = ensureRuntime().chat.retryOutboxCommand(id)
 
   fun deleteChatOutboxCommand(id: String): Unit = ensureRuntime().chat.deleteOutboxCommand(id)
+
+  internal suspend fun editQueuedChatMessage(
+    id: String,
+    text: String,
+  ): Boolean = ensureRuntime().chat.editQueuedMessage(id, text)
+
+  internal suspend fun discardQueuedChatMessage(id: String): Boolean = ensureRuntime().chat.discardQueuedMessage(id)
 
   fun updateChatQuestionDraft(
     prompt: ChatQuestionPrompt,

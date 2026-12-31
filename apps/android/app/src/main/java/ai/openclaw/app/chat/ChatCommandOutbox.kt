@@ -327,6 +327,13 @@ interface ChatCommandOutbox {
   /** Deletes only an undispatched row; false means another lane already claimed or retired it. */
   suspend fun deleteIfQueued(id: String): Boolean
 
+  /** Rewrites a message that has not started leaving the phone; false means it already did. */
+  suspend fun updateQueuedText(
+    id: String,
+    text: String,
+    gatedEpoch: Long?,
+  ): Boolean
+
   /** Retires only the delivery attempts proven by canonical history; returns the removal count. */
   suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int
 
@@ -535,6 +542,13 @@ internal interface ChatOutboxDao {
     id: String,
     retryCount: Int,
     lastError: String?,
+    gatedEpoch: Long?,
+  ): Int
+
+  @Query("UPDATE outbox_commands SET text = :text, gatedEpoch = :gatedEpoch WHERE id = :id AND status = 'queued'")
+  suspend fun updateQueuedText(
+    id: String,
+    text: String,
     gatedEpoch: Long?,
   ): Int
 
@@ -996,6 +1010,21 @@ class RoomChatCommandOutbox internal constructor(
       val deleted = deleteCommandRowLocked(id, dao) > 0
       if (deleted) dao.deleteAdmissionReceipt(id)
       deleted
+    }
+  }
+
+  override suspend fun updateQueuedText(
+    id: String,
+    text: String,
+    gatedEpoch: Long?,
+  ): Boolean {
+    val database = openDatabase()
+    return database.withOutboxTransaction {
+      val state = readDeliveryStateLocked(id) ?: return@withOutboxTransaction false
+      if (database.outboxDao().updateQueuedText(id, text, gatedEpoch) == 0) return@withOutboxTransaction false
+      // A dispatcher that loaded the old text still holds the old attempt, so its claim fails.
+      insertDeliveryStateLocked(id, state.copy(attemptVersion = state.attemptVersion + 1))
+      true
     }
   }
 
