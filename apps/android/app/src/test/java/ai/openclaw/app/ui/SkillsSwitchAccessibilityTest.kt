@@ -42,6 +42,7 @@ import org.robolectric.annotation.Config
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-rUS-w1000dp-h1000dp-mdpi")
@@ -53,6 +54,7 @@ class SkillsSwitchAccessibilityTest {
   private val viewModels = ViewModelStore()
   private val alphaEnabled = AtomicBoolean(true)
   private val betaEnabled = AtomicBoolean(false)
+  private val staleList = AtomicReference<String?>()
   private val updates = CopyOnWriteArrayList<Pair<String, Boolean>>()
   private lateinit var app: NodeApp
   private lateinit var runtime: NodeRuntime
@@ -79,21 +81,16 @@ class SkillsSwitchAccessibilityTest {
     gateway = NodeRuntimeGatewayTestFixture(runtime)
     gateway.respond = { request ->
       when (request.method) {
+        // Like the real Gateway, the first list after a change can still be the old one.
         "skills.status" -> {
-          """
-          {"skills":[
-            {"skillKey":"alpha","name":"Alpha skill","source":"openclaw-managed",
-             "disabled":${!alphaEnabled.get()},"eligible":true},
-            {"skillKey":"beta","name":"Beta skill","source":"openclaw-managed",
-             "disabled":${!betaEnabled.get()},"eligible":true}
-          ]}
-          """.trimIndent()
+          staleList.getAndSet(null) ?: skillList()
         }
 
         "skills.update" -> {
           val payload = request.params
           val key = payload.getValue("skillKey").jsonPrimitive.content
           val enabled = payload.getValue("enabled").jsonPrimitive.boolean
+          staleList.set(skillList())
           when (key) {
             "alpha" -> alphaEnabled.set(enabled)
             "beta" -> betaEnabled.set(enabled)
@@ -193,6 +190,16 @@ class SkillsSwitchAccessibilityTest {
     beta.assertIsOff()
     assertEquals(listOf("beta" to true, "beta" to false), updates.toList())
   }
+
+  private fun skillList() =
+    """
+    {"skills":[
+      {"skillKey":"alpha","name":"Alpha skill","source":"openclaw-managed",
+       "disabled":${!alphaEnabled.get()},"eligible":true},
+      {"skillKey":"beta","name":"Beta skill","source":"openclaw-managed",
+       "disabled":${!betaEnabled.get()},"eligible":true}
+    ]}
+    """.trimIndent()
 
   private fun gatewaySwitch() =
     composeRule.onNode(
