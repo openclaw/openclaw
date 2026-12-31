@@ -338,7 +338,6 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
-  // A formatter can combine several diagnostics under an unrelated key.
   const whole =
     typeof details.mcpServer === "string" ||
     originalPlain.length > 0 ||

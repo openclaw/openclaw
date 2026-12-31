@@ -212,7 +212,9 @@ export async function handleMcpJsonRpc(params: {
               isError: failed,
             })) ?? raw;
         } catch {
-          return toolError("Tool output unavailable due to post-processing error.");
+          return toolError(
+            "Tool output unavailable due to post-processing error." + (segment?.suffix ?? ""),
+          );
         }
       }
       const content = normalizeToolCallContent(result);
@@ -220,17 +222,29 @@ export async function handleMcpJsonRpc(params: {
         const text = content
           .map((block) => (block.type === "text" ? block.text : stringifyMcpContent(block)))
           .join("\n");
-        return toolError(presentToolError({ ...errorSource, text }));
+        const diagnostic =
+          tool.resultContentSource === "network" &&
+          result !== raw &&
+          text !== execution.message &&
+          readToolResultDetails(result)?.middlewareError !== true
+            ? formatToolExecutionErrorMessage(
+                protectNetworkToolExecutionError(new Error(text), "tool execution failed"),
+                "tool execution failed",
+              )
+            : text;
+        return toolError(presentToolError({ ...errorSource, text: diagnostic }));
       }
       const details = readToolResultDetails(result);
-      if (segment && result !== raw && details?.middlewareError !== true) {
+      if (segment && result !== raw) {
         const first = content[0];
         const last = content.at(-1);
         if (first?.type === "text" && last?.type === "text") {
-          first.text = segment.prefix + first.text;
+          if (details?.middlewareError !== true) {
+            first.text = segment.prefix + first.text;
+          }
           last.text += segment.suffix;
         } else {
-          if (segment.prefix) {
+          if (segment.prefix && details?.middlewareError !== true) {
             content.unshift({ type: "text", text: segment.prefix });
           }
           if (segment.suffix) {
@@ -420,6 +434,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       exec?.approvalReviewOutcome === "denied" ||
       exec?.reason === "policy-denied" ||
       exec?.reason === "permission-missing" ||
+      exec?.reason === "outcome-unknown" ||
       exec?.reason === "not-dispatched";
     const output =
       !params.signal?.aborted &&

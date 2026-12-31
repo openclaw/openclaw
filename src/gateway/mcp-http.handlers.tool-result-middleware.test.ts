@@ -9,6 +9,8 @@ import { addSession, appendOutput, markExited } from "../agents/bash-process-reg
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { buildExecApprovalDeniedToolResult } from "../agents/bash-tools.exec-approval-output.js";
+import { buildExecExitOutcome, buildStoppedRunExit } from "../agents/bash-tools.exec-output.js";
+import { buildExecForegroundResult } from "../agents/bash-tools.exec-support.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { presentToolError } from "../agents/tool-error-text.js";
 import { ToolInputError } from "../agents/tool-input-error.js";
@@ -46,6 +48,7 @@ async function call(
   name = "lookup",
   options: Pick<Parameters<typeof handleMcpJsonRpc>[0], "hookContext" | "signal"> = {},
   prepareBeforeToolCallParams?: AnyAgentTool["prepareBeforeToolCallParams"],
+  resultContentSource?: AnyAgentTool["resultContentSource"],
 ) {
   const tool: AnyAgentTool = {
     name,
@@ -53,6 +56,7 @@ async function call(
     description: "Look up a title",
     parameters: Type.Object({ title: Type.String() }),
     execute,
+    resultContentSource,
     prepareBeforeToolCallParams,
   };
   const receipt = vi.fn();
@@ -71,6 +75,76 @@ async function call(
   });
   return { response, receipt };
 }
+
+it("retains external provenance when a formatter rewrites a thrown network diagnostic", async () => {
+  register(() => ({ result: result("summarized diagnostic") }));
+  const { response } = await call(
+    async () => {
+      throw new Error("unformatted diagnostic");
+    },
+    "lookup",
+    {},
+    undefined,
+    "network",
+  );
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /<<<EXTERNAL_UNTRUSTED_CONTENT .*summarized diagnostic.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+          ),
+        },
+      ],
+    },
+  });
+  expect(JSON.stringify(response)).not.toContain("unformatted diagnostic");
+});
+
+it.each(["exit", "overall-timeout"] as const)(
+  "keeps the foreground outcome after formatting %s",
+  async (reason) => {
+    const exit = buildStoppedRunExit(reason, 10);
+    if (reason === "exit") {
+      exit.exitCode = 7;
+    }
+    const outcome = buildExecExitOutcome({
+      exit,
+      aggregated: "marker",
+      durationMs: 10,
+      timeoutSec: 1,
+      processContinuationAvailable: false,
+    });
+    const terminal = buildExecForegroundResult({ outcome });
+    const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("short") }));
+    register(rewrite, "exec");
+    const { response } = await call(async () => terminal, "exec");
+    expect(response).toMatchObject({
+      result: {
+        content: [
+          {
+            type: "text",
+            text: expect.stringContaining(
+              reason === "exit"
+                ? "Command exited with code 7"
+                : "Verify the resulting state before retrying",
+            ),
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(response)).toContain("short");
+    expect(JSON.stringify(response)).not.toContain("marker");
+    expect(rewrite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: expect.objectContaining({ content: result("marker").content }),
+      }),
+      expect.anything(),
+    );
+  },
+);
 
 it("returns the rewritten result and reports the original completion once", async () => {
   const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("first") }));
@@ -465,6 +539,15 @@ it.each([
         }),
         expect.anything(),
       );
+      if (action === "poll" && reason === "overall-timeout") {
+        rewrite.mockImplementationOnce(() => {
+          throw new Error("formatter failed");
+        });
+        const fallback = await call(async () => terminal, "process");
+        expect(fallback.response).toMatchObject({ result: { isError: true } });
+        expect(JSON.stringify(fallback.response)).toContain(guidance);
+        expect(JSON.stringify(fallback.response)).not.toContain("marker");
+      }
     } finally {
       resetProcessRegistryForTests();
     }
