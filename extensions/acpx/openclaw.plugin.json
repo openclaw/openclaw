@@ -182,6 +182,10 @@
             "args": {
               "type": "array",
               "items": { "type": "string" }
+            },
+            "passRefreshLaunchId": {
+              "type": "boolean",
+              "description": "Pass the native refresh candidate ID to this configured agent launcher."
             }
           },
           "required": ["command"]

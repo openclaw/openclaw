@@ -16,8 +16,8 @@ const filler =
   "row height honest across pane widths. ";
 
 async function sampleAnchor(page: Page, anchorKey: string | null) {
-  return page.locator(".chat-thread-inner--virtual").evaluate((inner, key) => {
-    const viewport = inner.parentElement!.getBoundingClientRect();
+  return page.locator(".chat-thread-inner").evaluate((inner, key) => {
+    const viewport = inner.closest(".chat-thread")!.getBoundingClientRect();
     const visible = (rect: DOMRect | undefined) =>
       rect !== undefined && rect.bottom > viewport.top && rect.top < viewport.bottom;
     const rows = [...inner.querySelectorAll<HTMLElement>(".chat-virtual-row")]

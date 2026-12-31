@@ -690,7 +690,10 @@ function createServerMcpRuntime(
     }
   };
 
-  const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
+  const getCatalog = async (
+    discoveryContext?: NativeMcpClientContext,
+    awaitStartupRetry = false,
+  ): Promise<McpToolCatalog> => {
     failIfDisposed();
     if (startupRetryAfterMs === Infinity && !startup.get()) {
       startupRetryAfterMs = undefined;
@@ -720,8 +723,10 @@ function createServerMcpRuntime(
       return catalog;
     }
     if (
-      !catalog &&
-      (!lastListedCatalog || (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))
+      (!catalog &&
+        (!lastListedCatalog ||
+          (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))) ||
+      (!lastListedCatalog && awaitStartupRetry && startupRetryAfterMs !== undefined)
     ) {
       return loadCatalog(discoveryContext);
     }
@@ -826,7 +831,7 @@ function createServerMcpRuntime(
         activeLeases -= 1;
       };
     },
-    getCatalog,
+    getCatalog: (options) => getCatalog(undefined, options?.awaitStartupRetry),
     get retiredCatalog() {
       return retiredCatalog;
     },

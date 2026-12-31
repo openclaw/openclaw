@@ -24,6 +24,7 @@ import { releaseChatMediaResourceOwner } from "./components/chat-message-media.t
 import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
+  retireSessionWorkspaceFileLinks,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
 import { goalEditDrafts } from "./composer-draft.ts";
@@ -702,6 +703,7 @@ export function createChatState<TState extends ChatPageHost>(
       }
       clearSessionWorkspacePreviews(state);
       clearWorkspaceTimer(state.sessionWorkspaceState);
+      retireSessionWorkspaceFileLinks(state.sessionWorkspaceState);
       stopChatRealtimeTalk(state);
       state.resetToolStream?.();
     }

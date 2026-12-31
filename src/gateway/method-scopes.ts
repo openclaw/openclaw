@@ -355,6 +355,7 @@ export function requiresSessionParticipation(
     [
       "chat.send",
       "chat.abort",
+      "chat.imageUpload",
       "chat.videoUpload",
       "session.typing",
       "session.suggestions.add",
