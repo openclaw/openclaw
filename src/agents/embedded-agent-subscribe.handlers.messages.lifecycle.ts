@@ -382,6 +382,7 @@ export function handleMessageEnd(
       assistantMessageIndex: ctx.state.assistantMessageIndex,
       final: true,
       finalReply: { ...parsedText, text: cleanedText },
+      precedesToolCall: assistantMessage.stopReason === "toolUse",
     });
     if (pending) {
       void pending.catch((err: unknown) => {

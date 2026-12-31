@@ -352,6 +352,37 @@ it("does not trust a mixed generated and non-generated pending media batch", asy
   });
 });
 
+it.each([
+  { name: "toolUse", yielded: false, attached: undefined, pending: ["/tmp/chosen.png"] },
+  { name: "yield", yielded: true, attached: undefined, pending: ["/tmp/chosen.png"] },
+  { name: "stop", yielded: false, attached: ["/tmp/chosen.png"], pending: undefined },
+])("leaves pending tool media for the reply that selects it ($name)", async (params) => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/chosen.png")],
+    isYieldDetected: () => params.yielded,
+  });
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: {
+      ...textAssistant("Waiting."),
+      stopReason: params.name === "stop" ? "stop" : "toolUse",
+    },
+  });
+  if (params.yielded) {
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({
+      type: "message_end",
+      message: { role: "assistant", content: [], stopReason: "aborted" },
+    });
+  }
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.mediaUrls)).toEqual([params.attached]);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(params.pending);
+});
+
 it("counts orphaned tool media emitted through block replies", async () => {
   const { emit, subscription, onBlockReply } = createDeliveryHarness({
     blockReplyBreak: undefined,

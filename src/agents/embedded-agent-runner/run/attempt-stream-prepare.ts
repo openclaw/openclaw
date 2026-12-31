@@ -450,6 +450,7 @@ function prepareStream(
       shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
+    isYieldDetected: () => input.getRunState().yieldDetected,
     resolveTerminalStopReason: () =>
       isAgentRunRestartAbortReason(input.runAbortController.signal.reason)
         ? AGENT_RUN_RESTART_ABORT_STOP_REASON

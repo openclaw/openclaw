@@ -64,12 +64,14 @@ export type EmbeddedAgentSubscribeContext = {
       assistantMessageIndex?: number;
       final?: boolean;
       finalReply?: ReplyDirectiveParseResult;
+      precedesToolCall?: boolean;
     },
   ) => void;
   flushBlockReplyBuffer: (options?: {
     assistantMessageIndex?: number;
     final?: boolean;
     finalReply?: ReplyDirectiveParseResult;
+    precedesToolCall?: boolean;
   }) => void | Promise<void>;
   emitReasoningStream: (text: string | AssistantMessage["content"], fallback?: string) => void;
   consumePartialReplyDirectives: (

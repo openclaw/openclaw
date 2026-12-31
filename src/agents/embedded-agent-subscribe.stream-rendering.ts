@@ -490,7 +490,7 @@ export function createStreamRendering({
       replyToCurrent,
     } = splitResult;
     const hasPendingFinalMedia = Boolean(
-      options?.finalReply?.text && state.pendingToolMediaUrls.length,
+      options?.finalReply?.text && !options.precedesToolCall && state.pendingToolMediaUrls.length,
     );
     if (
       !cleanedText &&
@@ -532,7 +532,7 @@ export function createStreamRendering({
           : undefined,
       blockSourceRange: emittedBlockSourceRange,
       consumePendingToolMedia:
-        options?.finalReply !== undefined ||
+        (options?.finalReply !== undefined && options.precedesToolCall !== true) ||
         hasPendingAudioDirective ||
         Boolean(mediaUrls?.length || audioAsVoice),
     });
