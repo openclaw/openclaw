@@ -263,7 +263,7 @@ openclaw-sidebar-agent-roster {
 }
 .sidebar-agent-roster__header > .session-unread-dot {
   grid-area: 2 / 2;
-  margin-inline-start: -2px;
+  margin-inline-start: 2px;
   margin-bottom: 6px;
 }
 .sidebar-agent-roster__header > .session-unread-dot ~ .sidebar-agent-roster__actions {
