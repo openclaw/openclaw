@@ -45,6 +45,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { readReplyRecipient } from "../sessions/reply-recipient.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
@@ -174,11 +175,13 @@ async function failQueuedInput(
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
+    const message = parseSessionPendingInputMessage(row.message_json);
     await noticeUndeliveredSend(
       context,
       target,
       {
-        provenance: parseSessionPendingInputMessage(row.message_json).provenance,
+        provenance: message.provenance,
+        sourceAgentId: readReplyRecipient(message)?.agentId,
         inputId: row.input_id,
         runId: row.run_id,
         acceptedAt: row.accepted_at,
@@ -276,7 +279,11 @@ async function recoverSessionSend(
     !sourceSessionKey ||
     !(await readSendingSession(
       context,
-      { sourceSessionKey, acceptedAt: row.accepted_at },
+      {
+        sourceSessionKey,
+        sourceAgentId: readReplyRecipient(message)?.agentId,
+        acceptedAt: row.accepted_at,
+      },
       assertCurrent,
     ))
   ) {
