@@ -727,6 +727,25 @@ describe("setOcPath", () => {
     );
   });
 
+  it.each([
+    [
+      "an indexed insert after a separator line that opens the block",
+      "items/+1",
+      ["    1 // describes 1", "    , /* describes 2", "    continued */ 2"],
+      ["    1 // describes 1", "    ,", "    3,", "    /* describes 2", "    continued */ 2"],
+    ],
+    [
+      "an append after an item whose block starts on the previous item's line",
+      "items/+",
+      ["    1, /* fallback", "    continued */ 2 // describes 2"],
+      ["    1, /* fallback", "    continued */ 2, // describes 2", "    3"],
+    ],
+  ] as const)("keeps trailing comments in place for %s", (_case, path, body, expected) => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(wrap(body)), `oc://c.jsonc/${path}`, "3").raw).toBe(wrap(expected));
+  });
+
   it("moves an attached separator comment group down with the next entry", () => {
     const wrap = (lines: readonly string[]) =>
       ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");

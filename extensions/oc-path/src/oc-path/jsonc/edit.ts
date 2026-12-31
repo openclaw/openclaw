@@ -303,17 +303,23 @@ function insertEntryOnOwnLine(
   if (!anchor) {
     return undefined;
   }
-  let lineStart = lineStartBefore(raw, anchor.offset);
-  for (const [start, end] of commentRanges(raw, container.offset, anchor.offset).toReversed()) {
+  const anchorLine = lineStartBefore(raw, anchor.offset);
+  const leading = commentRanges(raw, container.offset, anchor.offset);
+  const spanning = leading.find(([start, end]) => start < anchorLine && end > anchorLine);
+  if (indentBeforeComments(raw, spanning?.[1] ?? anchorLine, anchor.offset) === undefined) {
+    return undefined;
+  }
+  let lineStart = anchorLine;
+  for (const [start, end] of leading.toReversed()) {
     if (start < lineStart && end > lineStart) {
       lineStart = lineStartBefore(raw, start);
     }
   }
-  const indent = indentBeforeComments(raw, lineStart, anchor.offset);
+  const indent = /^[ \t]*/.exec(raw.slice(lineStart, anchor.offset))?.[0] ?? "";
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.slice(anchorEnd).search(/[\r\n]/);
   const eolAt = newline < 0 ? lineStart - 1 : anchorEnd + newline;
-  if (indent === undefined || eolAt < 0) {
+  if (eolAt < 0) {
     return undefined;
   }
   const eol = lineBreakAt(raw, eolAt);
@@ -343,12 +349,16 @@ function insertEntryOnOwnLine(
         nextComment += 1;
       }
       const group = separatorGroupEnd(raw, nextComment);
-      if (group === undefined) {
+      const leadsIntoAnchor = indentBeforeComments(raw, nextComment, anchor.offset) !== undefined;
+      if (group === undefined && !leadsIntoAnchor) {
         return undefined;
       }
-      if (!group.detached) {
+      if (leadsIntoAnchor || !group?.detached) {
         return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
       }
+    }
+    if (indentBeforeComments(raw, lineStart, anchor.offset) === undefined) {
+      return undefined;
     }
     if (!previous) {
       const openerComment = commentAfterOpener(raw, from, lineStart);
