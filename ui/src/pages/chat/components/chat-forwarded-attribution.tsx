@@ -139,7 +139,7 @@ export function ForwardedAttribution(props: {
   const sentState = createSentState(sent);
   const from = () =>
     sent()
-      ? t(`chat.toolCards.sessionSend.${sentState()!}`)
+      ? t(`chat.toolCards.sessionSend.${sentState.state()!}`)
       : props.group.recipientSession
         ? t("chat.messages.replyTo")
         : props.options.updateCount === undefined
@@ -195,7 +195,7 @@ export function ForwardedAttribution(props: {
           </Show>
         }
       >
-        <span>{from()}</span>{" "}
+        <span title={sentState.state() === "failed" ? sent()?.error : undefined}>{from()}</span>{" "}
         <Show
           when={source().sourceIsOtherAgent}
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
@@ -219,6 +219,15 @@ export function ForwardedAttribution(props: {
             <ForwardedLink source={source()} basePath={props.options.basePath} />
           </Show>
         </Show>
+      </Show>
+      <Show when={sentState.canResend()}>
+        <button
+          type="button"
+          class="btn btn--xs btn--ghost"
+          onClick={() => void sentState.resend()}
+        >
+          {t("chat.toolCards.sessionSend.sendAgain")}
+        </button>
       </Show>
     </span>
   );

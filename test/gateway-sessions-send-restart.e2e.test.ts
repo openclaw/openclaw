@@ -284,9 +284,7 @@ it
             deliveries: deliveries(before).length,
           };
         };
-        await new Promise((resolve) => {
-          setTimeout(resolve, 30_000);
-        });
+        await vi.waitUntil(async () => (await shown()).notices.length > 0, { timeout: 60_000 });
         const result = await shown();
         console.error("GAP", JSON.stringify(result));
         expect(result.deliveries).toBe(0);

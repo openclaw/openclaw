@@ -883,14 +883,18 @@ export async function startSessionsSendAgentRun(
       ...(fallbackSessionKey ? { a2aSessionKey: fallbackSessionKey } : {}),
     };
   } catch (err) {
-    const failure = deliveryFailure(params, err);
+    const failure = deliveryFailure(
+      params,
+      err,
+      !fallbackSessionKey && !isGatewayTransportError(err),
+    );
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {
     fallback?.close();
   }
 }
 
-function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
+function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown, notSent = false) {
   const sessionKey = params.requestedSessionKey ?? params.sessionKey;
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : "error";
@@ -905,6 +909,7 @@ function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
           ? message
           : message.replaceAll(params.sessionKey, () => sessionKey),
       sessionKey,
+      ...(notSent ? { notSent } : {}),
     }),
   };
 }

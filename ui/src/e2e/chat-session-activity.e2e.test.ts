@@ -188,6 +188,45 @@ suite.define(() => {
         });
         await expect.poll(async () => (await labels())[1]).toMatch(/^Sent message/u);
         await picture("arrived");
+        const again = page.getByRole("button", { name: "Send again" });
+        expect(await again.count()).toBe(1);
+        const receipt = (runId: string, state: string, cancelled?: true) => ({
+          runId,
+          state,
+          ...(cancelled ? { cancelled } : {}),
+        });
+        const first = receipt("send-docs", "pending", true);
+        const second = (state: string) => ({
+          messages: [],
+          inputReceipts: [first, receipt("send-docs:resend", state)],
+        });
+        await gateway.deferNext("chat.send");
+        await again.click();
+        const sent = await gateway.waitForRequest("chat.send");
+        expect(sent.params).toMatchObject({
+          sessionKey: target("docs"),
+          message: "Please add the new setting.",
+          idempotencyKey: "send-docs:resend",
+        });
+        expect(await again.count()).toBe(0);
+        await gateway.setMethodResponse("sessions.get", second("pending"));
+        await gateway.resolveDeferred("chat.send", {
+          runId: "send-docs:resend",
+          status: "started",
+        });
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Queued message/u);
+        await picture("sent-again");
+        await page.reload();
+        await cards.nth(3).waitFor();
+        await again.waitFor();
+        await gateway.setMethodResponse("sessions.get", second("consumed"));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: target("docs"),
+          reason: "turn",
+        });
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
+        expect(await again.count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },
     );
   });

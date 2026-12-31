@@ -70,7 +70,7 @@ export async function settleInterruptedSends(params: {
         sessionKey,
         ...(sent
           ? { status: "accepted", targetDisposition: "queued", delivery: { status: "skipped" } }
-          : { status: "error", error: NOT_SENT }),
+          : { status: "error", error: NOT_SENT, notSent: true }),
       };
       params.assertCurrent();
       await appendTranscriptMessage(scope, {
