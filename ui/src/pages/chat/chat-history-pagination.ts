@@ -1,5 +1,19 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
+import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
+
+export function oldestNativeHistoryMessage(messages: unknown[]): unknown {
+  const order = chatHistoryTrimOrder(messages);
+  if (!order) {
+    return messages.find(nativeHistoryMessageSourceId);
+  }
+  for (const index of order) {
+    if (nativeHistoryMessageSourceId(messages[index])) {
+      return messages[index];
+    }
+  }
+  return undefined;
+}
 
 export function nativeHistoryMessagePosition(message: unknown) {
   return readTranscriptDisplayPosition(

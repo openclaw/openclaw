@@ -15,7 +15,10 @@ import {
 } from "./chat-history-actions.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { captureOlderHistoryWindow, readOlderHistoryWindow } from "./chat-history-request.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import {
+  commitCurrentChatHistorySnapshot,
+  type ChatHistoryResult,
+} from "./chat-history-snapshot.ts";
 import { chatHistoryRequests, resetChatHistoryProjection } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
@@ -644,7 +647,6 @@ it("recovers a paged held window when the compaction tail starts at an unheld to
       sessionId: historySession.sessionId,
       hasMore: true,
       olderCursor: "older:recovered",
-      nextOffset: 4,
       totalMessages: 2003,
     },
   );
@@ -656,7 +658,7 @@ it("recovers a paged held window when the compaction tail starts at an unheld to
   );
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
-    olderCursor: "older:held",
+    olderCursor: "older:recovered",
     nextOffset: 4,
     totalMessages: 2003,
   });
@@ -797,7 +799,7 @@ describe("full tail after a long live turn", () => {
       {
         messages: transcript.slice(0, initialEnd),
         totalMessages: initialEnd,
-        deltaCursor: "before-stop",
+        ...(cursorReset ? { deltaCursor: "before-stop" } : {}),
         sessionInfo: { ...sessionInfo, hasActiveRun: true, activeLeafEntryId: previousLeaf },
       },
       tail,
@@ -948,6 +950,21 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
+  it.each([2, 3])("joins held rows without a cursor when the tail starts at %s", async (start) => {
+    const { state, request } = await loadAfterLiveTurn(
+      tailFrom(start),
+      async () => ({ messages: transcript.slice(0, start), sessionInfo }),
+      { cursorReset: false },
+    );
+    expect(request).toHaveBeenLastCalledWith(
+      "chat.history",
+      expect.objectContaining({ cursor: "older:tail", limit: start }),
+      expect.anything(),
+    );
+    expect(state.chatMessages).toEqual(transcript);
+    expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
+  });
+
   it.each([
     ["Stop advances the leaf within the prior read", false],
     ["a refresh supersedes the Stop fallback", true],
@@ -964,29 +981,516 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it("keeps the retryable boundary when the gap read fails", async () => {
-    const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
-      throw new Error("offline");
-    });
-    expect(state.chatMessages).not.toContainEqual(prompt);
-    expect(state.chatHistoryPagination).toEqual({
-      hasMore: true,
-      olderCursor: "older:tail",
-      nextOffset: 5,
-      totalMessages: 7,
-    });
-    expect(state.lastError).toBeNull();
-  });
+  it.each(["offline", "unanchored", "byte-limited", "slow"])(
+    "keeps the retryable boundary for a %s gap read",
+    async (kind) => {
+      let reads = 0;
+      const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
+        if (kind === "slow") {
+          return createDeferred<ChatHistoryResult>().promise;
+        }
+        const partial = { messages: transcript.slice(1, 2), hasMore: true, sessionInfo };
+        if (kind === "byte-limited" && ++reads <= 7) {
+          return { ...partial, olderCursor: "older:tail" };
+        }
+        if (kind === "unanchored") {
+          return partial;
+        }
+        throw new Error("offline");
+      });
+      expect(reads).toBe(kind === "byte-limited" ? 5 : 0);
+      expect(state.chatMessages).not.toContainEqual(prompt);
+      expect(state.chatHistoryPagination).toEqual({
+        hasMore: true,
+        olderCursor: "older:tail",
+        nextOffset: 5,
+        totalMessages: 7,
+      });
+      expect(state.lastError).toBeNull();
+    },
+  );
 
-  it.each([
-    ["the full read did not follow a cursor reset", tailFrom(2), { cursorReset: false }],
-    ["the gap exceeds one older page", tailFrom(2, 2000), {}],
-  ])("keeps the lazy boundary when %s", async (_case, tail, options) => {
-    const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
-    const { state } = await loadAfterLiveTurn(tail, older, options);
-    expect(older).not.toHaveBeenCalled();
-    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
+  it.each([true, false])(
+    "keeps the lazy boundary when the gap exceeds one older page (cursor reset=%s)",
+    async (cursorReset) => {
+      const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
+      const { state } = await loadAfterLiveTurn(tailFrom(2, 2000), older, { cursorReset });
+      expect(older).not.toHaveBeenCalled();
+      expect(state.chatHistoryPagination).toMatchObject({
+        hasMore: true,
+        olderCursor: "older:tail",
+      });
+    },
+  );
+});
+
+it.each([
+  { name: "past them", first: 1901, held: 1950, total: 2090, limit: 110 },
+  { name: "exactly where they end", first: 1901, held: 1950, total: 2030, limit: 50 },
+  { name: "with fewer than 16", first: 1944, held: 1951, total: 2090, limit: 67 },
+])("joins positioned answers and imported tool rows reopened $name", async (testCase) => {
+  const { first: firstHeld, held, total, limit } = testCase;
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => {
+      const seq = first + index;
+      return seq % 25 === 1
+        ? message("assistant", `answer ${seq}`, {
+            id: `answer-${seq}`,
+            seq,
+            transcriptPosition: { source: "transcript", rawSeq: seq },
+          })
+        : message("assistant", `tool ${seq}`, {
+            id: `tool-${seq}`,
+            seq,
+            importedFrom: "claude-cli",
+            cliSessionId: "cli-session",
+            externalId: `tool-${seq}`,
+          });
+    });
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = total - held === 80 ? `leaf-${total}` : "leaf-held";
+  state.chatMessages = rows(firstHeld, held);
+  state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: held };
+  const sessionInfo = { ...historySession, activeLeafEntryId: `leaf-${total}` };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    const pageStart = total - 80;
+    const olderStart = pageStart - limit + 1;
+    return (params as { cursor?: string }).cursor === "older:tail"
+      ? {
+          messages: rows(olderStart, pageStart),
+          hasMore: true,
+          olderCursor: "older:gap",
+          nextOffset: limit + 80,
+          totalMessages: total,
+          sessionInfo,
+        }
+      : {
+          messages: rows(total - 79, total),
+          hasMore: true,
+          olderCursor: "older:tail",
+          nextOffset: 80,
+          totalMessages: total,
+          sessionInfo,
+        };
   });
+  await loadChatHistory(state);
+  expect(request).toHaveBeenLastCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "older:tail", limit }),
+    expect.anything(),
+  );
+  expect(state.chatMessages).toEqual(rows(firstHeld, total));
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    olderCursor: "older:gap",
+    nextOffset: limit + 80,
+    totalMessages: total,
+  });
+});
+
+it.each([
+  { name: "a gap in front of 1,050 loaded rows", held: 1050, added: 120, limits: [1000, 1000] },
+  {
+    name: "a late import near the end of 1,050 loaded rows",
+    held: 1050,
+    added: 120,
+    late: 1034,
+    limits: [1000, 1000],
+  },
+  {
+    name: "a late import deep inside 1,050 loaded rows",
+    held: 1050,
+    added: 120,
+    late: 900,
+    limits: [1000, 1000],
+  },
+  {
+    name: "a gap close to the page limit",
+    first: 177,
+    held: 200,
+    added: 1070,
+    limits: [1000, 1000],
+  },
+  { name: "a late import above them", first: 193, held: 200, added: 100, late: 190, limits: [29] },
+  {
+    name: "hidden rows among them and a late import",
+    first: 177,
+    held: 200,
+    added: 115,
+    late: 178,
+    hidden: [182, 186, 188],
+    limits: [57, 1000],
+  },
+  {
+    name: "a gap while the chat grows between two reads",
+    held: 1050,
+    added: 120,
+    growAfterRead: 1,
+    growLateAt: 900,
+    limits: [1000, 1000, 1000, 1000],
+  },
+  {
+    name: "a gap while the chat grows before the first read",
+    first: 177,
+    held: 200,
+    added: 115,
+    growBeforeRead: true,
+    growLateAt: 178,
+    limits: [59, 60],
+    // The restart reads from a fresh cursor into the new transcript revision.
+    position: { olderCursor: "older:2:176" },
+  },
+])("keeps the loaded rows when reopening past $name", async (testCase) => {
+  const {
+    first = 1,
+    held,
+    added,
+    late,
+    hidden = [],
+    growAfterRead,
+    growBeforeRead,
+    growLateAt,
+    limits,
+  } = testCase;
+  const position = testCase.position ?? { needsBoundary: true };
+  const row = (name: number | string) =>
+    message("assistant", `row ${name}`, {
+      id: `row-${name}`,
+      importedFrom: "claude-cli",
+      cliSessionId: "cli-session",
+      externalId: `row-${name}`,
+    });
+  const rows = Array.from({ length: held + added }, (_, index) => row(index + 1));
+  const hiddenRows = new Set<unknown>(hidden.map((name) => rows[name - 1]));
+  const isShown = (entry: unknown) => !hiddenRows.has(entry);
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatMessages = rows.slice(first - 1, held).filter(isShown);
+  state.chatHistoryPagination =
+    first > 1
+      ? {
+          hasMore: true,
+          olderCursor: "older:held",
+          nextOffset: held - first + 1,
+          totalMessages: held,
+        }
+      : { hasMore: false, totalMessages: held };
+  const oldest = rows[first - 1]!;
+  if (late) {
+    rows.splice(late, 0, row("late"));
+  }
+  const shown = () => rows.filter(isShown);
+  let revision = 1;
+  let cursorReads = 0;
+  let grown = false;
+  const grow = () => {
+    if (grown || growLateAt === undefined) {
+      return;
+    }
+    grown = true;
+    rows.splice(growLateAt, 0, row("late"));
+    revision += 1;
+  };
+  const cursor = (end: number) => `older:${revision}:${end}`;
+  const newest = () => {
+    const start = Math.max(0, rows.length - 80);
+    return {
+      messages: rows.slice(start).filter(isShown),
+      hasMore: start > 0,
+      ...(start > 0 ? { olderCursor: cursor(start) } : {}),
+      nextOffset: rows.length - start,
+      totalMessages: rows.length,
+      sessionInfo: historySession,
+    };
+  };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    const page = params as { cursor?: string; limit?: number };
+    if (!page.cursor) {
+      const fresh = newest();
+      if (growBeforeRead && cursorReads === 0) {
+        grow();
+      }
+      return fresh;
+    }
+    cursorReads += 1;
+    const [, revisionText, endText] = page.cursor.split(":");
+    if (Number(revisionText) !== revision) {
+      return { messages: [], windowReset: true, sessionInfo: historySession };
+    }
+    const end = Number(endText);
+    const start = Math.max(0, end - page.limit!);
+    const older = {
+      // The Gateway counts hidden rows but does not send them.
+      messages: rows.slice(start, end).filter(isShown),
+      hasMore: start > 0,
+      ...(start > 0 ? { olderCursor: cursor(start) } : {}),
+      sessionInfo: historySession,
+    };
+    if (cursorReads === growAfterRead) {
+      grow();
+    }
+    return older;
+  });
+  await loadChatHistory(state);
+  expect(
+    request.mock.calls.flatMap(([, params]) => {
+      const page = params as { cursor?: string; limit?: number };
+      return page.cursor ? [page.limit] : [];
+    }),
+  ).toEqual(limits);
+  expect(request.mock.calls.some(([, params]) => "messageId" in (params as object))).toBe(false);
+  expect(state.chatMessages).toEqual(shown().slice(shown().indexOf(oldest)));
+  const total = rows.length;
+  expect(state.chatHistoryPagination).toEqual(
+    first > 1
+      ? {
+          hasMore: true,
+          ...position,
+          nextOffset: total - rows.indexOf(oldest),
+          totalMessages: total,
+        }
+      : { hasMore: false, totalMessages: total },
+  );
+});
+
+it.each(["repeat", "replace", "last"])(
+  "uses the latest page after cursor retirement (%s)",
+  async (kind) => {
+    let reads = 0;
+    const rows = Array.from({ length: 200 }, (_, index) =>
+      message("assistant", `row ${index}`, { id: `row-${index}`, seq: index + 1 }),
+    );
+    const page = { hasMore: true, olderCursor: "older:tail", nextOffset: 80, totalMessages: 200 };
+    const latest = { ...page, messages: rows.slice(120), sessionInfo: historySession };
+    const state = createState({ messages: [] });
+    state.currentSessionId = "session";
+    state.chatMessages = rows.slice(20, 40);
+    state.chatHistoryPagination = { ...page, nextOffset: 20, totalMessages: 40 };
+    vi.spyOn(state.client!, "request")
+      .mockResolvedValueOnce({
+        ...latest,
+        olderCursor: "retired",
+        messages: rows.slice(119, 199),
+        inFlightRun: activeHistory("previous").inFlightRun,
+      })
+      .mockImplementation(async (_, params) => {
+        if (!("cursor" in (params as object))) {
+          return { ...latest, windowReset: kind === "replace" };
+        }
+        if (++reads < 5 && kind === "last") {
+          return { ...latest, messages: [rows[119 - reads]], olderCursor: "page:" + reads };
+        }
+        return { messages: [], windowReset: true, sessionInfo: historySession };
+      });
+    await loadChatHistory(state);
+    expect(reads).toBe(kind === "replace" ? 1 : kind === "last" ? 5 : 3);
+    expect(state.chatMessages).toEqual(latest.messages);
+    expect(state.chatHistoryPagination).toEqual(page);
+    expect(state.chatRunId).toBeNull();
+  },
+);
+
+it("keeps the held window through consecutive native cursor resets with anchored pages", async () => {
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, historyPosition(`row-${seq}`, seq));
+  const rows = Array.from({ length: 500 }, (_, index) => row(index + 1));
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf";
+  const moved = historyPosition("row-200", 200);
+  state.chatMessages = [
+    message("assistant", "row 200", {
+      ...moved,
+      transcriptPosition: {
+        ...moved.transcriptPosition,
+        activity: { afterRawSeq: 176, scopeId: "tool", startOrder: 0 },
+      },
+    }),
+    ...rows.slice(176, 199),
+  ];
+  const held = { nextOffset: 24, totalMessages: 200 };
+  state.chatHistoryPagination = { hasMore: true, needsBoundary: true, ...held };
+  expect(captureOlderHistoryWindow(state).selector).toMatchObject({ messageId: "row-177" });
+  commitCurrentChatHistorySnapshot(state, "delta-0");
+  const page = (start: number, end: number, totalMessages: number, olderCursor?: string) => ({
+    messages: rows.slice(start, end),
+    hasMore: Boolean(olderCursor),
+    olderCursor,
+    totalMessages,
+    sessionInfo: historySession,
+  });
+  const tail = (end: number, n: number) => ({
+    ...page(end - 80, end, end, `older:tail${n}`),
+    nextOffset: 80,
+    deltaCursor: `delta-${n}`,
+  });
+  const request = vi
+    .spyOn(state.client!, "request")
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce(tail(400, 1))
+    .mockResolvedValueOnce(page(190, 320, 400, "older:partial"))
+    .mockResolvedValueOnce(page(176, 190, 400, "older:a1"))
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce(tail(500, 2))
+    .mockResolvedValueOnce(page(40, 420, 500));
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual(rows.slice(176, 400));
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    olderCursor: "older:a1",
+    nextOffset: 224,
+    totalMessages: 400,
+  });
+  await loadChatHistory(state);
+  expect(
+    request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor).filter(Boolean),
+  ).toEqual(["delta-0", "older:tail1", "older:partial", "delta-1", "older:tail2"]);
+  expect(state.chatMessages).toEqual(rows.slice(176, 500));
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    needsBoundary: true,
+    nextOffset: 324,
+    totalMessages: 500,
+  });
+});
+
+it("does not retain a rewind-removed reply across a leaf change with only an imported overlap", async () => {
+  const removed = message("assistant", "Removed branch reply", historyPosition("removed", 2));
+  const imported = message("assistant", "Shared import", {
+    id: "shared-import",
+    importedFrom: "claude-cli",
+    cliSessionId: "cli-session",
+    externalId: "shared-import",
+  });
+  const newer = historyMessage("assistant", "new", 3, "Replacement reply");
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf-old";
+  state.chatMessages = [removed, imported];
+  state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: 5 };
+  vi.spyOn(state.client!, "request").mockResolvedValue({
+    messages: [imported, newer],
+    hasMore: true,
+    olderCursor: "older:tail",
+    nextOffset: 3,
+    totalMessages: 5,
+    sessionInfo: { ...historySession, activeLeafEntryId: "leaf-new" },
+  });
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual([imported, newer]);
+});
+
+it("keeps loaded imports in front of answers when the newest page still overlaps them", async () => {
+  const rows = Array.from({ length: 230 }, (_, index) => {
+    const seq = index + 1;
+    return message("assistant", `row ${seq}`, {
+      id: `row-${seq}`,
+      seq,
+      ...(seq % 25 === 1
+        ? { transcriptPosition: { source: "transcript", rawSeq: seq } }
+        : { importedFrom: "claude-cli", cliSessionId: "cli-session", externalId: `row-${seq}` }),
+    });
+  });
+  const state = createState({
+    messages: rows.slice(150),
+    hasMore: true,
+    olderCursor: "older:tail",
+    nextOffset: 80,
+    totalMessages: 230,
+    sessionInfo: historySession,
+  });
+  state.currentSessionId = "session";
+  state.chatMessages = rows.slice(100, 200);
+  state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: 200 };
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual(rows.slice(100));
+});
+
+it("keeps the page's own position when it starts above the loaded imports", async () => {
+  const rows = Array.from({ length: 80 }, (_, index) =>
+    message("assistant", `row ${index}`, {
+      id: `row-${index}`,
+      importedFrom: "claude-cli",
+      cliSessionId: "cli-session",
+      externalId: `row-${index}`,
+    }),
+  );
+
+  const page = { hasMore: true, olderCursor: "older:tail", nextOffset: 80, totalMessages: 200 };
+  const state = createState({ messages: rows, ...page, sessionInfo: historySession });
+  state.currentSessionId = "session";
+  state.chatMessages = rows.slice(12, 20);
+  state.chatHistoryPagination = {
+    hasMore: true,
+    olderCursor: "older:held",
+    nextOffset: 8,
+    totalMessages: 140,
+  };
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual(rows);
+  expect(state.chatHistoryPagination).toEqual(page);
+});
+
+it("refreshes the whole cached range and keeps a late import in order", async () => {
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, {
+      id: `row-${seq}`,
+      seq,
+      transcriptPosition: { source: "transcript", rawSeq: seq },
+    });
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => row(first + index));
+  const late = message("assistant", "late import", {
+    id: "late-import",
+    seq: 1000,
+    importedFrom: "claude-cli",
+    cliSessionId: "cli-session",
+    externalId: "late-import",
+  });
+  const completeRange = [...rows(1, 4), late, ...rows(5, 139)];
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf-old";
+  state.chatMessages = rows(1, 24);
+  state.chatHistoryPagination = { hasMore: false, totalMessages: 24 };
+  const sessionInfo = { ...historySession, activeLeafEntryId: "leaf-new" };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    const cursor = (params as { cursor?: string; limit?: number }).cursor;
+    if (cursor !== "older:tail") {
+      return {
+        messages: rows(60, 139),
+        hasMore: true,
+        olderCursor: "older:tail",
+        nextOffset: 80,
+        totalMessages: 140,
+        sessionInfo,
+      };
+    }
+    const limit = (params as { limit?: number }).limit ?? 51;
+    const startSeq = 61 - limit;
+    const page = [
+      ...(startSeq <= 4 ? rows(1, 4) : []),
+      ...(startSeq <= 4 ? [late] : []),
+      ...rows(Math.max(5, startSeq), 59),
+    ];
+    return {
+      messages: page,
+      hasMore: startSeq > 1,
+      ...(startSeq > 1 ? { olderCursor: "older:before-start" } : {}),
+      nextOffset: limit + 80,
+      totalMessages: 140,
+      sessionInfo,
+    };
+  });
+  await loadChatHistory(state);
+  expect(request).toHaveBeenCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "older:tail", limit: 60 }),
+    expect.anything(),
+  );
+  expect(state.chatMessages).toEqual(completeRange);
+  expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 140 });
 });
 
 it("clears live projection ownership after history access is denied", async () => {

@@ -367,6 +367,7 @@ export async function hydrateChatHistory(
   let beforeReset = recovered?.beforeReset;
   let resetRunId = turn?.runId;
   let beforeCursorRead = recovered?.beforeCursorRead;
+  let heldGapRefilled = false;
   const rememberRead = (failure?: ResetRead["failure"]) => {
     const owner = resetOwner ?? failure;
     if (owner) {
@@ -421,7 +422,7 @@ export async function hydrateChatHistory(
         )
     );
   };
-  const request = async (cursor?: string, compactOpening = false) => {
+  const request = async (cursor?: string, compactOpening = false, signal = read.signal) => {
     const matchesReceipt = matchesOpeningReceipt(compactOpening);
     const requestedCursor = matchesReceipt ? undefined : cursor;
     const initialHistory = requests.initialHistory;
@@ -442,7 +443,7 @@ export async function hydrateChatHistory(
       state,
       {
         isCurrent,
-        signal: read.signal,
+        signal,
         onDispatch: inputSnapshot.issue,
         canReusePendingInputs: () =>
           !getChatPendingInputs(state)?.ownOnly && !requests.ownInputLookup?.current(),
@@ -590,30 +591,33 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
-    const runResponse = response;
-    const run = runResponse.inFlightRun;
-    const physical = historySessionId(runResponse);
-    if (
-      run ||
-      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
-      (physical !== state.currentSessionId &&
-        (physical !== null || !isHistoryCursor(runResponse))) ||
-      (!state.chatDisplayedLeafEntryId &&
-        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
-      runResponse.pendingInputs?.total ||
-      runResponse.pendingInputs?.queuedCount ||
-      (!isHistoryCursor(runResponse) && runResponse.windowReset)
-    ) {
-      delete requests.sendTarget;
-    }
-    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
-    if (run) {
-      const { prepareHistoryStream } =
-        run.events?.length === 0
-          ? await import("./chat-history-live-stream.ts")
-          : await import("./chat-history-progress.ts");
-      applyStream = await prepareHistoryStream(run, runResponse.messages);
-    }
+    const retireInvalidTarget = (page: ChatHistoryResult | ChatHistoryDeltaResult) => {
+      const nextSessionId = historySessionId(page);
+      if (
+        page.inFlightRun ||
+        (page.sessionInfo && isSessionRunStateActive(page.sessionInfo)) ||
+        (nextSessionId !== state.currentSessionId &&
+          (nextSessionId !== null || !isHistoryCursor(page))) ||
+        (!state.chatDisplayedLeafEntryId &&
+          (page.sessionInfo?.activeLeafEntryId || page.messages?.length)) ||
+        (!isHistoryCursor(page) &&
+          page.hasMore &&
+          state.chatDisplayedLeafEntryId &&
+          Object.hasOwn(page.sessionInfo ?? {}, "activeLeafEntryId") &&
+          page.sessionInfo?.activeLeafEntryId?.trim() !== state.chatDisplayedLeafEntryId &&
+          !page.messages?.some(
+            (row) => readSessionMessageIdentity(row)?.id === state.chatDisplayedLeafEntryId,
+          )) ||
+        page.pendingInputs?.total ||
+        page.pendingInputs?.queuedCount ||
+        (!isHistoryCursor(page) && page.windowReset)
+      ) {
+        delete requests.sendTarget;
+      }
+    };
+    retireInvalidTarget(response);
+    let runResponse = response;
+    const initialSessionId = historySessionId(response);
     const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
@@ -623,8 +627,8 @@ export async function hydrateChatHistory(
     }: Partial<typeof import("./chat-history-held-gap.ts")> = (
       isHistoryCursor(response)
         ? heldSession &&
-          physical &&
-          heldSession !== physical &&
+          initialSessionId &&
+          heldSession !== initialSessionId &&
           state.toolStreamOrder.some((id) => state.toolStreamById.get(id)?.retainedAfterSend)
         : heldSession ||
           state.chatStream ||
@@ -636,27 +640,45 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
-    if (
-      beforeReset &&
-      !isHistoryCursor(response) &&
-      !requests.windowReset?.isCurrent() &&
-      heldSession &&
-      fillHeldHistoryGap
-    ) {
-      response = await fillHeldHistoryGap(
+    if (!isHistoryCursor(response) && heldSession && fillHeldHistoryGap) {
+      const refill = await fillHeldHistoryGap(
         state,
         client,
         sessionKey,
         requestAgentId,
         response,
+        async (signal) => {
+          const newest = await request(undefined, false, signal);
+          if (signal.aborted || !isCurrent() || isHistoryCursor(newest)) {
+            return undefined;
+          }
+          retireInvalidTarget(newest);
+          return newest;
+        },
         isCurrent,
         read.signal,
+        Boolean(beforeReset && !localReset),
       );
+      response = refill.response;
+      runResponse = refill.runPage;
+      heldGapRefilled = refill.refilled;
       if (!isCurrent()) {
         return undefined;
       }
     }
-    const nextSessionId = historySessionId(response);
+    const run = runResponse.inFlightRun;
+    const nextSessionId = historySessionId(runResponse);
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
+    if (!isCurrent()) {
+      return undefined;
+    }
     if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
       beforeReset ??= beforeCursorRead ?? atRead;
     }
@@ -885,6 +907,7 @@ export async function hydrateChatHistory(
       previousMessages: previousTerminalMessages,
       visibleMessages,
       nextPagination,
+      refilled: heldGapRefilled,
     });
     const reconciledHistory = held?.tail;
     const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
