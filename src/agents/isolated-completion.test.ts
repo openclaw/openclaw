@@ -5,6 +5,7 @@ import type { AgentRunDelegatedAuthority } from "../infra/agent-run-registry.js"
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import type { AdmittedRunContext } from "./admitted-run-context.js";
+import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import {
   isolatedAssistant,
   isolatedReply as reply,
@@ -21,6 +22,7 @@ import {
   type IsolatedCliRunParams,
 } from "./isolated-completion.test-support.js";
 import type * as RuntimeAuth from "./runtime-plan/prepare-auth.js";
+import { createUtilityCheckpointWriter } from "./utility-checkpoint.js";
 
 const { createDeferred, awaitGateBeforeSettlement: waitForBarrier } =
   await import("../../test/helpers/promise.js");
@@ -121,6 +123,62 @@ function pausedHarness(stage: PreparationStage, version: "v1" | "v2" = "v2") {
     },
   };
 }
+
+it("does not send a late chat summary to the login of a CLI runtime", async () => {
+  const model = (id: string) => ({
+    id,
+    name: id,
+    reasoning: false,
+    input: ["text" as const],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 400_000,
+    maxTokens: 32_000,
+  });
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: "anthropic/large",
+        utilityModel: "anthropic/small",
+        models: { "anthropic/small": { agentRuntime: { id: "claude-cli" } } },
+      },
+    },
+    models: {
+      providers: {
+        anthropic: {
+          api: "anthropic-messages",
+          baseUrl: "http://127.0.0.1:9",
+          apiKey: "chat-key",
+          models: [model("large"), model("small")],
+        },
+      },
+    },
+  };
+  mocks.isCliRuntimeAliasForProvider.mockImplementation(
+    ({ runtime, provider }) => runtime === "claude-cli" && provider === "anthropic",
+  );
+  registerIsolatedHarness({
+    id: resolveAgentHarnessPolicy({
+      config,
+      agentId: "main",
+      provider: "anthropic",
+      modelId: "small",
+    }).runtime,
+    runIsolatedCompletionV2: vi.fn(async () => reply("unused")),
+  });
+  mocks.runCliAgent.mockResolvedValue({ payloads: [{ text: "Summary" }] });
+  const writer = await createUtilityCheckpointWriter({
+    config,
+    agentId: "main",
+    route: { provider: "anthropic", model: "large" },
+    timeoutMs: 1_000,
+  });
+  await writer?.createRequest(async () => "User: the codeword is copper")(
+    "Summarize.",
+    new AbortController().signal,
+  );
+  expect(mocks.runCliAgent).not.toHaveBeenCalled();
+  expect(writer).toBeUndefined();
+});
 
 it.each([false, true])(
   "routes an automatic utility completion with provider auth=%s",

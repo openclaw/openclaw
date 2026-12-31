@@ -75,7 +75,36 @@ function resolveModelCatalogServiceTiers(params: {
       ]),
     ];
   }
-  return credential.source === "profile" ? accountTiers : undefined;
+  if (credential.source !== "profile") {
+    return undefined;
+  }
+  if (
+    runtimeId === "codex" &&
+    normalizeProviderId(entry.provider) === "openai" &&
+    credential.requirement === "api-key" &&
+    route.authRequirement === "api-key" &&
+    route.api === "openai-responses" &&
+    supportsOpenAIResponsesFastMode({ provider: "openai", ...route })
+  ) {
+    const nativeTiers = readAccountModelServiceTiers(
+      { ...snapshot, providerOutcomes: snapshot.nativeProviderOutcomes?.[runtimeId] },
+      entry.provider,
+      entry.id,
+      runtimeId,
+      credential.profileId,
+      route,
+    );
+    const platformTiers = readAccountModelServiceTiers(
+      snapshot,
+      entry.provider,
+      entry.id,
+      "openclaw",
+      credential.profileId,
+      route,
+    );
+    return nativeTiers && platformTiers?.filter((tier) => nativeTiers.includes(tier));
+  }
+  return accountTiers;
 }
 
 export function projectModelServiceTiers(

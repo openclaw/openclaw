@@ -288,7 +288,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           capabilities: {
             sources: ["memory"],
             pagination: true,
-            candidates: ["trigger", "project"],
+            candidates: ["trigger"],
             projectFilter: false,
             ...(canStore ? { store: true, storeFields: KNOWLEDGE_STORE_FIELDS } : {}),
           },
@@ -466,8 +466,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     "Automatic recall requires an owner-private memory audience or an owner read grant.",
                   );
                 }
-                if (request.kind !== "trigger" && request.kind !== "project") {
-                  throw new Error("Knowledge candidates kind must be trigger or project.");
+                if (request.kind !== "trigger") {
+                  throw new Error("Knowledge candidates kind must be trigger.");
                 }
                 if (request.activeProjectKeys?.length) {
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
@@ -477,10 +477,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   runtime.vaultId,
                   "memoryCandidates",
                   guarded,
-                  {
-                    kind: request.kind,
-                    limit,
-                  },
+                  { limit },
                 );
                 const result = {
                   hits: candidates.records.map((record) => ({

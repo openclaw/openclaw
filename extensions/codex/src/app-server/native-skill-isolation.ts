@@ -13,6 +13,13 @@ export type CodexNativeSkillIsolation = {
   suppressNativeSkillInstructions: boolean;
 };
 
+export class CodexNativeSkillDiscoveryError extends Error {
+  constructor() {
+    super("Codex native skill discovery returned errors");
+    this.name = "CodexNativeSkillDiscoveryError";
+  }
+}
+
 const MAX_PERSONAL_SKILL_DIRECTORIES = 2_000;
 const MAX_PERSONAL_SKILL_DEPTH = 6;
 const MAX_PERSONAL_SKILL_ENTRIES = 10_000;
@@ -270,7 +277,7 @@ async function resolveUncachedCodexNativeSkillIsolation(
       { signal: params.signal },
     );
     if (response.data.some((entry) => entry.errors.length > 0)) {
-      throw new Error("Codex native skill discovery returned errors");
+      throw new CodexNativeSkillDiscoveryError();
     }
     skillPaths = new Set<string>();
     for (const entry of response.data) {

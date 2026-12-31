@@ -166,18 +166,18 @@ openclaw config set agents.defaults.timeoutSeconds 43200
 
 Background work started inside a CLI stops with its subprocess when the turn hits its limit. For durable long work, use a detached [sub-agent](/tools/subagents), which has no run timeout by default, or an [ACP agent](/tools/acp-agents).
 
-Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. A command still running after the default 10-second yield window returns a process handle, and its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
+Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. After the default 10-second yield window, a running command returns a process handle; its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
 
 ### Claude CLI specifics
 
-OpenClaw runs Claude Code directly. Claude Code manages login and subscriptions. Agent turns never read or forward tokens. See [Usage tracking](/concepts/usage-tracking) for separate polling.
+OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns never read or forward tokens. [Usage tracking](/concepts/usage-tracking) polls separately.
 
-- **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Capacity.** The Gateway allows 16–64 sessions: two per CPU or one per 2 GiB, whichever is lower. Above 16, users get the last slot.
-- **When busy.** User messages resume automatically, ahead of internal turns. **Stop** cancels waiting. Internal turns share 10 seconds. For `agent` RPCs, a busy CLI leaves half the remaining queue time for a configured fallback. Expired waits never restart.
-- **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free. Above 16, allow another 2 GiB per starting process. Lower `agents.defaults.cliLiveSessionMinFreeMiB` or disable the check (`0`) at greater risk of running out of memory.
+- **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
+- **Capacity.** 16–64 sessions: the lower of two per CPU or one per 2 GiB. Above 16, users get one reserved slot.
+- **When busy.** User messages wait and start automatically before internal turns, which wait 10 seconds. **Stop** cancels. `agent` RPCs keep half the queue time for a configured fallback.
+- **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free, plus 2 GiB per process starting above 16. Lowering `agents.defaults.cliLiveSessionMinFreeMiB` (`0` skips the check) risks running out.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
-- **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.
+- **Permissions.** OpenClaw uses Claude Code's default permission mode and checks each native tool's availability, even when Claude settings preapprove it. Its exec policy does not gate Claude's own or third-party MCP tools.
 
 `/think` levels map to Claude Code's `--effort` flag and, for models that allow fixed thinking budgets, to `MAX_THINKING_TOKENS`:
 
@@ -212,7 +212,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 ## Sessions
 
-**Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=missing-transcript`). Stopping or timing out a turn keeps the session. A resumed session also receives recent messages it missed, such as cron results.
+**Resume.** After restart, `claude-cli` resumes by session ID or starts fresh without its project transcript (`reason=missing-transcript`). Stops and timeouts preserve sessions. Claude receives the eight latest missed messages, including mid-turn results, plus the omitted count. Quoted scheduler notices count toward omissions but not the limit.
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
@@ -240,7 +240,7 @@ With `attestNativeLogin` on, OpenClaw reads the access token the Claude process 
 
 ### Reseed history cap
 
-A fresh CLI session receives at most 12,288 characters of history by default. Claude CLI backends scale this with the model's context window.
+A fresh CLI session receives at most 12,288 characters of history by default. This scales with the model's context window for Claude CLI, up to 262,144 characters, and for Gemini CLI, up to 28,500. With Gemini CLI, a long current message leaves less room for history.
 
 ## Fallback prelude from claude-cli sessions
 
@@ -250,9 +250,11 @@ A turn that called a tool and then exceeded the stream output limit (`CLI JSONL 
 
 ## Images
 
-Attached images reach Claude as native image blocks. For other backends, OpenClaw passes image paths through the plugin's image flag, or appends the paths to the prompt. Claude's automatic `@file` expansion is disabled.
+Claude gets attached images as native image blocks, with `@file` expansion disabled. Other backends get image paths via the plugin's image flag or the prompt.
 
-With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
+
+Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
 <a id="plugin-owned-defaults" />
 

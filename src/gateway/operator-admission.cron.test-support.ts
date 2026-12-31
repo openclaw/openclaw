@@ -34,7 +34,7 @@ import {
 type Scenario = "before-start" | "after-start" | "stop";
 
 export async function runCronAdmissionCase(
-  kind: "cron-standing-grant" | "cron-management-grant" | "cron-operator-source",
+  kind: "cron-standing-grant" | "cron-management-grant" | "cron-owner",
   scenario: Scenario,
   fixture: AdmissionFixture,
 ) {
@@ -43,7 +43,7 @@ export async function runCronAdmissionCase(
   const context = fixture.kernel.gatewayRequestContext;
   const operator = await prepareAdmissionOperator(fixture, c, {
     credential: "token",
-    scopes: kind === "cron-operator-source" ? WRITER : ["operator.admin"],
+    scopes: kind === "cron-owner" ? WRITER : ["operator.admin"],
     ingress: "control-ui",
   });
   const self = await operator.request<{ profile: { id: string } }>("users.self", {});
@@ -71,17 +71,16 @@ export async function runCronAdmissionCase(
         occurrence = { runId: params.attempt.runId, sessionKey: params.attempt.sessionKey };
       }
       if (
-        kind === "cron-operator-source" &&
+        kind === "cron-owner" &&
         (isOccurrence || (!job && params.attempt.sessionKey === c.sessionKey))
       ) {
-        const authority = readAdmittedRunOperatorAuthority(params.attempt.admittedRunContext);
-        assert(authority, "The real creator and scheduled tool runs must carry operator authority");
-        expect([...authority.scopes].toSorted()).toEqual([...WRITER].toSorted());
         if (isOccurrence) {
           expect(params.attempt.runId).not.toBe(creatorRunId);
-          expect(authority.grant.owner).toBe(false);
           expect(params.attempt.senderIsOwner).toBe(false);
         } else {
+          const authority = readAdmittedRunOperatorAuthority(params.attempt.admittedRunContext);
+          assert(authority, "The real creator run must carry operator authority");
+          expect([...authority.scopes].toSorted()).toEqual([...WRITER].toSorted());
           const tool = tools.toolsRaw.find((candidate) => candidate.name === AUTOMATIONS_TOOL_NAME);
           assert(params.attempt.admittedRunContext);
           creatorTool = tool
@@ -140,7 +139,7 @@ export async function runCronAdmissionCase(
       delivery: { mode: "none" },
     };
     let createdId: string;
-    if (kind === "cron-operator-source") {
+    if (kind === "cron-owner") {
       const creator = await operator.request<{ runId: string }>("chat.send", {
         sessionKey: c.sessionKey,
         message: "hold parent-bound automation creator",
@@ -177,13 +176,10 @@ export async function runCronAdmissionCase(
     }
     job = await context.cron.readJob(createdId);
     assert(job, "cron.add must persist its actual job");
-    if (kind === "cron-operator-source") {
-      assert(job.operatorSource, "The real parent tool must retain its operator source");
-      expect(job.operatorSource.source.kind).not.toBe("gateway");
-      expect(job.operatorSource.source).toMatchObject({
-        sessionKey: c.sessionKey,
-        sourceRunId: creatorRunId,
-        snapshot: { scopes: WRITER },
+    if (kind === "cron-owner") {
+      expect(job).toMatchObject({
+        ownerProfileId: self.profile.id,
+        scopeLimit: expect.arrayContaining(["operator.write"]),
       });
       expect(job.owner?.sessionKey).toBe(c.sessionKey);
       expect(job.scheduledToolPolicy).toMatchObject({
@@ -245,28 +241,12 @@ export async function runCronAdmissionCase(
         { client, context },
       );
     } else {
-      if (scenario === "before-start" && kind === "cron-operator-source") {
+      if (scenario === "before-start" && kind === "cron-owner") {
         await removePairedDevice(c.identity.deviceId);
       }
       run = await admin.request<{ runId: string }>("cron.run", { id: job.id, mode: "force" });
     }
     const finished = context.cron.waitForManualRun(run.runId, 30_000, c.signal);
-    if (scenario === "before-start" && kind === "cron-operator-source") {
-      expect(await c.wait(finished)).toBe(true);
-      const history = await admin.request<{
-        entries: Array<{ status: string; error?: string; summary?: string }>;
-      }>("cron.runs", { id: job.id, runId: run.runId, limit: 1 });
-      expect(history.entries).toHaveLength(1);
-      const entry = history.entries[0];
-      assert(entry);
-      expect(entry).toMatchObject({ status: "error" });
-      expect(`${entry.error ?? ""} ${entry.summary ?? ""}`).toMatch(
-        /operator|authority|revok|grant/i,
-      );
-      expect((await context.cron.readJob(job.id))?.payload).toEqual(job.payload);
-      expect(c.queuedCalls).toBe(0);
-      return;
-    }
     await c.wait(
       awaitGateBeforeSettlement(
         c.recoveredReached.promise,
@@ -289,7 +269,7 @@ export async function runCronAdmissionCase(
       });
       expect(await c.wait(c.terminal(running).promise)).toBe("aborted");
       c.releaseRecovered.resolve();
-    } else if (scenario === "before-start") {
+    } else if (scenario === "before-start" && kind !== "cron-owner") {
       await admin.request("cron.remove", { id: job.id });
       jobRemoved = true;
       assert(standingAuthority);
@@ -300,7 +280,7 @@ export async function runCronAdmissionCase(
       if (kind === "cron-management-grant") {
         assert(creatorScope);
         revokeCronCreatorAuthorityRunScope(creatorScope);
-      } else {
+      } else if (scenario === "after-start") {
         await removePairedDevice(c.identity.deviceId);
       }
       c.releaseRecovered.resolve();
@@ -312,14 +292,14 @@ export async function runCronAdmissionCase(
       const authority = standingAuthority;
       expect(() => authority.assertCurrent()).toThrow();
     }
-    if (scenario !== "before-start") {
+    if (scenario !== "before-start" || kind === "cron-owner") {
       const history = await admin.request<{ entries: Array<{ status: string }> }>("cron.runs", {
         id: job.id,
         runId: run.runId,
         limit: 1,
       });
       expect(history.entries).toHaveLength(1);
-      if (scenario === "after-start") {
+      if (scenario !== "stop") {
         expect(history.entries[0]).toMatchObject({ status: "ok" });
       }
     }

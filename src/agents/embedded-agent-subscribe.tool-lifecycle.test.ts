@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
+import { buildTraceToolSummary } from "./embedded-agent-runner/run/run-attempt-result.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import { jsonResult } from "./tools/common.js";
@@ -33,7 +34,7 @@ function harness(params: Params = {}) {
       },
       ...(onTerminal ? { onTerminal } : {}),
     });
-  return { toolPhases, run };
+  return { toolPhases, run, toolMetas: h.subscription.toolMetas };
 }
 
 const error = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
@@ -69,6 +70,12 @@ it.each([
     }
   },
 );
+
+it("lists a nested message call in the turn's tool summary", async () => {
+  const h = harness();
+  await h.run();
+  expect(buildTraceToolSummary({ toolMetas: h.toolMetas })?.tools).toEqual(["message"]);
+});
 
 it("keeps the tool's own error when recording also fails", async () => {
   const toolError = new Error("tool failed");

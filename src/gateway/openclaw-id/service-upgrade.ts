@@ -40,7 +40,7 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   return members.filter((row) => allowed.has(row.role));
 }
 
-function registeredOwner(record: StoredClaw | undefined) {
+export function registeredOwner(record: StoredClaw | undefined) {
   return record?.binding &&
     record.discovery.published_binding_seq === record.binding.body.binding_seq
     ? record.discovery.owner_account_id
@@ -233,12 +233,8 @@ export async function stageUpgrade(params: {
         stateDir,
       );
       const scheduler = params.scheduler();
-      const lineage = {
-        clawId: confirmed.claw_id,
-        rootPub: confirmed.authority!.anchor.root_pub,
-      };
       const storeKey = await scheduler?.prepareStoreKey?.();
-      const inventory = scheduler?.openClawIdResetImpact?.(lineage);
+      const inventory = scheduler?.openClawIdResetImpact?.();
       if (
         !storeKey ||
         !inventory ||
@@ -273,7 +269,7 @@ export async function stageUpgrade(params: {
         () => {
           assertCurrent();
           const currentScheduler = params.scheduler();
-          const jobs = currentScheduler?.openClawIdResetImpact?.(lineage);
+          const jobs = currentScheduler?.openClawIdResetImpact?.();
           if (
             currentScheduler?.getStoreKey?.() !== storeKey ||
             inventory.enabled !== jobs?.enabled ||

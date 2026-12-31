@@ -234,6 +234,9 @@ async function readGatewayServiceStateWithBinding(
   let command: GatewayServiceCommandConfig | null = null;
   if (!absent) {
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
+    const readCommand =
+      (scheduledTask && args.requireLoadedCommand && args.readObservedWindowsCommand) ||
+      service.readCommand;
     const readOptions = {
       timeoutMs: remainingTimeoutMs("effective service command"),
       onEffectiveExecutable: (executable: string) => {
@@ -246,7 +249,7 @@ async function readGatewayServiceStateWithBinding(
       commandInspection = inspection;
     };
     command = args.requireEffective
-      ? await service.readCommand(baseEnv, {
+      ? await readCommand.call(service, baseEnv, {
           ...readOptions,
           requireEffective: true,
           ...(!args.requireLoadedCommand || scheduledTask ? { onCommandInspection } : {}),

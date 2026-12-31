@@ -2,11 +2,26 @@ import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-w
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
+
+export function resolvePasteTokenAgentFlag(rawAgent: string | undefined): string {
+  if (rawAgent === undefined) {
+    return "";
+  }
+  const selector = normalizeAgentIdSelectorStrict(rawAgent);
+  if (!selector.ok) {
+    throw new Error(
+      `--agent "${sanitizeTerminalText(rawAgent)}" is not a usable agent id. Run ${formatCliCommand("openclaw agents list")} to pick a configured agent, then retry.`,
+    );
+  }
+  return ` --agent ${selector.value}`;
+}
 
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
@@ -43,7 +58,13 @@ export function looksLikeOpenAIApiKey(value: string): boolean {
   return /^sk-[A-Za-z0-9_-]{8,}$/.test(value.trim());
 }
 
-export function validateOpenAICodexApiKeyInput(value: string): string | undefined {
+export type TokenPasteSurface = "cli" | "cli-via-gateway" | "gateway-rpc";
+
+export function validateOpenAICodexApiKeyInput(
+  value: string,
+  agentFlag = "",
+  options: { tokenPasteSurface?: TokenPasteSurface } = {},
+): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
     return "Required";
@@ -60,7 +81,13 @@ export function validateOpenAICodexApiKeyInput(value: string): string | undefine
     trimmed.startsWith("{") ||
     trimmed.startsWith("[")
   ) {
-    return `That looks like token or OAuth material, not an OpenAI API key. Use ${formatCliCommand("openclaw models auth paste-token --provider openai")} for token auth material.`;
+    const remedy =
+      options.tokenPasteSurface === "gateway-rpc"
+        ? "Use an OpenAI API key instead, or connect OpenAI with Codex login or Sign in with ChatGPT in Settings → Models."
+        : options.tokenPasteSurface === "cli-via-gateway"
+          ? `Stop the Gateway through its service owner first, then run ${formatCliCommand(`openclaw models auth paste-token --provider openai${agentFlag}`)} for token auth material.`
+          : `Use ${formatCliCommand(`openclaw models auth paste-token --provider openai${agentFlag}`)} for token auth material.`;
+    return `That looks like token or OAuth material, not an OpenAI API key. ${remedy}`;
   }
   return "That does not look like an OpenAI API key.";
 }

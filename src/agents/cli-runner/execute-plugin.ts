@@ -48,7 +48,7 @@ import { createSteeredCliMessageInjection } from "./execute-plugin.steered-trans
 import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
-import { isClaudeCliBackendId } from "./helpers.js";
+import { isBundledClaudeCliBackend } from "./helpers.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
@@ -263,6 +263,7 @@ function createPluginUserInputHandler(params: {
           delivery: {
             onBlockReply: run.onBlockReply,
             onPartialReply: run.onPartialReply,
+            onToolResult: run.onToolResult,
           },
           signal,
           isActive: () => assertionSucceeds(assertQuestionActive),
@@ -293,9 +294,7 @@ function createPluginUserInputHandler(params: {
 }
 
 export function resolveLivePluginStart({ backendResolved }: PreparedCliRunContext) {
-  return isClaudeCliBackendId(backendResolved.id) && backendResolved.pluginId === "anthropic"
-    ? "activation"
-    : "handoff";
+  return isBundledClaudeCliBackend(backendResolved) ? "activation" : "handoff";
 }
 
 export async function executePluginOwnedProcess(params: {
@@ -333,8 +332,7 @@ export async function executePluginOwnedProcess(params: {
   };
   liveSession?: {
     requiredGeneration?: string;
-    onProcessReused?: () => void;
-    onActivated?: () => void;
+    onProcessActivated?: (reused: boolean) => void;
     encodeArgs?: () => readonly string[] | undefined;
   };
 }): Promise<RunExit> {

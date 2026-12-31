@@ -45,31 +45,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("reuses the observed scroll offset until a resized viewport reaches the start", async () => {
-  const { pane, thread, request, setHeight, evaluate } = setup();
-  let observedScrollTop = 1500;
-  Object.defineProperty(pane.transcript, "observedScrollTop", {
-    configurable: true,
-    get: () => observedScrollTop,
-  });
-  setHeight(2000);
-  thread.addEventListener("scroll", (event) => pane.handleTranscriptScroll(event));
-  thread.scrollTop = 1500;
-  thread.dispatchEvent(new Event("scroll"));
-  const geometry = vi.spyOn(thread, "scrollHeight", "get");
-
-  await evaluate();
-  await evaluate();
+it("waits until the reader comes near the start of the loaded history", async () => {
+  const { pane, thread, request, setHeight } = setup();
+  thread.scrollTop = 1_201;
+  setHeight(9000);
+  pane.historyReaderIntent = true;
+  pane.evaluateHistoryEdge();
   expect(request).not.toHaveBeenCalled();
-  expect(geometry).not.toHaveBeenCalled();
-
-  setHeight(400);
-  observedScrollTop = 0;
-  thread.scrollTop = 0;
-  expect(pane.transcriptScrollTop).toBe(1500);
-  await evaluate();
+  thread.scrollTop -= 1;
+  pane.evaluateHistoryEdge();
   expect(request).toHaveBeenCalledOnce();
-  expect(pane.historyReaderIntent).toBe(false);
+  await pane.loadOlderMessages();
 });
 
 it("fills one page until reopened, without filling the prefetch margin", async () => {
@@ -137,6 +123,7 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
 it("pages only when a vertical pull reaches the transcript", async () => {
   const { pane, thread, request, setHeight } = setup();
   setHeight(2000);
+  thread.scrollTop = 1_400;
   const output = thread.appendChild(document.createElement("pre"));
   output.style.overflowY = "auto";
   Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 400 } });
@@ -156,6 +143,9 @@ it("pages only when a vertical pull reaches the transcript", async () => {
   output.scrollTop = 0;
   swipe(200);
   expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  expect(pane.history.loadingOlder).toBe(false);
+  thread.scrollTop = 1_200;
+  pane.evaluateHistoryEdge();
   await pane.loadOlderMessages();
 });
 

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import {
   deleteSessionEntryLifecycle,
@@ -14,20 +13,12 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import { readForkRecountCompleteInDatabase } from "../../infra/session-cost-usage-fork-recount.worker.js";
-import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import {
-  ensureSessionUsageTables,
-  type UsageTablesDatabase,
-} from "../../state/openclaw-agent-session-usage-schema.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { UsageTablesDatabase } from "../../state/openclaw-agent-session-usage-schema.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { bindSessionRowProjection } from "../session-row-projection-access.js";
-import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
-import * as usageResultCache from "./usage-result-cache.js";
-import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
+import { withResidentUsage } from "./usage.resident-integration.test-support.js";
+import { usageMessage } from "./usage.test-support.js";
 
 type Totals = { totalTokens: number; totalCost: number; messages: number };
 
@@ -46,51 +37,8 @@ const recountCases = ["archived", "live", "rediscovered"];
 
 it.each(recountCases)("recounts %s forks once after an upgrade", async (kind) => {
   const label = "parent-fork-recount";
-  const sessionRows = createResidentSessionRowReader();
-  onTestFinished(() => sessionRows.dispose());
-  const uncached = vi
-    .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
-    .mockImplementation((snapshot) => snapshot.load());
-  onTestFinished(() => uncached.mockRestore());
-  await withOpenClawTestState({ label }, async (state) => {
-    await state.writeConfig({ plugins: { enabled: false } });
-    await captureRuntimeConfigAsyncReader()();
-    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
-    const scope = {
-      agentId: "main",
-      sessionKey: `agent:main:dashboard:${label}`,
-      sessionId: label,
-      storePath,
-    };
-    const at = Date.now() - 3_600_000;
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: at });
-    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-    ensureSessionUsageTables(db);
-    const report = async (): Promise<Totals> => {
-      const config = getRuntimeConfig();
-      const projection = await sessionRows.ready();
-      const [ok, payload, error] = usageReply(
-        await invokeUsage(
-          "sessions.usage",
-          { projection: "overview", range: "7d", mode: "specific" },
-          config,
-          {
-            context: bindSessionRowProjection(
-              createDirectChatContext({ getRuntimeConfig: () => config }),
-              () => projection,
-            ),
-          },
-        ),
-      );
-      expect(ok, JSON.stringify(error)).toBe(true);
-      // SAFETY: a successful sessions.usage reply carries a SessionsUsageResult.
-      const { totals, aggregates } = payload as SessionsUsageResult;
-      return {
-        totalTokens: totals.totalTokens,
-        totalCost: Number(totals.totalCost.toFixed(6)),
-        messages: aggregates.messages.total,
-      };
-    };
+  await withResidentUsage({ label }, async ({ state, scope, at, db, report }) => {
+    const { storePath } = scope;
     const refresh = async () => {
       await refreshCostUsageCacheForAgent({
         config: getRuntimeConfig(),

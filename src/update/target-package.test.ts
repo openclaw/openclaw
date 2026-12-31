@@ -9,11 +9,11 @@ import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
-const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
+const isExecutableFile = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
-  resolveExecutablePath,
+  isExecutableFile,
 }));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
@@ -64,19 +64,24 @@ it("reads release metadata with the selected npm and Node", async () => {
 });
 
 // Bun always reads through npm, so the direct registry fallback only exists under Node.
-it.skipIf(process.versions.bun)(
-  "reads the public registry directly when npm is not installed",
-  async () => {
+it.skipIf(process.versions.bun).each([
+  { tag: undefined, registryPath: "latest" },
+  { tag: "v2026.12.4", registryPath: "2026.12.4" },
+])(
+  "reads $registryPath directly from the public registry when npm is not installed",
+  async ({ tag, registryPath }) => {
     npmView.mockClear();
-    resolveExecutablePath.mockReturnValueOnce(undefined);
+    isExecutableFile.mockReturnValueOnce(false).mockReturnValueOnce(false);
     http.intercept({
-      url: "https://registry.npmjs.org/openclaw/latest",
+      url: `https://registry.npmjs.org/openclaw/${registryPath}`,
       reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
     });
-    await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
-      spec: "openclaw@2026.12.4",
-      engines: { node: ">=24" },
-    });
+    await expect(resolveTarget({ kind: "package", channel: "stable", tag })).resolves.toMatchObject(
+      {
+        spec: "openclaw@2026.12.4",
+        engines: { node: ">=24" },
+      },
+    );
     expect(npmView).not.toHaveBeenCalled();
   },
 );

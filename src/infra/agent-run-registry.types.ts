@@ -27,6 +27,8 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  resumesRunId?: string;
+  wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
@@ -34,6 +36,7 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   subagentCompletionRunIds?: readonly string[];
   sessionEventDelivery?: false;
+  privateParentCompletion?: true;
   sessionEventScheduledOrigin?: true;
   sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
   sessionEventRequesterSteerEligible?: true;
@@ -58,6 +61,7 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;

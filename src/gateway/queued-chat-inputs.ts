@@ -1,8 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
-import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
+import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
+import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
+import type {
+  ScriptWakeOrigin,
+  SessionEventReceipt,
+} from "../auto-reply/reply/session-event-contract.js";
+import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
@@ -23,20 +28,30 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { sleepWithAbort } from "../infra/backoff.js";
+import { loadCronJobsStoreWithConfigJobs } from "../cron/store.js";
+import { hashSavedLoginJob } from "../cron/store/row-codec.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../infra/agent-events.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { retryAsync } from "../infra/retry.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { readReplyRecipient } from "../sessions/reply-recipient.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -47,11 +62,42 @@ import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-/** Tells the agent that sent a queued `sessions_send` message that the restart dropped it. */
+function readSendingAgentId(
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+  target: Target,
+) {
+  return (
+    readReplyRecipient(message)?.agentId ??
+    (message.provenance?.sourceSessionKey === target.sessionKey ? target.agentId : undefined)
+  );
+}
+
+async function readSendingSession(
+  context: GatewayRequestContext,
+  send: { sourceSessionKey: string; sourceAgentId?: string; acceptedAt: number },
+  assertCurrent?: () => void,
+) {
+  const sender = await resolveGatewaySessionStoreTargetInWorker({
+    cfg: context.getRuntimeConfig(),
+    key: send.sourceSessionKey,
+    agentId: send.sourceAgentId,
+    assertActive: assertCurrent,
+    projection: "full",
+  });
+  const entry = sender.store[sender.canonicalKey];
+  // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
+  return !entry ||
+    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
+    ? undefined
+    : { sender, entry };
+}
+
+/** Tells the agent that sent a queued `sessions_send` message about a dropped or unconfirmed send. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -61,6 +107,8 @@ export async function noticeUndeliveredSend(
     inputId: string;
     runId: string;
     acceptedAt: number;
+    turnStopped?: boolean;
+    unconfirmed?: boolean;
   },
   assertCurrent?: () => void,
 ) {
@@ -79,24 +127,20 @@ export async function noticeUndeliveredSend(
     target.sessionKey === "global" && cfg.session?.scope === "global"
       ? resolveAgentMainSessionKey({ cfg, agentId: target.agentId })
       : target.sessionKey;
-  const sender = await resolveGatewaySessionStoreTargetInWorker({
-    cfg,
-    key: sourceSessionKey,
-    agentId: send.sourceAgentId,
-    assertActive: assertCurrent,
-    projection: "full",
-  });
-  const entry = sender.store[sender.canonicalKey];
-  // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
-  if (
-    !entry ||
-    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
-  ) {
+  const sending = await readSendingSession(
+    context,
+    { sourceSessionKey, sourceAgentId: send.sourceAgentId, acceptedAt: send.acceptedAt },
+    assertCurrent,
+  );
+  if (!sending) {
     context.logGateway.warn(
-      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      send.unconfirmed
+        ? `Message ${send.runId} from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`
+        : `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
     );
     return;
   }
+  const { sender, entry } = sending;
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(
       {
@@ -114,7 +158,9 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
+                content: send.unconfirmed
+                  ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
+                  : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
@@ -136,14 +182,17 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
+  stop?: { replayGeneration: string; onTransaction: () => void },
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
-  if (endCause === "restart-unrecoverable") {
+  if (endCause === "restart-unrecoverable" || endCause === "revoked") {
+    const message = parseSessionPendingInputMessage(row.message_json);
     await noticeUndeliveredSend(
       context,
       target,
       {
-        provenance: parseSessionPendingInputMessage(row.message_json).provenance,
+        provenance: message.provenance,
+        sourceAgentId: readSendingAgentId(message, target),
         inputId: row.input_id,
         runId: row.run_id,
         acceptedAt: row.accepted_at,
@@ -158,7 +207,7 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    await store.mutate(
+    const receipt = await store.mutate(
       {
         kind: "finish",
         sessionKey: target.sessionKey,
@@ -167,12 +216,17 @@ async function failQueuedInput(
         runId: row.run_id,
         requestHash: row.request_hash,
         lifecycleGeneration: row.lifecycle_generation,
+        replayGeneration: stop?.replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
-      assertCurrent,
+      () => {
+        stop?.onTransaction();
+        assertCurrent();
+      },
     );
+    return receipt.withdrawnInputId === row.input_id;
   } finally {
     await store.release();
   }
@@ -186,12 +240,24 @@ type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
 
 async function readScriptWakeJob(
   context: GatewayRequestContext,
-  jobId: string,
+  origin: ScriptWakeOrigin,
 ): Promise<
-  { job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>> } | QueuedInputReplayFailure
+  | {
+      job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>>;
+      current: boolean;
+      converted: boolean;
+    }
+  | QueuedInputReplayFailure
 > {
   try {
-    return { job: await context.cron.readJob(jobId) };
+    const job = await context.cron.readJob(origin.jobId);
+    if (!job || resolveCronJobConfigRevision(job) === origin.jobRevision) {
+      return { job, current: job !== undefined, converted: false };
+    }
+    const loaded = await loadCronJobsStoreWithConfigJobs(context.cronStorePath);
+    const stored = loaded.configJobs[loaded.store.jobs.findIndex(({ id }) => id === job.id)];
+    const converted = hashSavedLoginJob(job.id, stored) === origin.jobRevision;
+    return { job, current: converted, converted };
   } catch (error) {
     return scriptWakeReadFailure(context, error);
   }
@@ -209,6 +275,86 @@ function scriptWakeReadFailure(context: GatewayRequestContext, error: unknown) {
       (error instanceof WorkerTaskError &&
         (error.code === "timeout" || error.code === "overloaded")),
   };
+}
+
+async function recoverSessionSend(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+  signal: AbortSignal | undefined,
+  assertCurrent: () => void,
+) {
+  const sourceSessionKey = message.provenance?.sourceSessionKey;
+  if (
+    !sourceSessionKey ||
+    !(await readSendingSession(
+      context,
+      {
+        sourceSessionKey,
+        sourceAgentId: readSendingAgentId(message, target),
+        acceptedAt: row.accepted_at,
+      },
+      assertCurrent,
+    ))
+  ) {
+    throw new Error("The sending session was deleted or reset before its queued message ran.");
+  }
+  const operatorSource = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json!));
+  const authority = await prepareSessionSystemTurnAuthority({
+    context,
+    ...target,
+    preserveRecordedSource: true,
+    operatorSource,
+    assertCurrent,
+  });
+  let receipt: SessionEventReceipt | undefined;
+  try {
+    const expectedTarget = await captureSessionEventTargetForHost(
+      target.agentId,
+      target.sessionKey,
+      {
+        operatorAuthority: authority?.authority,
+        permissionCeiling: operatorSource.permissionCeiling,
+        restored: {
+          policy: captureSourcePolicy({}, message["__openclaw"]?.requesterOrigin),
+        },
+        assertCurrent,
+      },
+    );
+    const { enqueueSessionEventForHost } =
+      await import("../auto-reply/reply/session-event-handoff.js");
+    receipt = withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+      enqueueSessionEventForHost(
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (value) => value,
+        }) || MEDIA_ONLY_USER_TEXT,
+        {
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+          source: "restart",
+          deliver: false,
+          expectedTarget,
+          recoverQueuedInput: row,
+          recoveredInputProvenance: message.provenance,
+          assertCurrent,
+          abortSignal: signal,
+        },
+      ),
+    );
+    const accepted = await receipt.accepted;
+    if (!accepted.ok) {
+      throw accepted.cause ?? new Error(accepted.error);
+    }
+  } finally {
+    const release = () => authority?.release();
+    if (receipt) {
+      void receipt.settled.then(release, release);
+    } else {
+      release();
+    }
+  }
 }
 
 function readScriptWakeOrigin(
@@ -261,12 +407,12 @@ async function recoverScriptWake(
   signal: AbortSignal,
   assertCurrent: () => void,
 ): Promise<QueuedInputReplayFailure | undefined> {
-  const lookup = await readScriptWakeJob(context, origin.jobId);
+  const lookup = await readScriptWakeJob(context, origin);
   assertCurrent();
   if ("error" in lookup) {
     return lookup;
   }
-  const { job } = lookup;
+  const { job, current, converted } = lookup;
   if (!job || job.payload.kind !== "script") {
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
@@ -290,7 +436,8 @@ async function recoverScriptWake(
   }
   assertCurrent();
   if (
-    expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
+    !current ||
+    !expectedTarget.retainedScriptWake ||
     !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
   ) {
     throw new Error("The automation or its original conversation changed.");
@@ -328,7 +475,8 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin },
+    recoverScriptWake: { row, origin, converted },
+    replyExpectation: "allow-silence",
     assertCurrent,
     abortSignal: signal,
   });
@@ -348,7 +496,6 @@ export async function continueSessionQueuedInputs(
     endCause?: SessionPendingInputEndCause;
     physicalAgentId?: string;
     acquireAdmission?: () => Promise<() => void>;
-    onPending?: (pending: Promise<DeferredQueuedInputReplay | undefined>) => void;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
@@ -356,15 +503,11 @@ export async function continueSessionQueuedInputs(
     options.signal.throwIfAborted();
     options.assertCurrent();
   };
-  // Only command results wait here. Everything else is dispatched in its saved order.
-  const waiting: Array<Pick<SessionPendingInputRow, "seq" | "input_id" | "run_id">> = [];
-  let firstResult: SessionPendingInputRow | undefined;
-  let wake: Promise<void> | undefined;
+  // Results owed to this chat go to its wake owner after the scan, so they never hold up a person.
+  const owedResults: OwedWake[] = [];
+  const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
-  let scanned = false;
-  let scanFailure: QueuedInputReplayFailure | undefined;
-  let draining = false;
-  const admit = async (row: SessionPendingInputRow, delayed = false) => {
+  const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
@@ -381,8 +524,12 @@ export async function continueSessionQueuedInputs(
       await retireLegacyOwedOutput(target, row, assertCurrent);
       return undefined;
     }
-    if (options.endCause) {
-      await failQueuedInput(context, target, row, assertCurrent, options.endCause);
+    // A cron run's chat ended with the run, so its results have no later turn to wait for.
+    const knownCause =
+      options.endCause ??
+      (owedKind && isCronRunSessionKey(target.sessionKey) ? "restart-unrecoverable" : undefined);
+    if (knownCause) {
+      await failQueuedInput(context, target, row, assertCurrent, knownCause);
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
@@ -391,49 +538,32 @@ export async function continueSessionQueuedInputs(
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
-        // Scan first, so a command result that cannot start never holds up a person's message.
-        if (!delayed) {
-          if (!waiting.length) {
-            firstResult = row;
-          }
-          waiting.push({ seq: row.seq, input_id: row.input_id, run_id: row.run_id });
-          return undefined;
-        }
-        const source = owedSource;
-        const owed = {
-          id: row.idempotency_key,
-          to: chatRef(target),
-          kind: owedKind,
-          text: owedText,
-          originFacts: { sourceRunId: normalizeOptionalString(originFacts?.sourceRunId) },
-        };
-        await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-          const requester = await captureOwedRequesterTarget(
-            owed.to,
-            source,
-            context,
-            assertCurrent,
-          );
-          const adopted = createDeferredCore();
-          const deliver = async () => {
-            try {
-              assertCurrent();
-              await wakeOwedExec(
-                owed,
-                { expectedTarget: requester.target, onAdopted: () => adopted.resolve() },
-                undefined,
-                1,
-              );
-            } finally {
-              requester.release();
-            }
-          };
-          const settled = deliver().catch(() => {
-            if (!options.signal.aborted) {
-              context.logGateway.warn("Could not deliver a saved command result after restart.");
-            }
-          });
-          wake = Promise.race([adopted.promise, settled]);
+        const requester = JSON.stringify(owedSource) ?? "";
+        const sourcePolicy = originFacts?.sourcePolicy;
+        const access = JSON.stringify([requester, sourcePolicy]);
+        const admitRequester =
+          admitOwed.get(access) ??
+          (() =>
+            run(() =>
+              captureOwedRequesterTarget(chatRef(target), originFacts, context, assertCurrent),
+            ));
+        admitOwed.set(access, admitRequester);
+        owedResults.push({
+          owed: {
+            id: row.idempotency_key,
+            to: chatRef(target),
+            kind: owedKind,
+            text: owedText,
+            originFacts: {
+              sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              execDelivery: readExecExitDelivery(originFacts?.execDelivery),
+              mcpTask: originFacts?.mcpTask === true || undefined,
+              sourcePolicy,
+            },
+          },
+          sessionId: target.sessionId,
+          requester,
+          admit: admitRequester,
         });
         return undefined;
       }
@@ -470,6 +600,14 @@ export async function continueSessionQueuedInputs(
       ) {
         throw new Error("Queued helper result requires its original delivery owner");
       }
+      if (
+        message.provenance?.kind === "inter_session" &&
+        message.provenance.sourceTool === "sessions_send" &&
+        row.origin_source_json
+      ) {
+        await recoverSessionSend(context, target, row, message, options.signal, assertCurrent);
+        return undefined;
+      }
       if (sender?.type !== "profile") {
         throw new Error("Queued input sender has no current human principal");
       }
@@ -497,6 +635,7 @@ export async function continueSessionQueuedInputs(
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
+        const replayGeneration = getAgentEventLifecycleGeneration();
         await queuedChatInputAdmission.run(
           {
             target: {
@@ -505,6 +644,35 @@ export async function continueSessionQueuedInputs(
               runId: row.run_id,
               message,
               requestHash: row.request_hash,
+            },
+            stopQueuedInput: async (assertStopCurrent) => {
+              let entered = false;
+              const withdraw = () =>
+                failQueuedInput(
+                  context,
+                  target,
+                  row,
+                  () => {
+                    assertCurrent();
+                    assertAgentRunLifecycleGenerationCurrent(replayGeneration);
+                    assertStopCurrent();
+                  },
+                  "user-stop",
+                  {
+                    replayGeneration,
+                    onTransaction: () => {
+                      entered = true;
+                    },
+                  },
+                );
+              try {
+                return await withdraw();
+              } catch (error) {
+                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
+                  throw error;
+                }
+                return withdraw();
+              }
             },
             onAdmitted: () => {
               awaitingAdmission = false;
@@ -605,13 +773,12 @@ export async function continueSessionQueuedInputs(
           continue;
         }
         if (scriptWake) {
-          const lookup = await readScriptWakeJob(context, scriptWake.jobId);
+          const lookup = await readScriptWakeJob(context, scriptWake);
           assertCurrent();
           if (
             "error" in lookup
               ? lookup.retryScriptWake
-              : lookup.job?.payload.kind === "script" &&
-                resolveCronJobConfigRevision(lookup.job) === scriptWake.jobRevision
+              : lookup.job?.payload.kind === "script" && lookup.current
           ) {
             return { ...failure, retryScriptWake: true };
           }
@@ -644,35 +811,6 @@ export async function continueSessionQueuedInputs(
     }
     return undefined;
   };
-  const dispatchNext = async (scannedRow?: SessionPendingInputRow) => {
-    const next = waiting[0];
-    if (!next) {
-      return undefined;
-    }
-    const row =
-      scannedRow ??
-      (
-        await retryAsync(
-          () => {
-            assertCurrent();
-            return readSessionQueuedInputPage(target, { id: next.input_id });
-          },
-          {
-            attempts: 2,
-            shouldRetry: () => !options.signal.aborted,
-            sleep: (ms) => sleepWithAbort(ms, options.signal, { ref: false }),
-          },
-        )
-      ).rows[0];
-    if (row?.seq === next.seq && row.input_id === next.input_id && row.run_id === next.run_id) {
-      const failure = await admit(row, true);
-      if (failure) {
-        return failure;
-      }
-    }
-    waiting.shift();
-    return undefined;
-  };
   const run = <T>(work: () => Promise<T>) =>
     runWithGatewayIndependentRootWorkAdmission(
       async () => {
@@ -691,49 +829,13 @@ export async function continueSessionQueuedInputs(
       "startup:queued-input-resume",
       options.signal,
     );
-  const drain = async (): Promise<DeferredQueuedInputReplay | undefined> => {
-    draining = true;
-    try {
-      while (waiting.length) {
-        if (wake) {
-          await racePromiseWithAbortSignal(wake, options.signal);
-          wake = undefined;
-        }
-        const failure = await run(() => dispatchNext());
-        if (failure) {
-          // One retry covers both, so keep the scan's: it may have to run without a new message.
-          return defer(scanFailure ?? failure);
-        }
-      }
-    } catch (error) {
-      if (!options.signal.aborted) {
-        context.logGateway.warn("Saved command results are waiting for restart recovery.");
-        return defer(scanFailure ?? { error, retryScriptWake: false });
-      }
-    } finally {
-      draining = false;
-    }
-    return undefined;
-  };
   const advance = async () => {
-    const retryLater = (error: unknown): QueuedInputReplayFailure => {
+    const failure = await continuePage().catch((error: unknown): QueuedInputReplayFailure => {
       assertCurrent();
       return { error, retryScriptWake: false };
-    };
-    const failure = scanned ? undefined : await continuePage().catch(retryLater);
-    scanFailure = failure;
-    scanned = !failure;
-    // Only this start may use the scanned row. A later one reads it again: it may be withdrawn.
-    const scannedRow = firstResult;
-    firstResult = undefined;
-    if (!draining && waiting.length && !wake) {
-      const blocked = await dispatchNext(scannedRow).catch(retryLater);
-      if (blocked) {
-        return failure ?? blocked;
-      }
-    }
-    if (!draining && waiting.length) {
-      options.onPending?.(drain());
+    });
+    for (const result of owedResults.splice(0)) {
+      wakeForOwed(result);
     }
     return failure;
   };

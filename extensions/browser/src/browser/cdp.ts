@@ -29,6 +29,7 @@ import {
   type ScreenshotCapture,
 } from "./screenshot.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 
 export { appendCdpPath, normalizeCdpWsUrl } from "./cdp.helpers.js";
 export type { AriaSnapshotNode, RawAXNode } from "./cdp-ax.js";
@@ -248,7 +249,11 @@ export async function createTargetViaCdp(opts: {
 const AX_REF_PREFIX = "ax";
 export const AX_REF_PATTERN = new RegExp(`^${AX_REF_PREFIX}\\d+$`);
 
-export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnapshotNode[] {
+export function formatAriaSnapshot(
+  nodes: RawAXNode[],
+  limit: number,
+  assignRef?: AssignSnapshotRef,
+): AriaSnapshotNode[] {
   const byId = new Map<string, RawAXNode>();
   for (const n of nodes) {
     if (n.nodeId) {
@@ -277,7 +282,9 @@ export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnaps
     const name = axValue(n.name);
     const value = axValue(n.value);
     const description = axValue(n.description);
-    const ref = `${AX_REF_PREFIX}${out.length + 1}`;
+    const ref = assignRef
+      ? assignRef(AX_REF_PREFIX, n.backendDOMNodeId ? [n.backendDOMNodeId, role, name] : undefined)
+      : `${AX_REF_PREFIX}${out.length + 1}`;
     out.push({
       ref,
       role: role || "unknown",
@@ -335,10 +342,10 @@ export async function countAriaSnapshotNodes(opts: AriaSnapshotOptions): Promise
 }
 
 export async function snapshotAria(
-  opts: AriaSnapshotOptions,
+  opts: AriaSnapshotOptions & { assignRef?: AssignSnapshotRef },
 ): Promise<{ nodes: AriaSnapshotNode[] }> {
   return await withAriaTree(opts, async (send, nodes, limit) => {
     await redactSensitiveAXNodeValues(send, nodes);
-    return { nodes: formatAriaSnapshot(nodes, limit) };
+    return { nodes: formatAriaSnapshot(nodes, limit, opts.assignRef) };
   });
 }

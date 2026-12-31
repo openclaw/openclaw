@@ -160,6 +160,7 @@ it("shows one fixed headline per retry kind and never the raw retry message", as
     { stream: "run_status", data: { phase: "starting_model" } },
     { stream: "run_status", data: { phase: "retrying", reason: "overloaded" } },
     { stream: "run_status", data: { phase: "retrying", reason: "rate_limit" } },
+    { stream: "run_status", data: { phase: "retrying", reason: "offline" } },
     {
       stream: "run_status",
       data: { ...codexRetry, message: "Connection interrupted. The provider is retrying." },
@@ -177,6 +178,7 @@ it("shows one fixed headline per retry kind and never the raw retry message", as
     modelWait("update", "Connection dropped, retrying…"),
     modelWait("end"),
     modelWait("update", "Model busy, retrying…"),
+    modelWait("update", "Waiting for network"),
     modelWait("update", "Still working. Retrying…"),
     modelWait("end"),
   ]);

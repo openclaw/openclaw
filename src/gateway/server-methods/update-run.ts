@@ -1,7 +1,10 @@
 import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { UpdatePreMutationError } from "../../cli/update-cli/shared.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import { beginGatewayUpdatePreparation } from "../../infra/restart-pending.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
@@ -44,8 +47,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   if (!params) {
     return;
   }
-  const refusal = resolveGatewayUpdateRefusal();
+  const refusal = await resolveGatewayUpdateRefusal();
   if (refusal) {
+    context.logGateway?.warn(`update.run refused: ${refusal.message}`);
     respond(true, {
       runId: null,
       ok: false,
@@ -190,6 +194,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     acceptCapabilities: params.acceptCapabilities,
     restartDelayMs: params.restartDelayMs,
     sessionKey,
+    refuseOlder: trigger !== "api" || client?.internal?.syntheticClient,
   }).catch((error: unknown) => {
     context.logGateway?.warn(`update.run ${run.runId} failed: ${String(error)}`);
   });
@@ -208,6 +213,7 @@ async function runUpdateInBackground(
     acceptCapabilities?: boolean;
     restartDelayMs?: number;
     sessionKey?: string;
+    refuseOlder?: boolean;
   },
 ) {
   const { signal } = currentUpdateCheckLifecycle();
@@ -227,6 +233,12 @@ async function runUpdateInBackground(
     tag: options.tag,
     timeoutMs: options.timeoutMs,
     acceptCapabilities: options.acceptCapabilities,
+    admitTarget: async (_current, version) => {
+      if (options.refuseOlder && (compareSemverStrings(VERSION, version ?? null) ?? 0) > 0) {
+        const message = `${version} is older than the running ${VERSION}, so nothing was changed. To go back on purpose, run \`${formatRecoveryCommand(`openclaw update --tag ${version}`)}\` in a terminal on the Gateway host. The next release newer than ${VERSION} installs normally.`;
+        throw new UpdatePreMutationError("downgrade-confirmation-required", message);
+      }
+    },
     signal,
   });
   const restart = {

@@ -4,9 +4,8 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
-import { isTerminalSessionStatus } from "../../config/sessions/types.js";
+import { isTerminalSessionStatus, type InternalSessionEntry } from "../../config/sessions/types.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import type { GatewaySessionRow } from "../session-utils.types.js";
 import type { ChatHistoryMethod } from "./chat-history-recovery.js";
 import { captureQueuedChatInputRunIds, readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayClient } from "./types.js";
@@ -72,11 +71,14 @@ export async function readChatHistoryPendingInputs(
     pendingInputs,
     inputReceipts,
     inputConsumptions,
-    hasCompatibleQueue: (sessionInfo: GatewaySessionRow | undefined) =>
+    hasCompatibleQueue: (
+      hasActiveRun: boolean | undefined,
+      entry: InternalSessionEntry | undefined,
+    ) =>
       !current ||
-      sessionInfo?.hasActiveRun !== false ||
-      !sessionInfo.lastRunId ||
-      !isTerminalSessionStatus(sessionInfo.status) ||
-      matchesTerminal?.(sessionInfo.lastRunId, sessionInfo.status) === true,
+      hasActiveRun !== false ||
+      !entry?.lastRunId ||
+      !isTerminalSessionStatus(entry.status) ||
+      matchesTerminal?.(entry.lastRunId, entry.status) === true,
   };
 }

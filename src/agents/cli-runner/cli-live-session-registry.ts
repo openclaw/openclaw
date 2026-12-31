@@ -113,12 +113,7 @@ function occupiedSlots(): number {
   );
 }
 
-function tryReserveSlot(
-  context: PreparedCliRunContext,
-  signal: AbortSignal,
-  foreground: boolean,
-  canWait = true,
-): "capacity" | "memory" | "priority" | "reserved" {
+function slotLimit(foreground: boolean): number {
   const host = getGatewayResourceProfile();
   const total = host
     ? Math.min(
@@ -127,9 +122,17 @@ function tryReserveSlot(
         Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
       )
     : BASE_LIVE_SESSIONS;
-  const limit = Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+  return Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+}
+
+function tryReserveSlot(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+  foreground: boolean,
+  canWait = true,
+): "capacity" | "memory" | "priority" | "reserved" {
   const occupied = occupiedSlots();
-  if (occupied >= limit) {
+  if (occupied >= slotLimit(foreground)) {
     return "capacity";
   }
   if (!foreground && retiringSessions.size && waiters.length) {
@@ -142,7 +145,7 @@ function tryReserveSlot(
         }
       }
     }
-    if (occupied + replacements.size >= Math.max(BASE_LIVE_SESSIONS, total)) {
+    if (occupied + replacements.size >= slotLimit(true)) {
       return "priority";
     }
   }
@@ -664,6 +667,18 @@ export function createSessionLimitError(context: PreparedCliRunContext, signal?:
   );
 }
 
+export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+  if (
+    acceptsCliLiveSession(context) &&
+    !liveSessions.has(buildCliLiveSessionKey(context)) &&
+    !exitingProcesses.size &&
+    occupiedSlots() >= slotLimit(false) &&
+    !Array.from(liveSessions.values()).some(isIdleCandidate)
+  ) {
+    throw createSessionLimitError(context);
+  }
+}
+
 function minimumFreeBytes(context: PreparedCliRunContext): number {
   const minFreeMiB =
     context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
@@ -719,8 +734,7 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
-  onProcessReused?: () => void;
-  onActivated?: () => void;
+  onProcessActivated?: (reused: boolean) => void;
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
@@ -948,12 +962,9 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
-      if (handle !== startedHandle) {
-        params.onProcessReused?.();
-      }
+      params.onProcessActivated?.(handle !== startedHandle);
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
-      params.onActivated?.();
     },
     markReady: (handle) => {
       requireRegisteredRecord(handle);

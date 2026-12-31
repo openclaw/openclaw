@@ -591,9 +591,10 @@ export function emitAgentRunOutputTokens(params: {
   runId: string;
   lifecycleGeneration: string;
   outputTokens: number;
+  totalTokens?: number;
   usageReport?: { state: "available" | "unavailable" };
   sessionKey?: string;
-}): { outputTokens: number; usageReport?: { state: "available" | "unavailable" } } | undefined {
+}): ReturnType<typeof recordAgentRunOutputTokens> {
   return recordAgentRunOutputTokens({
     ...params,
     emit: (data) =>

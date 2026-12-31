@@ -363,25 +363,7 @@ if (values.mode === "prepare-tail") {
     }
   }
   if (!nativeMidx) {
-    const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-    const { closeOpenClawStateDatabaseAsync } =
-      await import("../../src/state/openclaw-state-db.js");
-    try {
-      await insertRegistryWorktree(process.env, {
-        id: "synthetic-maintenance",
-        name: "synthetic-maintenance",
-        repoFingerprint: "synthetic-maintenance",
-        repoRoot: repo,
-        path: repo,
-        branch: "main",
-        baseRef: "main",
-        ownerKind: "manual",
-        createdAt: 1_700_000_000_000,
-        lastActiveAt: 1_700_000_000_000,
-      });
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-    }
+    await registerFixtureWorktree();
   }
   const fixture = {
     version: 1,
@@ -523,10 +505,7 @@ if (values.mode === "prepare-tail") {
     );
     const elapsedMs = performance.now() - started;
     const timing = await fs.readFile(timingPath, "utf8");
-    const peakProcessRssKiB =
-      process.platform === "darwin"
-        ? Number(/(\d+)\s+maximum resident set size/.exec(timing)?.[1]) / 1024
-        : Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(timing)?.[1]);
+    const { peakProcessRssKiB, userSeconds, systemSeconds } = parseTiming(timing);
     assert(peakProcessRssKiB > 0, "time did not report peak RSS");
     const savedIndexPath = path.join(root, "saved-multi-pack-index");
     const lookups: Array<{ midx: boolean; elapsedMs: number; objects: number }> = [];
@@ -571,18 +550,8 @@ if (values.mode === "prepare-tail") {
           payloadBytes: fixture.payloadBytes,
           elapsedMs,
           peakProcessRssKiB,
-          userSeconds: Number(
-            (process.platform === "darwin"
-              ? /^user\s+([\d.]+)/m
-              : /User time \(seconds\):\s+([\d.]+)/
-            ).exec(timing)?.[1],
-          ),
-          systemSeconds: Number(
-            (process.platform === "darwin"
-              ? /^sys\s+([\d.]+)/m
-              : /System time \(seconds\):\s+([\d.]+)/
-            ).exec(timing)?.[1],
-          ),
+          userSeconds,
+          systemSeconds,
           midxBytes: (await fs.stat(indexPath)).size,
           lookups,
         },
@@ -725,10 +694,8 @@ if (values.mode === "prepare-tail") {
       String(passCount),
     ]);
     const timing = await fs.readFile(timeOutput, "utf8");
-    const peakProcessRssKiB =
-      process.platform === "darwin"
-        ? Number(/(\d+)\s+maximum resident set size/.exec(timing)?.[1]) / 1024
-        : Number(/Maximum resident set size \(kbytes\):\s+(\d+)/.exec(timing)?.[1]);
+    const resource = parseTiming(timing);
+    const { peakProcessRssKiB } = resource;
     assert(peakProcessRssKiB > 0, "time did not report peak RSS");
     const childCommands: Record<string, number> = {};
     for (const line of (await fs.readFile(trace, "utf8")).trim().split("\n")) {
@@ -777,7 +744,7 @@ if (values.mode === "prepare-tail") {
           hostLoad: loadavg(),
           policy: fixture.policy,
           gitVersion: await run("git", ["--version"]),
-          resource: parseTiming(timing),
+          resource,
           beforeReads,
           afterReads,
           peakProcessRssKiB,
@@ -794,6 +761,27 @@ if (values.mode === "prepare-tail") {
         2,
       ),
     );
+  }
+}
+
+async function registerFixtureWorktree() {
+  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
+  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
+  try {
+    await insertRegistryWorktree(process.env, {
+      id: "synthetic-maintenance",
+      name: "synthetic-maintenance",
+      repoFingerprint: "synthetic-maintenance",
+      repoRoot: repo,
+      path: repo,
+      branch: "main",
+      baseRef: "main",
+      ownerKind: "manual",
+      createdAt: 1_700_000_000_000,
+      lastActiveAt: 1_700_000_000_000,
+    });
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
   }
 }
 
@@ -857,24 +845,7 @@ async function prepareTail() {
   for (const oid of objects) {
     await git(["fetch", "--no-auto-maintenance", "--no-write-fetch-head", "origin", oid]);
   }
-  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-  try {
-    await insertRegistryWorktree(process.env, {
-      id: "synthetic-maintenance",
-      name: "synthetic-maintenance",
-      repoFingerprint: "synthetic-maintenance",
-      repoRoot: repo,
-      path: repo,
-      branch: "main",
-      baseRef: "main",
-      ownerKind: "manual",
-      createdAt: 1_700_000_000_000,
-      lastActiveAt: 1_700_000_000_000,
-    });
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-  }
+  await registerFixtureWorktree();
   const fixture = {
     version: 1,
     policy: "candidate",
@@ -1135,24 +1106,7 @@ async function prepareBacklog() {
   await git(["prune-packed"]);
   await git(["checkout", "--force", "main"]);
   assert.equal(await packs(), packCount);
-  const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-  try {
-    await insertRegistryWorktree(process.env, {
-      id: "synthetic-maintenance",
-      name: "synthetic-maintenance",
-      repoFingerprint: "synthetic-maintenance",
-      repoRoot: repo,
-      path: repo,
-      branch: "main",
-      baseRef: "main",
-      ownerKind: "manual",
-      createdAt: 1700000000000,
-      lastActiveAt: 1700000000000,
-    });
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-  }
+  await registerFixtureWorktree();
   const fixture = {
     version: 1,
     policy: values.policy,

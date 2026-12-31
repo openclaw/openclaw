@@ -415,6 +415,23 @@ describe("agents skills panel (browser)", () => {
     },
   );
 
+  it("finds a skill by its visible emoji or copied title and restores the list", async () => {
+    const view = mountSkills([
+      createSkill({ name: "forecast", emoji: "🌦️", description: "ｶﾞｲﾄﾞ" }),
+      createSkill({ name: "calendar" }),
+    ]);
+    await waitForSolid(() => expect(view.rows()).toHaveLength(2));
+    const title = view.container.querySelector('[id="agent.skills.forecast-title"]')!.textContent!;
+    for (const filter of ["forecast", "🌦️", title, "🌦️ FORECAST", "ｶﾞｲﾄ"]) {
+      view.update({ ...view.params, filter });
+      await waitForSolid(() =>
+        expect(view.rows().map((row) => row.id)).toEqual(["agent.skills.forecast"]),
+      );
+    }
+    view.update({ ...view.params, filter: "" });
+    await waitForSolid(() => expect(view.rows()).toHaveLength(2));
+  });
+
   it("retains Unicode matching controls and restores raw skills after clearing", async () => {
     const view = mountSkills([
       createSkill({ name: "Cafe\u0301 match", source: "openclaw-bundled", bundled: true }),

@@ -193,13 +193,15 @@ try {
   }
 
   const modes = ["async", "sync", "native"] as const;
-  for (const firstMode of modes) {
+  for (const [firstMode, choice] of [
+    ["async", { bun: "./bun.cjs", require: "./require.cjs", import: "./import.mjs" }],
+    ["sync", { bun: "./bun.cjs", default: { require: "./require.cjs", default: "./import.mjs" } }],
+    ["native", [{ bun: "./bun.cjs", import: "./import.mjs", default: "./require.cjs" }]],
+  ] as const) {
     const directory = fixture(`maps-${firstMode}`, {
       "package.json": JSON.stringify({
         type: "module",
-        imports: {
-          "#choice": { bun: "./bun.cjs", require: "./require.cjs", import: "./import.mjs" },
-        },
+        imports: { "#choice": choice },
       }),
       "index.ts": `import { createRequire } from 'node:module';
         const native = createRequire(import.meta.url);
@@ -228,7 +230,11 @@ try {
     for (const mode of [firstMode, ...modes.filter((candidate) => candidate !== firstMode)]) {
       results[mode] = await entry.read[mode]("#choice");
     }
-    assert.deepEqual(results, { async: "import", sync: "require", native: "bun" });
+    assert.deepEqual(
+      results,
+      { async: "import", sync: "require", native: "bun" },
+      `#choice with ${firstMode} first`,
+    );
     assert.deepEqual(await instance.dispose(), { errors: [] });
   }
 

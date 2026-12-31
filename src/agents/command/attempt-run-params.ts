@@ -44,6 +44,7 @@ export function buildCommonCommandRunParams(
       : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
+    thinkingTurnExplicit: params.thinkingTurnExplicit,
     fastMode: params.fastMode,
     fastModeStartedAtMs: params.fastModeStartedAtMs,
     fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,

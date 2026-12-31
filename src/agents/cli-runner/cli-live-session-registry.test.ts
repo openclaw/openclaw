@@ -48,7 +48,7 @@ async function createOwner(
     env?: Record<string, string>;
     nativeLogin?: string;
     mcpConfigHash?: string;
-    onProcessReused?: () => void;
+    onProcessActivated?: (reused: boolean) => void;
   } = {},
 ) {
   const index = ++nextOwnerId;
@@ -105,7 +105,7 @@ async function createOwner(
     ...(options.cleanup ? { claimResources: () => options.cleanup } : {}),
     ...(options.capture ? { captureKey: options.capture.key } : {}),
     ...(options.requiredGeneration ? { requiredGeneration: options.requiredGeneration } : {}),
-    ...(options.onProcessReused ? { onProcessReused: options.onProcessReused } : {}),
+    ...(options.onProcessActivated ? { onProcessActivated: options.onProcessActivated } : {}),
   });
   const exited = createDeferred();
   const close = vi.fn(() => {
@@ -261,17 +261,20 @@ describe("generic plugin-owned live session registry", () => {
   });
 
   it("reports only a process an earlier turn started as reused", async () => {
-    const startedReused = vi.fn();
-    const original = await createOwner({ onProcessReused: startedReused });
+    const firstActivation = vi.fn();
+    const original = await createOwner({ onProcessActivated: firstActivation });
     await original.reserve();
     original.register();
     original.capability.activate(original.session);
-    expect(startedReused).not.toHaveBeenCalled();
+    expect(firstActivation).toHaveBeenCalledExactlyOnceWith(false);
 
-    const nextReused = vi.fn();
-    const next = await createOwner({ sessionId: original.sessionId, onProcessReused: nextReused });
+    const nextActivation = vi.fn();
+    const next = await createOwner({
+      sessionId: original.sessionId,
+      onProcessActivated: nextActivation,
+    });
     next.capability.activate(original.session);
-    expect(nextReused).toHaveBeenCalledOnce();
+    expect(nextActivation).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("rejects registration after cancellation", async () => {

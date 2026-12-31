@@ -153,6 +153,26 @@ it("fences the environment before retiring its failed placement", async () => {
   );
 });
 
+it("keeps the worker of a placement whose turn starts after its evidence was read", async () => {
+  const sessionId = "session-active";
+  const harness = createHarness([activePlacement(sessionId)]);
+  const claimed = activePlacement(sessionId, {
+    turnClaim: { claimId: "claim", runId: "run", generation: 2, owner: "worker", ownerEpoch: 3 },
+  });
+  harness.resolveSessionEvidence.mockImplementationOnce(async () => {
+    harness.placements.set(sessionId, claimed);
+    return "absent";
+  });
+
+  await harness.retirement.reconcile();
+
+  expect(harness.forceDestroyEnvironment).not.toHaveBeenCalled();
+  expect(harness.placements.get(sessionId)).toEqual(claimed);
+  harness.placements.set(sessionId, activePlacement(sessionId));
+  await harness.retirement.reconcile();
+  expect(harness.retired).toEqual([{ sessionId, expectedState: "failed", expectedGeneration: 3 }]);
+});
+
 it("bounds discovery replies, preserves local identities, and retires only ownerless placements", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const placements = createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });

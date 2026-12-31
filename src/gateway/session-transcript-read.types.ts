@@ -104,6 +104,7 @@ export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & 
 };
 
 export type ReadSessionMessagesAroundIdResult = ReadRecentSessionMessagesResult & {
+  historical?: true;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;
@@ -164,12 +165,27 @@ export type SessionTranscriptPageReader = Pick<
   | "subagentCoordination"
 >;
 
+export type VisibleMessageCursorGuard = {
+  scopeToken: string;
+  indexedSeq: number;
+  boundaryActivePosition: number | undefined;
+  postStart: number;
+  keptCount: number;
+  visibleTotal: number;
+  lastVisibleSeq: number | undefined;
+};
+
 export type SessionTranscriptVisitor = {
   visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: (message: unknown, seq: number) => void,
     isDone?: () => boolean,
   ): Promise<number>;
+  readVisibleMessageBySeqAsync?: (
+    scope: SessionTranscriptReadScope,
+    seq: number,
+    guard?: VisibleMessageCursorGuard,
+  ) => Promise<{ message: unknown; seq: number } | undefined>;
 };
 
 export type SessionTranscriptProjectionSelection =

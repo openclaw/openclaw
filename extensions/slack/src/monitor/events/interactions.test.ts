@@ -1541,6 +1541,68 @@ describe("registerSlackInteractionEvents", () => {
     },
   );
 
+  it.each([
+    ["a plugin control", button("codex", "codex_actions", "approve:thread-1", "Approve")],
+    ["a reply button", replyButton("codex", "reply_actions", "codex")],
+    [
+      "a question button",
+      button(
+        "openclaw:question_button:1:2",
+        "openclaw_reply_buttons_1",
+        "slq1:ask_0123456789abcdef0123456789abcdef:1",
+        "Production",
+      ),
+    ],
+  ])("asks for a retry of %s when the conversation lookup fails", async (_name, action) => {
+    const named = { channelsConfig: { "#ops": {} }, allowNameMatching: true };
+    const monitor = createMonitorTestContext(named);
+    for (const policy of [
+      {},
+      { ...named, isChannelAllowed: monitor.isChannelAllowed.bind(monitor) },
+    ]) {
+      respond.mockClear();
+      const registered = setupRegisteredInteractions({
+        allowFrom: ["U123"],
+        resolveChannelName: async () => ({ lookupFailureCategory: "rate_limited" }),
+        ...policy,
+      });
+      const { app, act } = withActions(registered);
+      await act(actionBody({ text: "fallback", blocks: [] }), action, { respond });
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        text: "Couldn't verify this conversation right now. Try again.",
+        ...PRIVATE_REPLY,
+      });
+      expectNotCalled(
+        dispatchPlugin,
+        registered.handleSlackMessage,
+        enqueueEvent,
+        resolveQuestion,
+        app.client.chat.update,
+      );
+    }
+  });
+
+  it("dispatches a plugin control on the retry once the conversation type resolves", async () => {
+    dispatchPlugin.mockResolvedValue({ ...pluginHandled });
+    const resolveChannelName = vi
+      .fn<() => Promise<{ type?: "channel"; lookupFailureCategory?: "network" }>>()
+      .mockResolvedValueOnce({ lookupFailureCategory: "network" })
+      .mockResolvedValue({ type: "channel" });
+    const { act } = setupInteractions({ allowFrom: ["U123"], resolveChannelName });
+    const tap = (actionTs: string) =>
+      act(
+        actionBody({ text: "fallback", blocks: [] }),
+        { ...button("codex", "codex_actions", "approve:thread-1", "Approve"), action_ts: actionTs },
+        { respond },
+      );
+    await tap("100.301");
+    expect(dispatchPlugin).not.toHaveBeenCalled();
+    await tap("100.302");
+    expect(pluginDispatchCall().data).toBe("codex:approve:thread-1");
+    expect(pluginDispatchCall().ctx.auth.isAuthorizedSender).toBe(true);
+    expect(respond).toHaveBeenCalledOnce();
+  });
+
   it("ignores malformed action payloads after ack and logs warning", async () => {
     const { app, act, runtimeLog } = setupInteractions();
     await act(

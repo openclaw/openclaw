@@ -57,6 +57,10 @@ export { projectUserProfileDisplay } from "./user-profiles-internal.js";
 export const hasMultipleSessionSharingIdentities = (options: OpenClawStateDatabaseOptions = {}) =>
   readProfileCatalog(options, projectHasMultipleSessionSharingIdentities) ?? false;
 
+export function readUserProfileId(profileId: string, options: OpenClawStateDatabaseOptions = {}) {
+  return readProfileCatalog(options, (rows) => resolveCatalogProfile(rows, profileId)?.id);
+}
+
 export function readUserProfileIdentity(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},

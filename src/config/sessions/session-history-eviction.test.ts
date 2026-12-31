@@ -55,6 +55,7 @@ import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   appendTranscriptMessage,
   deleteSessionEntryLifecycle,
+  forkSessionEntryFromParentTarget,
   loadTranscriptEventsSync,
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -70,6 +71,7 @@ import {
   maintenanceConfig as coldStorageMaintenanceConfig,
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
+import * as deletedSessionState from "./session-deleted-state.js";
 import * as archivePruning from "./session-history-archive-pruning.js";
 import { installHistoryBudgetState } from "./session-history-budget-state.test-support.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -393,6 +395,40 @@ describe("SQLite historical session disk budget", () => {
     },
   );
 
+  it("reclaims a retired source generation without truncating its live fork", async () => {
+    const source = "agent:main:source";
+    const child = "agent:main:child";
+    await entry(source, { sessionId: "old-source", updatedAt: 1 });
+    await append(source, "old-source", "inherited question");
+    const result = await forkSessionEntryFromParentTarget({
+      agentId: "main",
+      storePath,
+      parentTarget: { canonicalKey: source, storeKeys: [source] },
+      sessionTarget: { canonicalKey: child, storeKeys: [child] },
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+    });
+    expect.assert(result.status === "forked");
+    const childId = result.fork.sessionId;
+    await append(child, childId, "private follow-up");
+    const before = readTranscript(childId, child);
+    expect(before).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "inherited question" }),
+        }),
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "private follow-up" }),
+        }),
+      ]),
+    );
+    await entry(source, { sessionId: "replacement", updatedAt: 3 });
+    await append(source, "replacement", "unrelated conversation");
+    setSessionUpdatedAt("old-source", 1);
+    await enforce();
+    expectSessions({ "old-source": false, replacement: true, [childId]: true });
+    expect(readTranscript(childId, child)).toEqual(before);
+  });
+
   it("evicts bulk historical generations without analyzing unchanged session entries", async () => {
     for (let index = 0; index < 65; index++) {
       await seed(`bulk-${index}`, "Historical generation " + index, index + 1);
@@ -473,6 +509,126 @@ describe("SQLite historical session disk budget", () => {
     });
     expect(readArchiveNames("cap-archived")).toHaveLength(0);
   });
+
+  it("keeps other archived sessions until an interrupted removal finishes", async () => {
+    for (const [index, sessionId] of ["interrupted", "next"].entries()) {
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      await entry(sessionKey, {
+        sessionId,
+        updatedAt: index + 1,
+        archivedAt: index + 1,
+        archiveReason: "active-session-cap",
+      });
+      appendSqliteTrajectoryRuntimeEvents(
+        { sessionId, storePath },
+        Array.from({ length: 1_500 }, (_, seq) =>
+          createTrajectoryEvent({ sessionId, seq, type: "history.test" }),
+        ),
+      );
+    }
+    const finish = deletedSessionState.finishDeletedSessionState;
+    const removal = vi
+      .spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockImplementation((options, params) =>
+        params?.sessionId ? Promise.reject(new Error("interrupted")) : finish(options, params),
+      );
+
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ interrupted: true, next: true });
+
+    removal.mockRestore();
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ interrupted: false, next: false });
+  });
+
+  it("keeps archived sessions while a removal in another store of a shared budget fails", async () => {
+    tempDir = testState.path("custom");
+    fs.mkdirSync(tempDir, { recursive: true });
+    storePath = path.join(tempDir, "sessions.json");
+    await entry("agent:main:explicit:other", {
+      sessionId: "other",
+      updatedAt: 1,
+      archivedAt: 1,
+      archiveReason: "active-session-cap",
+    });
+    await replaceSessionEntry(
+      { agentId: "work", storePath, sessionKey: "agent:work:active" },
+      { sessionId: "active", updatedAt: Date.now() },
+    );
+    const finish = deletedSessionState.finishDeletedSessionState;
+    const removal = vi
+      .spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockImplementation((options, params) =>
+        options.agentId === "work"
+          ? Promise.reject(new Error("interrupted"))
+          : finish(options, params),
+      );
+
+    await expect(enforce()).rejects.toThrow("interrupted");
+    expectSessions({ other: true });
+
+    removal.mockRestore();
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ other: false });
+  });
+
+  it.each(["interrupted", "finished"])(
+    "reclaims space in another store before deleting archived sessions (%s removal)",
+    async (state) => {
+      tempDir = testState.path("custom");
+      fs.mkdirSync(tempDir, { recursive: true });
+      storePath = path.join(tempDir, "sessions.json");
+      await entry("agent:main:explicit:other", {
+        sessionId: "other",
+        updatedAt: 1,
+        archivedAt: 1,
+        archiveReason: "active-session-cap",
+      });
+      const sessionKey = "agent:work:long";
+      await replaceSessionEntry(
+        { agentId: "work", storePath, sessionKey },
+        { sessionId: "long", updatedAt: 1 },
+      );
+      settlePhysicalUsage();
+      const maxDiskBytes =
+        (await measureSessionPhysicalDiskUsage(storePath)).totalBytes + 1_000_000;
+      appendSqliteTrajectoryRuntimeEvents(
+        { agentId: "work", sessionId: "long", storePath },
+        Array.from({ length: 6_000 }, (_, seq) =>
+          createTrajectoryEvent({
+            sessionId: "long",
+            seq,
+            type: "history.test",
+            payloadSize: 4_000,
+          }),
+        ),
+      );
+      const finish = deletedSessionState.finishDeletedSessionState;
+      const removal = vi
+        .spyOn(deletedSessionState, "finishDeletedSessionState")
+        .mockImplementation((options, params) =>
+          state === "interrupted" && params?.sessionId
+            ? Promise.reject(new Error("interrupted"))
+            : finish(options, params),
+        );
+      await deleteSessionEntryLifecycle({
+        agentId: "work",
+        storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      removal.mockRestore();
+      expect((await measureSessionPhysicalDiskUsage(storePath)).totalBytes).toBeGreaterThan(
+        maxDiskBytes,
+      );
+
+      expect((await enforce(maxDiskBytes))?.totalBytesAfter).toBeLessThanOrEqual(maxDiskBytes);
+      expectSessions({ other: true });
+      await enforce();
+      expectSessions({ other: false });
+    },
+  );
 
   it.each(["single store", "shared budget", "full disk"])(
     "reclaims expired trace rows before pruning a reset archive (%s)",
