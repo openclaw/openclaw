@@ -8,6 +8,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.boolean
 import ai.openclaw.app.gateway.ChatSendAck
 import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -9836,10 +9837,23 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
       parseToolActivityContent(obj, resultBlock = type == "toolResult")
     }
 
+    "clawhub" -> {
+      parsePluginRecommendation(obj)?.let { ChatMessageContent(type = "clawhub", pluginRecommendation = it) }
+    }
+
     else -> {
       null
     }
   }
+}
+
+private val pluginCatalogIdPattern = Regex("ch_[A-Za-z0-9_-]{1,509}")
+
+private fun parsePluginRecommendation(obj: JsonObject): ChatPluginRecommendation? {
+  if (obj["kind"].asJsonStringOrNull() != "plugin") return null
+  val id = obj["id"].asJsonStringOrNull()?.takeIf(pluginCatalogIdPattern::matches) ?: return null
+  val name = obj["name"].asJsonStringOrNull()?.trim()?.takeIf { it.length in 1..120 } ?: return null
+  return ChatPluginRecommendation(id = id, name = name, official = obj.boolean("official"), pluginId = obj.nonBlankString("pluginId"))
 }
 
 private fun parseChatAssistantPhase(obj: JsonObject): String? {

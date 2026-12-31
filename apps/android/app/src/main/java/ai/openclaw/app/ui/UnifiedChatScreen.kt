@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
+import ai.openclaw.app.ui.chat.ChatPluginHost
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.rememberChatRealtimeTalkLauncher
 import ai.openclaw.app.ui.design.ClawScaffold
@@ -32,29 +33,31 @@ internal fun UnifiedChatShellScreen(
   val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
   LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
 
-  ClawScaffold(
-    contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
-    contentWindowInsets = WindowInsets.safeDrawing,
-  ) {
-    ChatScreen(
-      viewModel = viewModel,
-      offlineNotice = offlineNotice,
-      talkActive = talkModeEnabled,
-      showSidebarButton = showSidebarButton,
-      onOpenSidebar = onOpenSidebar,
-      onToggleTalk = {
-        if (talkModeEnabled) {
-          viewModel.setTalkModeEnabled(false)
-        } else {
-          startTalk()
-        }
-      },
-      onOpenDashboard = onOpenDashboard,
-      onOpenGatewaySettings = onOpenGatewaySettings,
-      onOpenProvidersModels = onOpenProvidersModels,
-      chatUnobscured = chatUnobscured,
-      tabletopPanes = tabletopPanes,
-      features = features,
-    )
+  ChatPluginHost(viewModel, onOpenGatewaySettings) {
+    ClawScaffold(
+      contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
+      contentWindowInsets = WindowInsets.safeDrawing,
+    ) {
+      ChatScreen(
+        viewModel = viewModel,
+        offlineNotice = offlineNotice,
+        talkActive = talkModeEnabled,
+        showSidebarButton = showSidebarButton,
+        onOpenSidebar = onOpenSidebar,
+        onToggleTalk = {
+          if (talkModeEnabled) {
+            viewModel.setTalkModeEnabled(false)
+          } else {
+            startTalk()
+          }
+        },
+        onOpenDashboard = onOpenDashboard,
+        onOpenGatewaySettings = onOpenGatewaySettings,
+        onOpenProvidersModels = onOpenProvidersModels,
+        chatUnobscured = chatUnobscured,
+        tabletopPanes = tabletopPanes,
+        features = features,
+      )
+    }
   }
 }

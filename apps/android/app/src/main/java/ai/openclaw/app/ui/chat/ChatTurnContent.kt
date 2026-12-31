@@ -157,6 +157,10 @@ internal fun ChatBubble(
           normalizedRole == "assistant" && part.widget != null
         }
 
+        "clawhub" -> {
+          normalizedRole == "assistant" && part.pluginRecommendation != null
+        }
+
         else -> {
           part.type == "file" || part.isAudioAttachment() || part.isVideoAttachment()
         }
@@ -233,7 +237,9 @@ internal fun ChatBubble(
       Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
     groups.forEachIndexed { groupIndex, parts ->
-      if (parts.first().isDetachedChatAttachment()) {
+      if (parts.first().pluginRecommendation != null) {
+        PluginRecommendations(parts.mapNotNull { it.pluginRecommendation })
+      } else if (parts.first().isDetachedChatAttachment()) {
         val groupImageOffset = imageOffset
         imageOffset += parts.count { it.type == "image" }
         ChatMessageAttachmentGroup(

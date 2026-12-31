@@ -209,6 +209,19 @@ data class ChatMessageContent(
   val toolActivity: ChatToolActivity? = null,
   /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
   val transcribed: Boolean = false,
+  val pluginRecommendation: ChatPluginRecommendation? = null,
+)
+
+/**
+ * A plugin the Gateway attached to an assistant reply. It only names a catalog listing: whether it is
+ * installed or can be installed is always read again from the Gateway.
+ */
+@Serializable
+data class ChatPluginRecommendation(
+  val id: String,
+  val name: String,
+  val official: Boolean = false,
+  val pluginId: String? = null,
 )
 
 /** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */

@@ -4,11 +4,15 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayPlugin
 import ai.openclaw.app.GatewayPluginChange
 import ai.openclaw.app.GatewayPluginFeature
+import ai.openclaw.app.GatewayPluginListing
 import ai.openclaw.app.GatewayPluginListingState
 import ai.openclaw.app.GatewayPluginStatus
+import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.ui.chat.installed
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -18,6 +22,7 @@ import android.icu.text.ListFormatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -186,15 +191,7 @@ private fun PluginPage(
         ClawTextButton(nativeString("Refresh plugins"), onRefresh, enabled = !refreshing, icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh))
       }
     }
-    if (listing == GatewayPluginListingState.Failed) {
-      CatalogStatus(
-        text = nativeString("Plugin details unavailable"),
-        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
-        status = ClawStatus.Danger,
-        actionLabel = nativeString("Refresh"),
-        onAction = { plugin.catalogId?.let(onLoadListing) },
-      )
-    }
+    if (listing.isOutOfDate()) PluginDetailsUnavailable(onRefresh = { plugin.catalogId?.let(onLoadListing) })
     if (features.isNotEmpty()) {
       CatalogSectionLabel(if (plugin.status == GatewayPluginStatus.Failed) nativeString("Features when loaded") else nativeString("Features"))
       features.forEach { feature ->
@@ -306,4 +303,113 @@ private fun pluginDisableImpact(
 private fun String.asSentenceNoun(): String {
   val acronym = length > 1 && this[1].isUpperCase()
   return if (acronym || Locale.getDefault().language == "de") this else replaceFirstChar { it.lowercase(Locale.getDefault()) }
+}
+
+/** The exact plugin a reply recommended: its installed page, or the listing it would install. */
+@Composable
+internal fun ChatPluginScreen(
+  viewModel: MainViewModel,
+  catalogId: String,
+  name: String,
+  onOpenConnection: () -> Unit,
+  onBack: () -> Unit,
+) {
+  val state by viewModel.pluginsState.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val adminAccess by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val gatewayName = settingsGatewayName(viewModel)
+  LaunchedEffect(catalogId, connection.isConnected) {
+    if (!connection.isConnected) return@LaunchedEffect
+    viewModel.loadPluginListing(catalogId)
+    viewModel.refreshPlugins()
+  }
+  val installed = state.installed(catalogId, pluginId = null)
+  if (installed != null) {
+    PluginDetailsScreen(
+      plugin = installed,
+      loaded = true,
+      refreshing = state.refreshing,
+      refreshFailed = state.refreshFailed,
+      listing = state.listings[installed.catalogId ?: catalogId],
+      change = state.changes[installed.id],
+      connection = connection,
+      gatewayName = gatewayName,
+      adminAccess = adminAccess,
+      changesAllowed = state.inventory?.changesAllowed == true,
+      onLoadListing = viewModel::loadPluginListing,
+      onSetEnabled = viewModel::setPluginEnabled,
+      onDismissChange = viewModel::dismissPluginChange,
+      onRefresh = viewModel::refreshPlugins,
+      onReconnect = viewModel::refreshGatewayConnection,
+      onOpenConnection = onOpenConnection,
+      onBack = onBack,
+    )
+    return
+  }
+
+  BackHandler(onBack = onBack)
+  val listingState = state.listings[catalogId]
+  val listing = (listingState as? GatewayPluginListingState.Loaded)?.listing
+  CatalogPage(
+    title = nativeString("Plugin"),
+    onNavigate = onBack,
+    actions = {
+      if (connection.isConnected && listing != null) {
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), nativeString("Refresh plugin"), onClick = { viewModel.loadPluginListing(catalogId) })
+      }
+    },
+  ) {
+    val icon = pluginIcon(listing?.category)
+    when {
+      !connection.isConnected -> {
+        CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, onOpenConnection)
+      }
+
+      listing != null -> {
+        PluginListingBody(listing, name, gatewayName, adminAccess, icon)
+        if (listingState.isOutOfDate()) PluginDetailsUnavailable(onRefresh = { viewModel.loadPluginListing(catalogId) })
+      }
+
+      listingState == GatewayPluginListingState.Failed -> {
+        CatalogIntro(name, "ClawHub", icon)
+        PluginDetailsUnavailable(onRefresh = { viewModel.loadPluginListing(catalogId) })
+      }
+
+      else -> {
+        CatalogBlank(icon = null, title = nativeString("Loading plugin details"))
+      }
+    }
+  }
+}
+
+private fun GatewayPluginListingState?.isOutOfDate(): Boolean = this == GatewayPluginListingState.Failed || (this as? GatewayPluginListingState.Loaded)?.stale == true
+
+/** A catalog read failed. The plugin itself may be fine, and reading again never installs it. */
+@Composable
+private fun PluginDetailsUnavailable(onRefresh: () -> Unit) {
+  CatalogStatus(
+    text = nativeString("Plugin details unavailable"),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+    status = ClawStatus.Danger,
+    actionLabel = nativeString("Refresh"),
+    onAction = onRefresh,
+  )
+}
+
+@Composable
+private fun PluginListingBody(
+  listing: GatewayPluginListing,
+  fallbackName: String,
+  gatewayName: String,
+  adminAccess: Boolean,
+  icon: ImageVector,
+) {
+  val name = listing.name ?: fallbackName
+  CatalogIntro(name, listOfNotNull(listing.publisherHandle, if (listing.official) nativeString("Official") else "ClawHub").joinToString(" · "), icon)
+  listing.summary?.let { CatalogProse(it) }
+  when {
+    listing.install == null -> CatalogWarning(nativeString("Manage \$plugin on the computer running \$gateway.", name, gatewayName))
+    !adminAccess -> CatalogWarning(nativeString("Only admins can install \$plugin on \$gateway.", name, gatewayName))
+    else -> CatalogFacts(listOf(nativeString("Source") to "ClawHub", nativeString("Gateway") to gatewayName))
+  }
 }
