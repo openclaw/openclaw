@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
@@ -29,6 +30,38 @@ type WorkspacePathStat = Pick<
   "isFile" | "isDirectory" | "size" | "mtimeMs"
 >;
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
+export type WorkspaceSearchDirEntry = {
+  name: string;
+  isFile?: boolean;
+  isDirectory: boolean;
+  size?: number;
+  mtimeMs?: number;
+};
+
+const WORKSPACE_STAT_CONCURRENCY = 16;
+
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  const results = Array.from<R>({ length: items.length });
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIndex < items.length) {
+        const current = nextIndex;
+        nextIndex += 1;
+        results[current] = await mapper(items[current] as T, current);
+      }
+    }),
+  );
+  return results;
+}
 type WorkspaceFileReadResult = {
   buffer: Buffer;
   stat: { size: number; mtimeMs: number; mode?: number };
@@ -109,36 +142,36 @@ export async function listWorkspacePath(
     }
     const filePath = remoteFilePath(workspaceRoot, browserPath);
     const entries = await list({ filePath });
-    const result: WorkspaceDirEntry[] = [];
-    for (const entry of entries) {
-      let stat: WorkspacePathStat | undefined;
-      if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
-        stat = {
-          isFile: entry.isFile,
-          isDirectory: entry.isDirectory,
-          size: entry.size,
-          mtimeMs: entry.mtimeMs,
-        };
-      } else {
+    const resolved = await mapWithConcurrency(
+      entries,
+      WORKSPACE_STAT_CONCURRENCY,
+      async (entry): Promise<WorkspaceDirEntry | undefined> => {
+        if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
+          return {
+            name: entry.name,
+            isFile: entry.isFile,
+            isDirectory: entry.isDirectory,
+            size: entry.size,
+            mtimeMs: entry.mtimeMs,
+          };
+        }
         try {
-          stat = await statWorkspacePath(
+          const stat = await statWorkspacePath(
             workspaceRoot,
-            path.join(browserPath, entry.name),
+            browserPath ? `${browserPath}/${entry.name}` : entry.name,
             assertCurrent,
           );
+          return stat ? { ...stat, name: entry.name } : undefined;
         } catch (error) {
           const code = extractErrorCode(error);
           if (code === "SYMLINK_REDIRECT" || code === "UNSUPPORTED_FILE_TYPE") {
-            continue;
+            return undefined;
           }
           throw error;
         }
-      }
-      if (stat) {
-        result.push({ ...stat, name: entry.name });
-      }
-    }
-    return result;
+      },
+    );
+    return resolved.filter((entry): entry is WorkspaceDirEntry => entry !== undefined);
   }
   try {
     return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
@@ -153,6 +186,112 @@ export async function listWorkspacePath(
       );
     }
     return undefined;
+  }
+}
+
+export async function listWorkspaceSearchEntries(
+  workspaceRoot: WorkspaceRoot,
+  browserPath: string,
+  assertCurrent?: () => void,
+): Promise<WorkspaceSearchDirEntry[] | undefined> {
+  assertCurrent?.();
+  if ("access" in workspaceRoot) {
+    const list = workspaceRoot.access.bridge.readDirectory;
+    if (!list) {
+      throw new Error("Workspace host does not support directory browsing");
+    }
+    const filePath = remoteFilePath(workspaceRoot, browserPath);
+    const entries = await list({ filePath });
+    return entries.map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
+    }));
+  }
+  const relativeDir = literalHomeRelativePath(browserPath) || ".";
+  let dirStat: WorkspacePathStat;
+  try {
+    dirStat = await workspaceRoot.stat(relativeDir);
+  } catch (error) {
+    if (error instanceof FsSafeError && error.code === "invalid-path") {
+      throw new FsSafeError(
+        "invalid-path",
+        `Cannot list workspace directory ${JSON.stringify(browserPath || ".")}: ${error.message}`,
+        { cause: error },
+      );
+    }
+    return undefined;
+  }
+  if (!dirStat.isDirectory) {
+    return undefined;
+  }
+  const absDir = resolveWorkspacePath(workspaceRoot.rootReal, browserPath || ".");
+  if (!absDir) {
+    return undefined;
+  }
+  let dirents;
+  try {
+    dirents = await fs.readdir(absDir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  if (dirents.some((entry) => entry.name.includes("\ufffd"))) {
+    return await listWorkspacePath(workspaceRoot, browserPath, assertCurrent);
+  }
+  const entries: WorkspaceSearchDirEntry[] = [];
+  for (const dirent of dirents) {
+    if (dirent.isDirectory()) {
+      entries.push({ name: dirent.name, isFile: false, isDirectory: true });
+    } else if (dirent.isFile()) {
+      entries.push({ name: dirent.name, isFile: true, isDirectory: false });
+    } else if (
+      dirent.isSymbolicLink() ||
+      dirent.isFIFO() ||
+      dirent.isSocket() ||
+      dirent.isBlockDevice() ||
+      dirent.isCharacterDevice()
+    ) {
+      entries.push({ name: dirent.name, isFile: false, isDirectory: false });
+    } else {
+      const childPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
+      const stat = await statWorkspacePath(workspaceRoot, childPath, assertCurrent);
+      entries.push({
+        name: dirent.name,
+        isFile: Boolean(stat?.isFile),
+        isDirectory: Boolean(stat?.isDirectory),
+        ...(stat ? { size: stat.size, mtimeMs: stat.mtimeMs } : {}),
+      });
+    }
+  }
+  return entries;
+}
+
+export async function hydrateWorkspaceSearchEntry(
+  workspaceRoot: WorkspaceRoot,
+  browserPath: string,
+  entry: WorkspaceSearchDirEntry,
+  assertCurrent?: () => void,
+): Promise<WorkspaceDirEntry | undefined> {
+  if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
+    return {
+      name: entry.name,
+      isFile: entry.isFile,
+      isDirectory: entry.isDirectory,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
+    };
+  }
+  try {
+    const stat = await statWorkspacePath(workspaceRoot, browserPath, assertCurrent);
+    return stat ? { ...stat, name: entry.name } : undefined;
+  } catch (error) {
+    const code = extractErrorCode(error);
+    if (code === "SYMLINK_REDIRECT" || code === "UNSUPPORTED_FILE_TYPE") {
+      return undefined;
+    }
+    throw error;
   }
 }
 
@@ -414,10 +553,30 @@ export function toUpdatedAtMs(mtimeMs: number): number {
   return Math.floor(mtimeMs);
 }
 
+export function buildWorkspaceDirectoryRelevance(
+  relevance?: ReadonlyMap<string, SessionFileRelevance>,
+): ReadonlyMap<string, SessionFileRelevance> | undefined {
+  if (!relevance || relevance.size === 0) {
+    return undefined;
+  }
+  const byDir = new Map<string, SessionFileRelevance>();
+  for (const [filePath, fileKind] of relevance) {
+    let slash = filePath.lastIndexOf("/");
+    while (slash > 0) {
+      const dir = filePath.slice(0, slash);
+      const existing = byDir.get(dir);
+      byDir.set(dir, !existing || existing === fileKind ? fileKind : "mixed");
+      slash = filePath.lastIndexOf("/", slash - 1);
+    }
+  }
+  return byDir;
+}
+
 export function toWorkspaceBrowserEntry(
   browserPath: string,
   dirent: WorkspaceDirEntry,
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
+  directoryRelevance?: ReadonlyMap<string, SessionFileRelevance>,
 ): SessionFileBrowserEntry | undefined {
   const kind = dirent.isFile ? "file" : dirent.isDirectory ? "directory" : undefined;
   if (!kind) {
@@ -425,10 +584,14 @@ export function toWorkspaceBrowserEntry(
   }
   let sessionKind = kind === "file" ? relevance?.get(browserPath) : undefined;
   if (kind === "directory" && relevance) {
-    const prefix = browserPath ? `${browserPath}/` : "";
-    for (const [filePath, fileKind] of relevance) {
-      if (filePath.startsWith(prefix) && filePath !== browserPath) {
-        sessionKind = !sessionKind || sessionKind === fileKind ? fileKind : "mixed";
+    if (directoryRelevance) {
+      sessionKind = directoryRelevance.get(browserPath);
+    } else {
+      const prefix = browserPath ? `${browserPath}/` : "";
+      for (const [filePath, fileKind] of relevance) {
+        if (filePath.startsWith(prefix) && filePath !== browserPath) {
+          sessionKind = !sessionKind || sessionKind === fileKind ? fileKind : "mixed";
+        }
       }
     }
   }
@@ -442,8 +605,10 @@ export function toWorkspaceBrowserEntry(
   };
 }
 
+const defaultNameCollator = new Intl.Collator();
+
 export function sortDirents<T extends { name: string }>(dirents: readonly T[]): T[] {
-  return dirents.toSorted((a, b) => a.name.localeCompare(b.name));
+  return dirents.toSorted((a, b) => defaultNameCollator.compare(a.name, b.name));
 }
 
 export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; name: string }>(
@@ -453,6 +618,6 @@ export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; nam
     if (a.kind !== b.kind) {
       return a.kind === "directory" ? -1 : 1;
     }
-    return a.name.localeCompare(b.name);
+    return defaultNameCollator.compare(a.name, b.name);
   });
 }

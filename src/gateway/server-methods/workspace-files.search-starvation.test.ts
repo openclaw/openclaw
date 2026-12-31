@@ -87,4 +87,99 @@ describe("searchWorkspaceEntries budget fairness", () => {
       { entries: [], truncated: false },
     ]);
   });
+
+  it("hydrates remote stats only for matching search entries", async () => {
+    const statPaths: string[] = [];
+    const readDirPaths: string[] = [];
+    const dirs = new Map<string, Array<{ name: string; isDirectory: boolean; isFile?: boolean }>>([
+      [
+        "/remote",
+        [
+          { name: "alpha", isDirectory: true },
+          { name: "beta", isDirectory: true },
+        ],
+      ],
+      [
+        "/remote/alpha",
+        Array.from({ length: 40 }, (_, i) => ({
+          name: `noise-${i}.ts`,
+          isDirectory: false,
+          isFile: true,
+        })),
+      ],
+      [
+        "/remote/beta",
+        [
+          ...Array.from({ length: 39 }, (_, i) => ({
+            name: `other-${i}.ts`,
+            isDirectory: false,
+            isFile: true,
+          })),
+          { name: "needle-file.ts", isDirectory: false, isFile: true },
+        ],
+      ],
+    ]);
+
+    const remoteRoot = {
+      rootReal: "/remote",
+      access: {
+        memoryResource: "remote",
+        bridge: {
+          readDirectory: async ({ filePath }: { filePath: string }) => {
+            readDirPaths.push(filePath);
+            return dirs.get(filePath) ?? [];
+          },
+          stat: async ({ filePath }: { filePath: string }) => {
+            statPaths.push(filePath);
+            return { type: "file" as const, size: 42, mtimeMs: 1_700_000_000_123 };
+          },
+        },
+      },
+    };
+
+    const [res] = await searchWorkspaceEntries(remoteRoot as never, ["needle-file"]);
+    expect(res?.truncated).toBe(false);
+    expect(res?.entries).toEqual([
+      {
+        path: "beta/needle-file.ts",
+        name: "needle-file.ts",
+        kind: "file",
+        size: 42,
+        updatedAtMs: 1_700_000_000_123,
+      },
+    ]);
+    expect(readDirPaths.toSorted()).toEqual(["/remote", "/remote/alpha", "/remote/beta"]);
+    expect(statPaths).toEqual(["/remote/beta/needle-file.ts"]);
+  });
+
+  it("ignores symlinked files and directories during local search while preserving directory relevance", async () => {
+    const root = makeRoot();
+    const outside = makeRoot();
+    writeFile(outside, "escaped-target.txt");
+    writeFile(root, "pkg/nested/target-match.ts");
+    writeFile(root, "pkg/nested/other.ts");
+    fs.symlinkSync(path.join(outside, "escaped-target.txt"), path.join(root, "target-link.txt"));
+    fs.symlinkSync(outside, path.join(root, "linked-dir"));
+
+    const relevance = new Map<string, "read" | "written" | "mixed">([
+      ["pkg/nested/target-match.ts", "read"],
+      ["pkg/nested/other.ts", "written"],
+    ]);
+
+    const [fileRes, dirRes] = await searchWorkspaceEntries(root, ["target", "nested"], relevance);
+    expect(
+      fileRes?.entries.map((entry) => ({ path: entry.path, sessionKind: entry.sessionKind })),
+    ).toEqual([{ path: "pkg/nested/target-match.ts", sessionKind: "read" }]);
+    expect(
+      dirRes?.entries.map((entry) => ({
+        path: entry.path,
+        kind: entry.kind,
+        sessionKind: entry.sessionKind,
+      })),
+    ).toEqual([
+      { path: "pkg/nested", kind: "directory", sessionKind: "mixed" },
+      { path: "pkg/nested/other.ts", kind: "file", sessionKind: "written" },
+      { path: "pkg/nested/target-match.ts", kind: "file", sessionKind: "read" },
+    ]);
+  });
 });
