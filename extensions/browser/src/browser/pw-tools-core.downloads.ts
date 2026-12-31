@@ -355,8 +355,9 @@ export async function waitForDownloadViaPlaywright(
       : await withPageNavigationRequestGuard({
           page,
           ...navigationPolicy,
+          failOnDeniedSubframe: true,
           onPolicyDenied: (event) => {
-            if (event.state === "detected" || event.state === "subframe") {
+            if (event.state === "detected") {
               policyDenial.abort(
                 event.error instanceof Error
                   ? event.error
@@ -411,14 +412,13 @@ export async function downloadViaPlaywright(
     throw new Error("path is required");
   }
 
-  const policyDenial = new AbortController();
   const capture = createExplicitDownloadCapture({
     page,
     state,
     timeoutMs: timeout,
     outPath,
     rootDir: opts.rootDir,
-    signal: opts.signal ? AbortSignal.any([opts.signal, policyDenial.signal]) : policyDenial.signal,
+    signal: opts.signal,
     ssrfPolicy: opts.ssrfPolicy,
     browserProxyMode: opts.browserProxyMode,
   });
@@ -427,16 +427,7 @@ export async function downloadViaPlaywright(
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
-      {
-        ...opts,
-        onSubframeDenied: (error) => {
-          policyDenial.abort(
-            error instanceof Error
-              ? error
-              : new Error("Browser navigation blocked by policy", { cause: error }),
-          );
-        },
-      },
+      { ...opts, failOnDeniedSubframe: true },
       async (signal) => await locator.click({ timeout, signal }),
       ref,
     );

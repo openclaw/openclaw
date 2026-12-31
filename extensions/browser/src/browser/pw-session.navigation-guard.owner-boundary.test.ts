@@ -81,8 +81,7 @@ describe("document requests the page issues during the action", () => {
     code: "ENOTFOUND",
   });
 
-  function guardedPage() {
-    const route = createMockRoute();
+  function guardedPage(route = createMockRoute()) {
     const failReasons: string[] = [];
     const send = vi.fn(async (method: string, params?: { errorReason?: string }) => {
       if (method === "Page.getFrameTree") {
@@ -139,7 +138,50 @@ describe("document requests the page issues during the action", () => {
     expect(route.abort).toHaveBeenCalledOnce();
     expect(failReasons).toEqual(["Aborted"]);
     expect(onPolicyCheckStarted).not.toHaveBeenCalled();
-    expect(onPolicyDenied.mock.calls).toEqual([[{ state: "subframe", error: failure }]]);
+    expect(onPolicyDenied).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      when: "the caller asks for it",
+      failOnDeniedSubframe: true,
+      sourcePreserved: true,
+      attempts: ["Aborted"],
+    },
+    {
+      when: "the request cannot be canceled",
+      failOnDeniedSubframe: false,
+      sourcePreserved: false,
+      attempts: ["Aborted", "Failed"],
+      abort: async () => {
+        throw new Error("Protocol error (Fetch.failRequest)");
+      },
+    },
+  ])("fails the action on a denied subframe document when $when", async (scenario) => {
+    vi.spyOn(navigationGuardModule, "assertBrowserNavigationAllowed").mockRejectedValue(blocked);
+    const { page, failReasons, requestDocument } = guardedPage(
+      createMockRoute(scenario.abort && { abort: scenario.abort }),
+    );
+    const onPolicyDenied = vi.fn();
+
+    await expect(
+      withPageNavigationRequestGuard({
+        page,
+        ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
+        failOnDeniedSubframe: scenario.failOnDeniedSubframe,
+        onPolicyDenied,
+        action: async () => {
+          requestDocument("iframe");
+          return "ok";
+        },
+      }),
+    ).rejects.toBe(blocked);
+    expect(failReasons).toEqual(scenario.attempts);
+    expect(onPolicyDenied).toHaveBeenLastCalledWith({
+      state: "handled",
+      error: blocked,
+      sourcePreserved: scenario.sourcePreserved,
+    });
   });
 
   it("still fails the action when authority is revoked during a subframe check", async () => {

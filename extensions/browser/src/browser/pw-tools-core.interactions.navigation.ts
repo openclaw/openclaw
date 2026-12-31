@@ -35,7 +35,7 @@ export type InteractionTargetOptions = CurrentDocumentPolicy & {
 export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigationPolicyOptions;
 export type GuardedInteractionOptions = NavigationTargetOptions & {
   signal?: AbortSignal;
-  onSubframeDenied?: (error: unknown) => void;
+  failOnDeniedSubframe?: boolean;
 };
 export type ElementInteractionOptions = GuardedInteractionOptions & {
   ref?: string;
@@ -143,7 +143,7 @@ export async function runGuardedPageInteraction<T>(
       ...interactionNavigationPolicy(opts),
       targetId: opts.targetId,
       assertCurrent: opts.assertCurrent,
-      onSubframeDenied: opts.onSubframeDenied,
+      failOnDeniedSubframe: opts.failOnDeniedSubframe,
     },
     opts.signal,
     opts.signal,
@@ -178,7 +178,7 @@ export async function runCancellablePageInteraction<T>(
         ...interactionNavigationPolicy(opts),
         targetId: opts.targetId,
         assertCurrent: opts.assertCurrent,
-        onSubframeDenied: opts.onSubframeDenied,
+        failOnDeniedSubframe: opts.failOnDeniedSubframe,
       },
       interruption.signal,
       opts.signal,
@@ -421,7 +421,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: Page;
     targetId?: string;
     assertCurrent?: InteractionTargetOptions["assertCurrent"];
-    onSubframeDenied?: GuardedInteractionOptions["onSubframeDenied"];
+    failOnDeniedSubframe?: boolean;
   } & BrowserNavigationPolicyOptions,
   interruptionSignal?: AbortSignal,
   signal?: AbortSignal,
@@ -444,6 +444,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: opts.page,
     ...navigationPolicy,
     ...(policySignal ? { signal: policySignal } : {}),
+    ...(opts.failOnDeniedSubframe ? { failOnDeniedSubframe: true } : {}),
     onPolicyCheckStarted: (check) => {
       const tracked = check.then<PolicyCheckOutcome, PolicyCheckOutcome>(
         () => ({ state: "allowed" }),
@@ -457,10 +458,6 @@ async function awaitNavigationGuardedInteraction<T>(
       });
     },
     onPolicyDenied: (event) => {
-      if (event.state === "subframe") {
-        opts.onSubframeDenied?.(event.error);
-        return;
-      }
       observedPolicyError = event.error;
       if (event.state === "handled" && !event.sourcePreserved) {
         void quarantineUnsafeSource().catch(() => {});

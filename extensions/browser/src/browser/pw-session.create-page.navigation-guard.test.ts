@@ -250,7 +250,7 @@ function observeDenials() {
   const events: string[] = [];
   const onPolicyDenied: GuardOptions["onPolicyDenied"] = (event) => {
     events.push(
-      event.state === "handled" ? `${event.state}:${String(event.sourcePreserved)}` : event.state,
+      event.state === "detected" ? event.state : `${event.state}:${String(event.sourcePreserved)}`,
     );
   };
   return { events, onPolicyDenied };

@@ -111,16 +111,16 @@ export function wasBrowserNavigationSourcePreservedAfterPolicyDenial(err: unknow
   return typeof err === "object" && err !== null && sourcePreservedPolicyDenials.has(err);
 }
 
-export type NavigationPolicyDeniedEvent =
-  | { state: "detected"; error: unknown }
-  | { state: "handled"; error: unknown; sourcePreserved: boolean }
-  | { state: "subframe"; error: unknown };
-
 export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
+    failOnDeniedSubframe?: boolean;
     onPolicyCheckStarted?: (check: Promise<void>) => void;
-    onPolicyDenied?: (event: NavigationPolicyDeniedEvent) => void;
+    onPolicyDenied?: (
+      event:
+        | { state: "detected"; error: unknown }
+        | { state: "handled"; error: unknown; sourcePreserved: boolean },
+    ) => void;
     page: Page;
     signal?: AbortSignal;
   } & BrowserNavigationPolicyOptions,
@@ -157,7 +157,11 @@ export async function withPageNavigationRequestGuard<T>(
     hasGuardError = true;
     firstGuardError = err;
   };
-  const emitPolicyDenied = (event: NavigationPolicyDeniedEvent) => {
+  const emitPolicyDenied = (
+    event:
+      | { state: "detected"; error: unknown }
+      | { state: "handled"; error: unknown; sourcePreserved: boolean },
+  ) => {
     try {
       opts.onPolicyDenied?.(event);
     } catch {}
@@ -201,8 +205,9 @@ export async function withPageNavigationRequestGuard<T>(
     route: Route,
     preserveDocument: boolean,
     requestError: unknown,
+    preserveFailed = false,
   ) => {
-    if (preserveDocument && isPolicyDenyNavigationError(requestError)) {
+    if (preserveDocument && !preserveFailed && isPolicyDenyNavigationError(requestError)) {
       deniedDocumentCount += 1;
       pendingDeniedDocumentCount += 1;
       try {
@@ -224,8 +229,8 @@ export async function withPageNavigationRequestGuard<T>(
   const handleRoute = async (route: Route, request: Request) => {
     const preserveDocument = true;
     if (preserveDocument) {
-      const topLevel = request.isTopLevel();
-      let revocation: unknown;
+      const failsAction = opts.failOnDeniedSubframe || request.isTopLevel();
+      let revoked = false;
       const policyCheck = assertBrowserNavigationAllowed({
         url: request.url(),
         ...navigationPolicy,
@@ -235,7 +240,7 @@ export async function withPageNavigationRequestGuard<T>(
                 try {
                   assertCurrent();
                 } catch (err) {
-                  revocation = err ?? new Error("navigation authority revoked");
+                  revoked = true;
                   throw err;
                 }
               },
@@ -243,7 +248,7 @@ export async function withPageNavigationRequestGuard<T>(
           : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
-      if (topLevel) {
+      if (failsAction) {
         try {
           opts.onPolicyCheckStarted?.(policyCheck);
         } catch {}
@@ -251,19 +256,18 @@ export async function withPageNavigationRequestGuard<T>(
       try {
         await policyCheck;
       } catch (err) {
-        if (!topLevel && !opts.signal?.aborted && revocation === undefined) {
-          emitPolicyDenied({ state: "subframe", error: err });
+        let preserveFailed = false;
+        if (!failsAction && !opts.signal?.aborted && !revoked) {
           try {
             await route.preserve();
+            return;
           } catch {
-            await route.abort().catch(recordGuardError);
+            preserveFailed = true;
           }
-          return;
         }
-        const failure = revocation ?? err;
-        recordGuardError(failure);
+        recordGuardError(err);
         notifyPolicyDeniedDetected();
-        await stopGuardedRoute(route, true, failure);
+        await stopGuardedRoute(route, true, err, preserveFailed);
         return;
       }
     }

@@ -1,6 +1,5 @@
 import { EventEmitter, once } from "node:events";
 import { vi } from "vitest";
-import type { NavigationPolicyDeniedEvent } from "./pw-session-navigation.js";
 
 export type MockRoute = {
   continue: () => Promise<void>;
@@ -49,7 +48,11 @@ export type NavigationGuardCall = {
   action: (url: string) => Promise<unknown>;
   page: { url: () => string };
   onPolicyCheckStarted?: (check: Promise<void>) => void;
-  onPolicyDenied?: (event: NavigationPolicyDeniedEvent) => void;
+  onPolicyDenied?: (event: {
+    state: "detected" | "handled";
+    error: unknown;
+    sourcePreserved?: boolean;
+  }) => void;
 };
 
 export function createGuardSession<P, L>(getPage: () => P, getLocator: () => L) {
