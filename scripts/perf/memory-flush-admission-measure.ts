@@ -261,6 +261,7 @@ await withOpenClawTestState(
           sessionKey: target.sessionKey,
           storePath: target.storePath,
           flushRunId: `synthetic-flush-${runNumber++}`,
+          compactionCount: sessionEntry.compactionCount ?? 0,
           resolution,
           assertCurrent() {},
           recordPersistenceToolSuccess() {},

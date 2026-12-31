@@ -955,7 +955,7 @@ struct ChatToolActivityRowContent: View {
                         .accessibilityValue(self.accessibilityValue)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .chatActionRow()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1439,7 +1439,7 @@ struct ChatToolActivityList: View {
                 Text(verbatim: ChatCompletedWorkSummary.headline(items))
                     .font(OpenClawChatTypography.callout)
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .chatActionRow()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

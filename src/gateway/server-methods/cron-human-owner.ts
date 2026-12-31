@@ -7,6 +7,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -14,14 +15,16 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
-import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  readResidentUserProfileId,
+} from "../../state/user-profile-list.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
-import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -67,16 +70,7 @@ export function matchesSharedCronOwner(
   job: CronStoredJob,
   authority: OpenClawIdTunnelPrincipal["authority"],
 ): boolean {
-  const source = job.operatorSource?.source.snapshot;
-  const saved = source?.openclawIdPrincipal;
-  return Boolean(
-    authority &&
-    job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-    source?.profileId === GATEWAY_OWNER_PROFILE_ID &&
-    saved?.kind === "owner" &&
-    saved.authority &&
-    sameScheduleLineage(saved.authority, authority),
-  );
+  return Boolean(authority && job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID);
 }
 
 export function captureHumanCronAccess(client: GatewayClient | null | undefined) {
@@ -172,7 +166,13 @@ export async function assertSharedOwnerAssignment(
   job: CronStoredJob,
   patch: CronJobPatch,
   cfg: OpenClawConfig,
-  acceptanceRevision?: string,
+  {
+    acceptanceRevision,
+    implicitAdminRewrite,
+  }: {
+    acceptanceRevision?: string;
+    implicitAdminRewrite: boolean;
+  },
 ): Promise<void> {
   if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
     if (acceptanceRevision) {
@@ -206,7 +206,9 @@ export async function assertSharedOwnerAssignment(
   if (job.enabled || human.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
       throw new TypeError(
-        "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
+        implicitAdminRewrite
+          ? "This automation belongs to another person. OpenClaw ID is disabled, so Shared owner cannot take ownership to change what it does. Ask the automation's owner to make the change."
+          : "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
       );
     }
     if (await resolveOpenClawIdOwnerProfile()) {
@@ -239,7 +241,7 @@ export async function prepareCronOwnerChange(
     return undefined;
   }
   if (client?.internal?.agentRuntimeIdentity) {
-    throw new TypeError("Change the human owner from the Automations page.");
+    throw new AutomationEditError("ownerOnPage");
   }
   const selection = await prepareUserProfileSelectionAuthority(patch.ownerProfileId);
   if (!selection) {
@@ -255,11 +257,10 @@ export async function prepareCronOwnerChange(
 
 function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
   return (
-    job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
+    cronRunsHostCommand(job) ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+    (patch?.schedule?.kind === "stream" && !job.streamSandbox)
   );
 }
 
@@ -289,14 +290,53 @@ export function humanCronUpdatePatch(
   const patch: CronJobPatch = Object.fromEntries(
     Object.entries(submitted).filter(isPassiveControl),
   );
-  if (nameEntersPrompt(job) && patch.name !== undefined) {
-    const label = patch.name.trim();
-    if (label !== job.name && patch.displayName === undefined) {
-      patch.displayName = label;
-    }
-    delete patch.name;
-  }
+  keepPromptName(job, patch);
   return { patch, passiveHost };
+}
+
+export function keepPromptName(
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  restoresName = false,
+): void {
+  if (!nameEntersPrompt(job) || patch.name === undefined) {
+    return;
+  }
+  const label = patch.name.trim();
+  if (patch.displayName === undefined && label !== job.name) {
+    patch.displayName = label;
+  } else if (restoresName && patch.displayName === undefined && job.displayName) {
+    patch.displayName = null;
+  }
+  delete patch.name;
+}
+
+export function canTakeCronJobOwnership(job: CronStoredJob): boolean {
+  return !(
+    job.runtimeAuthority ||
+    job.streamSandbox ||
+    job.payload.kind === "command" ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit"
+  );
+}
+
+export function isAnotherPersonsCronJob(
+  job: CronStoredJob,
+  editorProfileId: string | undefined,
+): boolean {
+  const owner = job.ownerProfileId;
+  if (!owner || owner === GATEWAY_OWNER_PROFILE_ID) {
+    return false;
+  }
+  const resolve = isUserProfileCatalogReady()
+    ? (id: string) => readResidentUserProfileId(id)
+    : (id: string) => id;
+  const resident = resolve(owner);
+  if (!resident) {
+    return false;
+  }
+  return !editorProfileId || (resolve(editorProfileId) ?? editorProfileId) !== resident;
 }
 
 export function assertHumanCronExecutionAccess(

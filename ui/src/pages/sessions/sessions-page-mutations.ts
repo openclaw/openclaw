@@ -1,6 +1,6 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
   discardUnsavedGeneration,
   requestCloudWorkerStop,
@@ -12,13 +12,14 @@ import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
 } from "../../components/session-automation-confirm.tsx";
+import { notifyConfirmedRestore } from "../../components/session-automation-outcome.ts";
 import {
   formatBatchSessionDeleteErrors,
   withSessionWorkspaceRecovery,
 } from "../../components/session-workspace-recovery.runtime.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { resolveSessionDisplayName, resolveSessionRowTitle } from "../../lib/session-display.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -168,7 +169,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       only && rows.length === 1
         ? {
             title: t("sessionsView.deleteSessionTitle", {
-              session: normalizeOptionalString(only.label) ?? only.key,
+              session: resolveSessionRowTitle(only),
             }),
             message: sessionDeleteConfirmationMessage(rows),
           }
@@ -206,7 +207,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         sessions: rows.map((row) => ({
           key: row.key,
           agentId: sessionAgentId(row.key, scope.context),
-          label: normalizeOptionalString(row.label) ?? row.key,
+          label: resolveSessionRowTitle(row),
           hasAutomation: currentAutomationFlag(row),
         })),
         gateway: scope.gateway,
@@ -269,7 +270,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
               action: "delete",
               session: {
                 ...row,
-                label: row.label || row.displayName || row.key,
+                label: resolveSessionRowTitle(row),
                 agentId: requests[0]!.agentId,
               },
               scope,
@@ -347,7 +348,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function deleteSessionFromMenu(row: GatewaySessionRow) {
-    const label = normalizeOptionalString(row.label) ?? row.key;
+    const label = resolveSessionRowTitle(row);
     const scope = captureRequestScope({ allowDeferred: true });
     if (
       !scope ||
@@ -471,11 +472,44 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         pendingRestores.set(key, preview);
         host.reconcile();
       }
+      let onConfirmed = options.onConfirmed;
+      if (patch.archived === false) {
+        const presentation = gatewayPresentationScope(scope.gateway);
+        const selection = application.agentSelection.state.selectedId;
+        const deferred =
+          snapshot.phase !== "connected" ||
+          snapshot.deferredIntentCount ||
+          snapshot.deferredIntentDraining;
+        onConfirmed = (receipt) => {
+          options.onConfirmed?.(receipt);
+          const active = deferred ? captureRequestScope() : scope;
+          if (
+            !active ||
+            active.client !== scope.client ||
+            active.sessions !== scope.sessions ||
+            gatewayPresentationScope(active.gateway) !== presentation ||
+            application.agentSelection.state.selectedId !== selection
+          ) {
+            return;
+          }
+          notifyConfirmedRestore(
+            active,
+            {
+              key,
+              agentId,
+              sessionId: expectedSessionId,
+              label: resolveSessionDisplayName(key, row),
+            },
+            receipt,
+            () => isRequestScopeCurrent(active),
+          );
+        };
+      }
       const request = () =>
         scope.sessions.patch(key, patch, {
           agentId,
           ...(expectedSessionId ? { expectedSessionId } : {}),
-          ...(options.onConfirmed ? { onConfirmed: options.onConfirmed } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
         });
       const patched =
         patch.archived === true

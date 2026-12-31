@@ -77,7 +77,13 @@ function makeRetryRepo() {
   return { repoDir, headSha: retryTemplate.headSha };
 }
 
-function changePlan(base: string, files = "''", docsOnly = false, changelogUpdate = false) {
+function changePlan(
+  base: string,
+  files = "''",
+  docsOnly = false,
+  changelogUpdate = false,
+  includeTestTypes = false,
+) {
   return `derive_prepare_gate_change_plan() {
   PREPARE_GATE_BASE_SHA=${base}
   PREPARE_GATE_CHANGED_FILES=${files}
@@ -85,6 +91,7 @@ function changePlan(base: string, files = "''", docsOnly = false, changelogUpdat
   PREPARE_GATE_CHANGELOG_ONLY=false
   PREPARE_GATE_CHANGELOG_UPDATE=${changelogUpdate}
   PREPARE_GATE_CHANGELOG_REQUIRED=false
+  PREPARE_GATE_INCLUDE_TEST_TYPES=${includeTestTypes}
 }`;
 }
 
@@ -230,6 +237,7 @@ function runBuildGate(
     workers?: string;
     failBuild?: boolean;
     conditional?: boolean;
+    includeTestTypes?: boolean;
   } = {},
 ) {
   const { repoDir, headSha } = makeRetryRepo();
@@ -239,7 +247,7 @@ function runBuildGate(
       `enter_worktree() { PR_MAIN_SHA=${headSha}; }`,
       "checkout_prep_branch() { :; }",
       'bootstrap_deps_if_needed() { test "${OPENCLAW_BUNDLED_PLUGINS_DIR-}" = "$PWD/extensions"; }',
-      changePlan(headSha),
+      changePlan(headSha, "''", false, false, options.includeTestTypes === true),
       "run_quiet_logged() {",
       '  local label="$1"; shift 2',
       '  printf \'%s\\t%s\' "$label" "${OPENCLAW_BUILD_PRIVATE_QA-<unset>}" >> .local/commands',
@@ -275,6 +283,55 @@ it("prepares local full-test artifacts without changing caller QA or explicit wo
     ["pnpm test", "0", "env", "OPENCLAW_VITEST_MAX_WORKERS=2", "pnpm", "test"],
   ]);
   expect(readFileSync(stamp, "utf8")).toContain(`FULL_GATES_HEAD_SHA=${headSha}\n`);
+});
+it("includes test typechecking when changed files include test or test-helper sources", () => {
+  const { result, commands, headSha } = runBuildGate({
+    qa: "0",
+    workers: "2",
+    includeTestTypes: true,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(commands[1]).toEqual([
+    "pnpm check",
+    "0",
+    "pnpm",
+    "check",
+    "--base",
+    headSha,
+    "--include-test-types",
+  ]);
+
+  const planResult = runGatesBash(
+    `
+PR_MAIN_SHA=main
+pr_git() {
+  case "$1" in
+    merge-base) echo base ;;
+    diff) printf '%s' "$files" ;;
+    *) return 1 ;;
+  esac
+}
+for sample in \
+  "src/app.ts" \
+  "src/app.test.ts" \
+  "extensions/demo/src/fixture.test-utils.ts" \
+  "extensions/demo/src/test-support/helper.ts" \
+  "test/scripts/sample.ts"; do
+  files="$sample"
+  derive_prepare_gate_change_plan || exit 1
+  echo "$sample:$PREPARE_GATE_INCLUDE_TEST_TYPES"
+done
+`,
+    { gatesOnly: true },
+  );
+  expect(planResult.status, planResult.stderr).toBe(0);
+  expect(planResult.stdout.trim().split("\n")).toEqual([
+    "src/app.ts:false",
+    "src/app.test.ts:true",
+    "extensions/demo/src/fixture.test-utils.ts:true",
+    "extensions/demo/src/test-support/helper.ts:true",
+    "test/scripts/sample.ts:true",
+  ]);
 });
 it("stops at build failure without a success stamp in a conditional caller", () => {
   const { result, commands, stamp } = runBuildGate({ failBuild: true, conditional: true });

@@ -11,6 +11,7 @@ function decodeUtf8Tail(buffer: Buffer): string {
 export function createBoundedUtf8Tail(maxBytes: number) {
   const storage = Buffer.allocUnsafe(Math.max(0, maxBytes));
   let totalBytes = 0;
+  let writeOffset = 0;
 
   return {
     append(chunk: Buffer | string) {
@@ -21,22 +22,28 @@ export function createBoundedUtf8Tail(maxBytes: number) {
       if (buffer.length >= maxBytes) {
         buffer.copy(storage, 0, buffer.length - maxBytes);
         totalBytes = maxBytes;
+        writeOffset = 0;
         return;
       }
 
-      const overflowBytes = Math.max(0, totalBytes + buffer.length - maxBytes);
-      if (overflowBytes > 0) {
-        storage.copyWithin(0, overflowBytes, totalBytes);
-        totalBytes -= overflowBytes;
+      const copied = buffer.copy(storage, writeOffset);
+      if (copied < buffer.length) {
+        buffer.copy(storage, 0, copied);
       }
-      buffer.copy(storage, totalBytes);
-      totalBytes += buffer.length;
+      writeOffset = (writeOffset + buffer.length) % maxBytes;
+      totalBytes = Math.min(maxBytes, totalBytes + buffer.length);
     },
     text() {
+      if (totalBytes === maxBytes && writeOffset !== 0) {
+        return decodeUtf8Tail(
+          Buffer.concat([storage.subarray(writeOffset), storage.subarray(0, writeOffset)]),
+        );
+      }
       return decodeUtf8Tail(storage.subarray(0, totalBytes));
     },
     clear() {
       totalBytes = 0;
+      writeOffset = 0;
     },
   };
 }

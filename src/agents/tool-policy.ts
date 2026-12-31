@@ -262,6 +262,12 @@ export function analyzeAllowlistByToolType(
   if (normalized.length === 0) {
     return { unknownAllowlist: [] };
   }
+  const configured = new Set(policy.allow.map(normalizeToolPolicyName));
+  const implied = new Set(
+    [...configured]
+      .flatMap((entry) => SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS.get(entry) ?? [])
+      .filter((tool) => !configured.has(tool)),
+  );
   const pluginIds = new Set(groups.byPlugin.keys());
   for (const value of declaredTools?.pluginIds ?? []) {
     const pluginId = normalizeOptionalLowercaseString(value);
@@ -279,7 +285,7 @@ export function analyzeAllowlistByToolType(
   const mcpToolPrefixes = buildDeclaredMcpToolPrefixes(declaredTools?.mcpServerNames);
   const unknownAllowlist: string[] = [];
   for (const entry of normalized) {
-    if (entry === "*") {
+    if (entry === "*" || implied.has(entry)) {
       continue;
     }
     const isPluginEntry =

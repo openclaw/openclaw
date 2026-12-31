@@ -181,7 +181,7 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
   for (const replace of [false, true]) {
     if (replace) {
       expect(Object.keys(localStorage)).not.toContainEqual(expect.stringMatching(/bootRecord/));
-      gateway.connect();
+      gateway.connect({ sessionKey: key });
     }
     expect(gateway.snapshot.client === early.client).toBe(!replace);
     expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account");

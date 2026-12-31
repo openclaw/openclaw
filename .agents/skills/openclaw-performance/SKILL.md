@@ -55,7 +55,7 @@ Done when the waste is gone from the counts, or the PR says which step stopped a
 ## 4. Land
 
 - Rerun the step 1 workload on baseline and candidate under the same rule.
-- **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A worse metric needs the owner's explicit acceptance in the PR. A 20% move in one cell is a stop, never "within spread".
+- **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A repeatable regression under the workload's rule needs the owner's explicit acceptance in the PR, and a 20% move in a user-facing cell always takes precedence as a stop, never "within spread". Tiny measurement noise or jitter within the A/A spread (or sub-2 ms overhead on rare one-shot error-output paths when work counts and normal paths hold steady and no 20% stop triggers) does not require a PR waiver comment; note the measured spread and move on.
 - Revert changes without a measurable gain.
 - Benchmark tables do not replace [committed regression coverage](../openclaw-testing/SKILL.md#what-to-keep) for fixes or the interleaved cache test in step 3.
 - PR evidence: workload command, acceptance rule, before/after table (counts and times, median and p95, samples), waste removed, and any metric that moved the wrong way.

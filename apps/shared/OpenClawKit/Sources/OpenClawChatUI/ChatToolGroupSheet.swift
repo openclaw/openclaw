@@ -159,9 +159,7 @@ struct ChatToolGroupRow: View {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
                     .font(OpenClawChatTypography.callout)
             }
-            // Keep the settled label on the working line’s baseline without moving the answer below it.
-            .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .chatActionRow()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -462,7 +460,7 @@ struct ToolSheetStep {
     var status: String {
         if let launch = self.item.sessionLaunch {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
-            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
+            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0) } ?? launch.verb)"
         }
         if let review = self.unapprovedReview {
             let title = String(localized: review.title)

@@ -13,7 +13,6 @@ struct CommandSessionActionsModifier: ViewModifier {
     let categories: [String]
     let isArchived: Bool
     let isEnabled: Bool
-    let canArchive: Bool
     let canDelete: Bool
     let archivesSession: () -> Bool
     let refresh: () async -> Void
@@ -275,13 +274,16 @@ struct CommandSessionActionsModifier: ViewModifier {
             }
             self.groupMenu
         }
-        if self.canArchive {
+        if ChatSessionSidebarModel.offersArchive(self.session, mainSessionKey: self.mainSessionKey) {
             self.actionButton(
                 self.isArchived ? .localized("Unarchive") : .localized("Archive"),
                 systemImage: "archivebox")
             {
                 self.patch(archived: self.archivesSession())
             }
+            .disabled(!ChatSessionSidebarModel.canArchiveSession(
+                self.session,
+                mainSessionKey: self.mainSessionKey))
         }
         if self.canDelete {
             self.deleteButton
@@ -392,7 +394,6 @@ extension View {
         categories: [String],
         isArchived: Bool = false,
         isEnabled: Bool = true,
-        canArchive: Bool = true,
         canDelete: Bool = true,
         archivesSession: @escaping () -> Bool = { true },
         refresh: @escaping () async -> Void,
@@ -405,7 +406,6 @@ extension View {
             categories: categories,
             isArchived: isArchived,
             isEnabled: isEnabled,
-            canArchive: canArchive,
             canDelete: canDelete,
             archivesSession: archivesSession,
             refresh: refresh,

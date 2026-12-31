@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { checkPluginNpmRuntimeBuilds } from "../../scripts/check-plugin-npm-runtime-builds.mts";
@@ -86,3 +86,24 @@ it.each([
     }
   },
 );
+
+it("bundles a package that only the host package declares", async () => {
+  const { repoRoot, check } = fixture();
+  const packageDir = writePackage(repoRoot, "transitive", { publishToNpm: true }, ["./index.ts"]);
+  writeFileSync(
+    join(packageDir, "index.ts"),
+    'export { source as default } from "@opentelemetry/api";\n',
+  );
+  const modules = join(repoRoot, "node_modules");
+  const dependency = join(modules, "@opentelemetry", "api");
+  mkdirSync(dependency, { recursive: true });
+  writeJsonFile(join(dependency, "package.json"), { type: "module", exports: "./index.js" });
+  writeFileSync(join(dependency, "index.js"), 'export const source = "bundled";\n');
+
+  await check("transitive");
+  rmSync(modules, { recursive: true });
+
+  await expect(import(join(packageDir, "dist", "index.js"))).resolves.toMatchObject({
+    default: "bundled",
+  });
+});

@@ -53,6 +53,7 @@ export async function withExtractedArchiveRoot<
   limits?: ArchiveExtractLimits;
   verification?: ExtractedArchiveVerification<TFailure>;
   rootMarkers?: readonly string[];
+  resolveRootDir?: (extractDir: string) => Promise<string>;
   onExtracted: (rootDir: string) => Promise<TResult>;
 }): Promise<TResult | TFailure | { ok: false; error: string }> {
   return await withInstallWorkspace(params.tempDirPrefix, async (tmpDir) => {
@@ -87,9 +88,11 @@ export async function withExtractedArchiveRoot<
 
     let rootDir;
     try {
-      rootDir = await resolvePackedRootDir(extractDir, {
-        rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
-      });
+      rootDir = params.resolveRootDir
+        ? await params.resolveRootDir(extractDir)
+        : await resolvePackedRootDir(extractDir, {
+            rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
+          });
     } catch (err) {
       return { ok: false, error: String(err) };
     }
