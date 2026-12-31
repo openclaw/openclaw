@@ -221,7 +221,11 @@ function assertListedMigrationProvider(
 async function withMigrationProvider<T>(
   providerId: string,
   config: OpenClawConfig,
-  run: (provider: MigrationProviderPlugin, isBundledClaudeProvider: boolean) => Promise<T>,
+  run: (
+    provider: MigrationProviderPlugin,
+    isBundledClaudeProvider: boolean,
+    pluginId: string,
+  ) => Promise<T>,
 ): Promise<T> {
   const { withPluginMigrationProviders } = await import("../plugins/migration-provider-runtime.js");
   return await withPluginMigrationProviders(
@@ -234,6 +238,7 @@ async function withMigrationProvider<T>(
       return await run(
         resolved.provider,
         resolved.pluginId === "migrate-claude" && resolved.origin === "bundled",
+        resolved.pluginId,
       );
     },
   );
@@ -328,18 +333,26 @@ export async function runSetupMigrationImport(params: {
     });
     if (promotionResume) {
       const committedConfig = await params.readConfigFile();
-      return await withMigrationProvider(providerId, committedConfig, async (provider) => {
-        assertDeferredMigrationApplyContract(provider, promotionResume.continuation.plan);
-        return await finalizeSetupMigrationPromotion({
-          provider,
-          resume: promotionResume,
-          config: committedConfig,
-          stateDir,
-          logger: createMigrationLogger(params.runtime),
-          prompter: params.prompter,
-          formatMigrationResult,
-        });
-      });
+      return await withMigrationProvider(
+        providerId,
+        committedConfig,
+        async (provider, _isClaude, pluginId) => {
+          assertDeferredMigrationApplyContract(provider, promotionResume.continuation.plan);
+          return await finalizeSetupMigrationPromotion({
+            provider,
+            resume: promotionResume,
+            refreshLegacyDoctorStep:
+              (providerId === "codex" && pluginId === "codex") ||
+              (providerId === "claude" && pluginId === "migrate-claude") ||
+              (providerId === "hermes" && pluginId === "migrate-hermes"),
+            config: committedConfig,
+            stateDir,
+            logger: createMigrationLogger(params.runtime),
+            prompter: params.prompter,
+            formatMigrationResult,
+          });
+        },
+      );
     }
     const lockedBaseConfig = preserveSetupMigrationOnboardingConsents(
       await params.readConfigFile(),

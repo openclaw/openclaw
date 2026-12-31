@@ -585,6 +585,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
   const initialProvider = installDeferred(false);
   const plan = vi.fn(initialProvider.plan);
   const staleWarning = "Retry the failed plugin.";
+  const pluginDoctor = "Run openclaw --profile archive doctor after applying the migration.";
   mocks.provider = {
     ...initialProvider,
     plan,
@@ -596,7 +597,11 @@ it("routes deferred writes through the canonical runtime and retries only failed
       if (failed) {
         failed.details = { warningReason: staleWarning };
         result.warnings = [staleWarning, "Keep this warning."];
-        result.nextSteps = [staleWarning, "Run openclaw doctor after applying the migration."];
+        result.nextSteps = [
+          staleWarning,
+          "Run openclaw doctor after applying the migration.",
+          pluginDoctor,
+        ];
       }
       return result;
     },
@@ -613,6 +618,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
   );
   expect(JSON.stringify(initialReport)).not.toContain(".openclaw-migration-");
   expect(initialReport.warnings).toContain(staleWarning);
+  expect.soft(initialReport.nextSteps).toContain(pluginDoctor);
   installDeferred(true).plan = plan;
   await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(plan).toHaveBeenCalledOnce();
@@ -628,6 +634,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
   expect(report.warnings).toEqual(["Keep this warning."]);
   expect(report.nextSteps).toEqual([
     "Run openclaw --profile work doctor after applying the migration.",
+    pluginDoctor,
   ]);
   expect(journal.status).toBe("completed");
 });

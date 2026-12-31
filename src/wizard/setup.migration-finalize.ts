@@ -165,6 +165,7 @@ export async function finalizeSetupMigrationPromotion(params: {
   logger: MigrationProviderContext["logger"];
   prompter: WizardPrompter;
   formatMigrationResult: (result: MigrationApplyResult) => string[];
+  refreshLegacyDoctorStep?: boolean;
 }): Promise<SetupMigrationImportOutcome> {
   const { continuation } = params.resume;
   const reportDir = path.dirname(params.resume.journalPath);
@@ -224,16 +225,12 @@ export async function finalizeSetupMigrationPromotion(params: {
     staged: continuation.stagedResult,
     ...(deferredResult ? { deferred: deferredResult } : {}),
   });
-  if (finalResult.nextSteps) {
-    const doctor = formatRecoveryCommand("openclaw doctor");
+  if (params.refreshLegacyDoctorStep && finalResult.nextSteps) {
+    const doctorStep = `Run ${formatRecoveryCommand("openclaw doctor")} after applying the migration.`;
     finalResult.nextSteps = [
       ...new Set(
         finalResult.nextSteps.map((step) =>
-          /^Run openclaw(?: --(?:profile|container) [a-zA-Z0-9_.-]+)? doctor after applying the migration\.$/.test(
-            step,
-          )
-            ? `Run ${doctor} after applying the migration.`
-            : step,
+          step === "Run openclaw doctor after applying the migration." ? doctorStep : step,
         ),
       ),
     ];
