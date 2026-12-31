@@ -791,7 +791,7 @@ export function wrapReadToolWithSkillContent(
                   maxBytes: resolveAdaptiveReadMaxBytes(options),
                   modelBudget: resolveToolResultBudget(options?.modelContextWindowTokens),
                   operations: {
-                    resolvePath: (filePath) => filePath,
+                    resolvePath: resolveInstructionPath,
                     access: async (filePath) => void readContent(filePath),
                     readFile: async (filePath) => Buffer.from(readContent(filePath), "utf8"),
                   },

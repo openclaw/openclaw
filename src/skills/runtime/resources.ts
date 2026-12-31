@@ -301,8 +301,15 @@ export async function prepareSkillResourceDelivery(
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
   const metadata = SkillResourceDeliverySchema.properties.skills.items.properties;
-  const bound = (value: string, field: "displayName" | "description") =>
-    truncateUtf16Safe(value, metadata[field].maxLength ?? value.length);
+  const bound = (value: string, field: "displayName" | "description") => {
+    const schema = metadata[field];
+    return truncateUtf16Safe(
+      value,
+      "maxLength" in schema && typeof schema.maxLength === "number"
+        ? schema.maxLength
+        : value.length,
+    );
+  };
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
