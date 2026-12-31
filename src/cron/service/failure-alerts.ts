@@ -30,9 +30,14 @@ import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryFields,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
-import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import {
+  resolveCronDeliveryPlan,
+  resolveCronPlanChannel,
+  resolveFailureDestination,
+} from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines, cronRefusalDetail } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../host-refusal.js";
@@ -242,6 +247,19 @@ export function decideFailureAlertTargets(
   return failureAlertTargetMatches;
 }
 
+type SelectedFailureAlert = Omit<ResolvedFailureAlert, "channel"> & {
+  channel?: CronMessageChannel;
+};
+
+export function isFailureAlertEnabled(
+  cronConfig: CronJobPolicyContext["deps"]["cronConfig"],
+  failureAlert: CronJob["failureAlert"],
+): boolean {
+  return (
+    failureAlert !== false && (Boolean(failureAlert) || cronConfig?.failureAlert?.enabled !== false)
+  );
+}
+
 export function resolveFailureAlert(
   state: Parameters<typeof resolveFailureAlertRoute>[0] & {
     preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
@@ -257,13 +275,11 @@ export function resolveFailureAlert(
     }
     return prepared.value;
   }
-  if (
-    job.failureAlert === false ||
-    (!job.failureAlert && state.deps.cronConfig?.failureAlert?.enabled === false)
-  ) {
+  if (!isFailureAlertEnabled(state.deps.cronConfig, job.failureAlert)) {
     return null;
   }
-  return resolveFailureAlertRoute(state, job, resolvedPrimary, primaryWebhookReportsRun);
+  const route = resolveFailureAlertRoute(state, job, resolvedPrimary, primaryWebhookReportsRun);
+  return route ? { ...route, channel: route.channel ?? "last" } : null;
 }
 
 export function resolveFailureAlertRoute(
@@ -285,7 +301,7 @@ export function resolveFailureAlertRoute(
     Partial<Pick<CronStoredJob, "createdActor">>,
   resolvedPrimary?: CronDeliveryTrace["resolved"],
   primaryWebhookReportsRun = true,
-): ResolvedFailureAlert | null {
+): SelectedFailureAlert | null {
   const defaults = resolveCronDeliveryDefaultsScope(
     state.deps.cronConfig,
     job,
@@ -322,9 +338,10 @@ export function resolveFailureAlertRoute(
     globalConfig,
     hasJobRoute ? jobConfig : undefined,
   );
-  const primaryRoute = hasCanonicalCronDeliveryMode(job.delivery)
-    ? resolveCronDeliveryPlan(job, defaults)
+  const primaryFields = hasCanonicalCronDeliveryMode(job.delivery)
+    ? resolveCronDeliveryFields(job, defaults)
     : undefined;
+  const primaryRoute = primaryFields ? resolveCronPlanChannel(primaryFields) : undefined;
   const primaryAnnounceRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
   const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
@@ -344,6 +361,10 @@ export function resolveFailureAlertRoute(
   const hasAnnounceRouteSelector =
     alternateRoute?.channel !== undefined || alternateRoute?.to !== undefined;
   const hasAlertRouteSelector = hasAnnounceRouteSelector || alternateRoute?.accountId !== undefined;
+  const selectedChannel =
+    mode === "announce" && !hasAnnounceRouteSelector && primaryAnnounceRoute && primaryFields
+      ? resolveFailureAlertChannel(primaryFields.channel, primaryFields.to)
+      : resolveFailureAlertChannel(alternateRoute?.channel, alternateRoute?.to);
   const channel =
     mode === "announce" && !hasAnnounceRouteSelector && primaryChannel
       ? primaryChannel
@@ -412,7 +433,7 @@ export function resolveFailureAlertRoute(
       jobConfig?.cooldownMs ?? globalConfig?.cooldownMs,
       DEFAULT_FAILURE_ALERT_COOLDOWN_MS,
     ),
-    channel,
+    channel: selectedChannel,
     to,
     mode,
     accountId,

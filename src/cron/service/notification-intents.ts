@@ -95,7 +95,7 @@ export type CronFailureAlertRoute = {
 };
 
 export function resolveCronFailureAlertSessionRoute(
-  job: CronNotificationJob,
+  job: Pick<CronNotificationJob, "sessionTarget" | "sessionKey" | "sourceConversation" | "owner">,
   agentId: string,
   route: Pick<
     CronFailureAlertRoute,

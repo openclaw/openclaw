@@ -7,13 +7,9 @@ import {
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
-import {
-  resolveCronDeliveryDefaultsScope,
-  resolveCronDeliveryFields,
-  resolveCronFailureAlertDefaults,
-} from "./delivery-defaults.js";
-import { resolveFailureAlert, resolveFailureAlertRoute } from "./service/failure-alerts.js";
-import { resolveCronDeliverySessionKey } from "./session-target.js";
+import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
+import { isFailureAlertEnabled, resolveFailureAlertRoute } from "./service/failure-alerts.js";
+import { resolveCronFailureAlertSessionRoute } from "./service/notification-intents.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
 import { normalizeHttpWebhookUrl } from "./webhook-url.js";
@@ -122,7 +118,7 @@ type CronDeliveryValidation = {
   delivery?: CronDelivery;
   failureAlert?: CronFailureAlert | false;
   owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
-    Partial<Pick<CronStoredJob, "createdActor">>;
+    Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation" | "owner">>;
   defaultAgentId?: string;
 };
 
@@ -132,36 +128,30 @@ function failureAlertValidationJob(params: CronDeliveryValidation) {
     sessionKey: params.owner?.sessionKey,
     sessionTarget: params.owner?.sessionTarget,
     createdActor: params.owner?.createdActor,
+    owner: params.owner?.owner,
     delivery: params.delivery,
     failureAlert: params.failureAlert,
   };
 }
 
-function inheritedFailureRoute(
-  params: CronDeliveryValidation,
-  route = resolveFailureAlertRoute(
+function inheritedFailureRoute(params: CronDeliveryValidation) {
+  const route = resolveFailureAlertRoute(
     { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
     failureAlertValidationJob(params),
-  ),
-) {
-  if (route?.mode !== "announce" || route.channel !== "last") {
+  );
+  if (route?.mode !== "announce" || route.channel !== undefined) {
     return route;
   }
-  const scope = resolveCronDeliveryDefaultsScope(
+  const agentId = resolveCronDeliveryDefaultsScope(
     params.cfg.cron,
     params.owner ?? {},
     params.defaultAgentId,
-  );
-  const defaults = resolveCronFailureAlertDefaults(scope);
-  const primary = resolveCronDeliveryFields({ delivery: params.delivery }, scope);
-  const selectedLast =
-    resolveCronDeliverySessionKey(params.owner ?? {}) ||
-    (params.failureAlert && normalizeMessageChannel(params.failureAlert.channel) === "last") ||
-    (primary.mode === "announce" && resolveAnnounceValidationChannel(primary) === "last") ||
-    (defaults?.mode !== "webhook" &&
-      normalizeMessageChannel(defaults?.channel) === "last" &&
-      !Object.hasOwn(params.delivery?.failureDestination ?? {}, "channel"));
-  return { ...route, channel: selectedLast ? "last" : undefined };
+  ).agentId;
+  const saved =
+    params.owner && agentId
+      ? resolveCronFailureAlertSessionRoute(params.owner, agentId, { ...route, channel: "last" })
+      : undefined;
+  return { ...route, channel: route.target === "owner" || saved?.sessionKey ? "last" : undefined };
 }
 
 export async function assertValidCronAnnounceDelivery(
@@ -191,8 +181,7 @@ export async function assertValidCronAnnounceDelivery(
 
   if (
     params.failureDestinationUnchanged &&
-    (params.failureAlert === false ||
-      (!params.failureAlert && params.cfg.cron?.failureAlert?.enabled === false))
+    !isFailureAlertEnabled(params.cfg.cron, params.failureAlert)
   ) {
     return;
   }
@@ -236,10 +225,10 @@ export async function assertValidCronFailureAlert(
     previousWebhookTo?: string;
   },
 ) {
-  const failureAlert = resolveFailureAlert(
-    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    failureAlertValidationJob(params),
-  );
+  if (!isFailureAlertEnabled(params.cfg.cron, params.failureAlert)) {
+    return;
+  }
+  const failureAlert = inheritedFailureRoute(params);
   if (!failureAlert) {
     return;
   }
@@ -257,7 +246,7 @@ export async function assertValidCronFailureAlert(
   });
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
-    channel: inheritedFailureRoute(params, failureAlert)?.channel,
+    channel: failureAlert.channel,
     field: "failureAlert.channel",
   });
 }
