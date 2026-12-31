@@ -354,13 +354,9 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     private func sessionRoutingContract(
         ifCurrentRoute route: GatewayNodeSessionRoute) async throws -> String
     {
-        let request = OpenClawChatGatewayRequests.agentsList()
         let data = try await gateway.request(
-            method: request.method,
-            params: request.params,
-            timeoutMs: request.timeoutMs,
-            ifCurrentRoute: route,
-            checkingChatRoute: true)
+            OpenClawChatGatewayRequests.agentsList(),
+            ifCurrentRoute: route)
         return try OpenClawChatGatewayPayloadCodec.decodeSessionRoutingIdentity(data).contract
     }
 

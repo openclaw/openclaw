@@ -8,6 +8,8 @@ import Synchronization
 private typealias ProtoAnyCodable = OpenClawProtocol.AnyCodable
 
 public actor GatewayChannelActor {
+    @TaskLocal package static var preparingChatSend = false
+
     nonisolated static func resolveRequestTimeoutMs(_ timeoutMs: Double?, defaultMs: Double) -> Double? {
         timeoutMs == 0 ? nil : (timeoutMs ?? defaultMs)
     }
@@ -1625,7 +1627,6 @@ extension GatewayChannelActor {
         timeoutMs: Double?,
         ifCurrentConnectionGeneration expectedGeneration: UInt64? = nil,
         reportSocketLoss: Bool = false,
-        checkingChatRoute: Bool = false,
         responseFormat: ResponseFormat) async throws -> Data
     {
         if expectedGeneration == nil {
@@ -1648,7 +1649,7 @@ extension GatewayChannelActor {
             timeoutMs: timeoutMs,
             task: task,
             connectionGeneration: generation,
-            recovery: (reportSocketLoss, checkingChatRoute),
+            reportSocketLoss: reportSocketLoss,
             responseFormat: responseFormat)
     }
 
@@ -1666,12 +1667,12 @@ extension GatewayChannelActor {
         timeoutMs: Double?,
         task: WebSocketTaskBox,
         connectionGeneration: UInt64,
-        recovery: (reportSocketLoss: Bool, checkingChatRoute: Bool),
+        reportSocketLoss: Bool,
         responseFormat: ResponseFormat) async throws -> Data
     {
-        let (reportSocketLoss, checkingChatRoute) = recovery
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
+        let preparingSend = Self.preparingChatSend && (method == "agents.list" || method == "sessions.branches.list")
         let cancellationGate = Mutex(false)
         let response: RequestResponse
         do {
@@ -1706,9 +1707,7 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
-                            if (method == "chat.send" && params?["attachments"] == nil) ||
-                                (method == "agents.list" && checkingChatRoute)
-                            {
+                            if preparingSend || (method == "chat.send" && params?["attachments"] == nil) {
                                 self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
                                     await self?.checkSilentSend(id: id, generation: connectionGeneration)
                                 }

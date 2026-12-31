@@ -396,9 +396,11 @@ extension OpenClawChatViewModel {
         guard !Task.isCancelled else { return }
         guard let state else { return self.holdOutboxScope(scope, afterAttempts: 1) }
         do {
-            let response = try await self.requestSessionBranchListing(
-                sessionKey: command.deliverySessionKey,
-                agentID: command.agentID)
+            let response = try await GatewayChannelActor.$preparingChatSend.withValue(true) {
+                try await self.requestSessionBranchListing(
+                    sessionKey: command.deliverySessionKey,
+                    agentID: command.agentID)
+            }
             guard !Task.isCancelled else { return }
             _ = await self.reconcileOutboxBranchScope(scope, branches: response.branches, previousState: state)
         } catch {
@@ -1434,7 +1436,9 @@ extension OpenClawChatViewModel {
         guard sendable.contains(where: {
             $0.status == .queued || $0.status == .sending || Self.needsOutboxDeliveryReconciliation($0)
         }) else { return }
-        let routeResult = await self.transport.acquireOutboxRouteLease()
+        let routeResult = await GatewayChannelActor.$preparingChatSend.withValue(true) {
+            await self.transport.acquireOutboxRouteLease()
+        }
         guard case let .available(routeLease) = routeResult else {
             // The store owner no longer matches the active gateway route.
             // Leave every row queued; the replacement view model owns the

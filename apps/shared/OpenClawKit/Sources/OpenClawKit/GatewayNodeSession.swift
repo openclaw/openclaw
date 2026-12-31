@@ -743,8 +743,7 @@ public actor GatewayNodeSession {
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
         distinguishPreDispatchRouteChange: Bool = false,
-        reportSocketLoss: Bool = false,
-        checkingChatRoute: Bool = false) async throws -> Data
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
             ifCurrentRoute: expectedRoute,
@@ -756,9 +755,7 @@ public actor GatewayNodeSession {
                     params: params,
                     timeoutMs: timeoutMs,
                     ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
-                    reportSocketLoss: reportSocketLoss,
-                    checkingChatRoute: checkingChatRoute,
-                    responseFormat: .payload)
+                    reportSocketLoss: reportSocketLoss)
             }
             return try await channel.request(method: method, params: params, timeoutMs: timeoutMs)
         }
