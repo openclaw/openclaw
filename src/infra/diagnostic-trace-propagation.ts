@@ -77,7 +77,10 @@ type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBrid
   unknown
 > &
   Readonly<{
-    startChannelTurn?: (trace: DiagnosticTraceContext, channel: string) => (() => void) | undefined;
+    startChannelTurn?: (
+      trace: DiagnosticTraceContext,
+      channel: string,
+    ) => ((failed: boolean) => void) | undefined;
     retryChannelTurn?: (trace: DiagnosticTraceContext, state: "waiting" | "cancelled") => void;
   }>;
 
@@ -141,7 +144,7 @@ export async function runWithChannelTurnTrace<T>(
   }
   const trace =
     origin === "prepared" && active ? active : createDiagnosticTraceContextFromActiveScope();
-  let end: (() => void) | undefined;
+  let end: ((failed: boolean) => void) | undefined;
   try {
     end = start(trace, channel);
   } catch {}
@@ -157,13 +160,16 @@ export async function runWithChannelTurnTrace<T>(
       } catch {}
     }
   };
+  let failed = true;
   try {
-    return await (trace === active
+    const result = await (trace === active
       ? preparedTurn.run({ trace, message, resume }, run)
       : runWithDiagnosticTraceContext(trace, run));
+    failed = false;
+    return result;
   } finally {
     try {
-      end?.();
+      end?.(failed);
     } catch {}
   }
 }

@@ -476,6 +476,11 @@ export function createDiagnosticsTraceRuntime(
     span.end(endTimeMs);
   };
 
+  const markChannelTurnFailed = (span: ReturnType<typeof tracer.startSpan>) => {
+    setSpanAttrs(span, { "openclaw.outcome": "error" });
+    span.setStatus({ code: SpanStatusCode.ERROR });
+  };
+
   const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
     const id = scope.spanId;
     if (!areDiagnosticsEnabledForProcess() || !id || activeTrustedSpans.has(id)) {
@@ -493,8 +498,11 @@ export function createDiagnosticsTraceRuntime(
     channelTurnSpans.set(span, undefined);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
-    return () => {
+    return (failed: boolean) => {
       if (activeTrustedSpans.get(id) === span) {
+        if (failed && !channelTurnSpans.get(span)) {
+          markChannelTurnFailed(span);
+        }
         completeTurnSpan(scope, span, Date.now());
       }
     };
@@ -614,12 +622,7 @@ export function createDiagnosticsTraceRuntime(
         if (span && channelTurnSpans.has(span)) {
           channelTurnSpans.set(
             span,
-            state === "waiting"
-              ? undefined
-              : () => {
-                  setSpanAttrs(span, { "openclaw.outcome": "error" });
-                  span.setStatus({ code: SpanStatusCode.ERROR });
-                },
+            state === "waiting" ? undefined : () => markChannelTurnFailed(span),
           );
         }
       },

@@ -1166,6 +1166,42 @@ test.each(["direct", "group", "batch", "nested", "after-dispatch"] as const)(
   },
 );
 
+test("marks a rejected turn before resolver startup only when processing is unreported", async () => {
+  const failure = new Error("synthetic unpublished runtime owner");
+  const receiver = startLocalOtlpReceiver([failure.message]);
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  for (const skip of [false, true]) {
+    await expect(
+      sendOtelChannelReply("discord", "late", {
+        when: "before",
+        run: () => {
+          if (skip) {
+            logMessageProcessed({ channel: "discord", outcome: "skipped", reason: "duplicate" });
+          }
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+  }
+  await service.stop?.(ctx);
+  expect(
+    receiver.capturedSpans.filter((s) => s.name === "openclaw.message.processed"),
+  ).toMatchObject([
+    { attributes: { "openclaw.outcome": "error" }, statusCode: SpanStatusCode.ERROR },
+    {
+      attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "duplicate" },
+      statusCode: SpanStatusCode.UNSET,
+    },
+  ]);
+  expect(JSON.stringify(receiver.capturedBodyText)).not.toContain(failure.message);
+});
+
 test("exports only the last processing result after a session initialization retry", async () => {
   await startOtelService({ traces: true });
   expect(await sendOtelChannelReply("discord", "retry")).toMatchObject({
