@@ -1,37 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FailoverError } from "../agents/failover/error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { NotificationSummarySource } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
 
 const mocks = vi.hoisted(() => ({
+  entry: vi.fn<() => object>(() => ({ sessionId: "session-1" })),
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
-// mock-isolation: the fixture utility route must not read the real model catalog.
-vi.mock("../agents/utility-model.js", () => ({
-  resolveUtilityModelRefForAgent: () => "fixture/small",
-}));
 // mock-isolation: session entries come from a fixture, not the session store.
 vi.mock("../config/sessions/session-accessor.entry.js", () => ({
-  loadSessionEntryReadOnly: () => ({ sessionId: "session-1" }),
+  loadSessionEntryReadOnly: mocks.entry,
 }));
 // mock-isolation: the transcript is a fixture, not a stored session file.
 vi.mock("../config/sessions/transcript.js", () => ({
   readRecentUserAssistantTextForSession: async () => [{ role: "user", text: "Fix login." }],
 }));
-// mock-isolation: model-policy authority is outside these summary tests.
-vi.mock("./session-activity-summary-authority.js", () => ({
-  createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: () => {} }),
-}));
 vi.mock("../agents/utility-completion.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/utility-completion.js")>()),
-  prepareUtilityCompletionForAgent: async () => ({
-    provider: "fixture",
-    model: "first",
-    agentId: "research",
-    useUtilityModel: true,
-  }),
   hasAvailableUtilityCompletionAuth: async () => true,
 }));
 // mock-isolation: model I/O is a fixture so no provider is called.
@@ -48,7 +37,54 @@ const cfg = {} as OpenClawConfig;
 describe("notification summaries", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    mocks.run.mockClear();
   });
+
+  it.each([
+    ["local", undefined, undefined, "local", undefined],
+    ["local", "local:mine", undefined, "local", "local:mine"],
+    ["primary", undefined, undefined, "primary", "work"],
+    ["plain", undefined, undefined, undefined, undefined],
+    ["plain", "plain:mine", "backup/small@service", "backup", "service"],
+    [undefined, undefined, undefined, "primary", "work"],
+  ] as const)(
+    "notification pin %s, account %s, fallback %s",
+    async (providerOverride, authProfileOverride, fallback, provider, authProfileId) => {
+      vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
+        createPluginMetadataSnapshotFixture({
+          plugins: ["primary", "local"].map((id) => ({
+            id,
+            modelCatalog: { providers: { [id]: { defaultUtilityModel: "small", models: [] } } },
+          })),
+        }),
+      );
+      mocks.entry.mockReturnValueOnce({
+        sessionId: "session-1",
+        providerOverride,
+        modelOverride: providerOverride && "other",
+        authProfileOverride,
+      });
+      const defaults = {
+        model: "primary/chat@work",
+        utilityModel: fallback ? { fallbacks: [fallback] } : undefined,
+      };
+      const summarize = createNotificationSummarizer({
+        getRuntimeConfig: () => ({ agents: { defaults } }),
+        timeoutMs: 60_000,
+      });
+      const text = await summarize(source);
+      if (!provider) {
+        expect(mocks.run).not.toHaveBeenCalled();
+        expect(text).toBeUndefined();
+        return;
+      }
+      expect(mocks.run).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ provider, model: "small", authProfileId }),
+      );
+      expect(text).toBe("Fixed it.");
+    },
+  );
 
   it("returns the sanitized generated text", async () => {
     const generate = vi.fn(async () => "  Fixed the **login** loop.\n\nNothing needed.  ");

@@ -148,7 +148,7 @@ Updating the default model in your config, then restarting the gateway to pick
 it up. One agent listing call failed and is being retried.
 ```
 
-The utility model gets your request and short tool summaries, never command output or tool results. It runs only when you set `utilityModel` or your provider has a default one, and never uses the primary model. To turn this off, set `narration: false`. The agent's own headlines stay.
+The utility model gets your request and short tool summaries, never command output or tool results. By default, narration uses the small model on the provider and account selected for the reply. Without a small model or configured utility fallback, narration is off. To turn this off, set `narration: false`. The agent's own headlines stay.
 
 ### Line limits
 

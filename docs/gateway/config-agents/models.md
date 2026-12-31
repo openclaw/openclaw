@@ -94,7 +94,7 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 </Warning>
 
 - Its fallbacks are separate from `model.fallbacks`. Use `fallbacks: []` to clear inherited ones.
-- When unset, OpenClaw uses the provider's small model. If there is none, titles use the main model and narration is off.
+- When unset, detailed notifications use the stored chat provider and account, as Activity recaps do. Progress narration uses the model and account selected for the reply. Without a small model or configured utility fallback, notifications use the short text and narration is off. Titles can still use the main model.
 - `utilityModel: ""` turns it off. Titles then use the session's model; recaps and detailed notifications stop.
 - If a title fails on the utility model, OpenClaw tries once with the main model.
 - During setup, a `utilityModel` alone can run the setup assistant, but you still need a main model to chat.

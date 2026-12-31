@@ -40,7 +40,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   timeoutMs,
 }) => {
   const [
-    { resolveUtilityModelRefForAgent },
+    { inPublishedSessionUtilityScope, prepareSessionUtilityRoute },
     { resolveSessionStorePathCore },
     { loadSessionEntryReadOnly },
     { readRecentUserAssistantTextForSession },
@@ -48,7 +48,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     { resolveSessionStoreIdentity },
     { hasAvailableUtilityCompletionAuth, prepareUtilityCompletionForAgent, runUtilityCompletion },
   ] = await Promise.all([
-    import("../agents/utility-model.js"),
+    import("./session-utility-route.js"),
     import("../config/sessions/paths.js"),
     import("../config/sessions/session-accessor.entry.js"),
     import("../config/sessions/transcript.js"),
@@ -61,10 +61,6 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     sessionKey: source.sessionKey,
     agentId: source.agentId,
   });
-  const modelRef = resolveUtilityModelRefForAgent({ cfg, agentId });
-  if (!modelRef) {
-    return undefined;
-  }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const scope = { agentId, sessionKey: source.sessionKey, storePath };
   const entry = loadSessionEntryReadOnly(scope);
@@ -78,14 +74,21 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     assertCurrent: () => signal.throwIfAborted(),
   });
   try {
-    const admission = await authority.prepare();
+    const admission = await authority.prepare(entry);
     if (admission.refused) {
+      return undefined;
+    }
+    const route = inPublishedSessionUtilityScope(() =>
+      prepareSessionUtilityRoute(cfg, agentId, entry),
+    );
+    if (!route.ref) {
       return undefined;
     }
     const prepared = await prepareUtilityCompletionForAgent({
       cfg,
       agentId,
-      modelRef,
+      modelRef: route.ref,
+      sessionPrimary: route.primary,
       useUtilityModel: true,
     });
     if (!(await hasAvailableUtilityCompletionAuth(prepared))) {

@@ -1,10 +1,16 @@
 import { performance } from "node:perf_hooks";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import type { AdmittedRunContext } from "./admitted-run-context.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
   isolatedAssistant,
   isolatedReply as reply,
@@ -60,6 +66,58 @@ function cliComplete(overrides: Parameters<typeof complete>[0] = {}) {
     ...overrides,
   });
 }
+
+it.each(["@file", "/command", "clean", "blocked", "nested"])(
+  "screens isolated CLI before preparation: %s",
+  async (mode) => {
+    cliReply();
+    const launch = vi.fn();
+    mocks.runCliAgent.mockImplementation(async ({ prompt: isolatedCompletionPrompt }) => {
+      if (/^[@/]/.test(isolatedCompletionPrompt)) {
+        throw new Error("native syntax");
+      }
+      launch(isolatedCompletionPrompt);
+      return { payloads: [{ text: "done" }] };
+    });
+    const turn = vi.fn();
+    const hooks = ["llm_input", "llm_output", "agent_end", "before_agent_run"];
+    const handler = vi.fn().mockImplementationOnce(async () => {
+      if (mode === "blocked") {
+        throw new Error("blocked");
+      }
+      if (mode === "nested") {
+        await cliComplete({ prompt: "scanner" });
+      }
+      const context = mode === "clean" ? { prependContext: "before", appendContext: "after" } : {};
+      return { payload: { prompt: mode, ...context } };
+    });
+    onTestFinished(resetGlobalHookRunner);
+    const registry = createMockPluginRegistry([
+      { hookName: "before_model_request", handler },
+      ...hooks.map((hookName) => ({ hookName, handler: turn })),
+    ]);
+    Object.assign(preparedModelRuntime, { pluginRegistry: registry });
+    initializeGlobalHookRunner(registry);
+    const prompt = mode === "clean" ? "@file" : "original";
+    const result = cliComplete({ agentId: "main", prompt, timeoutMs: 10_000 });
+    if (mode === "blocked") {
+      await expect(result).rejects.toBeInstanceOf(AgentHarnessModelRequestPolicyError);
+      expectNoCalls(mocks.runCliAgent, launch);
+    } else if (mode === "clean" || mode === "nested") {
+      await result;
+      const expected = mode === "nested" ? ["scanner", "nested"] : ["before\n\nclean\n\nafter"];
+      expect(launch.mock.calls.flat()).toEqual(expected);
+    } else {
+      await expect(result).rejects.toThrow("native syntax");
+      expectNoCalls(launch);
+    }
+    expect(handler).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ runtime: "cli", requestKind: "background" }),
+      { agentId: "main", modelProviderId: "claude-cli", modelId: "claude-test" },
+    );
+    expectNoCalls(turn);
+  },
+);
 
 const cliOwner = { kind: "cli", id: "claude-cli" };
 const runtimeLease = () => ({
@@ -187,6 +245,7 @@ it.each([false, true])(
       provider: "claude-cli",
       modelProvider: "anthropic",
       model: "claude-haiku-4-5",
+      prompt: request.prompt,
       isolatedCompletion: true,
     });
 
