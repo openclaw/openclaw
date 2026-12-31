@@ -508,10 +508,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
-      const coveredNativeReplies =
-        params.onNativeReply && !interim && !stoppedTurn
-          ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
-          : undefined;
+      const finalReplies =
+        params.onNativeReply && !interim && !stoppedTurn ? nativeReplies : undefined;
+      const coveredNativeReplies = finalReplies?.coveredByResult(
+        finalMessageText.trimEnd(),
+        resumeCheckpointId,
+      );
+      const finalNativeReplyIds = finalReplies?.finalReplyIds();
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
@@ -519,6 +522,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
+        ...(finalNativeReplyIds && { finalNativeReplyIds }),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };

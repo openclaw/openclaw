@@ -148,9 +148,9 @@ export function resolveCliAssistantRows(params: {
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     ...(terminal &&
       params.preserveNativeWrites &&
-      output.coveredNativeReplies && {
+      output.finalNativeReplyIds && {
         finalReplyKeys: new Set(
-          output.coveredNativeReplies.map(([externalId]) =>
+          output.finalNativeReplyIds.map((externalId) =>
             cliNativeReplyKey({ cliSessionId: terminal.cliSessionId, externalId }),
           ),
         ),
