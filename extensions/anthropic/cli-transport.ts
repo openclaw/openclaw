@@ -22,6 +22,7 @@ export type ClaudeCliTransport = {
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  request(subtype: string, signal: AbortSignal): Promise<Record<string, unknown>>;
 };
 
 export async function createClaudeCliTransport({
@@ -60,13 +61,19 @@ export async function createClaudeCliTransport({
     throw error;
   }
   const requests = new Map<string, AbortController>();
-  const initializeId = randomUUID();
-  const {
-    promise: ready,
-    resolve: resolveReady,
-    reject: rejectReady,
-  } = createDeferred<Record<string, unknown>>();
-  void ready.catch(() => {});
+  const pendingResponses = new Map<
+    string,
+    ReturnType<typeof createDeferred<Record<string, unknown>>>
+  >();
+  let closedError: unknown;
+  let initializeId: string | undefined;
+  const rejectPendingResponses = (error: unknown) => {
+    closedError ??= error;
+    for (const pending of pendingResponses.values()) {
+      pending.reject(error);
+    }
+    pendingResponses.clear();
+  };
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
@@ -119,7 +126,7 @@ export async function createClaudeCliTransport({
       return;
     }
     closed = true;
-    rejectReady(new Error("Claude CLI closed before initialization completed."));
+    rejectPendingResponses(new Error("Claude CLI closed before answering a control request."));
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -153,7 +160,7 @@ export async function createClaudeCliTransport({
     }
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
-      rejectReady(diagnostic);
+      rejectPendingResponses(diagnostic);
       onError(diagnostic);
       close();
     }
@@ -204,6 +211,33 @@ export async function createClaudeCliTransport({
         }
       });
     });
+  };
+  const sendControlRequest = async (
+    request: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> => {
+    signal?.throwIfAborted();
+    if (closed) {
+      throw closedError;
+    }
+    const id = randomUUID();
+    if (request.subtype === "initialize") {
+      initializeId = id;
+    }
+    const pending = createDeferred<Record<string, unknown>>();
+    void pending.promise.catch(() => {});
+    const abort = () => pending.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    pendingResponses.set(id, pending);
+    try {
+      const written = send({ type: "control_request", request_id: id, request });
+      void written.catch(() => {});
+      await Promise.race([written, pending.promise]);
+      return await pending.promise;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      pendingResponses.delete(id);
+    }
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     if (requests.has(id)) {
@@ -263,11 +297,20 @@ export async function createClaudeCliTransport({
     }
     if (message.type === "control_response") {
       const response = message.response;
-      if (isRecord(response) && response.request_id === initializeId) {
-        if (response.subtype === "success") {
-          resolveReady(isRecord(response.response) ? response.response : {});
-        } else {
+      const requestId =
+        isRecord(response) && typeof response.request_id === "string"
+          ? response.request_id
+          : undefined;
+      const pending = requestId ? pendingResponses.get(requestId) : undefined;
+      if (requestId && pending && isRecord(response)) {
+        if (response.subtype !== "success" && requestId === initializeId) {
           throw new Error("Claude CLI initialization failed.");
+        }
+        pendingResponses.delete(requestId);
+        if (response.subtype === "success") {
+          pending.resolve(isRecord(response.response) ? response.response : {});
+        } else {
+          pending.reject(new Error("Claude CLI refused a control request."));
         }
       }
     } else if (message.type === "control_request") {
@@ -399,13 +442,7 @@ export async function createClaudeCliTransport({
       child.dispose();
     },
     send,
-    async initialize() {
-      await send({
-        type: "control_request",
-        request_id: initializeId,
-        request: { subtype: "initialize", ...initialize },
-      });
-      return await ready;
-    },
+    initialize: () => sendControlRequest({ subtype: "initialize", ...initialize }),
+    request: (subtype, signal) => sendControlRequest({ subtype }, signal),
   };
 }

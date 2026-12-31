@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import type {
-  CliBackendExecuteContextV2,
-  CliBackendMessageInjection,
-  CliBackendToolPermissionResult,
-  CliBackendTurnStatus,
+import {
+  CLI_RESUME_WATCHDOG_DEFAULTS,
+  type CliBackendExecuteContextV2,
+  type CliBackendMessageInjection,
+  type CliBackendToolPermissionResult,
+  type CliBackendTurnStatus,
 } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as stdio from "openclaw/plugin-sdk/process-runtime";
@@ -16,7 +17,7 @@ import {
   withinTest,
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
@@ -30,6 +31,7 @@ import {
 import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 const harness = createCliTestHarness("openclaw-claude-protocol-");
+const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 const createLiveSession = harness.liveSession.bind(harness);
 const INPUT = "synthetic user input";
 const SYSTEM = "synthetic operator instructions";
@@ -268,6 +270,138 @@ describe("Claude native stdio boundary", () => {
     expect(next.turn).toBe(1);
     expect(next.pid).not.toBe(pid);
     await expectWarmResume(context, next);
+  });
+
+  it.each([
+    { status: "connected", reused: true },
+    { status: "refused", reused: true },
+    { status: "failed", reused: false },
+  ])(
+    "checks the OpenClaw MCP server before reusing a $status warm process",
+    async ({ status, reused }) => {
+      const context = await createContext("normal", { sessionId: SESSION_ID });
+      context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+      const first = await runDetail(context);
+      await writeFile(fixtureFile(context, "mcp.status"), status);
+      if (reused) {
+        await expectWarmResume(context, first);
+        return;
+      }
+      const next = await runDetail(context, { prompt: "next input", useResume: true });
+      expect(next).toMatchObject({
+        turn: 1,
+        user: "next input",
+        argv: expect.arrayContaining(["--resume", context.sessionId]),
+      });
+      expect(next.pid).not.toBe(first.pid);
+      expect(() => process.kill(Number(first.pid), 0)).toThrow();
+    },
+  );
+
+  it("uses the configured MCP status deadline and keeps an unresponsive warm process", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"plugin.anthropic.cli-mcp-status":50}');
+    try {
+      const started = performance.now();
+      await expectWarmResume(context, first);
+      expect(performance.now() - started).toBeLessThan(4_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("leaves time for the prompt when a short turn gets no MCP status", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    context.timeoutMs = 2_000;
+    const next = await runDetail(context, {
+      useResume: true,
+      abortSignal: AbortSignal.timeout(context.timeoutMs),
+    });
+    expect(next).toMatchObject({ turn: 2, pid: first.pid });
+  });
+
+  it("ends a long configured MCP status wait before the host sees a silent turn", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    context.timeoutMs = 48 * 60 * 60 * 1_000;
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"plugin.anthropic.cli-mcp-status":240000}');
+    const createTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((delayMs) => createTimeout(Math.ceil(delayMs / 50)));
+    onTestFinished(() => {
+      timeout.mockRestore();
+      vi.unstubAllEnvs();
+    });
+    const watchdog = new AbortController();
+    const timer = setTimeout(
+      () => watchdog.abort(new Error("no output")),
+      CLI_RESUME_WATCHDOG_DEFAULTS.minMs / 50,
+    );
+    onTestFinished(() => clearTimeout(timer));
+    const next = await runDetail(context, { useResume: true, abortSignal: watchdog.signal });
+    expect(next).toMatchObject({ turn: 2, pid: first.pid });
+  });
+
+  it("holds idle retirement during the MCP check and resumes it after cancellation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    const controller = new AbortController();
+    const cancelled = new Error("synthetic cancel");
+    const handle = context.liveSession.current();
+    expect(handle?.isIdle()).toBe(true);
+    const started = performance.now();
+    const running = collect(context, { useResume: true, abortSignal: controller.signal });
+    expect(handle?.isIdle()).toBe(false);
+    vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
+    expect(context.liveSession.current()).toBe(handle);
+    controller.abort(cancelled);
+    await expect(running).rejects.toBe(cancelled);
+    expect(performance.now() - started).toBeLessThan(4_000);
+    expect(handle?.isIdle()).toBe(true);
+    vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
+    expect(context.liveSession.current()).toBeUndefined();
+  });
+
+  it("retires a failed process even when the host refuses to replace it", async () => {
+    const liveSession = createLiveSession();
+    const context = await createContext("normal", { liveSession, sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    const handle = liveSession.current();
+    await writeFile(fixtureFile(context, "mcp.status"), "failed");
+    const refused = new Error("Managed CLI live session is no longer reusable.");
+    vi.spyOn(liveSession, "restart").mockRejectedValueOnce(refused);
+    await expect(collect(context, { useResume: true })).rejects.toBe(refused);
+    expect(liveSession.current()).toBeUndefined();
+    await handle?.waitForExit();
+    expectRetired(context, Number(first.pid));
+  });
+
+  it("cancels a turn whose initialize write is still blocked", async () => {
+    const controller = new AbortController();
+    const context = await harness.context("setInterval(() => {}, 1000);", {
+      liveSession: createLiveSession(),
+      systemPrompt: "x".repeat(4 * 1024 * 1024),
+      abortSignal: controller.signal,
+    });
+    const running = collect(context);
+    setTimeout(() => controller.abort(new Error("synthetic cancel")), 200);
+    await expect(running).rejects.toThrow();
   });
 
   it.each(["capture", "missing command", "unconfirmed cleanup", "pre-aborted"] as const)(

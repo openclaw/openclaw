@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
-import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
+import {
+  CLI_RESUME_WATCHDOG_DEFAULTS,
+  CliBackendWorktreeRefusalError,
+} from "openclaw/plugin-sdk/cli-backend";
 import type {
   CliBackendExecuteContextV2,
   CliBackendMessageInjection,
@@ -12,8 +15,11 @@ import type {
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
@@ -25,6 +31,7 @@ import { createClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
+const log = createSubsystemLogger("anthropic-cli");
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
   prepareCredentialUse?: () => Promise<void>;
@@ -69,6 +76,7 @@ type ClaudeCliSession = {
   idleTimer?: ReturnType<typeof setTimeout>;
   hasInputLifecycle: boolean;
   nativeSessionId?: string;
+  hasOpenClawMcp?: boolean;
   closed: boolean;
   taskOwners: Map<string, string | false>;
   taskRuns: Map<string, string>;
@@ -343,8 +351,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
     return;
   }
   session.closed = true;
-  clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
+  stopIdleTimer(session);
   session.capability?.remove(session.handle);
   const turn = session.currentTurn;
   session.currentTurn = undefined;
@@ -355,6 +362,22 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
     turn.events.end();
   }
   session.transport?.close();
+}
+
+function startIdleTimer(session: ClaudeCliSession) {
+  if (session.closed || session.currentTurn) {
+    return;
+  }
+  clearTimeout(session.idleTimer);
+  session.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+  );
+  session.idleTimer.unref();
+}
+
+function stopIdleTimer(session: ClaudeCliSession) {
+  clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
 }
 
 function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
@@ -371,10 +394,7 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = f
   if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = runInDetachedAsyncContext(() =>
-      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
-    );
-    session.idleTimer.unref();
+    startIdleTimer(session);
   }
 }
 
@@ -412,6 +432,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       );
       return;
     }
+    session.hasOpenClawMcp = Boolean(openClawServer);
     session.nativeSessionId =
       typeof message.session_id === "string" ? message.session_id : undefined;
     session.hasInputLifecycle =
@@ -650,6 +671,37 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
 }
 
+async function hasConnectedOpenClawMcp(
+  session: ClaudeCliSession,
+  { abortSignal, timeoutMs }: Pick<ClaudeCliExecuteContext, "abortSignal" | "timeoutMs">,
+): Promise<boolean> {
+  if (!session.hasOpenClawMcp || !session.transport) {
+    return true;
+  }
+  const statusTimeoutMs = resolveTimeoutMs("plugin.anthropic.cli-mcp-status", 5_000);
+  const hostTimeoutMs = Math.min(
+    resolvePositiveTimerTimeoutMs(timeoutMs, CLI_RESUME_WATCHDOG_DEFAULTS.minMs),
+    CLI_RESUME_WATCHDOG_DEFAULTS.minMs,
+  );
+  const deadline = AbortSignal.timeout(Math.min(statusTimeoutMs, Math.ceil(hostTimeoutMs / 4)));
+  const status = await session.transport
+    .request("mcp_status", abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline)
+    .catch(() => undefined);
+  if (!Array.isArray(status?.mcpServers)) {
+    return true;
+  }
+  const server = status.mcpServers.find((entry) => isRecord(entry) && entry.name === "openclaw");
+  const serverStatus =
+    isRecord(server) && typeof server.status === "string" ? server.status : "unknown";
+  if (serverStatus === "connected") {
+    return true;
+  }
+  log.warn(
+    `Claude CLI warm process lost the OpenClaw MCP server (status ${serverStatus}); starting a fresh process.`,
+  );
+  return false;
+}
+
 function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliSession {
   const session: ClaudeCliSession = {
     capability,
@@ -661,7 +713,7 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
     handle: {
       generation: randomUUID(),
       fingerprint: capability?.fingerprint ?? randomUUID(),
-      isIdle: () => !session.closed && !session.currentTurn,
+      isIdle: () => session.idleTimer !== undefined,
       close: (_reason, error) => closeSession(session, error),
       waitForExit: async () => {
         const startup = session.transportStartup?.catch((error: unknown) =>
@@ -753,21 +805,40 @@ export async function* executeClaudeCli(
   context.abortSignal?.throwIfAborted();
   const capability = context.liveSession;
   const existing = capability?.current();
-  const reusable =
+  const candidate =
     existing && existing.fingerprint === capability?.fingerprint
       ? sessions.get(existing)
       : undefined;
-  if (!reusable && capability) {
-    await capability.restart();
+  let reusable: ClaudeCliSession | undefined;
+  if (candidate) {
+    stopIdleTimer(candidate);
   }
-  context.assertCurrent?.();
+  try {
+    if (
+      candidate &&
+      !candidate.closed &&
+      (await hasConnectedOpenClawMcp(candidate, context)) &&
+      !candidate.closed
+    ) {
+      reusable = candidate;
+    }
+    context.abortSignal?.throwIfAborted();
+    if (!reusable && capability) {
+      candidate?.handle.close("restart");
+      await capability.restart();
+    }
+    context.assertCurrent?.();
+  } catch (error) {
+    if (candidate) {
+      startIdleTimer(candidate);
+    }
+    throw error;
+  }
   const session = reusable ?? createSession(capability);
   session.capability = capability;
   if (session.closed || session.currentTurn) {
     throw new Error("Claude CLI live session is closed or already handling another turn.");
   }
-  clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,

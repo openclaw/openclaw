@@ -233,6 +233,7 @@ export function createCliLiveSessionCapability(params: {
   onProcessActivated?: (reused: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
+  const admittedWithSession = liveSessions.has(ownerKey);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
@@ -383,7 +384,11 @@ export function createCliLiveSessionCapability(params: {
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
+      const needsMemoryCheck = admittedWithSession && !liveSessions.has(ownerKey);
       await restartCliLiveSession(params.context, params.abortSignal);
+      if (needsMemoryCheck) {
+        await ensureCliLiveSessionMemory(params.context, params.abortSignal);
+      }
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
