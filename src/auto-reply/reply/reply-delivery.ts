@@ -168,6 +168,7 @@ export function createBlockReplyDeliveryHandler(params: {
     const preserveLeadingSourceBoundary =
       isSourceTextBlock && acceptedSourceMessage === sourceMessage && sourceRange[0] > 0;
     setReplyPayloadMetadata(payload, {
+      completedReply: options?.completed ? true : undefined,
       streamedSourceBoundary:
         preserveLeadingSourceBoundary && payload.text?.startsWith("\n") ? true : undefined,
     });

@@ -252,6 +252,7 @@ export type ReplyPayloadMetadata = {
   silentReply?: true;
   postCompactionModelFailure?: true;
   assistantMessageIndex?: number;
+  completedReply?: true;
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
