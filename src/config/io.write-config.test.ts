@@ -1047,10 +1047,8 @@ it.each(
       },
     );
     await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
-    await expect(write).rejects.toMatchObject({
-      retryable: change === "content",
-      details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-    });
+    await expect(write).rejects.toHaveProperty("retryable", change === "content");
+    await expect(write).rejects.not.toHaveProperty("details");
     await expectRaw(configPath, raw);
     if (change !== "content") {
       await expect(fs.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });

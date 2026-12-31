@@ -28,7 +28,6 @@ actor RemoteTunnelManager {
         let configuration: RemotePortTunnel.Configuration
         let lifecycleGeneration: UInt64
         let task: Task<RemotePortTunnel, Error>
-        var completionWaiters = 0
     }
 
     private struct SandboxForwardAttempt {
@@ -60,57 +59,30 @@ actor RemoteTunnelManager {
         return (true, active.tunnel.localPort)
     }
 
-    func controlTunnelRouteIfRunning(
-        matching expectedConfiguration: RemotePortTunnel.Configuration? = nil,
-        ifCurrent: @Sendable () async -> Bool = { true }) async throws -> Route?
-    {
-        try Task.checkCancellation()
-        guard !self.isShutDown else { throw CancellationError() }
-        let lifecycleGeneration = self.lifecycleGeneration
-        let configuration: RemotePortTunnel.Configuration
-        do {
-            configuration = try RemotePortTunnel.configuration()
-        } catch {
-            guard expectedConfiguration == nil,
-                  await ifCurrent(), !self.isShutDown,
-                  self.lifecycleGeneration == lifecycleGeneration
-            else { throw CancellationError() }
+    func controlTunnelRouteIfRunning() async -> Route? {
+        guard !self.isShutDown, self.retirementInFlight == nil else { return nil }
+        guard let configuration = try? RemotePortTunnel.configuration()
+        else {
             self.beginRetirement()
             await self.waitForRetirement()
-            throw error
+            return nil
         }
-        guard expectedConfiguration == nil || expectedConfiguration == configuration else {
-            throw CancellationError()
-        }
-        let result = try await self.lookupControlTunnelRoute(
+        switch await self.lookupControlTunnelRoute(
             configuration: configuration,
-            lifecycleGeneration: lifecycleGeneration,
-            ifCurrent: ifCurrent)
-        try Task.checkCancellation()
-        switch result {
+            lifecycleGeneration: self.lifecycleGeneration)
+        {
         case let .route(route):
             return route
-        case .none:
+        case .none, .retired, .staleConfiguration:
             return nil
-        case let .retired(replacementGeneration):
-            guard await ifCurrent(), !self.isShutDown,
-                  self.lifecycleGeneration == replacementGeneration
-            else { throw CancellationError() }
-            return nil
-        case .staleConfiguration:
-            throw CancellationError()
         }
     }
 
     /// Retire a tunnel opened or opening for an older configuration and wait for its SSH process
     /// to exit, without opening a replacement.
-    func retireStaleControlTunnel(ifCurrent: @Sendable () async -> Bool = { true }) async {
+    func retireStaleControlTunnel() async {
         await self.waitForRetirement()
-        let admittedLifecycle = self.lifecycleGeneration
-        guard await ifCurrent(), !self.isShutDown, self.lifecycleGeneration == admittedLifecycle else {
-            await self.waitForRetirement()
-            return
-        }
+        guard !self.isShutDown else { return }
         let current = try? RemotePortTunnel.configuration()
         let stale = [self.controlTunnel?.configuration, self.createInFlight?.configuration]
             .contains { $0 != nil && $0 != current }
@@ -119,38 +91,16 @@ actor RemoteTunnelManager {
         await self.waitForRetirement()
     }
 
-    func isCurrentRoute(
-        _ route: Route,
-        matching expectedConfiguration: RemotePortTunnel.Configuration? = nil,
-        ifCurrent: @Sendable () async -> Bool = { true }) async -> Bool
-    {
-        let lifecycleGeneration = self.lifecycleGeneration
-        guard !self.isShutDown, self.retirementInFlight == nil,
-              let active = self.controlTunnel, active.route == route, active.tunnel.isRunning,
-              expectedConfiguration == nil || expectedConfiguration == active.configuration,
-              (try? RemotePortTunnel.configuration()) == active.configuration
-        else { return false }
-        let listening = await PortGuardian.shared.isListening(
-            port: Int(active.tunnel.localPort), pid: active.tunnel.processIdentifier)
-        guard await ifCurrent(), !Task.isCancelled, !self.isShutDown,
-              self.lifecycleGeneration == lifecycleGeneration, self.retirementInFlight == nil,
-              let current = self.controlTunnel, current.tunnel === active.tunnel,
-              current.route == route, current.configuration == active.configuration, current.tunnel.isRunning,
-              (try? RemotePortTunnel.configuration()) == current.configuration
-        else { return false }
-        return listening
+    func isCurrentRoute(_ route: Route) async -> Bool {
+        await self.controlTunnelRouteIfRunning() == route
     }
 
     private func lookupControlTunnelRoute(
         configuration: RemotePortTunnel.Configuration,
-        lifecycleGeneration: UInt64,
-        ifCurrent: @Sendable () async -> Bool) async throws -> RouteLookupResult
+        lifecycleGeneration: UInt64) async -> RouteLookupResult
     {
         await self.waitForRetirement()
-        try Task.checkCancellation()
-        guard await ifCurrent(), !self.isShutDown, self.lifecycleGeneration == lifecycleGeneration else {
-            throw CancellationError()
-        }
+        guard self.lifecycleGeneration == lifecycleGeneration else { return .none }
         guard let currentConfiguration = try? RemotePortTunnel.configuration(),
               configuration == currentConfiguration
         else {
@@ -173,12 +123,11 @@ actor RemoteTunnelManager {
             let isListening = await PortGuardian.shared.isListening(port: Int(local), pid: pid)
             // PortGuardian suspends this actor. A concurrent stop or replacement
             // must win; never return or retire the captured tunnel afterward.
-            guard await ifCurrent(), !self.isShutDown, let current = controlTunnel,
+            guard let current = controlTunnel,
                   current.tunnel === active.tunnel,
                   current.configuration == active.configuration,
                   current.route == active.route
-            else { throw CancellationError() }
-            try Task.checkCancellation()
+            else { return .none }
             if (try? RemotePortTunnel.configuration()) != configuration {
                 return .staleConfiguration
             }
@@ -199,8 +148,7 @@ actor RemoteTunnelManager {
 
     private func resolveLookup(
         _ result: RouteLookupResult,
-        lifecycleGeneration: UInt64,
-        ifCurrent: @Sendable () async -> Bool) async throws -> Route?
+        lifecycleGeneration: UInt64) async throws -> Route?
     {
         try Task.checkCancellation()
         let currentGeneration = if case let .retired(replacementGeneration) = result {
@@ -208,52 +156,47 @@ actor RemoteTunnelManager {
         } else {
             lifecycleGeneration
         }
-        guard await ifCurrent(), self.lifecycleGeneration == currentGeneration else { throw CancellationError() }
+        guard self.lifecycleGeneration == currentGeneration else { throw CancellationError() }
         switch result {
         case let .route(route):
             return route
         case .retired, .staleConfiguration:
             // Another caller may have installed the replacement during retirement.
-            return try await self.ensureControlTunnelRoute(lifecycleGeneration: currentGeneration, ifCurrent: ifCurrent)
+            return try await self.ensureControlTunnelRoute(lifecycleGeneration: currentGeneration)
         case .none:
             return nil
         }
     }
 
-    func ensureControlTunnelRoute(ifCurrent: @Sendable () async -> Bool = { true }) async throws -> Route {
+    func ensureControlTunnelRoute() async throws -> Route {
         guard !self.isShutDown else { throw CancellationError() }
         return try await self.ensureControlTunnelRoute(
-            lifecycleGeneration: self.lifecycleGeneration, ifCurrent: ifCurrent)
+            lifecycleGeneration: self.lifecycleGeneration)
     }
 
     private func ensureControlTunnelRoute(
-        lifecycleGeneration: UInt64,
-        ifCurrent: @Sendable () async -> Bool) async throws -> Route
+        lifecycleGeneration: UInt64) async throws -> Route
     {
         var waitedForBackoff = false
         while true {
             try Task.checkCancellation()
-            guard await ifCurrent(), self.lifecycleGeneration == lifecycleGeneration else {
+            guard self.lifecycleGeneration == lifecycleGeneration else {
                 throw CancellationError()
             }
             let configuration = try RemotePortTunnel.configuration()
             if let route = try await self.resolveLookup(
                 self.lookupControlTunnelRoute(
                     configuration: configuration,
-                    lifecycleGeneration: lifecycleGeneration,
-                    ifCurrent: ifCurrent),
-                lifecycleGeneration: lifecycleGeneration,
-                ifCurrent: ifCurrent)
+                    lifecycleGeneration: lifecycleGeneration),
+                lifecycleGeneration: lifecycleGeneration)
             {
                 return route
             }
             if let route = try await self.resolveLookup(
                 self.joinCreateInFlight(
                     configuration: configuration,
-                    lifecycleGeneration: lifecycleGeneration,
-                    ifCurrent: ifCurrent),
-                lifecycleGeneration: lifecycleGeneration,
-                ifCurrent: ifCurrent)
+                    lifecycleGeneration: lifecycleGeneration),
+                lifecycleGeneration: lifecycleGeneration)
             {
                 return route
             }
@@ -266,7 +209,7 @@ actor RemoteTunnelManager {
             // Every suspension can admit another owner. Check all slots and the
             // current configuration in the same actor turn that claims creation.
             try Task.checkCancellation()
-            guard await ifCurrent(), self.lifecycleGeneration == lifecycleGeneration else { throw CancellationError() }
+            guard self.lifecycleGeneration == lifecycleGeneration else { throw CancellationError() }
             let currentConfiguration = try RemotePortTunnel.configuration()
             guard self.retirementInFlight == nil, self.controlTunnel == nil,
                   self.createInFlight == nil, currentConfiguration == configuration
@@ -282,17 +225,16 @@ actor RemoteTunnelManager {
                 lifecycleGeneration: lifecycleGeneration,
                 task: task)
             self.createInFlight = create
-            return try await self.finishCreation(create, ifCurrent: ifCurrent)
+            return try await self.finishCreation(create)
         }
     }
 
     private func joinCreateInFlight(
         configuration: RemotePortTunnel.Configuration,
-        lifecycleGeneration: UInt64,
-        ifCurrent: @Sendable () async -> Bool) async throws -> RouteLookupResult
+        lifecycleGeneration: UInt64) async throws -> RouteLookupResult
     {
         await self.waitForRetirement()
-        guard await ifCurrent(), self.lifecycleGeneration == lifecycleGeneration else { throw CancellationError() }
+        guard self.lifecycleGeneration == lifecycleGeneration else { throw CancellationError() }
         guard let create = createInFlight else { return .none }
         guard create.configuration == configuration else {
             let currentConfiguration = try RemotePortTunnel.configuration()
@@ -308,7 +250,7 @@ actor RemoteTunnelManager {
         }
 
         self.logger.info("control tunnel create in flight; joining")
-        return try await .route(self.finishCreation(create, ifCurrent: ifCurrent))
+        return try await .route(self.finishCreation(create))
     }
 
     /// Keeps the widget sandbox forward of the current route open when its port allows. Every outcome
@@ -414,13 +356,7 @@ actor RemoteTunnelManager {
         }
     }
 
-    private func finishCreation(
-        _ create: TunnelCreation,
-        ifCurrent: @Sendable () async -> Bool) async throws -> Route
-    {
-        if self.createInFlight?.token == create.token {
-            self.createInFlight?.completionWaiters += 1
-        }
+    private func finishCreation(_ create: TunnelCreation) async throws -> Route {
         let tunnel: RemotePortTunnel
         do {
             tunnel = try await create.task.value
@@ -428,17 +364,7 @@ actor RemoteTunnelManager {
             if self.createInFlight?.token == create.token { self.createInFlight = nil }
             throw error
         }
-        let admitted = await ifCurrent()
-        if self.createInFlight?.token == create.token {
-            self.createInFlight?.completionWaiters -= 1
-        }
-        guard admitted, !Task.isCancelled, self.lifecycleGeneration == create.lifecycleGeneration else {
-            if self.lifecycleGeneration == create.lifecycleGeneration,
-               self.createInFlight?.token == create.token,
-               self.createInFlight?.completionWaiters == 0
-            {
-                self.beginRetirement()
-            }
+        guard self.lifecycleGeneration == create.lifecycleGeneration else {
             await self.waitForRetirement()
             throw CancellationError()
         }
@@ -465,7 +391,7 @@ actor RemoteTunnelManager {
                 throw CancellationError()
             }
             return try await self.ensureControlTunnelRoute(
-                lifecycleGeneration: replacementGeneration, ifCurrent: ifCurrent)
+                lifecycleGeneration: replacementGeneration)
         }
         self.createInFlight = nil
         self.tunnelGeneration &+= 1
@@ -490,23 +416,13 @@ actor RemoteTunnelManager {
         await self.stopAll()
     }
 
-    func stopAll() async {
+    func stopAll(ifCurrent: @Sendable () -> Bool = { true }) async {
+        // A queued reset cannot retire a successor selected before this actor admits it.
+        guard ifCurrent() else { return }
         // Invalidate every captured route before terminating processes. Delayed
         // health checks and create completions cannot resurrect this epoch.
         self.beginRetirement()
         await self.waitForRetirement()
-    }
-
-    func stopAll(matching routeAuthority: UInt64? = nil, ifCurrent: @Sendable () async -> Bool) async {
-        // A queued reset cannot retire a successor selected before this actor admits it.
-        let admittedLifecycle = self.lifecycleGeneration
-        guard await ifCurrent(), self.lifecycleGeneration == admittedLifecycle,
-              routeAuthority == nil || self.controlTunnel?.route.generation == routeAuthority
-        else {
-            await self.waitForRetirement()
-            return
-        }
-        await self.stopAll()
     }
 
     #if DEBUG

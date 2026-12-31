@@ -7,7 +7,7 @@ import type { RuntimeConfigState } from "./config-state-model.ts";
 
 export class ConfigDraftConflictError extends Error {}
 
-export function isConfigMutationConflict(error: unknown): boolean {
+function isConfigMutationConflict(error: unknown): boolean {
   if (error instanceof ConfigDraftConflictError) {
     return true;
   }
@@ -19,11 +19,10 @@ export function isConfigMutationConflict(error: unknown): boolean {
     details?.mutationAccepted !== true &&
     details?.publication === undefined &&
     details?.persistedConfig === undefined &&
-    (details?.code === "CONFIG_MUTATION_CONFLICT" ||
-      (details?.code === undefined &&
-        /^(?:included )?config changed since last load(?:; re-run config.get and retry)?$/u.test(
-          error.message,
-        )))
+    details?.code === undefined &&
+    /^(?:(?:included )?config changed since last load(?:; re-run config.get and retry)?|(?:config changed while preparing include write|included config changed while preparing write); re-run config.get and retry)$/u.test(
+      error.message,
+    )
   );
 }
 
@@ -57,11 +56,7 @@ export function configMutationFailure(
   if (details?.mutationAccepted === true) {
     return { status: "error" as const, message };
   }
-  if (
-    isConfigMutationConflict(error) &&
-    (details?.code !== "CONFIG_MUTATION_CONFLICT" ||
-      (error instanceof GatewayRequestError && error.retryable))
-  ) {
+  if (isConfigMutationConflict(error)) {
     return { status: "conflict" as const, message };
   }
   if (

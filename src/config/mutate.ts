@@ -468,9 +468,10 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           if (expectedIncludeHash !== undefined && expectedIncludeHash !== previousIncludeHash) {
             if (previousIncludeRaw !== null) {
               await assertIncludeGraphForWrite();
+              throw new ConfigMutationConflictError("included config changed since last load");
             }
-            throw new ConfigMutationConflictError("included config changed since last load", {
-              retryable: previousIncludeRaw !== null,
+            throw new ConfigMutationConflictError("included config disappeared since last load", {
+              retryable: false,
             });
           }
           await assertIncludeGraphForWrite();
@@ -491,7 +492,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             previousIncludeRaw === null &&
             (!snapshotHasBrokenInclude || expectedIncludeHash === undefined)
           ) {
-            throw new ConfigMutationConflictError("included config changed since last load", {
+            throw new ConfigMutationConflictError("included config disappeared since last load", {
               retryable: false,
             });
           }

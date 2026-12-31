@@ -163,22 +163,17 @@ afterEach(() => {
 });
 
 it.each(["config.set", "config.patch", "config.apply"] as const)(
-  "%s rejects a stale revision before committing with conflict identity",
+  "%s rejects a stale revision without extending the public error shape",
   async (method) => {
     const { harness, operation } = startConfigWrite(method, {
       raw: { hooks: { enabled: true } },
       baseHash: "stale-revision",
     });
     await operation;
-    expect(harness.respond).toHaveBeenCalledExactlyOnceWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-        retryable: true,
-      }),
-    );
+    expect(harness.respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+      code: "INVALID_REQUEST",
+      message: "config changed since last load; re-run config.get and retry",
+    });
     expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
   },
 );
@@ -517,16 +512,12 @@ describe("config.patch hash-free ui.prefs LWW", () => {
       respond,
       retryable
         ? expect.stringContaining("config changed since last load")
-        : "config path owned by another writer; reload config and review the fresh configuration before saving again",
+        : "config path owned by another writer",
     );
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-        retryable,
-      }),
-    );
+    expect(respond).toHaveBeenCalledWith(false, undefined, {
+      code: "INVALID_REQUEST",
+      message: expect.any(String),
+    });
     if (retryable) {
       expect(storedConfig.ui?.prefs).toEqual({ locale: "de" });
     }

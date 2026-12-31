@@ -31,10 +31,10 @@ struct GatewayLocalMutationRoutingTests {
                 password: { nil },
                 localPort: { 49344 },
                 localUnavailableReason: { nil },
-                remoteRouteIfRunning: { _, _ in nil },
-                remoteRouteIsCurrent: { _, _, _ in true },
+                remoteRouteIfRunning: { nil },
+                remoteRouteIsCurrent: { _ in true },
                 canStartRemoteTunnel: { false },
-                ensureRemoteTunnel: { _ in throw CancellationError() },
+                ensureRemoteTunnel: { throw CancellationError() },
                 liveSourceIsCurrent: { source in
                     await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
                 },
@@ -69,11 +69,6 @@ struct GatewayLocalMutationRoutingTests {
                     let snapshot = try await endpoint.requireEndpoint()
                     let url = snapshot.config.url
                     currentURL.withValue { $0 = url }
-                    return snapshot
-                },
-                admittedEndpointProvider: { source in
-                    let snapshot = try await endpoint.requireEndpoint(ifSameSourceAs: source)
-                    currentURL.withValue { $0 = snapshot.config.url }
                     return snapshot
                 },
                 currentEndpointRevision: { endpoint.routeRevision },

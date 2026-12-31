@@ -404,11 +404,10 @@ it("refreshes the real config read cache after a terminal include-target refusal
       }
       respondConfigMutationConflict(respond, error);
     }
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      false,
-      undefined,
-      expect.objectContaining({ retryable: false }),
-    );
+    expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+      code: "INVALID_REQUEST",
+      message: "included config target changed since last load",
+    });
     expect(await fs.promises.readFile(replacement, "utf8")).toBe(before);
     const fresh = await readWatched();
     expect(fresh.hash).not.toBe(cached.hash);
@@ -496,18 +495,10 @@ it.each(
         }
         respondConfigMutationConflict(respond, error);
       }
-      expect(respond).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "INVALID_REQUEST",
-          retryable: false,
-          details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-          message: expect.stringContaining(
-            "reload config and review the fresh configuration before saving again",
-          ),
-        }),
-      );
+      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("included config disappeared since last load"),
+      });
       expect(await fs.promises.readFile(configPath, "utf8")).toBe(rootRaw);
       expect(await fs.promises.readFile(loggingPath, "utf8")).toBe(loggingRaw);
       await expect(fs.promises.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
