@@ -9,6 +9,7 @@ import {
 import { hasPendingExecResultFromRun } from "../../bash-process-registry.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { hasPendingMediaGenerationFromRun } from "../../media-generation-activity.js";
+import { copyCoreTtsAttemptResultProvenance } from "../../tools/tts-tool-result-provenance.js";
 import { log } from "../logger.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
@@ -76,7 +77,7 @@ export function resolveEmbeddedRunAttemptTerminalState(
 export function yieldSilentTurnToOwedResult(
   attempt: EmbeddedRunAttemptResult,
   terminalState: EmbeddedRunTerminalState,
-  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun">,
+  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun" | "trigger">,
 ): { attempt: EmbeddedRunAttemptResult; terminalState: EmbeddedRunTerminalState } {
   const { terminal } = attempt;
   if (
@@ -85,6 +86,7 @@ export function yieldSilentTurnToOwedResult(
     terminal.source !== "idle" ||
     terminalState.signalOwnedInterruption ||
     run.oneShotCliRun === true ||
+    run.trigger === "cron" ||
     !(
       hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
       hasPendingMediaGenerationFromRun(run.runId) ||
@@ -94,12 +96,12 @@ export function yieldSilentTurnToOwedResult(
     return { attempt, terminalState };
   }
   log.warn(`model went silent; background work will finish the reply: runId=${run.runId}`);
-  const yielded: EmbeddedRunAttemptResult = {
+  const yielded = copyCoreTtsAttemptResultProvenance<EmbeddedRunAttemptResult>(attempt, {
     ...attempt,
     terminal: { kind: "ok" },
     promptTimeoutOutcome: undefined,
     yieldDetected: true,
-  };
+  });
   return {
     attempt: yielded,
     terminalState: resolveEmbeddedRunAttemptTerminalState({

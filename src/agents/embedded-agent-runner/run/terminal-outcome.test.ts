@@ -484,7 +484,13 @@ describe("silent model with background work", () => {
       yields: false,
     },
     { name: "a command that will not report", start: () => startCommand(false), yields: false },
-    { name: "a one-shot CLI run", spawns: [child], oneShotCliRun: true, yields: false },
+    { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
+    {
+      name: "an automation's command",
+      start: () => startCommand(true),
+      run: { trigger: "cron" } as const,
+      yields: false,
+    },
     {
       name: "a run-budget timeout",
       spawns: [child],
@@ -504,7 +510,7 @@ describe("silent model with background work", () => {
     });
     const resolved = yieldSilentTurnToOwedResult(attempt, terminalState, {
       runId: "run-1",
-      oneShotCliRun: row.oneShotCliRun,
+      ...row.run,
     });
 
     expect(resolved.attempt.yieldDetected === true).toBe(row.yields);

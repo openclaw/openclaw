@@ -349,14 +349,17 @@ describe("image generation task lifecycle through QA-channel", () => {
       } else {
         imageProvider.release();
       }
-      await waitFor(() => {
-        expect(model.completions()).toBeGreaterThan(0);
-        expect(readChat()).toEqual(
-          refuse
-            ? { failures: 1, pictures: 0, replies: 0 }
-            : { failures: 0, pictures: 1, replies: 1 },
-        );
-      }, 60_000);
+      await waitFor(() => expect(model.completions()).toBeGreaterThan(0), 60_000);
+      expect(readChat().failures).toBe(0);
+      await waitFor(
+        () =>
+          expect(readChat()).toEqual(
+            refuse
+              ? { failures: 1, pictures: 0, replies: 0 }
+              : { failures: 0, pictures: 1, replies: 1 },
+          ),
+        60_000,
+      );
     },
     180_000,
   );
