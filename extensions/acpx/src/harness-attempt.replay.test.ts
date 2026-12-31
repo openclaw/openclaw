@@ -111,6 +111,7 @@ async function resumeAfterInterruptedRequest(
     ensured?: unknown[];
     bindings?: NativeSessionBindings;
     cancelAtEnsure?: AbortController;
+    closePrevious?: (target: unknown) => void;
   },
   recorded = true,
 ) {
@@ -175,7 +176,10 @@ async function resumeAfterInterruptedRequest(
       ...(status ?? { lastRequestId: request }),
     })),
     setModel: vi.fn(async () => {}),
-    close: vi.fn(async () => {}),
+    findSession: vi.fn(async (target: { sessionKey: string }) =>
+      host?.closePrevious ? { ...target, backendSessionId: "previous-native" } : undefined,
+    ),
+    close: vi.fn(async (target: unknown) => host?.closePrevious?.(target)),
     shutdown: vi.fn(async () => {}),
     ensureSession: vi.fn(async (target: unknown) => {
       host?.ensured?.push(target);
@@ -318,6 +322,7 @@ it("publishes the prepared binding before sending the queued prompt", async () =
   };
   const publish = vi.fn<NativeSessionBindings["publish"]>(async () => {});
   const ensured: unknown[] = [];
+  const closePrevious = vi.fn();
   const count = await resumeAfterInterruptedRequest(
     [
       input("previous", "PREVIOUS question", "run-0"),
@@ -328,6 +333,7 @@ it("publishes the prepared binding before sending the queued prompt", async () =
     {
       earlier: undefined,
       ensured,
+      closePrevious,
       bindings: {
         read: async () => ({ revision: "initial", pending }),
         reserve: vi.fn(),
@@ -348,7 +354,16 @@ it("publishes the prepared binding before sending the queued prompt", async () =
     pending,
     expect.any(Function),
   );
+  expect(closePrevious).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      handle: expect.objectContaining({ backendSessionId: "previous-native" }),
+      discardPersistentState: false,
+    }),
+  );
   expect(publish.mock.invocationCallOrder[0]).toBeLessThan(
+    closePrevious.mock.invocationCallOrder[0]!,
+  );
+  expect(closePrevious.mock.invocationCallOrder[0]).toBeLessThan(
     streamMock.consume.mock.invocationCallOrder[0]!,
   );
   expect(count("PREVIOUS answer")).toBe(1);

@@ -194,6 +194,13 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
               withIdleSession: async (run, signal, assertCurrent) => {
                 const { captureSessionTarget, runSessionMutation } =
                   await import("../../sessions/session-controller.lifecycle.js");
+                const mutationSignal = params.opts?.abortSignal
+                  ? AbortSignal.any([signal, params.opts.abortSignal])
+                  : signal;
+                const assertMutationCurrent = () => {
+                  mutationSignal.throwIfAborted();
+                  assertCurrent();
+                };
                 return await runSessionMutation({
                   target: captureSessionTarget({
                     agentId: sessionTarget.agentId,
@@ -203,11 +210,9 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                   }),
                   requiredSessionId: sessionTarget.sessionId,
                   policy: "wait",
-                  signal: params.opts?.abortSignal
-                    ? AbortSignal.any([signal, params.opts.abortSignal])
-                    : signal,
-                  assertCurrent,
-                  run: () => run(assertCurrent),
+                  signal: mutationSignal,
+                  assertCurrent: assertMutationCurrent,
+                  run: () => run(assertMutationCurrent),
                 });
               },
               compactCurrent: async (invocationSignal, assertOwnerCurrent) => {

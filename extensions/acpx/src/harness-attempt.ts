@@ -1155,6 +1155,35 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
+  async function retirePreviousBinding(revision: string) {
+    const resource = nativeBindingResource(bindingKey, revision);
+    for (const variant of params.containment ? ["", ":contained"] : [""]) {
+      try {
+        const handle = await runtime.findSession({
+          sessionKey: `${resource}${variant}`,
+          agentId: ownerAgentId,
+          agent: params.agent,
+        });
+        if (handle) {
+          await runtime.close({
+            handle: {
+              ...handle,
+              bridgeSession: {
+                agentId: ownerAgentId,
+                sessionKey,
+                native: true,
+                ...(variant ? { contained: true } : {}),
+              },
+            },
+            reason: "native-session-refreshed",
+            discardPersistentState: false,
+          });
+        }
+      } catch {
+        log.warn("Could not release the previous ACP session", { runId: input.runId });
+      }
+    }
+  }
   try {
     assertActive();
     const binding = await params.bindings?.read(bindingKey);
@@ -2150,10 +2179,15 @@ export async function runAcpHarnessAttempt(params: {
       if (prepared.lastRequestId || prepared.status.sessionOrigin === "resume") {
         throw new Error("Native session refresh candidate already has conversation state.");
       }
-      params.assertRefreshLaunchCurrent?.();
+      const assertRefreshCurrent = () => {
+        assertActive();
+        params.assertRefreshLaunchCurrent?.();
+      };
+      assertRefreshCurrent();
       publicationStarted = true;
-      await params.bindings?.publish(bindingKey, refresh, assertActive);
-      assertActive();
+      await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
+      await retirePreviousBinding(refresh.expectedRevision);
+      assertRefreshCurrent();
       publicationCommitted = true;
     }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
