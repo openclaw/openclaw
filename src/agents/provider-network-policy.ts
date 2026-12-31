@@ -1,9 +1,15 @@
 import {
   isCloudMetadataIpAddress,
   isLinkLocalIpAddress,
+  isLoopbackIpAddress,
   isRfc8215LocalUseNat64Ipv6Address,
   parseCanonicalIpAddress,
 } from "@openclaw/net-policy/ip";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCodeOrErrno,
+} from "@openclaw/normalization-core/error-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   mergeSsrFPolicies,
   ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist,
@@ -84,25 +90,49 @@ export function withModelProviderNetworkRemediation(
     baseUrl?: string;
     providerId: string;
     url: string;
+    managedLocalService?: boolean;
+    proxied?: boolean;
   },
 ): unknown {
   const baseOrigin = resolveHttpOrigin(params.baseUrl);
   const requestOrigin = resolveHttpOrigin(params.url);
   const hostname = normalizeProviderOriginHostname(params.baseUrl);
   if (
-    !(error instanceof SsrFBlockedError) ||
-    !baseOrigin ||
-    requestOrigin !== baseOrigin ||
-    !hostname ||
-    !isRfc8215LocalUseNat64Ipv6Address(hostname)
+    error instanceof SsrFBlockedError &&
+    baseOrigin &&
+    requestOrigin === baseOrigin &&
+    hostname &&
+    isRfc8215LocalUseNat64Ipv6Address(hostname)
   ) {
-    return error;
+    return new SsrFBlockedError(
+      `Configured model provider ${params.providerId} uses local-use NAT64 origin ` +
+        `${baseOrigin}, which OpenClaw blocks by default. Move the provider to a ` +
+        `loopback, LAN, or tailnet address, or set ` +
+        `models.providers.${params.providerId}.request.allowPrivateNetwork=true only for an ` +
+        `operator-controlled endpoint. Original block: ${error.message}`,
+    );
   }
-  return new SsrFBlockedError(
-    `Configured model provider ${params.providerId} uses local-use NAT64 origin ` +
-      `${baseOrigin}, which OpenClaw blocks by default. Move the provider to a ` +
-      `loopback, LAN, or tailnet address, or set ` +
-      `models.providers.${params.providerId}.request.allowPrivateNetwork=true only for an ` +
-      `operator-controlled endpoint. Original block: ${error.message}`,
-  );
+  if (
+    !params.managedLocalService &&
+    !params.proxied &&
+    baseOrigin &&
+    requestOrigin === baseOrigin &&
+    hostname &&
+    (hostname === "localhost" || isLoopbackIpAddress(hostname))
+  ) {
+    const refusal = collectNestedErrorCandidates(error).find(
+      (candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED",
+    );
+    const refusalRecord = asOptionalRecord(refusal);
+    if (refusalRecord) {
+      const message =
+        typeof refusalRecord.message === "string" && refusalRecord.message.trim()
+          ? refusalRecord.message
+          : "connect ECONNREFUSED";
+      return Object.assign(new Error(message, { cause: error }), {
+        code: Symbol.for("openclaw.local_model_connection_refused"),
+      });
+    }
+  }
+  return error;
 }

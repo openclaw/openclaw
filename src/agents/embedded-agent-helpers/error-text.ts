@@ -34,6 +34,7 @@ import {
   HISTORY_SUMMARY_FAILED_MESSAGE,
 } from "../../shared/run-failure-notice.js";
 import {
+  LOCAL_MODEL_CONNECTION_REFUSED_USER_TEXT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
   formatDataPolicyErrorCopy,
@@ -287,6 +288,10 @@ export function formatAssistantErrorText(
 
   if (isGenericProviderInternalError(raw)) {
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
+  }
+
+  if (msg.errorCode === "openclaw.local_model_connection_refused") {
+    return LOCAL_MODEL_CONNECTION_REFUSED_USER_TEXT;
   }
 
   const transportCopy =

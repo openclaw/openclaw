@@ -431,7 +431,13 @@ export function buildGuardedModelFetch(
           localServiceLease,
           headersController.signal.aborted ? headersController.signal : localServiceSignal,
         ),
-        { baseUrl: model.baseUrl, providerId: model.provider, url },
+        {
+          baseUrl: model.baseUrl,
+          providerId: model.provider,
+          url,
+          managedLocalService: localServiceLease !== undefined,
+          proxied: Boolean(dispatcherPolicy || proxyEnv) || useEnvProxy,
+        },
       );
       emitModelTransportError(
         log,

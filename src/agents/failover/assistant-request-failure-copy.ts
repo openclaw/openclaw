@@ -116,6 +116,9 @@ const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
 
+export const LOCAL_MODEL_CONNECTION_REFUSED_USER_TEXT =
+  "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.";
+
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
 ): string | undefined {
