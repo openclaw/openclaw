@@ -1318,7 +1318,12 @@ describe("Telegram send recovery conformance over HTTP", () => {
         ...photoOptions(),
         cfg: configWith({ mediaMaxMb: 1 / (1024 * 1024) }),
       }),
-    ).rejects.toMatchObject({ name: "ImageOptimizationLimitError", maxBytes: 1 });
+    ).rejects.toMatchObject({
+      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+      retryable: false,
+      maxBytes: 1,
+      cause: { name: "ImageOptimizationLimitError", maxBytes: 1 },
+    });
     expect(requests).toEqual([]);
   });
 
