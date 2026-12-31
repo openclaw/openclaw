@@ -54,7 +54,7 @@ export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   }
 }
 
-type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace" | "role">> & {
+type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace">> & {
   host?: string;
   heartbeatAt?: number;
 };
@@ -81,7 +81,7 @@ function isForeignLinuxNamespace(
 export function describeGatewayLockHolder(
   holder: GatewayLockHolder,
   lockPath?: string,
-  localState?: "live" | "unknown" | "unverifiable",
+  localState?: "live" | "finishing" | "unknown" | "unverifiable",
 ) {
   const namespace = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
@@ -89,14 +89,16 @@ export function describeGatewayLockHolder(
   const location = `${namespace?.host ?? holder.host ?? "unknown host"}${namespace?.platform === "linux" ? `/pid-ns ${namespace.pidNsInode}` : ""}`;
   const action =
     localState === "live"
-      ? `The holder ${holder.pid} is alive on this host, ${holder.role === "sqlite-maintenance" ? "let it finish" : "stop it first"}`
-      : localState === "unknown"
-        ? "Stop the holder before retrying"
-        : localState === undefined && namespace?.platform === "linux"
-          ? "Run this command inside the Gateway container or with a shared PID namespace"
-          : process.platform === "win32"
-            ? "Check whether that process still runs. If it does, for example as a Gateway in another Windows session or account, stop it there or run this command there"
-            : "Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it";
+      ? `The holder ${holder.pid} is alive on this host, stop it first`
+      : localState === "finishing"
+        ? `The holder ${holder.pid} is alive on this host, let it finish`
+        : localState === "unknown"
+          ? "Stop the holder before retrying"
+          : localState === undefined && namespace?.platform === "linux"
+            ? "Run this command inside the Gateway container or with a shared PID namespace"
+            : process.platform === "win32"
+              ? "Check whether that process still runs. If it does, for example as a Gateway in another Windows session or account, stop it there or run this command there"
+              : "Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it";
   return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 
