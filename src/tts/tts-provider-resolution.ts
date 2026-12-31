@@ -450,7 +450,7 @@ export async function resolveTtsProviderAsync(
 export function resolveChosenTtsProvider(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs | undefined,
-  registry: TtsProviderRegistry = defaultProviderRegistry,
+  registry: TtsProviderRegistry,
 ): TtsProvider | undefined {
   const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
   const chosen = choice
@@ -507,10 +507,10 @@ export async function prepareTtsProviderConfiguration(params: {
   allowSavedKey: boolean;
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
   const { provider, context } = params;
-  const probe = (providerConfig: SpeechProviderConfig) =>
+  const probe = (candidateConfig: SpeechProviderConfig) =>
     provider.isConfiguredAsync
-      ? provider.isConfiguredAsync({ ...context, providerConfig })
-      : provider.isConfigured({ ...context, providerConfig });
+      ? provider.isConfiguredAsync({ ...context, providerConfig: candidateConfig })
+      : provider.isConfigured({ ...context, providerConfig: candidateConfig });
   const configured = await probe(context.providerConfig);
   if (
     configured ||
@@ -522,16 +522,16 @@ export async function prepareTtsProviderConfiguration(params: {
   }
   const cfg = context.cfg;
   const rawConfig = asNonArrayRecord(params.config.rawConfig);
-  const normalize = (providerConfig: SpeechProviderConfig) =>
+  const normalize = (candidateConfig: SpeechProviderConfig) =>
     provider.resolveConfig?.({
       cfg,
       timeoutMs: context.timeoutMs,
       rawConfig: {
         ...rawConfig,
-        providers: { ...asNonArrayRecord(rawConfig.providers), [provider.id]: providerConfig },
-        [provider.id]: providerConfig,
+        providers: { ...asNonArrayRecord(rawConfig.providers), [provider.id]: candidateConfig },
+        [provider.id]: candidateConfig,
       },
-    }) ?? providerConfig;
+    }) ?? candidateConfig;
   const providerConfig = normalize(context.providerConfig);
   if (normalizeOptionalString(providerConfig.apiKey)) {
     return { configured: false, providerConfig };
