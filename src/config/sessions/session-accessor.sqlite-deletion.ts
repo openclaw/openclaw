@@ -73,6 +73,20 @@ type PreparedDeletion = {
   assertIdle: () => void;
   contextReset?: boolean;
 };
+
+export class CompetingSessionWorkError extends Error {
+  readonly sessionId: string;
+  readonly sessionKey: string;
+
+  constructor(sessionKey: string, sessionId: string) {
+    super(
+      `Cannot mutate session while competing work is in flight for ${sessionKey}; retry after the run completes`,
+    );
+    this.name = "CompetingSessionWorkError";
+    this.sessionKey = sessionKey;
+    this.sessionId = sessionId;
+  }
+}
 const deletions = new AsyncLocalStorage<ReadonlyMap<string, PreparedDeletion>>();
 const workerParticipant = new AsyncLocalStorage<
   (sessionKey: string, entry: SessionEntry) => void
@@ -210,9 +224,7 @@ export async function withSqliteSessionDeletions<T>(
     if (
       isCompetingSessionControllerWorkActive(ownerStorePath, [target.sessionKey, target.sessionId])
     ) {
-      throw new Error(
-        `Cannot mutate session while competing work is in flight for ${target.sessionKey}; retry after the run completes`,
-      );
+      throw new CompetingSessionWorkError(target.sessionKey, target.sessionId);
     }
   };
   targets.forEach(assertTargetIdle);
