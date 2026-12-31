@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SignalAccountConfig } from "../../../config/types.signal.js";
 import { maybeRepairAllowlistPolicyAllowFrom } from "./allowlist-policy-repair.js";
@@ -27,6 +31,16 @@ vi.mock("../channel-capabilities.js", async (importOriginal) => {
 describe("doctor allowlist-policy repair", () => {
   beforeEach(() => {
     readChannelAllowFromStoreMock.mockReset();
+  });
+
+  it("never turns QQBot people who may only chat into approvers", async () => {
+    readChannelAllowFromStoreMock.mockResolvedValue([]);
+    const qqbot = { dmPolicy: "allowlist", allowFrom: [], directSenderAllowFrom: ["M1"] };
+    const config: OpenClawConfig = { channels: { qqbot } };
+    setRuntimeConfigSnapshot({ channels: { qqbot: { ...qqbot, dmPolicy: "pairing" } } });
+
+    expect(await maybeRepairAllowlistPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    clearRuntimeConfigSnapshot();
   });
 
   it.each(["@alice:example.org,@eve:example.org", " ", 222])(

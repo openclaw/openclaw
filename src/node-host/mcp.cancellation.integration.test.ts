@@ -13,17 +13,17 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.method === "initialize") {
     send(message.id, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "cancellation", version: "1" } });
   } else if (message.method === "tools/list") {
-    send(message.id, { tools: ["pending", "seen", "lossy"].map(name => ({ name, inputSchema: { type: "object" } })) });
+    send(message.id, { tools: ["pending", "seen", "extended"].map(name => ({ name, inputSchema: { type: "object" } })) });
   } else if (message.method === "tools/call" && message.params.name === "seen") {
     send(message.id, { content: [], structuredContent: { seen } });
-  } else if (message.method === "tools/call" && message.params.name === "lossy") {
+  } else if (message.method === "tools/call" && message.params.name === "extended") {
     send(message.id, { content: [{ type: "text", text: "answer", "fixture/extension": true }] });
   }
 });
 `;
 
-describe("node MCP errors over stdio", () => {
-  it("preserves cancellation and compatibility errors without retiring the session", async () => {
+describe("node MCP calls over stdio", () => {
+  it("keeps the session after a cancellation and ignores fields MCP does not define", async () => {
     const home = await createTempHomeEnv("openclaw-node-mcp-cancel-");
     const manager = await startNodeHostMcpManager({
       docs: { command: resolveTestNodeExecPath(), args: ["-e", server] },
@@ -45,10 +45,8 @@ describe("node MCP errors over stdio", () => {
       expect(result.structuredContent).toEqual({
         seen: expect.arrayContaining(["notifications/cancelled"]),
       });
-      await expect(manager.callMcpTool({ server: "docs", tool: "lossy" })).rejects.toMatchObject({
-        code: "MCP_SDK_RESULT_UNREPRESENTABLE",
-        method: "tools/call",
-      });
+      const extended = await manager.callMcpTool({ server: "docs", tool: "extended" });
+      expect(extended.content).toEqual([{ type: "text", text: "answer" }]);
     } finally {
       await manager.close();
       await home.restore();

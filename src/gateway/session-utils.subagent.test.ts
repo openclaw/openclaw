@@ -361,6 +361,7 @@ describe("session list subagent metadata", () => {
           expect
             .soft(
               await resolveSubagentSessionCompletion({
+                runId: run.runId,
                 childSessionKey,
                 cfg,
                 fallbackEndedAt: now,

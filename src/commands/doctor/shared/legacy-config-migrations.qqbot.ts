@@ -1,16 +1,22 @@
+import { globSync } from "node:fs";
 import {
   normalizeUniqueStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { parseAccessGroupAllowFromEntry } from "../../../channels/allow-from.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { resolveOAuthDir } from "../../../config/paths.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
+import { resolveAllowFromAccountId } from "../../../pairing/pairing-store-keys.js";
+import { readChannelAllowEntries } from "../../../pairing/pairing-store-sqlite.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
+import { withExistingOpenClawStateDatabaseReadOnly } from "../../../state/openclaw-state-db-readonly.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -190,8 +196,75 @@ function migrateGroupAccess(
   );
 }
 
+function readPairedIds(accountId?: string): string[] | undefined {
+  try {
+    if (globSync("qqbot*-allowFrom.json", { cwd: resolveOAuthDir() }).length > 0) {
+      return undefined;
+    }
+    const paired = withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
+      readChannelAllowEntries(db, "qqbot"),
+    );
+    return normalizeLegacyAllowFrom(paired?.[resolveAllowFromAccountId(accountId)]);
+  } catch {
+    return undefined;
+  }
+}
+
+function listAccessGroupMembers(ids: string[], raw: Record<string, unknown>): string[] {
+  const groups = getRecord(raw.accessGroups);
+  return ids.flatMap((id) => {
+    const name = parseAccessGroupAllowFromEntry(id);
+    const group = name === null ? undefined : getRecord(groups?.[name]);
+    const members = group?.type === "message.senders" ? getRecord(group.members) : undefined;
+    return normalizeLegacyAllowFrom([
+      ...normalizeIds(members?.["*"]),
+      ...normalizeIds(members?.qqbot),
+    ]);
+  });
+}
+
+function migrateDirectSenders(
+  { entry, inheritedEntry, path, aliasSuffix, changes }: QQBotConfigMigrationParams,
+  allowFromBefore: unknown,
+  raw: Record<string, unknown>,
+) {
+  const dmPolicy = entry.dmPolicy ?? "allowlist";
+  if (inheritedEntry || (dmPolicy !== "allowlist" && dmPolicy !== "pairing")) {
+    return;
+  }
+  const kept = normalizeLegacyAllowFrom(entry.allowFrom).filter(
+    (id) => !id.startsWith("ACCESSGROUP:"),
+  );
+  const lost = normalizeIds(allowFromBefore)
+    .flatMap((id) => (id.startsWith("accessGroup:") ? id : normalizeLegacyAllowFrom([id])))
+    .filter((id) => !["*", APPROVALS_DISABLED_SENTINEL, ...kept].includes(id));
+  if (lost.length === 0) {
+    return;
+  }
+  entry.allowFrom = kept.length > 0 ? kept : [APPROVALS_DISABLED_SENTINEL];
+  const listed = normalizeIds(entry.directSenderAllowFrom);
+  entry.directSenderAllowFrom = uniqueStrings([...listed, ...lost]);
+  const paired = readPairedIds(aliasSuffix);
+  const allowed = new Set([...kept, ...lost, ...listAccessGroupMembers(lost, raw)]);
+  const others = paired?.concat(listed).filter((id) => !allowed.has(id));
+  if (dmPolicy !== "pairing" && others?.length !== 0) {
+    changes.push(
+      `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `these people could then message the bot too: ${uniqueStrings(others).join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
+    );
+    return;
+  }
+  entry.dmPolicy = "pairing";
+  changes.push(
+    `These people can still message the bot directly: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, which needs ${path}.dmPolicy "pairing". That list doesn't let them approve requests or run admin commands. Anyone else who writes to the bot now gets a pairing code instead of no answer, and can't use the bot until you approve it.`,
+  );
+}
+
 function hasConfiguredFilter(value: unknown): boolean {
   return Array.isArray(value) ? value.length > 0 : value !== undefined;
+}
+
+function keepsNamedApprovers(entry: Record<string, unknown>, commandsAllowFrom: string[]) {
+  return commandsAllowFrom.includes("*") && Object.hasOwn(entry, "directSenderAllowFrom");
 }
 
 function migrateExecApprovals(
@@ -238,7 +311,8 @@ function migrateExecApprovals(
   if (!hasLegacyConfig) {
     if (
       params.commandsAllowFrom !== undefined &&
-      (params.converting || allowFromWasOpen || !params.moved)
+      (params.converting || allowFromWasOpen || !params.moved) &&
+      (allowFromWasOpen || !keepsNamedApprovers(params.entry, params.commandsAllowFrom))
     ) {
       const commandApprovers = params.commandsAllowFrom.filter((id) => id !== "*");
       const restrictiveChatAllowFrom = new Set(existingAllowFrom.filter((id) => id !== "*"));
@@ -323,6 +397,13 @@ function migrateExecApprovals(
     `Moved ${params.path}.execApprovals → ${params.path}.allowFrom; ${reason}. Review chat access before re-enabling broader approval access.`,
   );
   if (params.commandsAllowFrom !== undefined) {
+    if (
+      params.commandsAllowFrom.includes("*") &&
+      explicitApprovers.length > 0 &&
+      !nextAllowFrom.includes(APPROVALS_DISABLED_SENTINEL)
+    ) {
+      params.entry.directSenderAllowFrom ??= [];
+    }
     migrateExecApprovals({ ...params, converting: true, inheritedEntry: undefined });
   }
 }
@@ -641,6 +722,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
           return hasQQBotEntryMatching(value, (entry, inheritedEntry) => {
             if (
               Object.hasOwn(entry, "execApprovals") ||
+              keepsNamedApprovers(entry, commandsAllowFrom) ||
               (!Object.hasOwn(entry, "allowFrom") && inheritedEntry?.execApprovals !== undefined)
             ) {
               return false;
@@ -709,8 +791,15 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateClientSecretFile({ raw, changes, ...item });
         migrateGroupAccess({ changes, ...item }, raw);
         listed = uniqueStrings([...listed, ...normalizeLegacyAllowFrom(item.entry.allowFrom)]);
+        const allowFromBefore = item.entry.allowFrom;
         migrateExecApprovals({ changes, commandsAllowFrom, converting, moved, ...item });
-        const kept = normalizeLegacyAllowFrom(item.entry.allowFrom);
+        if (!moved || converting) {
+          migrateDirectSenders({ changes, ...item }, allowFromBefore, raw);
+        }
+        const kept = normalizeLegacyAllowFrom([
+          ...normalizeIds(item.entry.allowFrom),
+          ...normalizeIds(item.entry.directSenderAllowFrom),
+        ]);
         const ignored = new Set(["*", APPROVALS_DISABLED_SENTINEL, ...kept]);
         const removed = listed.filter((id) => !ignored.has(id));
         listed = [];

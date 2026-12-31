@@ -4,10 +4,8 @@ import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { prepareActiveNodeContext } from "../../infra/active-node-context.js";
 import {
-  createChildDiagnosticTraceContext,
-  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -826,10 +824,7 @@ async function runAgentHarnessOperation<T>(
     await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
   }
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
-  const activeTrace = getActiveDiagnosticTraceContext();
-  const harnessTrace = freezeDiagnosticTraceContext(
-    activeTrace ? createChildDiagnosticTraceContext(activeTrace) : createDiagnosticTraceContext(),
-  );
+  const harnessTrace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
   try {
     return await runWithDiagnosticTraceContext(harnessTrace, execute);
   } catch (error) {
