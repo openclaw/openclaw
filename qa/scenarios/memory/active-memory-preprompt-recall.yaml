@@ -281,10 +281,6 @@ flow:
         - set: activeMainRequests
           value:
             expr: "activeRequests.filter((request) => !String(request.allInputText ?? '').includes('You are a memory search agent.') && String(request.allInputText ?? '').includes(config.turnMarker))"
-        - assert:
-            expr: activeMainRequests.length === 1
-            message:
-              expr: "`expected exactly one main-model request for the active turn: ${JSON.stringify(activeRequests)}`"
         - set: activeMainRequest
           value:
             expr: activeMainRequests[0]

@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import {
+  getDatabaseProcessRole,
+  isOneShotCliWorker,
+} from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import {
   throwSqliteLifecycleErrors,
@@ -45,18 +50,38 @@ export function isStartupConfigStateRead(): boolean {
   return liveStateReads.getStore() === "startup-config";
 }
 
+export function cliStateReadTimeoutMs(): number | undefined {
+  const role = getDatabaseProcessRole();
+  return role === "cli-oneshot" || (role === undefined && isOneShotCliWorker())
+    ? resolveTimeoutMs("cli-state-read", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)
+    : undefined;
+}
+
+export const CLI_ADMISSION_BUDGET_REQUEST = "state.read.cliAdmissionBudget";
+
+export function remainingStateReadAdmissionMs(deadlineNs: bigint | undefined): number {
+  return deadlineNs === undefined
+    ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
+    : Math.max(0, Math.ceil(Number(deadlineNs - process.hrtime.bigint()) / 1_000_000));
+}
+
 export function prepareStateReadAdmission<T>(
   databasePath: string,
-  signal: AbortSignal,
+  { signal, cliAdmissionDeadlineNs }: { signal: AbortSignal; cliAdmissionDeadlineNs?: bigint },
   prepare: () => Promise<T>,
 ): () => Promise<T> {
-  return isStartupConfigStateRead()
-    ? () =>
-        withStateDatabaseColdAdmissionAsync(
-          { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-          prepare,
-        )
-    : prepare;
+  if (cliAdmissionDeadlineNs === undefined && !isStartupConfigStateRead()) {
+    return prepare;
+  }
+  return () =>
+    withStateDatabaseColdAdmissionAsync(
+      {
+        databasePath,
+        signal,
+        busyTimeoutMs: remainingStateReadAdmissionMs(cliAdmissionDeadlineNs),
+      },
+      prepare,
+    );
 }
 
 export function withArtifactPreservingStateReads<T>(

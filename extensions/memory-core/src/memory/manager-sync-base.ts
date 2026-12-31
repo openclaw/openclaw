@@ -550,6 +550,7 @@ export abstract class MemoryManagerSyncBase {
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
+    hasIndexedSessions?: boolean;
   }): MemoryIndexIdentityState {
     const hasProviderOverride = params.provider !== undefined;
     const configuredIndexIdentity =
@@ -609,6 +610,7 @@ export abstract class MemoryManagerSyncBase {
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
+      hasIndexedSessions: params.hasIndexedSessions ?? this.database.facts.hasIndexedSessions,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }

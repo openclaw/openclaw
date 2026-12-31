@@ -28,6 +28,7 @@ export type AgentRunContext = {
   }>;
   execSourceRunId?: string;
   resumesRunId?: string;
+  wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
@@ -59,6 +60,7 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;

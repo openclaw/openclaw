@@ -410,7 +410,7 @@ The strict check can also stop output that repeats on purpose, such as CSV data.
 
 `openclaw/small` gives a small model a shorter system prompt and fewer tool definitions. The model can still find and use every tool you allow. OpenClaw can [select it automatically](/gateway/config-agents/models#agents-defaults-modelprofile) for models up to 20 billion parameters.
 
-To set it yourself, use `agents.defaults.modelProfile: "openclaw/small"`, or `"openclaw/base"` for the normal prompt. Send `/context detail` to see which one is in use.
+To set it yourself, use `agents.defaults.modelProfile: "openclaw/small"`, or `"openclaw/base"` for the normal prompt. The small profile applies only to the built-in runtime, so runs on Codex or another native runtime, such as subagents, choose their profile automatically. Send `/context detail` to see which one is in use.
 
 The small profile also shortens workspace files:
 

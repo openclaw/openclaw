@@ -330,18 +330,22 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   let pinnedRuntimePath = opts.runtimePath ?? (opts.runtime ? undefined : pinSnapshot.pin?.path);
   const effectiveServiceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
   const assertWritable = async () => {
+    let refusal: "unsafe-permissions" | undefined;
     try {
       for (const environment of [effectiveServiceEnv, installEnv]) {
         const capability = await service
           .readDefinitionMutationCapability?.({ env: process.env, environment })
           .catch(() => ({ kind: "unknown", reason: "inspection-failed" }) as const);
         if (capability) {
+          if (capability.kind !== "writable" && capability.reason === "unsafe-permissions") {
+            refusal = capability.reason;
+          }
           assertServiceDefinitionWritable(capability);
         }
       }
       return true;
     } catch (error) {
-      fail(`Gateway install blocked: ${String(error)}`);
+      fail(`Gateway install blocked: ${String(error)}`, undefined, refusal);
       return false;
     }
   };
@@ -740,7 +744,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     !isUpdateOwnedGatewayServiceCommand() &&
     !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
   ) {
-    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    const { tryAdoptManagedGatewayPackage } = await import("./package-adoption.js");
     if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
       return;
     }

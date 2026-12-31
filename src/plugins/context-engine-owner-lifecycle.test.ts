@@ -11,9 +11,9 @@ import {
   cleanupPluginLoaderFixturesForTest,
   EMPTY_PLUGIN_SCHEMA,
   makePluginLoaderTempDir,
+  mkdirSafe,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
-  writePlugin,
 } from "./loader.test-fixtures.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { disposePluginRegistryInstances } from "./runtime.js";
@@ -27,6 +27,13 @@ afterEach(async () => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
+function createEngineWorkspace() {
+  useNoBundledPlugins();
+  const workspaceDir = makePluginLoaderTempDir();
+  vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
+  return workspaceDir;
+}
+
 function writeEnginePlugin(params: {
   workspaceDir: string;
   id: string;
@@ -34,11 +41,12 @@ function writeEnginePlugin(params: {
   kind?: "memory" | "context-engine";
   declaredEngineIds?: string[];
 }) {
-  const plugin = writePlugin({
-    id: params.id,
-    dir: path.join(params.workspaceDir, params.id),
-    filename: "index.cjs",
-    body: `const fs = require("node:fs");
+  const dir = path.join(params.workspaceDir, params.id);
+  mkdirSafe(dir);
+  const file = path.join(dir, "index.cjs");
+  fs.writeFileSync(
+    file,
+    `const fs = require("node:fs");
 module.exports = { id: ${JSON.stringify(params.id)}, register(api) {
   fs.appendFileSync(${JSON.stringify(path.join(params.workspaceDir, "registrations"))}, ${JSON.stringify(params.id + "\n")});
   api.registerService({ id: ${JSON.stringify(params.id + "-service")}, start() {} });
@@ -54,24 +62,19 @@ module.exports = { id: ${JSON.stringify(params.id)}, register(api) {
     });
   }
 } };`,
-  });
-  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+  );
+  writeFixtureJson(dir, "openclaw.plugin.json", {
     id: params.id,
     kind: params.kind,
     contextEngineIds: params.declaredEngineIds,
     configSchema: EMPTY_PLUGIN_SCHEMA,
   });
-  return plugin;
+  return file;
 }
 
-it.each([
-  { engineId: "canonical-engine", allow: ["mixed-demo"] },
-  { engineId: "MiXeD-demo", allow: ["unrelated"] },
-])("loads mixed-case owner of exact engine $engineId", async ({ engineId, allow }) => {
-  useNoBundledPlugins();
-  const workspaceDir = makePluginLoaderTempDir();
-  vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
-  const plugin = writeEnginePlugin({
+function loadMixedCaseEngine(engineId: string, policy: { allow: string[] } | { deny: string[] }) {
+  const workspaceDir = createEngineWorkspace();
+  const file = writeEnginePlugin({
     workspaceDir,
     id: "MiXeD-demo",
     engineIds: [engineId],
@@ -80,8 +83,8 @@ it.each([
   });
   const config: OpenClawConfig = {
     plugins: {
-      load: { paths: [plugin.file] },
-      allow,
+      load: { paths: [file] },
+      ...policy,
       slots: { memory: "none", contextEngine: engineId },
     },
   };
@@ -91,6 +94,14 @@ it.each([
     cache: false,
     runtimeSideEffects: true,
   });
+  return { config, registry };
+}
+
+it.each([
+  { engineId: "canonical-engine", allow: ["mixed-demo"] },
+  { engineId: "MiXeD-demo", allow: ["unrelated"] },
+])("loads mixed-case owner of exact engine $engineId", async ({ engineId, allow }) => {
+  const { config, registry } = loadMixedCaseEngine(engineId, { allow });
   try {
     expect(getPluginRuntimeLoadContextState(registry)?.selectedContextEngine).toEqual({
       engineId,
@@ -117,28 +128,7 @@ it.each([
 });
 
 it("keeps canonical denial ahead of mixed-case equal-ID selection", async () => {
-  useNoBundledPlugins();
-  const workspaceDir = makePluginLoaderTempDir();
-  vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
-  const plugin = writeEnginePlugin({
-    workspaceDir,
-    id: "MiXeD-demo",
-    engineIds: ["MiXeD-demo"],
-    kind: "context-engine",
-    declaredEngineIds: ["MiXeD-demo"],
-  });
-  const registry = loadOpenClawPlugins({
-    config: {
-      plugins: {
-        load: { paths: [plugin.file] },
-        deny: ["mixed-demo"],
-        slots: { memory: "none", contextEngine: "MiXeD-demo" },
-      },
-    },
-    workspaceDir,
-    cache: false,
-    runtimeSideEffects: true,
-  });
+  const { registry } = loadMixedCaseEngine("MiXeD-demo", { deny: ["mixed-demo"] });
   try {
     expect(registry.plugins.find((record) => record.id === "MiXeD-demo")?.status).toBe("disabled");
     expect(getPluginRuntimeLoadContextState(registry)?.selectedContextEngine).toEqual({
@@ -154,10 +144,8 @@ it("keeps canonical denial ahead of mixed-case equal-ID selection", async () => 
 it("rebuilds declared factories when switching engines on the same owner", async () => {
   const { resolveContextEngine, resolveLogicalTurnContextEngines } =
     await import("../context-engine/registry.js");
-  useNoBundledPlugins();
-  const workspaceDir = makePluginLoaderTempDir();
-  vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
-  const plugins = [
+  const workspaceDir = createEngineWorkspace();
+  const paths = [
     writeEnginePlugin({ workspaceDir, id: "secondary-capability", engineIds: ["second"] }),
     writeEnginePlugin({
       workspaceDir,
@@ -170,7 +158,7 @@ it("rebuilds declared factories when switching engines on the same owner", async
   ];
   const config: OpenClawConfig = {
     plugins: {
-      load: { paths: plugins.map((plugin) => plugin.file) },
+      load: { paths },
       entries: {
         "secondary-capability": { enabled: true },
         vendor: { enabled: true },
@@ -282,10 +270,8 @@ it.each(["standalone", "logical-turn"] as const)(
   async (resolver) => {
     const { resolveContextEngine, resolveLogicalTurnContextEngines } =
       await import("../context-engine/registry.js");
-    useNoBundledPlugins();
-    const workspaceDir = makePluginLoaderTempDir();
-    vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
-    const plugins = [
+    const workspaceDir = createEngineWorkspace();
+    const paths = [
       writeEnginePlugin({
         workspaceDir,
         id: "existing-engine",
@@ -302,7 +288,7 @@ it.each(["standalone", "logical-turn"] as const)(
     ];
     const config: OpenClawConfig = {
       plugins: {
-        load: { paths: plugins.map((plugin) => plugin.file) },
+        load: { paths },
         allow: ["unrelated-plugin"],
         slots: { memory: "existing-engine", contextEngine: "existing-engine" },
       },
