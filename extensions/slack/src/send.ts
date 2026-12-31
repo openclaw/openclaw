@@ -669,10 +669,8 @@ export async function reconcileSlackUnknownSend(
       false,
     );
   }
-  const readClient = createSlackReadClient(readToken, { cfg, teamId: recipient.teamId });
-  const writeClient = writeToken
-    ? getSlackWriteClient(writeToken, { teamId: recipient.teamId })
-    : undefined;
+  const readOptions = { cfg, teamId: recipient.teamId };
+  const readClient = createSlackReadClient(readToken, readOptions);
   const payloadReplyToId = ctx.payloads[0]?.replyToId;
   const effectiveReplyToId = Object.hasOwn(ctx, "effectiveReplyToId")
     ? normalizeOptionalString(ctx.effectiveReplyToId)
@@ -692,27 +690,25 @@ export async function reconcileSlackUnknownSend(
   const latest = formatSlackTimestampFromMs(searchStartedAt + SLACK_RECONCILE_CLOCK_SKEW_MS);
 
   try {
-    const channelClient = userRecipient ? writeClient : readClient;
-    const channelToken = userRecipient ? writeToken : readToken;
-    if (!channelClient || !channelToken) {
-      throw new Error(`Slack channel resolution token missing for account "${account.accountId}"`);
-    }
-    const channelId = await resolveChannelId(channelClient as WebClient, recipient, {
-      accountId: account.accountId,
-      token: channelToken,
-    });
-    const lookupClients = [
-      readClient,
-      ...(writeClient && writeClient !== readClient && writeToken !== readToken
-        ? [writeClient]
-        : []),
-    ];
+    const channelId =
+      userRecipient && writeToken
+        ? await resolveChannelId(
+            getSlackWriteClient(writeToken, { teamId: recipient.teamId }),
+            recipient,
+            {
+              accountId: account.accountId,
+              token: writeToken,
+            },
+          )
+        : recipient.id;
+    const lookupTokens =
+      writeToken && writeToken !== readToken ? [readToken, writeToken] : [readToken];
     let lookupError: unknown;
     let bestUnresolvedScan: SlackConversationDeliveryScan | undefined;
-    for (const lookupClient of lookupClients) {
+    for (const token of lookupTokens) {
       try {
         const scan = await scanSlackConversationForDelivery({
-          client: lookupClient,
+          client: token === readToken ? readClient : createSlackReadClient(token, readOptions),
           channelId,
           ...(threadTs ? { threadTs } : {}),
           oldest,

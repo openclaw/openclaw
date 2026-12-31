@@ -700,7 +700,6 @@ extensions/slack/src/progress-blocks.ts	1
 extensions/slack/src/reply-action-ids.ts	1
 extensions/slack/src/reply-blocks.ts	4
 extensions/slack/src/security-audit.ts	6
-extensions/slack/src/send.ts	1
 extensions/slack/src/setup-core.ts	4
 extensions/slack/src/setup-surface.ts	1
 extensions/slack/src/streaming.ts	3
