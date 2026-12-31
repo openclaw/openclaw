@@ -16,6 +16,7 @@ import type { ModelRef } from "../model-ref-shared.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { bindWebSearchSessionCategory } from "../tools/web-search-session.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
 import { isRawJson, replayData } from "./session-fork-data.js";
@@ -197,6 +198,7 @@ export type SessionForkPin = {
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
   reservedNodeNames?: string[];
+  catalogWebSearchCategories?: string[];
   personalProfile?: string;
   sessionId?: string;
 };
@@ -339,16 +341,17 @@ export function listSessionForkTools(
           ].join(" "),
         );
       }
-      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
-        ? copyAgentToolMetadata(tool, {
-            ...tool,
-            name,
-            description,
-            parameters,
-          })
-        : tool.name === name
-          ? tool
-          : copyAgentToolMetadata(tool, { ...tool, name });
+      if (!unresolved?.has(name.toLowerCase())) {
+        if (sameToolParameters(parameters, tool.parameters)) {
+          return copyAgentToolMetadata(tool, { ...tool, name, description, parameters });
+        }
+        if (name === "web_search" && tool.name === name) {
+          return bindWebSearchSessionCategory(
+            copyAgentToolMetadata(tool, { ...tool, name, description, parameters }),
+          );
+        }
+      }
+      return tool.name === name ? tool : copyAgentToolMetadata(tool, { ...tool, name });
     }),
     ...tools.filter((tool) => {
       const name = tool.name.toLowerCase();

@@ -1,3 +1,5 @@
+import { mapJsonSchema } from "@openclaw/normalization-core/json-schema";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -17,10 +19,13 @@ import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-aut
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
+import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
+import { isBundledOrOfficialWebProvider } from "../plugins/web-provider-resolution-shared.js";
 import { resolvePluginWebSearchProviders } from "../plugins/web-search-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
+import { inlineLocalSchemaRefs } from "../shared/json-schema-defaults.js";
 import {
   hasWebProviderEntryCredential,
   providerRequiresCredential,
@@ -340,28 +345,52 @@ type WebSearchConfigurationParams = ResolveWebSearchDefinitionParams & {
   onAuthStoreNeeded?: () => void;
 };
 
-export function hasConfiguredWebSearchProvider(
+type WebSearchConfiguration = {
+  configured: boolean;
+  exaCategories?: readonly string[];
+};
+
+function exaCategoriesFor(provider?: PluginWebSearchProviderEntry) {
+  return provider?.id === "exa" && provider.exaCategories?.length
+    ? provider.exaCategories
+    : undefined;
+}
+
+export function resolveWebSearchConfiguration(
   options: WebSearchConfigurationParams = {},
-): boolean {
+): WebSearchConfiguration {
   const context = resolveWebSearchRequestContext(options);
   const { config, search, runtimeWebSearch } = context;
-  if (
-    search?.provider?.trim() ||
+  const pinned = normalizeOptionalLowercaseString(search?.provider);
+  if (pinned && pinned !== "exa") {
+    return { configured: true };
+  }
+  const providers = loadSortedWebSearchProviders(context);
+  const [provider] = selectWebSearchCandidates(
+    options,
+    context,
+    providers,
+    options.onAuthStoreNeeded,
+  );
+  const configured = Boolean(
+    provider ||
+    pinned ||
     runtimeWebSearch?.selectedProvider ||
     runtimeWebSearch?.providerConfigured ||
     runtimeWebSearch?.diagnostics.some(
       (diagnostic) => diagnostic.code === "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK",
-    )
-  ) {
-    return true;
-  }
-  return loadSortedWebSearchProviders(context).some(
-    (provider) =>
-      providerRequiresCredential(provider) &&
-      (Boolean(coerceSecretRef(provider.getConfiguredCredentialValue?.(config))) ||
-        Boolean(coerceSecretRef(provider.getConfiguredCredentialFallback?.(config)?.value)) ||
-        hasEntryCredential(provider, config, options.authStore, options.onAuthStoreNeeded)),
+    ) ||
+    providers.some(
+      (entry) =>
+        providerRequiresCredential(entry) &&
+        (coerceSecretRef(entry.getConfiguredCredentialValue?.(config)) ||
+          coerceSecretRef(entry.getConfiguredCredentialFallback?.(config)?.value)),
+    ),
   );
+  return {
+    configured,
+    exaCategories: exaCategoriesFor(provider),
+  };
 }
 
 export async function prepareWebSearchConfiguration(
@@ -369,30 +398,30 @@ export async function prepareWebSearchConfiguration(
   prepareAuthStore: (
     agentDir: string,
   ) => Promise<AuthProfileStore> = ensureAuthProfileStoreWithoutExternalProfilesAsync,
-): Promise<boolean> {
+): Promise<WebSearchConfiguration> {
   await prepareBundledDiscoveryMode();
   if (options.authStore) {
-    return hasConfiguredWebSearchProvider(options);
+    return resolveWebSearchConfiguration(options);
   }
   const agentDir = options.agentDir?.trim() || resolveDefaultAgentDir(options.config ?? {});
   const authStore = authProfileRuntimeMode.getStore()
     ? undefined
     : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
   if (authStore) {
-    return hasConfiguredWebSearchProvider({ ...options, agentDir, authStore });
+    return resolveWebSearchConfiguration({ ...options, agentDir, authStore });
   }
   let needsAuthSource = false;
-  const configured = hasConfiguredWebSearchProvider({
+  const configuration = resolveWebSearchConfiguration({
     ...options,
     onAuthStoreNeeded: () => {
       needsAuthSource = true;
     },
   });
-  if (configured || !needsAuthSource) {
-    return configured;
+  if (!needsAuthSource || (configuration.configured && !configuration.exaCategories?.length)) {
+    return configuration;
   }
   const preparedAuthStore = await prepareAuthStore(agentDir);
-  return hasConfiguredWebSearchProvider({
+  return resolveWebSearchConfiguration({
     ...options,
     agentDir,
     authStore: preparedAuthStore,
@@ -440,11 +469,84 @@ function hasExplicitWebSearchSelection(params: {
   return false;
 }
 
-export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSearchResult> {
+function acceptsCatalogCategory(parameters: unknown, args: Record<string, unknown>): boolean {
+  if (!isRecord(parameters) || !validateJsonSchemaValue({ schema: parameters, value: args }).ok) {
+    return false;
+  }
+  const root = mapJsonSchema(parameters, ({ $dynamicRef, ...node }) =>
+    typeof $dynamicRef === "string" && node.$ref === undefined
+      ? { ...node, $ref: $dynamicRef }
+      : node,
+  );
+  const matches = (branch: boolean | Record<string, unknown>) =>
+    validateJsonSchemaValue({
+      schema: {
+        ...parameters,
+        allOf: [...(Array.isArray(parameters.allOf) ? parameters.allOf : []), branch],
+      },
+      value: args,
+    }).ok;
+  const declares = (schema: unknown): boolean => {
+    if (!isRecord(schema)) {
+      return false;
+    }
+    if (isRecord(schema.properties) && Object.hasOwn(schema.properties, "category")) {
+      return true;
+    }
+    if (
+      isRecord(schema.patternProperties) &&
+      Object.keys(schema.patternProperties).some(
+        (pattern) =>
+          validateJsonSchemaValue({ schema: { type: "string", pattern }, value: "category" }).ok,
+      )
+    ) {
+      return true;
+    }
+    for (const dependencies of [schema.dependentSchemas, schema.dependencies]) {
+      if (
+        isRecord(dependencies) &&
+        Object.entries(dependencies).some(
+          ([key, branch]) => Object.hasOwn(args, key) && declares(branch),
+        )
+      ) {
+        return true;
+      }
+    }
+    if (typeof schema.if === "boolean" || isRecord(schema.if)) {
+      const matched = matches(schema.if);
+      if (declares(matched ? schema.then : schema.else)) {
+        return true;
+      }
+    }
+    return [schema.allOf, schema.anyOf, schema.oneOf].some(
+      (branches) =>
+        Array.isArray(branches) &&
+        branches.some((branch) => isRecord(branch) && matches(branch) && declares(branch)),
+    );
+  };
+  return declares(inlineLocalSchemaRefs(root));
+}
+
+function unsupportedCategory(provider: string, updateExaPlugin = false): RunWebSearchResult {
+  return {
+    provider,
+    result: {
+      error: "unsupported_category",
+      message: updateExaPlugin
+        ? "Update the Exa plugin to use category, or omit category for general web search."
+        : "Select Exa Search to use category, or omit category for general web search.",
+    },
+  };
+}
+
+export async function runWebSearch(
+  params: RunWebSearchParams & { managedTool?: { advertisedExaCategory: boolean | "previous" } },
+): Promise<RunWebSearchResult> {
   const context = resolveWebSearchRequestContext(params);
   const { config, search, runtimeWebSearch } = context;
   const candidates = await resolveWebSearchCandidates(params, context);
-  if (candidates.length === 0) {
+  const [firstCandidate] = candidates;
+  if (!firstCandidate) {
     const selectedProviderId = normalizeOptionalLowercaseString(search?.provider);
     throw new Error(
       selectedProviderId
@@ -452,12 +554,19 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
         : "web_search is disabled or no provider is available.",
     );
   }
-  const allowAutomaticFallback = !hasExplicitWebSearchSelection({
+  const hasCategory = params.args.category !== undefined;
+  const categorySource = hasCategory && params.managedTool?.advertisedExaCategory;
+  if (categorySource === true && !exaCategoriesFor(firstCandidate)) {
+    return unsupportedCategory(firstCandidate.id);
+  }
+  const explicitSelection = hasExplicitWebSearchSelection({
     search,
     runtimeWebSearch,
     providerId: params.providerId,
     providers: candidates,
   });
+  const checkCustomCategory = categorySource === "previous" && !exaCategoriesFor(firstCandidate);
+  const allowAutomaticFallback = !explicitSelection && (!categorySource || checkCustomCategory);
   const assertCurrent = params.assertCurrent;
   return await withGuardedFetchRequestAuthority(
     assertCurrent
@@ -468,6 +577,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
       : undefined,
     async (assertRequestCurrent) => {
       let firstFailure: WebSearchProviderError | undefined;
+      let categoryRejection: RunWebSearchResult | undefined;
       for (const candidate of candidates) {
         const allowFallback =
           allowAutomaticFallback &&
@@ -478,11 +588,13 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
         params.signal?.throwIfAborted();
         assertRequestCurrent?.();
         try {
+          const exaCategories = exaCategoriesFor(candidate);
           const definition = candidate.createTool({
             config,
             agentDir: params.agentDir,
             searchConfig: search,
             runtimeMetadata: runtimeWebSearch,
+            ...(exaCategories && !allowAutomaticFallback ? { useExaCategory: true } : {}),
           });
           if (!definition) {
             if (!allowFallback) {
@@ -490,7 +602,32 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             }
             continue;
           }
-          const executed = await definition.execute(params.args, {
+          const legacyExa =
+            !exaCategories &&
+            candidate.id === "exa" &&
+            candidate.pluginId === "exa" &&
+            isBundledOrOfficialWebProvider(candidate);
+          if (checkCustomCategory) {
+            if (
+              exaCategories ||
+              legacyExa ||
+              !acceptsCatalogCategory(definition.parameters, params.args)
+            ) {
+              if (candidate === firstCandidate || !allowFallback) {
+                return unsupportedCategory(candidate.id, legacyExa);
+              }
+              categoryRejection ??= unsupportedCategory(candidate.id, legacyExa);
+              continue;
+            }
+          } else if (hasCategory && !allowAutomaticFallback && legacyExa) {
+            return unsupportedCategory(candidate.id, true);
+          }
+          let args = params.args;
+          if (exaCategories && allowAutomaticFallback && Object.hasOwn(args, "category")) {
+            args = { ...args };
+            delete args.category;
+          }
+          const executed = await definition.execute(args, {
             signal: params.signal,
             ...(params.modelSelection ? { modelSelection: params.modelSelection } : {}),
             ...(assertRequestCurrent ? { assertCurrent: assertRequestCurrent } : {}),
@@ -523,6 +660,9 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             throw failure;
           }
         }
+      }
+      if (!firstFailure && categoryRejection) {
+        return categoryRejection;
       }
       throw (
         firstFailure ?? new Error("web_search is enabled but no provider is currently available.")

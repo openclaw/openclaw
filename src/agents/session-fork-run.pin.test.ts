@@ -26,6 +26,7 @@ describe("readSessionForkPin checkpoint custody", () => {
             boundaryCount: 0,
             prefix: "Pinned system prompt",
             tools: [],
+            catalogWebSearchCategories: ["company", "people"],
           });
           await writer.appendMessageAsync({ role: "user", content: "hello", timestamp: 1 });
           const { anchor } = await writer.appendMessageWithTranscriptAnchorAsync({
@@ -55,6 +56,7 @@ describe("readSessionForkPin checkpoint custody", () => {
           await expect(readSessionForkPin(fork, anchor, model, signal)).resolves.toMatchObject({
             prefix: "Pinned system prompt",
             target,
+            catalogWebSearchCategories: ["company", "people"],
           });
 
           const parent = SessionManager.openAsync(scope);
@@ -64,6 +66,7 @@ describe("readSessionForkPin checkpoint custody", () => {
           await expect(readSessionForkPin(fork, anchor, model, signal)).resolves.toMatchObject({
             prefix: "Pinned system prompt",
             target,
+            catalogWebSearchCategories: ["company", "people"],
           });
           await expect(
             readSessionForkPin(fork, anchor, { provider: "openai", model: "gpt-4" }, signal),

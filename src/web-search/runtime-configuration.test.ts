@@ -14,10 +14,7 @@ import {
   createOAuthAuthProfileStore,
   createWebSearchTestProvider,
 } from "../test-utils/web-provider-runtime.test-helpers.js";
-import {
-  hasConfiguredWebSearchProvider as isConfigured,
-  prepareWebSearchConfiguration as prepareConfiguration,
-} from "./runtime.js";
+import { resolveWebSearchConfiguration, prepareWebSearchConfiguration } from "./runtime.js";
 
 // mock-isolation: Use fixed discovery policy without opening machine state for provider fixtures.
 vi.mock("../plugins/bundled-discovery-state.js", () => ({
@@ -44,6 +41,10 @@ const provider = createWebSearchTestProvider({
 const useProvider = (overrides: Partial<typeof provider> = {}) =>
   providersMock.mockReturnValue([{ ...provider, ...overrides }]);
 
+const isConfigured = (...args: Parameters<typeof resolveWebSearchConfiguration>) =>
+  resolveWebSearchConfiguration(...args).configured;
+const prepareConfiguration = async (...args: Parameters<typeof prepareWebSearchConfiguration>) =>
+  (await prepareWebSearchConfiguration(...args)).configured;
 const emptyStore = (): AuthProfileStore => ({ version: 1, profiles: {} });
 const prepare = (authStore?: AuthProfileStore) => prepareConfiguration({ config: {}, authStore });
 const agentDir = () => resolveDefaultAgentDir({});
@@ -114,6 +115,42 @@ it("detects provider-owned env, fallback, and agent OAuth without executing prov
   expect(await prepare()).toBe(true);
   useProvider({ authProviderId: "xai" });
   expect(await prepare(oauthStore())).toBe(true);
+});
+
+it("uses the agent's OAuth provider ahead of an environment-selected Exa snapshot", async () => {
+  vi.stubEnv("EXA_API_KEY", "test-search-key");
+  providersMock.mockReturnValue([
+    {
+      ...provider,
+      id: "exa",
+      pluginId: "exa",
+      envVars: ["EXA_API_KEY"],
+      autoDetectOrder: 65,
+      exaCategories: ["company", "people"],
+    },
+    {
+      ...provider,
+      id: "grok",
+      pluginId: "xai",
+      exaCategories: ["company", "people"],
+      envVars: [],
+      authProviderId: "xai",
+      autoDetectOrder: 30,
+    },
+  ]);
+  const prepareSearch = (authStore: AuthProfileStore) =>
+    prepareWebSearchConfiguration({
+      config: {},
+      authStore,
+      runtimeWebSearch: {
+        selectedProvider: "exa",
+        providerSource: "auto-detect",
+        selectedProviderKeySource: "env",
+        diagnostics: [],
+      },
+    });
+  expect((await prepareSearch(emptyStore())).exaCategories).toEqual(["company", "people"]);
+  expect((await prepareSearch(oauthStore())).exaCategories).toBeUndefined();
 });
 
 it("does not auto-select key-free providers but preserves explicit selection and unavailable setup", () => {

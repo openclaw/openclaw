@@ -87,6 +87,7 @@ type WebProviderPluginBase = {
 };
 
 export type WebSearchProviderPlugin = WebProviderPluginBase & {
+  exaCategories?: readonly ("company" | "people")[];
   configPath?: readonly string[] | null;
   onboardingScopes?: readonly "text-inference"[];
   authProviderId?: string;
@@ -101,7 +102,9 @@ export type WebSearchProviderPlugin = WebProviderPluginBase & {
       };
     },
   ) => Partial<RuntimeWebSearchMetadata> | Promise<Partial<RuntimeWebSearchMetadata>>;
-  createTool: (ctx: WebSearchProviderContext) => WebSearchProviderToolDefinition | null;
+  createTool: (
+    ctx: WebSearchProviderContext & { useExaCategory?: true },
+  ) => WebSearchProviderToolDefinition | null;
 };
 
 export type PluginWebSearchProviderEntry = WebSearchProviderPlugin & {
