@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OpenClawChatUI
+import SwiftUI
 import Testing
 import XCTest
 @testable import OpenClaw
@@ -13,6 +14,15 @@ struct RootSearchRankingTests {
 
     private static func session(_ key: String, label: String, updatedAt: Double) -> OpenClawChatSessionEntry {
         OpenClawChatSessionEntry(key: key, updatedAt: updatedAt, label: label)
+    }
+
+    @Test func `a narrow message preview shows the matched word after a long prefix`() throws {
+        func render(_ word: String) throws -> Data {
+            let snippet = "We cleaned the pantry and reviewed our monthly \(word) archive settings"
+            let preview = RootSearchScreen.messagePreview(snippet, query: "restic").frame(width: 180)
+            return try #require(ImageRenderer(content: preview).uiImage?.pngData())
+        }
+        #expect(try render("restic") != render("RESTIC"))
     }
 
     @Test func `pages rank exact then prefix then contains, alphabetical inside a rank`() {
