@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import {
   readSessionActorBoundedHistory,
@@ -80,6 +81,7 @@ function simplePath(rows: SessionActorTranscriptRow[], parent: string | null = n
     if (
       !isCanonicalSessionTranscriptEntry(event) ||
       ["reset", "compaction", "branch_summary"].includes(event.type) ||
+      (event.type === "custom" && event.customType === IMAGE_OMISSION_CUSTOM_TYPE) ||
       event.appendMode === "side" ||
       typeof event.id !== "string" ||
       event.parentId !== activeLeafEntryId ||

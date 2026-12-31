@@ -39,22 +39,29 @@ export function hasRequesterFollowupForMessageWait(
   entry: SubagentRunRecord,
   childSessionRuns: Iterable<SubagentRunRecord>,
 ): boolean {
-  if (!entry.waitForMessage || !isSubagentPausedByYield(entry)) {
-    return false;
+  return (
+    entry.waitForMessage === true &&
+    findLatestRequesterFollowup(entry, childSessionRuns) !== undefined
+  );
+}
+
+export function findLatestRequesterFollowup(
+  entry: SubagentRunRecord,
+  childSessionRuns: Iterable<SubagentRunRecord>,
+): SubagentRunRecord | undefined {
+  if (!isSubagentPausedByYield(entry)) {
+    return undefined;
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
-  for (const candidate of childSessionRuns) {
-    if (
+  return latestSubagentRun(
+    childSessionRuns,
+    (candidate) =>
       matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
       candidate.expectsCompletionMessage === true &&
       candidate.requesterSessionKey === entry.requesterSessionKey &&
       candidate.requesterAgentId === entry.requesterAgentId &&
-      compareSubagentRunGeneration(candidate, entry) > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+      compareSubagentRunGeneration(candidate, entry) > 0,
+  );
 }
 
 export function resolveYieldedRunContinuation(
