@@ -1036,13 +1036,15 @@ export function createSessionsHistoryTool(opts?: {
                 role: entry?.role ?? "assistant",
                 timestamp: typeof entry?.timestamp === "number" ? entry.timestamp : undefined,
                 content: "[sessions_history omitted: message too large]",
-                __openclaw: {
-                  id: readChatHistoryMessageId(message),
-                  seq: readChatHistoryMessageSeq(message),
-                  ...(transport ? { transport } : {}),
-                  truncated: true,
-                  reason: "oversized",
-                },
+                __openclaw: tracking
+                  ? undefined
+                  : {
+                      id: readChatHistoryMessageId(message),
+                      seq: readChatHistoryMessageSeq(message),
+                      ...(transport ? { transport } : {}),
+                      truncated: true,
+                      reason: "oversized",
+                    },
               };
             });
             payload.messages = placeholders;

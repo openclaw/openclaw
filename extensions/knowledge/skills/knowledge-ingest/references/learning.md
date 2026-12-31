@@ -121,7 +121,7 @@ owner's time zone).
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
    and `lessons: []`. This refreshes listing activity, not the lessons. Do not
    learn from that message again. Go directly to step 5. The cursor alone
-   is not enough: an empty history is still a skip.
+   is not enough: skip a history with neither messages nor a page `through`.
    Make required corrections and subject-page updates only after the entire new
    window is readable (aside from single-message offsets already retried at
    `limit: 1`, `maxChars: 64000`). Never advance past an unretried gap or

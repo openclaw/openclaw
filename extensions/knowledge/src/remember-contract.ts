@@ -213,7 +213,7 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish lessons and checkpoint (also after exhausted limit: 1 retry; empty if none; partial: true saves while hasMore; on partialBefore/coveredFrom pass max(saved through, newest read)). ${refreshInstruction} Never call for empty, missing, unretried incomplete or failed history. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
+    description: `Publish lessons and checkpoint (also after exhausted limit: 1 retry; partial: true saves while hasMore). Use max(saved through, page through, newest read timestamp). After a complete read with no visible messages but a page through, save lessons: []. ${refreshInstruction} Skip truly empty histories (neither messages nor page through), missing sources, unretried incomplete or failed reads. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
