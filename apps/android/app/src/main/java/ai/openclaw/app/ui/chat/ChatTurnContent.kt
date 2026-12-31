@@ -1,8 +1,8 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
-import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatMessageReply
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatWidgetResource

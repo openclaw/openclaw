@@ -501,7 +501,9 @@ internal fun ChatMessageList(
                       ChatFailedMessage(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
-                        reference = item.item.delivery.replyToId?.let { { outboxReference(item.item) } },
+                        reference =
+                          item.item.delivery.replyToId
+                            ?.let { { outboxReference(item.item) } },
                         onRetry = { text -> onRetryOutbox(item.item.id, text) },
                         onDiscard = { onDeleteOutbox(item.item.id) },
                         onOpenDelivery = { onOpenDelivery(item.item) },
