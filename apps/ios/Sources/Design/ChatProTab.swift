@@ -918,6 +918,13 @@ struct ChatProTab: View {
                       !Task.isCancelled, generation == self.sideChatGeneration else { return }
                 self.sideChatRoute = (generation, route)
             }
+            .task(id: self.foundSideChats?.id) {
+                guard let id = self.foundSideChats?.id else { return }
+                for await frame in await self.appModel.operatorSession.subscribeServerEvents() {
+                    guard self.foundSideChats?.id == id else { return }
+                    self.foundSideChats?.apply(frame)
+                }
+            }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),

@@ -163,8 +163,17 @@ struct ChatSideChatOwner: Equatable {
 }
 
 struct ChatSideChatLookup {
+    let id = UUID()
     let owner: ChatSideChatOwner
-    let chats: [OpenClawChatSessionEntry]
+    private(set) var chats: [OpenClawChatSessionEntry]
+
+    /// The loaded session list does not hold these rows, so an archive or delete has to reach them here.
+    mutating func apply(_ frame: EventFrame) {
+        guard case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
+              change.reason == "delete" || change.session?.archived == true,
+              let key = change.session?.key ?? change.sessionKey else { return }
+        self.chats.removeAll { $0.key == key }
+    }
 
     /// Rows belong to the Gateway and person that returned them.
     func rows(for owner: ChatSideChatOwner?) -> [OpenClawChatSessionEntry] {

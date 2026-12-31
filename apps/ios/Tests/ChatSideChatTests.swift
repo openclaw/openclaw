@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -186,6 +187,25 @@ struct ChatSideChatTests {
         #expect(found.rows(for: ChatSideChatOwner(gateway: "a", profileID: "ana")).count == rows.count)
         #expect(found.rows(for: ChatSideChatOwner(gateway: "b", profileID: "ana")).isEmpty)
         #expect(found.rows(for: nil).isEmpty)
+    }
+
+    @Test func `archived and deleted side chats leave the lookup`() throws {
+        let owner = ChatSideChatOwner(gateway: "a", profileID: "ana")
+        let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [{"key":"one","createdSurface":"side-chat","parentSessionKey":"main"},
+         {"key":"two","createdSurface":"side-chat","parentSessionKey":"main"},
+         {"key":"three","createdSurface":"side-chat","parentSessionKey":"main"}]
+        """#.utf8))
+        var found = ChatSideChatLookup(owner: owner, chats: rows)
+        for payload in [
+            #"{"sessionKey":"one","reason":"patch","session":{"key":"one","archived":true}}"#,
+            #"{"sessionKey":"two","reason":"patch","session":{"key":"two","archived":false}}"#,
+            #"{"sessionKey":"three","reason":"delete"}"#,
+        ] {
+            try found.apply(JSONDecoder().decode(EventFrame.self, from: Data(
+                #"{"type":"event","event":"sessions.changed","payload":\#(payload)}"#.utf8)))
+        }
+        #expect(found.rows(for: owner).map(\.key) == ["two"])
     }
 
     @Test func `a side chat is behind only once the main chat was used after it`() throws {

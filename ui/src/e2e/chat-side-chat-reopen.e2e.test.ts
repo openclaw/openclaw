@@ -125,6 +125,7 @@ suite.define(() => {
 
   it("offers every side chat the Gateway found when the loaded list has none", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const oldest = side("oldest", "Oldest question", 30);
       const gateway = await installMockGateway(page, {
         sessionKey: parentKey,
         sessions,
@@ -133,7 +134,7 @@ suite.define(() => {
             cases: [
               {
                 match: { spawnedBy: parentKey, rowMode: "compact", limit: 200 },
-                response: list(sessions.slice(1)),
+                response: list([...sessions.slice(1), oldest]),
               },
               { match: {}, response: list(sessions.slice(0, 1)) },
             ],
@@ -148,6 +149,19 @@ suite.define(() => {
       await pick(page, "Older question");
       await expect.poll(() => sideDraftPane(page).count()).toBe(0);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      const items = page.getByRole("menuitem");
+      await page.locator(".side-chat-switcher__trigger:visible").last().click();
+      await items.filter({ hasText: "Oldest question" }).waitFor();
+      await gateway.emitGatewayEvent("sessions.changed", {
+        ...oldest,
+        archived: true,
+        agentId: "main",
+        sessionKey: oldest.key,
+        reason: "patch",
+      });
+      await expect.poll(() => items.filter({ hasText: "Oldest question" }).count()).toBe(0);
+      expect(await items.filter({ hasText: "Latest question" }).count()).toBe(1);
+      await page.keyboard.press("Escape");
       await gateway.emitGatewayEvent("sessions.changed", {
         ...side("latest", "Latest question", 10),
         archived: true,
@@ -205,7 +219,7 @@ suite.define(() => {
     });
   });
 
-  it("keeps the unsent text of two new side chats", async () => {
+  it("gives each pane its own unsent side chat back", async () => {
     await suite.withPage({ viewport: { width: 1800, height: 900 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns(sessions, 1),
@@ -213,40 +227,76 @@ suite.define(() => {
       await installMockGateway(page, { sessionKey: parentKey, sessions });
       await page.goto(new URL(controlUiSessionPath(sessions[1]!.key), suite.server.baseUrl).href);
       await expect.poll(() => visibleChats(page).count()).toBe(3);
-      const drafts = sideDraftPane(page).getByRole("textbox", {
-        name: "Chat composer",
-        exact: true,
+      const cell = (index: number) => {
+        const pane = page.locator("openclaw-chat-page .chat-split-view__cell").nth(index);
+        const input = pane
+          .getByRole("textbox", { name: "Chat composer", exact: true })
+          .filter({ visible: true });
+        return {
+          input,
+          create: async () => {
+            await input.click();
+            await pane.locator(".side-chat-switcher__new:visible").click();
+            await pane.locator("openclaw-pending-session-create").waitFor();
+          },
+          leave: async (title: string) => {
+            await input.click();
+            await pane.locator(".side-chat-switcher__trigger:visible").click();
+            await page.getByRole("menuitem").filter({ hasText: title }).click();
+            await expect
+              .poll(() => pane.locator("openclaw-pending-session-create").count())
+              .toBe(0);
+          },
+        };
+      };
+      const first = cell(1);
+      const second = cell(2);
+      await first.create();
+      await first.input.fill("First thought");
+      await second.create();
+      await second.input.fill("Second thought");
+      await first.leave("Older question");
+      await second.leave("Latest question");
+      await first.create();
+      await expect.poll(() => first.input.inputValue()).toBe("First thought");
+      await second.create();
+      await expect.poll(() => second.input.inputValue()).toBe("Second thought");
+    });
+  });
+
+  it("keeps a file that is still being prepared when you look at another side chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await page.addInitScript(() => {
+        FileReader.prototype.readAsDataURL = new Proxy(FileReader.prototype.readAsDataURL, {
+          apply: (read, reader, args) => {
+            Object.assign(window, { finishRead: () => Reflect.apply(read, reader, args) });
+          },
+        });
       });
-      const news = page.locator(".side-chat-switcher__new:visible");
-      await chatInputs(page).nth(1).click();
-      await news.first().click();
-      await drafts.first().fill("First thought");
-      await chatInputs(page).nth(2).click();
-      await news.last().click();
-      await expect.poll(() => drafts.count()).toBe(2);
-      await drafts.last().fill("Second thought");
-      const triggers = page.locator(".side-chat-switcher__trigger:visible");
-      for (const title of ["Latest question", "Older question"]) {
-        await triggers.last().click();
-        await page.getByRole("menuitem").filter({ hasText: title }).click();
-        await expect.poll(() => drafts.count()).toBe(title === "Latest question" ? 1 : 0);
-        if (title === "Latest question") {
-          await chatInputs(page).nth(1).click();
-          await triggers.first().click();
-          await page.getByRole("menuitem").filter({ hasText: "Older question" }).click();
-          await expect.poll(() => drafts.count()).toBe(0);
-          break;
-        }
-      }
-      await news.first().click();
-      await expect.poll(() => drafts.count()).toBe(1);
-      const first = await drafts.first().inputValue();
-      await chatInputs(page).nth(2).click();
-      await news.last().click();
-      await expect.poll(() => drafts.count()).toBe(2);
-      const both = await Promise.all([drafts.first().inputValue(), drafts.last().inputValue()]);
-      expect(first).not.toBe("");
-      expect(both.toSorted()).toEqual(["First thought", "Second thought"]);
+      const gateway = await installMockGateway(page, { sessionKey: parentKey, sessions });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await shown(page, "Latest question");
+      await newButton(page).click();
+      const pane = sideDraftPane(page);
+      const input = pane.getByRole("textbox", { name: "Chat composer", exact: true });
+      await input.fill("Read this");
+      await pane
+        .locator(".agent-chat__file-input")
+        .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Notes") });
+      await page.waitForFunction(() => "finishRead" in window);
+      await pick(page, "Older question");
+      await expect.poll(() => pane.count()).toBe(0);
+      await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+      await newButton(page).click();
+      await expect.poll(() => input.inputValue()).toBe("Read this");
+      await pane.getByText("notes.txt").first().waitFor();
+      await input.press("Enter");
+      const create = await gateway.waitForRequest("sessions.create");
+      expect(create.params).toMatchObject({
+        message: "Read this",
+        attachments: [expect.objectContaining({ fileName: "notes.txt" })],
+      });
     });
   });
 
@@ -277,15 +327,27 @@ suite.define(() => {
     });
   }
 
-  it("warns about old context when the main chat is not in the loaded list", async () => {
+  it("warns about old context and starts new when the main chat is not in the loaded list", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         sessionKey: sessions[2]!.key,
         sessions,
         methodResponses: { "sessions.list": list(sessions.slice(1)) },
       });
       await page.goto(new URL(controlUiSessionPath(sessions[2]!.key), suite.server.baseUrl).href);
       await page.getByText("The main chat has moved on.").waitFor();
+      await page.getByRole("button", { name: "Start new", exact: true }).click();
+      const input = sideDraftPane(page).getByRole("textbox", {
+        name: "Chat composer",
+        exact: true,
+      });
+      await input.fill("Fresh question");
+      await input.press("Enter");
+      const create = await gateway.waitForRequest("sessions.create");
+      expect(create.params).toMatchObject({
+        parentSessionKey: parentKey,
+        forkFrom: "last-completed",
+      });
     });
   });
 

@@ -74,6 +74,7 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
     }
     page.persist(setActivePane(next, paneId));
     pending({
+      id: newPaneId,
       visible: () => !page.narrow() || page.layout()?.activePaneId === newPaneId,
       selected: () => {
         const active = page.layout()?.activePaneId;
