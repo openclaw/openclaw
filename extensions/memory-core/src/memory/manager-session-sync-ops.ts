@@ -560,6 +560,12 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           !(recovery && (this.memoryFullRetryDirty || this.sessionsFullRetryDirty));
       } catch (error) {
         if (!(error instanceof MemoryBackgroundRebuildInterruptedError)) {
+          if (recovery && this.formatUpgradeRequested) {
+            this.markFailedFullReindexRetry({
+              memory: this.sources.has("memory"),
+              sessions: this.sources.has("sessions"),
+            });
+          }
           throw error;
         }
         interrupted = true;

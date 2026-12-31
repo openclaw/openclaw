@@ -470,6 +470,47 @@ describe("memory maintenance reindex backoff", () => {
     );
   }
 
+  it.each(["memory", "sessions"] as const)(
+    "waits out the backoff when %s change after a failed background upgrade",
+    async (source) => {
+      let manager;
+      if (source === "memory") {
+        manager = await baseline();
+        memoryIndexFixtureWriter(manager).exec(oldChunking);
+        await reviseMemory("first");
+      } else {
+        manager = await reopenOldSessionsIndex("openai", undefined, "Amethyst newer line.");
+      }
+      const settle = () =>
+        (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+      const time = clock();
+      const embedding = failEmbedding("provider outage");
+      expect(await manager.search(source === "memory" ? "zebra" : "amethyst")).not.toEqual([]);
+      await vi.waitFor(() => expect(manager.status().lastSyncError).toContain("provider outage"), {
+        timeout: 10_000,
+      });
+      await settle();
+      expect(embedding).toHaveBeenCalledTimes(1);
+
+      const syncEdit = async () => {
+        Reflect.set(manager, source === "memory" ? "dirty" : "sessionsDirty", true);
+        await manager.sync({ reason: source === "memory" ? "watch" : "session-delta" });
+      };
+      if (source === "memory") {
+        await reviseMemory("second");
+      }
+      time.now += 29_999;
+      await syncEdit();
+      expect(embedding).toHaveBeenCalledTimes(1);
+
+      fixture.provider.embedBatchPermanentFailure = null;
+      time.now += 1;
+      await syncEdit();
+      expect(embedding).toHaveBeenCalledTimes(2);
+      expect(manager.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
+    },
+  );
+
   it.each(["no search", "a search after the pause", "a search during the pause"] as const)(
     "resumes an upgrade paused by an agent turn only for a search: %s",
     async (trigger) => {
