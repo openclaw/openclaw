@@ -72,7 +72,7 @@ describe("console-stdio-transport", () => {
     expect(lines.slice(1)).toEqual(["line-2", "line-3"]);
   });
 
-  it("drains queued writes synchronously on exit and avoids torn output while a write is in flight", () => {
+  it("drains queued writes synchronously on exit and blocks late exit writes while a write is in flight", () => {
     const file = makeTempFile("drain.log");
     const fd = fs.openSync(file, "w");
     const onError = vi.fn();
@@ -96,23 +96,63 @@ describe("console-stdio-transport", () => {
       void writer.flush();
       writer.enqueue("queued-later\n");
       writer.drainSync();
+      writer.enqueue("late-exit-listener\n");
     } finally {
       fs.closeSync(inflightFd);
     }
     expect(fs.readFileSync(inflightFile, "utf8")).toBe("");
   });
 
+  it("restores a newline boundary and emits a JSON write-failure notice after a partial ENOSPC failure", async () => {
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+    const file = makeTempFile("enospc.log");
+    const fd = fs.openSync(file, "w");
+    let callCount = 0;
+    const enospc = Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    try {
+      const writer = createAsyncFdWriter(fd, {
+        maxBatchBytes: 16,
+        writeAsync: (targetFd, buffer, offset, length, position, cb) => {
+          callCount += 1;
+          if (callCount === 2) {
+            queueMicrotask(() => cb(enospc, 0));
+            return;
+          }
+          fs.write(targetFd, buffer, offset, length, position, cb);
+        },
+      });
+      writer.enqueue('{"msg":"0123456789abcdef"}\n');
+      await writer.flush();
+      writer.enqueue('{"msg":"recovered"}\n');
+      await writer.flush();
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    expect(lines[0]).toBe('{"msg":"01234567');
+    expect(JSON.parse(lines[1]!)).toMatchObject({
+      level: "warn",
+      message: "[openclaw] console output write failed (ENOSPC); dropped 1 batch",
+    });
+    expect(JSON.parse(lines[2]!)).toEqual({ msg: "recovered" });
+  });
+
   it("routes async EIO write failures to onError and drops remaining queued writes", async () => {
     const onError = vi.fn();
+    let writeCalls = 0;
     const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
     const writer = createAsyncFdWriter(1, {
+      maxBatchBytes: 6,
       onError,
       writeAsync: (_fd, _buf, _off, _len, _pos, cb) => {
+        writeCalls += 1;
         queueMicrotask(() => cb(eio, 0));
       },
     });
     writer.enqueue("first\n");
+    writer.enqueue("second\n");
     await writer.flush();
+    expect(writeCalls).toBe(1);
     expect(onError).toHaveBeenCalledWith(eio);
     expect(writer.hasPending()).toBe(false);
   });
@@ -173,5 +213,45 @@ describe("console-stdio-transport", () => {
     expect(idxRetrying).toBeGreaterThan(idxReady);
     expect(idxRecovered).toBeGreaterThan(idxRetrying);
     expect(idxCaptured).toBeGreaterThan(idxRecovered);
+  });
+
+  it("keeps preloaded custom Console bound methods writing to their configured sink", () => {
+    const outFile = makeTempFile("stdout.log");
+    const customFile = makeTempFile("custom-sink.log");
+    const outFd = fs.openSync(outFile, "w");
+    const script = `
+      import { Console } from "node:console";
+      import fs from "node:fs";
+      const customStream = fs.createWriteStream(${JSON.stringify(customFile)});
+      const customConsole = new Console(customStream);
+      console.log = customConsole.log;
+      const { enableConsoleCapture } = await import("./src/logging/console.ts");
+      const { setAsyncRegularFileConsoleEnabled } = await import("./src/logging/console-stdio-transport.ts");
+      const { setLoggerOverride } = await import("./src/logging/logger.ts");
+      setLoggerOverride({ level: "silent", consoleLevel: "info", consoleStyle: "compact" });
+      setAsyncRegularFileConsoleEnabled(true);
+      enableConsoleCapture();
+      console.log("first-custom");
+      console.log("second-custom");
+      await new Promise((resolve) => customStream.end(resolve));
+    `;
+    let result;
+    try {
+      result = spawnSync(
+        process.execPath,
+        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
+        {
+          cwd: process.cwd(),
+          stdio: ["ignore", outFd, "pipe"],
+          encoding: "utf8",
+          env: { ...process.env, VITEST: "" },
+        },
+      );
+    } finally {
+      fs.closeSync(outFd);
+    }
+    expect(result.status).toBe(0);
+    expect(fs.readFileSync(outFile, "utf8")).toBe("");
+    expect(fs.readFileSync(customFile, "utf8")).toBe("first-custom\nsecond-custom\n");
   });
 });
