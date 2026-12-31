@@ -306,12 +306,7 @@ export function prepareChatHistoryResponsePage(
         JSON.stringify([window.sessionId, window.source, window.historical, window.resetSeq]),
       ])
     : undefined;
-  const cursors = resolveChatHistoryPageCursors(
-    window,
-    capped,
-    normalized,
-    readPageMessageSequence(capped[0], window?.messageSequences),
-  );
+  const cursors = resolveChatHistoryPageCursors(window, capped, normalized);
   const hasOlder = window?.hasOlder || byteLimited;
   let candidateNextOffset: number | undefined;
   let hasMore: boolean | undefined;

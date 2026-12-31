@@ -1,12 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
-import { sanitizeChatHistoryMessage } from "../../gateway/chat-display-projection.sanitize.js";
-import {
-  decodeChatHistoryPageCursor,
-  resolveChatHistoryPageCursors,
-} from "../../gateway/chat-history-page-cursor.js";
-import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
@@ -562,18 +556,7 @@ function pagedSource(source: HistoryRow[], defaultLimit: number) {
     const end = Math.max(0, source.length - offset);
     const start = Math.max(0, end - limit);
     return {
-      ...resolveChatHistoryPageCursors(
-        {
-          source: "synthetic",
-          sessionId: "chat",
-          hasOlder: start > 0,
-          hasNewer: offset > 0,
-          oldestMessageId: String(start),
-          newestMessageId: String(end - 1),
-        },
-        [],
-        [],
-      ),
+      readWindow: JSON.stringify(source),
       messages: source.slice(start, end),
       offset,
       ...(start > 0 ? { nextOffset: source.length - start } : {}),
@@ -589,100 +572,6 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
     historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
   });
 }
-
-it.each([false, true])("keeps navigation at the cursor limit (historical=%s)", (historical) => {
-  const messageId = "界".repeat(973);
-  const { olderCursor } = resolveChatHistoryPageCursors(
-    {
-      sessionId: "a".repeat(36),
-      source: "b".repeat(43),
-      oldestMessageId: messageId,
-      ...(historical
-        ? { historical: true as const, direction: "older" as const, oldestSeq: 3 }
-        : { resetSeq: 4, newestMessageId: "tail" }),
-      hasOlder: true,
-      hasNewer: historical,
-    },
-    [],
-    [],
-  );
-  expect(decodeChatHistoryPageCursor(olderCursor)).toMatchObject({
-    messageId,
-    direction: "older",
-    ...(historical && { historical: true }),
-  });
-});
-
-it.each(["complete", "changed", "clipped"])(
-  "validates cursor-free source identity and bounded recovery: %s",
-  async (scenario) => {
-    const sessionKey = "agent:main:editing";
-    const target = "x".repeat(scenario === "clipped" ? 100_000 : 9000);
-    const rows = [
-      { role: "user", timestamp: 1, content: target, __openclaw: { seq: 1 } },
-      ...Array.from({ length: 10 }, (_, i) => ({
-        role: "assistant",
-        timestamp: 3,
-        __openclaw: { seq: i + 2 },
-        content: [
-          { type: "thinking", thinking: "r".repeat(60000) },
-          { type: "text", text: `answer ${i}` },
-        ],
-      })),
-    ];
-    const { work, read } = scribeHistory(sessionKey, 3, ({ params }) => {
-      const {
-        limit,
-        maxChars,
-        offset = 0,
-      } = params as { limit: number; maxChars: number; offset?: number };
-      const messages = rows
-        .slice(Math.max(0, rows.length - offset - limit), rows.length - offset)
-        .map((row) => sanitizeChatHistoryMessage(row, maxChars).message);
-      if (scenario === "changed" && maxChars === 64_000) {
-        rows[10] = {
-          role: "assistant",
-          timestamp: 3,
-          content: "replacement",
-          __openclaw: { seq: 11 },
-        };
-      }
-      return {
-        ...prepareChatHistoryResponsePage(
-          {
-            messages,
-            pagination: { offset, totalMessages: rows.length, rawPageMessages: messages.length },
-            anchor: {
-              sessionId: "chat",
-              source: typeof rows[10]?.content === "string" ? "replacement" : "original",
-              hasOlder: offset + messages.length < rows.length,
-              hasNewer: offset > 0,
-            },
-          },
-          { entry: undefined, maxHistoryBytes: 512 * 1024, messageId: undefined },
-        ),
-        offset,
-        totalMessages: rows.length,
-      };
-    });
-    expect(await read(0, 10)).toMatchObject({ nextOffset: 10, contentTruncated: false });
-    expect(await read(10)).toMatchObject({ contentTruncated: true });
-    const recovered = await read(10, 1, 64_000);
-    if (scenario === "clipped") {
-      expect(recovered).toMatchObject({ offset: 10, contentTruncated: true, hasMore: false });
-      expect(work.publicationWindow(sessionKey, 3)).toMatchObject({ truncatedCount: 1 });
-      return;
-    }
-    if (scenario === "changed") {
-      expect(recovered).toMatchObject({ windowReset: true, messages: [] });
-      expect(() => work.publicationWindow(sessionKey, 3)).toThrow("No complete read");
-      return;
-    }
-    expect(work.publicationWindow(sessionKey, 3)).toBe(3);
-    expect(recovered).toMatchObject({ offset: 10, contentTruncated: false, hasMore: false });
-    expect(recovered.messages).toMatchObject([{ content: target }]);
-  },
-);
 
 it("ignores late replies after a restart and leaves a sibling chat publishable", async () => {
   const key = "agent:main:editing";

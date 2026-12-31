@@ -15,20 +15,10 @@ const cursorSchema = z.object({
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
   direction: z.enum(["older", "newer"]),
-  resetSeq: z.number().int().nonnegative().optional(),
   tailId: z.string().min(1).max(1024).optional(),
-  seq: z.number().int().positive().optional(),
 });
 const encodedCursorSchema = z.union([
   cursorSchema,
-  cursorSchema
-    .omit({ historical: true, direction: true })
-    .extend({ nav: cursorSchema.shape.direction })
-    .transform(({ nav, ...anchor }) => ({
-      ...anchor,
-      direction: nav,
-      navigationOnly: true as const,
-    })),
   cursorSchema
     .omit({ historical: true, direction: true })
     .extend({ history: cursorSchema.shape.direction })
@@ -43,9 +33,8 @@ export function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): stri
   if (!cursorSchema.safeParse(cursor).success) {
     return undefined;
   }
-  const { historical, navigationOnly, direction, ...anchor } = cursor;
-  const key = historical ? "history" : navigationOnly ? "nav" : "direction";
-  const payload = { ...anchor, [key]: direction };
+  const { historical, direction, ...anchor } = cursor;
+  const payload = historical ? { ...anchor, history: direction } : { ...anchor, direction };
   const encoded = PREFIX + Buffer.from(JSON.stringify(payload)).toString("base64url");
   return encoded.length <= MAX_CURSOR_CHARS ? encoded : undefined;
 }
@@ -96,7 +85,6 @@ export function resolveChatHistoryPageCursors(
   anchor: ChatHistoryPageAnchor | undefined,
   capped: unknown[],
   original: unknown[],
-  firstCappedSeq?: number,
 ): Pick<ChatHistoryResponsePage, "olderCursor" | "newerCursor"> {
   if (!anchor) {
     return {};
@@ -105,30 +93,14 @@ export function resolveChatHistoryPageCursors(
   const cappedOlder = capped.length > 0 && firstCapped !== readChatHistoryMessageId(original[0]);
   const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
-  const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) => {
-    const navigation: ChatHistoryPageCursor = {
+  const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) =>
+    encodeChatHistoryPageCursor({
       sessionId: anchor.sessionId,
       source: anchor.source,
       ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,
-    };
-    const learningCursor = {
-      ...navigation,
-      ...(!anchor.historical && { resetSeq: anchor.resetSeq }),
-      ...(direction === "older" && anchor.direction === "older"
-        ? { seq: cappedOlder ? firstCappedSeq : anchor.oldestSeq }
-        : {}),
-    };
-    const tailId =
-      anchor.tailId ??
-      (direction === "older" && !anchor.hasNewer ? anchor.newestMessageId : undefined);
-    return (
-      (tailId ? encodeChatHistoryPageCursor({ ...learningCursor, tailId }) : undefined) ??
-      encodeChatHistoryPageCursor(learningCursor) ??
-      encodeChatHistoryPageCursor({ ...navigation, navigationOnly: true })
-    );
-  };
+    });
   return {
     ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),
     ...(newest &&

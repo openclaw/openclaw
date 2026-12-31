@@ -220,6 +220,9 @@ export async function readChatHistoryPageKernel(
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
       messages: await attachReplyMessages(projected),
+      ...(direction === "older" && oldestSeq !== undefined
+        ? { pagination: { offset: readPage.offset, totalMessages: readPage.totalMessages, rawPageMessages: cursorMessages.length } }
+        : {}),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
         ? {
@@ -227,12 +230,10 @@ export async function readChatHistoryPageKernel(
               sessionId,
               source,
               ...(readPage.historical ? { historical: true } : {}),
-              tailId: params.pageCursor?.tailId,
               direction,
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,
               oldestMessageId: readChatHistoryMessageId(cursorMessages[0]),
-              oldestSeq,
               resetSeq: readPage.readWindow?.latestResetRawSeq ?? undefined,
               newestMessageId: readChatHistoryMessageId(cursorMessages.at(-1)),
             },

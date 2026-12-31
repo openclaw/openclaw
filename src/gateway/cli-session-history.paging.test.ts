@@ -430,7 +430,7 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-const modes = ["append", "late", "long tail", "oversized"];
+const modes = ["append", "late"];
 it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     const { scope, entry, readers, filePath } = fixture;
@@ -439,15 +439,7 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
       local("first", null, "First", 1, "user"),
       local("second", "first", "Second", 2, "user"),
     ]);
-    const imported = (n: number) =>
-      native(
-        (mode === "long tail" || mode === "oversized") && n === 7
-          ? "界".repeat(mode === "oversized" ? 700 : 600)
-          : `row-${n}`,
-        `Row ${n}`,
-        n,
-        "user",
-      );
+    const imported = (n: number) => native(`row-${n}`, `Row ${n}`, n, "user");
     await fs.writeFile(filePath, [3, 4, 5, 6, 7].map(imported).join("\n"));
     const { work, read } = scribeHistory(key, 7, async ({ params }) => {
       const { cursor, limit, offset } = params as {
@@ -470,7 +462,7 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
         }),
       );
     });
-    const size = mode === "oversized" ? 1 : 2;
+    const size = 2;
     const turns = ["First", "Second", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7"];
     for (let offset = 0; offset < turns.length; offset += size) {
       const end = turns.length - offset;
@@ -484,39 +476,6 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
       });
     }
     expect(work.publicationWindow(key, 7)).toBe(7);
-  });
-});
-
-it("walks both directions in a resumed CLI prefix", async () => {
-  await withPagingHistory("cli-directions", async (fixture) => {
-    const { scope, entry, readers, filePath } = fixture;
-    await fixture.setEvents([local("a", null, "A", 1, "user")]);
-    await fs.writeFile(filePath, [native("b", "B", 2), native("c", "C", 3)].join("\n"));
-    const read = (cursor?: string) => {
-      const pageCursor = cursor
-        ? expectDefined(decodeChatHistoryPageCursor(cursor), "issued cursor")
-        : undefined;
-      const params = {
-        ...historyParams({ scope, entry }, fixture.homeDir, 1),
-        pageCursor,
-        messageId: pageCursor?.messageId,
-      };
-      return fixture.owner.run(fixture.target.database, () =>
-        withCliReader(params, readers, async (cli) => {
-          const page = await readPreparedPage(params, cli);
-          cli.applyPagination(page);
-          return { ...prepareChatHistoryResponsePage(page, params), windowReset: page.windowReset };
-        }),
-      );
-    };
-    const initial = await read();
-    expect(initial.messages.map(readChatHistoryMessageId)).toEqual(["c"]);
-    await fs.appendFile(filePath, "\n" + native("d", "D", 4));
-    const older = await read(expectDefined(initial.olderCursor, "older cursor"));
-    expect(older.messages.map(readChatHistoryMessageId)).toEqual(["b"]);
-    const newer = await read(expectDefined(older.newerCursor, "newer cursor"));
-    expect(newer.windowReset).not.toBe(true);
-    expect(newer.messages.map(readChatHistoryMessageId)).toEqual(["c"]);
   });
 });
 

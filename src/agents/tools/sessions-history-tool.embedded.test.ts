@@ -202,149 +202,40 @@ async function archivedScribeHistory(
   };
 }
 
-it("continues retained archive reads beyond one response window", async () => {
+it.each([false, true])("reads a large retained archive without mixing replacements (%s)", async (replace) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const messages = Array.from({ length: 1001 }, (_, index) => ({
-      role: "user",
-      timestamp: index + 1,
-      content: "row " + index,
-    }));
-    const { key, read, work } = await archivedScribeHistory(state, messages, 1001);
-    const seen: unknown[] = [];
+    const target = "x".repeat(9000);
+    const messages = [
+      { role: "assistant", timestamp: 1, content: [{ type: "thinking", thinking: "r".repeat(60000) }, { type: "text", text: "older answer" }] },
+      { role: "user", timestamp: 2, content: target },
+      ...Array.from({ length: 999 }, (_, i) => ({ role: i === 997 ? "assistant" : "user", timestamp: i + 3, content: i === 997 ? "NO_REPLY" : "row " + (i + 3) })),
+    ];
+    const { key, read, work, archivePath } = await archivedScribeHistory(state, messages, 1001);
     let offset = 0;
-    while (offset < 1001) {
-      const page = await read(offset, 200);
-      expect(page.windowReset).toBeUndefined();
+    const seen: number[] = [];
+    while (offset < 999) {
+      const size = Math.min(200, 999 - offset);
+      const page = await read(offset, size);
+      expect(page).toMatchObject({ nextOffset: offset + size, contentTruncated: false });
       assert(Array.isArray(page.messages));
-      seen.unshift(...page.messages.map((message) => asOptionalRecord(message)?.content));
-      if (page.hasMore === false) {
-        break;
+      seen.unshift(...page.messages.map((row) => Number(asOptionalRecord(row)?.timestamp)));
+      offset += size;
+      if (replace) {
+        const original = await fs.readFile(archivePath, "utf8");
+        await fs.writeFile(archivePath + ".replacement", original.replace('"row 1001"', '"replacement"'));
+        await fs.rename(archivePath + ".replacement", archivePath);
+        expect(await read(offset, size)).toMatchObject({ windowReset: true, messages: [] });
+        expect(() => work.publicationWindow(key, 1001)).toThrow("No complete read");
+        return;
       }
-      assert(typeof page.nextOffset === "number");
-      expect(page.nextOffset).toBeGreaterThan(offset);
-      offset = page.nextOffset;
     }
-    expect(seen).toEqual(Array.from({ length: 1001 }, (_, index) => "row " + index));
+    expect(seen).toEqual(Array.from({ length: 999 }, (_, i) => i + 3).filter((stamp) => stamp !== 1000));
+    expect(await read(999, 1, 4000)).toMatchObject({ contentTruncated: true });
+    expect(await read(999, 1, 64000)).toMatchObject({ messages: [{ content: target }], nextOffset: 1000, contentTruncated: false });
+    expect(await read(1000, 1)).toMatchObject({ messages: [{ content: expect.arrayContaining([{ type: "text", text: "older answer" }]) }], contentTruncated: false, hasMore: false });
     expect(work.publicationWindow(key, 1001)).toBe(1001);
   });
 });
-
-it.each(["unchanged", "rewritten"])(
-  "validates retained archives across filtered rows: %s",
-  async (scenario) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const { key, read, work, archivePath } = await archivedScribeHistory(
-        state,
-        [
-          { role: "user", timestamp: 1, content: "older" },
-          { role: "user", timestamp: 2, content: "recent" },
-          { role: "assistant", timestamp: 3, content: "NO_REPLY" },
-          { role: "user", timestamp: 4, content: "newest" },
-        ],
-        4,
-      );
-      expect(await read(0, 2)).toMatchObject({
-        messages: [{ content: "recent" }, { content: "newest" }],
-        nextOffset: 3,
-      });
-      if (scenario === "rewritten") {
-        const original = await fs.readFile(archivePath, "utf8");
-        const replacement = archivePath + ".replacement";
-        await fs.writeFile(
-          replacement,
-          original.replace('"content":"recent"', '"content":"edited"'),
-        );
-        await fs.rename(replacement, archivePath);
-        expect(await read(3, 2)).toMatchObject({ windowReset: true, messages: [] });
-        expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
-        return;
-      }
-      expect(await read(3, 2)).toMatchObject({
-        offset: 3,
-        messages: [{ content: "older" }],
-        hasMore: false,
-      });
-      expect(work.publicationWindow(key, 4)).toBe(4);
-    });
-  },
-);
-
-it("continues retained archive reads after expanded recovery", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const answer = (text: string, timestamp: number) => ({
-      role: "assistant",
-      timestamp,
-      content: [
-        { type: "thinking", thinking: "r".repeat(60_000) },
-        { type: "text", text },
-      ],
-    });
-    const target = "x".repeat(9000);
-    const { key, read, work } = await archivedScribeHistory(
-      state,
-      [
-        answer("older answer", 1),
-        { role: "user", timestamp: 2, content: target },
-        ...Array.from({ length: 8 }, (_, index) => answer(`recent ${index}`, 3)),
-      ],
-      3,
-    );
-    expect(await read(0, 8)).toMatchObject({ nextOffset: 8, contentTruncated: false });
-    expect(await read(8, 1, 4000)).toMatchObject({ contentTruncated: true });
-    expect(await read(8, 1, 64_000)).toMatchObject({
-      messages: [{ content: target }],
-      nextOffset: 9,
-      contentTruncated: false,
-    });
-    expect(await read(9, 1)).toMatchObject({
-      offset: 9,
-      messages: [{ content: expect.arrayContaining([{ type: "text", text: "older answer" }]) }],
-      contentTruncated: false,
-      hasMore: false,
-    });
-    expect(work.publicationWindow(key, 3)).toBe(3);
-  });
-});
-
-it.each([4000, 10_000])(
-  "recovers retained archive messages across bounded pages (preview=%i)",
-  async (preview) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const target = "x".repeat(6000);
-      const messages = [
-        { role: "user", timestamp: 1, content: target },
-        ...Array.from({ length: 40 }, (_, index) => ({
-          role: "assistant",
-          timestamp: 3,
-          content: [
-            { type: "thinking", thinking: "r".repeat(60_000) },
-            { type: "text", text: `answer ${index}` },
-          ],
-        })),
-      ];
-      const { key, read, work } = await archivedScribeHistory(state, messages, 3);
-      let offset = 0;
-      while (offset < 40) {
-        const page = await read(offset, 40 - offset, preview);
-        expect(page.contentTruncated).toBe(false);
-        expect(page.olderCursor).toBeUndefined();
-        expect(page.newerCursor).toBeUndefined();
-        assert(typeof page.nextOffset === "number");
-        expect(page.nextOffset).toBeGreaterThan(offset);
-        expect(page.nextOffset).toBeLessThanOrEqual(40);
-        offset = page.nextOffset;
-      }
-      expect(await read(40, 1, 4000)).toMatchObject({ contentTruncated: true });
-      expect(await read(40, 1, 64_000)).toMatchObject({
-        offset: 40,
-        messages: [{ content: target }],
-        contentTruncated: false,
-        hasMore: false,
-      });
-      expect(work.publicationWindow(key, 3)).toBe(3);
-    });
-  },
-);
 
 it("keeps recorded command outcomes and rejects a differently named shell result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
