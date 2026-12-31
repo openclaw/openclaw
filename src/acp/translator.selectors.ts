@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { isDeepStrictEqual } from "node:util";
 import type { AcpSession } from "@openclaw/acp-core/types";
 import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
 import type { AgentsListResult } from "../../packages/gateway-protocol/src/index.js";
@@ -26,7 +26,10 @@ function availableModels({ models }: ModelsListResult) {
 
 export class SessionSelectors {
   private readonly drafts = new WeakSet<AcpSession>();
-  private readonly controls = new WeakMap<AcpSession, SessionConfigOption[]>();
+  private readonly published = new WeakMap<
+    AcpSession,
+    Pick<SessionSnapshot, "configOptions" | "modelRef">
+  >();
   constructor(private readonly gateway: GatewayClient) {}
 
   allowAgentSelection(session: AcpSession) {
@@ -35,20 +38,19 @@ export class SessionSelectors {
 
   pin(session: AcpSession) {
     if (!this.drafts.delete(session)) {
-      return;
+      return undefined;
     }
-    const options = this.controls.get(session);
-    if (options?.some((o) => o.id === "agent")) {
-      const pinned = options.filter((o) => o.id !== "agent");
-      this.controls.set(session, pinned);
-      return pinned;
+    const previous = this.published.get(session);
+    if (previous?.configOptions.some((o) => o.id === "agent")) {
+      previous.configOptions = previous.configOptions.filter((o) => o.id !== "agent");
+      return previous.configOptions;
     }
     return undefined;
   }
 
   private async agents(session: AcpSession) {
     if (!this.drafts.has(session)) {
-      return;
+      return undefined;
     }
     const { agents, defaultId } = await this.gateway.request<AgentsListResult>("agents.list", {});
     const currentValue = /^agent:([^:]+):/u.exec(session.sessionKey)?.[1] ?? defaultId;
@@ -82,27 +84,50 @@ export class SessionSelectors {
       snapshot.modelRef ? this.models(session).catch(() => []) : [],
     ]);
     const currentValue = snapshot.modelRef;
-    if (currentValue && models.some((m) => m.value === currentValue)) {
+    if (currentValue && models.length > 0) {
       snapshot.configOptions.unshift({
         type: "select",
         id: "model",
         category: "model",
         name: "Model",
         currentValue,
+        ...(!models.some((m) => m.value === currentValue)
+          ? { description: `Current automatic model: ${currentValue}` }
+          : {}),
         options: models,
       });
     }
     if (agent && this.drafts.has(session)) {
       snapshot.configOptions.unshift(agent);
     }
-    this.controls.set(session, snapshot.configOptions);
+    this.published.set(session, {
+      modelRef: snapshot.modelRef,
+      configOptions: snapshot.configOptions,
+    });
+  }
+
+  async refreshAfterPrompt(session: AcpSession, snapshot: SessionSnapshot) {
+    const previous = this.published.get(session);
+    if (!previous || !snapshot.modelRef) {
+      return false;
+    }
+    if (previous.modelRef !== snapshot.modelRef) {
+      await this.refresh(session, snapshot);
+      return true;
+    }
+    const model = previous.configOptions.find((option) => option.id === "model");
+    if (model) {
+      snapshot.configOptions.unshift(model);
+    }
+    if (isDeepStrictEqual(previous.configOptions, snapshot.configOptions)) {
+      return false;
+    }
+    previous.configOptions = snapshot.configOptions;
+    return true;
   }
 
   async validate(session: AcpSession, id: string, value: string | boolean) {
-    const option = this.controls.get(session)?.find((o) => o.id === id);
-    if (id === "thought_level" && !option) {
-      return;
-    }
+    const option = this.published.get(session)?.configOptions.find((o) => o.id === id);
     if (
       typeof value !== "string" ||
       option?.type !== "select" ||

@@ -89,6 +89,7 @@ export function persistSessionPatchModelSelection(params: {
   targetAgentId: string;
 }): void {
   if (
+    params.patch.modelSelectionScope === "session" ||
     isSessionStatusModelPatchOrigin() ||
     typeof params.patch.model !== "string" ||
     params.patch.sandboxMode !== undefined ||

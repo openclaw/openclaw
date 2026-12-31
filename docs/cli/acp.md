@@ -72,7 +72,7 @@ Each ACP session maps to one Gateway session key. By default the bridge creates 
 
 Clients that support ACP `configOptions` can choose an agent before the first prompt when the Gateway lists multiple agents. Changing agents starts a fresh isolated Gateway session in the requested directory. It does not carry over the previous session's history or overrides. Loaded, resumed, and explicitly routed sessions keep their agent.
 
-The `model` selector lists available models for the session when the Gateway reports the current model and catalog. After changing models, use the returned `thought_level` choices for reasoning effort. `reasoning_level` controls visibility instead. Clients that ignore these controls keep the Gateway defaults.
+The `model` selector offers permitted alternatives even when the current model is automatic-only. A selection changes only this session, not the agent or global default. After changing models, use the updated `thought_level` choices for reasoning effort. `reasoning_level` controls visibility instead. Clients that ignore these controls keep the Gateway defaults.
 
 Use an agent-scoped key to choose the agent:
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type {
   AgentContext,
   CancelNotification,
@@ -34,6 +35,7 @@ import {
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
 import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
+import type { SessionSelectors } from "./translator.selectors.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
@@ -84,6 +86,7 @@ export class AcpTranslatorPromptStream {
     private readonly sessionStore: AcpSessionStore,
     private readonly sessionUpdates: AcpTranslatorSessionUpdates,
     private readonly sessionState: AcpTranslatorSessionState,
+    private readonly selectors: SessionSelectors,
     readonly approvalRelays: Map<string, AcpPendingApprovalRelay>,
     private readonly log: (msg: string) => void,
   ) {
@@ -428,6 +431,21 @@ export class AcpTranslatorPromptStream {
     try {
       if (!this.ownsPromptAdmission(admission)) {
         return { stopReason: "cancelled" };
+      }
+      const controls = this.selectors.pin(session);
+      if (controls) {
+        await Promise.race([
+          this.sessionUpdates
+            .emit({
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "config_option_update", configOptions: controls },
+            })
+            .then(() => nextTurn()),
+          admission.closure.promise,
+        ]);
+        if (!this.ownsPromptAdmission(admission)) {
+          return { stopReason: "cancelled" };
+        }
       }
       if (session.abortController || this.pendingPrompts.has(params.sessionId)) {
         await Promise.race([
@@ -805,6 +823,11 @@ export class AcpTranslatorPromptStream {
     try {
       const sessionSnapshot = await this.sessionState.getSnapshot(pending.sessionKey);
       try {
+        const current = this.sessionStore.getSession(sessionId);
+        const includeControls =
+          current?.sessionKey === pending.sessionKey &&
+          stopReason === "end_turn" &&
+          (await this.selectors.refreshAfterPrompt(current, sessionSnapshot));
         await this.sessionState.sendSnapshotUpdate(
           {
             sessionId,
@@ -813,7 +836,7 @@ export class AcpTranslatorPromptStream {
           },
           sessionSnapshot,
           {
-            includeControls: false,
+            includeControls,
             record: true,
             runId: pending.idempotencyKey,
           },

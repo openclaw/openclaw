@@ -378,6 +378,32 @@ it("changes the session model without authorizing an agent to redirect a queued 
 
 describe("sessions.patch sticky model persistence", () => {
   it.each(["agent", "global"] as const)(
+    "keeps an explicitly session-only model local with %s defaults",
+    async (scope) => {
+      cfg.agents!.defaults!.modelSelectionScope = scope;
+      const key = `agent:main:acp-bridge:picker-${scope}`;
+      const other = `agent:main:acp-bridge:other-${scope}`;
+      await seedSession(key, { sessionId: "picker" });
+      await seedSession(other, { sessionId: "other" });
+      const before = readSession(other);
+      const defaults = structuredClone(cfg.agents);
+      expect(
+        (
+          await patchSession({
+            key,
+            model: "anthropic/claude-sonnet-4-6",
+            modelSelectionScope: "session",
+          })
+        )[0],
+      ).toBe(true);
+      expect(readSession(key)?.modelOverride).toBe("claude-sonnet-4-6");
+      expect(readSession(other)).toEqual(before);
+      expect(cfg.agents).toEqual(defaults);
+      expect(effects.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+      expect(persistedConfig).toBeUndefined();
+    },
+  );
+  it.each(["agent", "global"] as const)(
     "keeps sandbox recovery local with %s defaults",
     async (scope) => {
       cfg.agents!.defaults!.modelSelectionScope = scope;

@@ -35,11 +35,13 @@ export type GatewaySessionPresentationRow = Pick<
   | "derivedTitle"
   | "updatedAt"
   | "thinkingLevel"
+  | "effectiveThinkingLevel"
   | "fastMode"
   | "effectiveFastMode"
   | "modelProvider"
   | "model"
   | "thinkingLevels"
+  | "thinkingDefault"
   | "verboseLevel"
   | "traceLevel"
   | "reasoningLevel"
@@ -96,7 +98,18 @@ export function buildSessionPresentation(params: {
   const availableLevelIds: string[] = row.thinkingLevels?.map((level) => level.id) ?? [
     ...BASE_THINKING_LEVELS,
   ];
-  const currentModeId = normalizeOptionalString(row.thinkingLevel) || "adaptive";
+  const requested =
+    params.overrides?.thinkingLevel ??
+    row.effectiveThinkingLevel ??
+    normalizeOptionalString(row.thinkingLevel) ??
+    row.thinkingDefault ??
+    "adaptive";
+  const currentModeId =
+    row.thinkingLevels?.length && !availableLevelIds.includes(requested)
+      ? row.thinkingDefault && availableLevelIds.includes(row.thinkingDefault)
+        ? row.thinkingDefault
+        : availableLevelIds[0]!
+      : requested;
   const currentFastMode = normalizeFastMode(row.effectiveFastMode ?? row.fastMode) ?? false;
   if (!availableLevelIds.includes(currentModeId)) {
     availableLevelIds.push(currentModeId);

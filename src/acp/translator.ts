@@ -111,6 +111,7 @@ const loadAcpSdkModule = createLazyRuntimeModule(() => import("@agentclientproto
 
 export class AcpGatewayAgent {
   private readonly selectors: SessionSelectors;
+  private readonly closing = new WeakSet<AcpSession>();
   private readonly configuring = new WeakSet<AcpSession>();
   private readonly sessionUpdates: AcpTranslatorSessionUpdates;
   private readonly promptStream: AcpTranslatorPromptStream;
@@ -148,6 +149,7 @@ export class AcpGatewayAgent {
       this.sessionUpdates,
       this.log,
     ));
+    this.selectors = new SessionSelectors(gateway);
     this.promptStream = new AcpTranslatorPromptStream(
       connection,
       gateway,
@@ -155,6 +157,7 @@ export class AcpGatewayAgent {
       sessionStore,
       this.sessionUpdates,
       sessionState,
+      this.selectors,
       this.approvalRelays,
       this.log,
     );
@@ -170,16 +173,8 @@ export class AcpGatewayAgent {
         { min: 1_000 },
       ),
     });
-    this.selectors = new SessionSelectors(gateway);
     this.prompt = async (params) => {
-      const session = this.requireSession(params.sessionId);
-      const controls = this.selectors.pin(session);
-      if (controls) {
-        await this.sessionUpdates.emit({
-          sessionId: params.sessionId,
-          update: { sessionUpdate: "config_option_update", configOptions: controls },
-        });
-      }
+      this.requireSession(params.sessionId);
       return this.promptStream.prompt(params);
     };
     this.cancel = this.promptStream.cancel.bind(this.promptStream);
@@ -446,11 +441,16 @@ export class AcpGatewayAgent {
   };
 
   readonly closeSession = async (params: CloseSessionRequest): Promise<CloseSessionResponse> => {
-    const session = this.requireSession(params.sessionId);
+    const session = this.requireSession(params.sessionId, true);
+    this.closing.add(session);
     this.selectors.pin(session);
-    await this.promptStream.cancelSessionWork(session);
-    await this.promptStream.releaseSessionMessages(params.sessionId);
-    this.sessionStore.deleteSession(params.sessionId);
+    try {
+      await this.promptStream.cancelSessionWork(session);
+      await this.promptStream.releaseSessionMessages(params.sessionId);
+      this.sessionStore.deleteSession(params.sessionId);
+    } finally {
+      this.closing.delete(session);
+    }
     this.log(`closeSession: ${params.sessionId}`);
     return {};
   };
@@ -472,15 +472,12 @@ export class AcpGatewayAgent {
         key: session.sessionKey,
         thinkingLevel: params.modeId,
       });
+      this.assertOpen(session);
       this.log(`setSessionMode: ${session.sessionId} -> ${params.modeId}`);
       const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey, {
         thinkingLevel: params.modeId,
       });
-      await this.selectors.refresh(session, sessionSnapshot);
-      await this.sessionState.sendSnapshotUpdate(session, sessionSnapshot, {
-        includeControls: true,
-        record: true,
-      });
+      await this.publishControls(session, sessionSnapshot);
     } catch (err) {
       this.log(`setSessionMode error: ${String(err)}`);
       throw err instanceof Error ? err : new Error(String(err));
@@ -501,8 +498,9 @@ export class AcpGatewayAgent {
         configId === "agent"
           ? { overrides: {}, patch: undefined }
           : this.sessionState.resolveConfigPatch(configId, value);
-      if (configId === "agent" || configId === "model" || configId === "thought_level") {
+      if (configId === "agent" || configId === "model") {
         const switchAgent = await this.selectors.validate(session, configId, value);
+        this.assertOpen(session);
         if (switchAgent) {
           this.enforceSessionCreateRateLimit("newSession");
           const key = `agent:${value}:acp-bridge:${randomUUID()}`;
@@ -511,14 +509,20 @@ export class AcpGatewayAgent {
             key,
             cwd: session.cwd,
           });
+          this.assertOpen(session);
           if (created?.key !== key) {
             throw new Error("Gateway did not create the requested agent session");
           }
-          await this.openSession({
-            sessionId: session.sessionId,
-            sessionKey: key,
-            cwd: session.cwd,
-          });
+          await this.openSession(
+            {
+              sessionId: session.sessionId,
+              sessionKey: key,
+              cwd: session.cwd,
+            },
+            false,
+            session,
+          );
+          this.assertOpen(session);
           await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
         }
       }
@@ -528,6 +532,7 @@ export class AcpGatewayAgent {
           ...sessionPatch.patch,
         });
       }
+      this.assertOpen(session);
       this.log(
         `setSessionConfigOption: ${session.sessionId} -> ${params.configId}=${params.value}`,
       );
@@ -535,11 +540,7 @@ export class AcpGatewayAgent {
         session.sessionKey,
         sessionPatch.overrides,
       );
-      await this.selectors.refresh(session, sessionSnapshot);
-      await this.sessionState.sendSnapshotUpdate(session, sessionSnapshot, {
-        includeControls: true,
-        record: true,
-      });
+      await this.publishControls(session, sessionSnapshot);
       return {
         configOptions: sessionSnapshot.configOptions,
       };
@@ -550,6 +551,16 @@ export class AcpGatewayAgent {
       this.configuring.delete(session);
     }
   };
+
+  private async publishControls(session: AcpSession, snapshot: SessionSnapshot) {
+    this.assertOpen(session);
+    await this.selectors.refresh(session, snapshot);
+    this.assertOpen(session);
+    await this.sessionState.sendSnapshotUpdate(session, snapshot, {
+      includeControls: true,
+      record: true,
+    });
+  }
 
   private async publishSessionSnapshot(
     session: AcpSession,
@@ -566,12 +577,19 @@ export class AcpGatewayAgent {
     return { configOptions, modes };
   }
 
-  private requireSession(sessionId: string) {
+  private assertOpen(session: AcpSession) {
+    if (this.closing.has(session) || this.sessionStore.getSession(session.sessionId) !== session) {
+      throw new Error("Session closed during configuration");
+    }
+  }
+
+  private requireSession(sessionId: string, allowConfiguring = false) {
     const session = this.sessionStore.getSession(sessionId);
     if (!session) {
       throw new Error(`Session ${sessionId} not found`);
     }
-    if (this.configuring.has(session)) {
+    this.assertOpen(session);
+    if (!allowConfiguring && this.configuring.has(session)) {
       throw new Error("Session configuration change in progress");
     }
     return session;
@@ -580,6 +598,7 @@ export class AcpGatewayAgent {
   private async openSession(
     params: Parameters<AcpSessionStore["createSession"]>[0] & { sessionId: string },
     canCreateExplicit = false,
+    rebind?: AcpSession,
   ) {
     try {
       await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
@@ -596,6 +615,9 @@ export class AcpGatewayAgent {
       await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
     }
     try {
+      if (rebind) {
+        this.assertOpen(rebind);
+      }
       return this.sessionStore.createSession(params);
     } catch (err) {
       await this.promptStream.releaseSessionMessages(params.sessionId);
