@@ -1,0 +1,125 @@
+import { createHash, randomUUID } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { it } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCatalogCodeModeHarness, resultDetails, resetCodeModeTestState } from "../agents/code-mode.test-support.js";
+import { clearToolSearchCatalog } from "../agents/tool-search.js";
+import { createAgentsWaitTool } from "../agents/tools/agents-wait-tool.js";
+import { resolveSubagentCompletionResultText } from "../agents/subagents/completion/subagent-completion-result.js";
+import { registerSubagentRun, startQueuedSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
+import { readSubagentRun } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { emitAgentEventIfCurrent } from "../infra/agent-events.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
+
+const TITLE="keeps a cell parked while one bounded collector join expires and the same pair settles";
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,32);
+const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+function need(x:unknown):asserts x { if(!x)throw Error("collector observation unavailable or contradictory"); }
+type Data=Record<string,any>;
+type Mode="cell"|"nested"|"reread";
+it(TITLE,{timeout:120_000,retry:0},async ctx=>{
+  const owner="agent:main:main", ids=[randomUUID(),randomUUID()], sid=ids.map(()=>randomUUID()), rev=ids.map(()=>randomUUID());
+  const keys=ids.map(id=>"agent:main:subagent:"+id), finals=["Amber "+randomUUID(),"Blue "+randomUUID()];
+  const safe=new AbortController(), signal=AbortSignal.any([ctx.signal,safe.signal,AbortSignal.timeout(75_000)]);
+  const origin=process.hrtime.bigint(), us=()=>Number((process.hrtime.bigint()-origin)/1000n)+1;
+  const stage:Data={last:"setup",observedCalls:0}, evidence:Data={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,
+    tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT,
+    ids:ids.map(hash),children:keys.map(hash),owner:hash(owner),finals:finals.map(hash),calls:{},db:{},values:{},time:{}};
+  const diag=()=>{try{const s=JSON.stringify({validation:evidence.validation,run:evidence.run,...stage});
+    writeFileSync("/evidence/diagnostic.tmp",s);renameSync("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* not evidence */}};
+  const mark=(s:string)=>{stage.last=s;diag();};const save=()=>{const s=JSON.stringify(evidence);need(Buffer.byteLength(s)<=7100);
+    writeFileSync("/evidence/case.tmp",s);renameSync("/evidence/case.tmp","/evidence/case.json");};
+  const launched:Promise<unknown>[]=[];let cellReturned=false;
+  await withOpenClawTestState({label:"collector-deadline",env:{...KERNEL_TEST_ENV,VITEST:process.env.VITEST,
+    OPENCLAW_TEST_MINIMAL_GATEWAY:undefined,OPENCLAW_DISABLE_BUNDLED_PLUGINS:"1"}},async()=>{
+    // The real local Gateway serves the registry's lifecycle watcher. No model turn is requested.
+    const gateway=createChatFixture("collector-deadline",{respond:async()=>{throw Error("unexpected provider request");}});
+    const catalogs:ReturnType<typeof createCatalogCodeModeHarness>[]=[];
+    try{
+      await gateway.start();mark("register");
+      for(const [i,id] of ids.entries()){
+        await upsertSessionEntryCore({agentId:"main",sessionKey:keys[i]!},{sessionId:sid[i]!,lifecycleRevision:rev[i]!,
+          updatedAt:Date.now(),lifecycleRunId:id,activeWriterRunId:id});
+        await registerSubagentRun({runId:id,childAgentId:"main",childSessionKey:keys[i]!,sessionEntry:{sessionId:sid[i]!,lifecycleRevision:rev[i]!},
+          requesterSessionKey:owner,requesterAgentId:"main",requesterDisplayKey:"Collector parent",task:"Read the assigned card.",
+          cleanup:"keep",collect:true,expectsCompletionMessage:false,swarmRequesterSessionKey:owner});
+        need(await startQueuedSubagentRun(id,id));
+      }
+      // Read the committed SQLite row, not the wait tool or the registry's process-local cache.
+      const db=openOpenClawStateDatabase(), row=(i:number)=>{
+        const x=readSubagentRun(db,ids[i]!);need(x && x.collect && x.runId===ids[i] && x.swarmRunId===ids[i] &&
+          x.childSessionKey===keys[i] && x.childAgentId==="main" && x.requesterAgentId==="main" && x.requesterSessionKey===owner &&
+          x.swarmRequesterSessionKey===owner && x.controllerSessionKey===owner && x.childSessionIdentity?.sessionId===sid[i] &&
+          x.childSessionIdentity?.lifecycleRevision===rev[i] && x.swarmLaunchPending!==true && !x.killIntent && !x.killReconciliation?.supersededAt);
+        need(Number.isFinite(x.execution.startedAt) && Number.isFinite(x.execution.acceptedAt) && !!x.execution.lifecycleGeneration);
+        const identity=hash(JSON.stringify([x.runId,x.childSessionKey,x.childSessionIdentity,x.createdAt,x.generation,
+          x.execution.lifecycleGeneration,x.execution.startedAt,x.execution.acceptedAt]));
+        const result=resolveSubagentCompletionResultText(x), reply=x.completion?.terminalReply;
+        if(x.execution.status==="running" && !x.execution.outcome && x.execution.endedAt===undefined && !x.collectorCompletion && !reply && !result)
+          return [hash(x.runId),hash(x.childSessionKey),hash(x.requesterSessionKey),identity,"running",null,null];
+        need(x.execution.status==="terminal" && x.execution.outcome?.status==="ok" && Number.isFinite(x.execution.endedAt) &&
+          x.collectorCompletion?.status==="done" && !x.collectorCompletion.schemaError && !x.collectorCompletion.reason &&
+          reply?.disposition==="visible" && reply.text===finals[i] && result===reply.text);
+        return [hash(x.runId),hash(x.childSessionKey),hash(x.requesterSessionKey),identity,"done",hash(result),
+          hash(JSON.stringify([x.execution.endedAt,x.completion?.capturedAt,x.execution.outcome,reply,x.collectorCompletion]))];
+      };
+      const snap=(phase:string)=>{const pair=ids.map((_,i)=>row(i));evidence.db[phase]=pair;return pair;};
+      const registered=snap("registered");need(registered.every(x=>x[4]==="running"));
+      const finish=async(i:number)=>{
+        // Only the terminal lifecycle input is supplied; the stock listener publishes the outcome and text.
+        need(emitAgentEventIfCurrent({agentId:"main",runId:ids[i]!,sessionKey:keys[i]!,stream:"lifecycle",
+          data:{phase:"end",endedAt:Date.now(),terminalReply:{disposition:"visible",text:finals[i]!}}}));
+        const until=us()+12_000_000;for(;;){signal.throwIfAborted();const saved=readSubagentRun(db,ids[i]!);
+          if(saved?.collectorCompletion){need(row(i)[4]==="done");return;}need(us()<until);await delay(15,undefined,{signal});}
+      };
+      await finish(0);const mixed=snap("mixed");need(mixed[0]![4]==="done" && eq(mixed[1],registered[1]));
+      evidence.time.aSaved=us();mark("mixed");
+      const received=(value:Data)=>{
+        need(value && Array.isArray(value.completed) && value.completed.length<=2 && Array.isArray(value.pending) && value.pending.length<=2 &&
+          (value.errors===undefined || (Array.isArray(value.errors)&&!value.errors.length)) && value.success!==false);
+        return {completed:value.completed.map((c:Data)=>{need(ids.includes(c.runId) && c.sessionKey===keys[ids.indexOf(c.runId)] &&
+          c.status==="done" && typeof c.result==="string" && !c.error && !c.schemaError && !c.reason && !c.resultTruncated);
+          return [hash(c.runId),hash(c.sessionKey),c.status,hash(c.result)];}),
+          pending:value.pending.map((id:string)=>{need(ids.some(x=>x===id));return hash(id);}),errors:0};
+      };
+      const runCell=(mode:Mode)=>{
+        const tool=createAgentsWaitTool({agentSessionKey:owner,agentId:"main",config:{tools:{swarm:true}}}), execute=tool.execute.bind(tool);
+        const admission=createDeferred(), rec:Data={};evidence.calls[mode]=rec;
+        // Observe the native invocation after bridge option resolution. Forward the same arguments, signal and result.
+        tool.execute=async(...args:Parameters<typeof execute>)=>{
+          const input=args[1] as Data;need(!rec.enter && eq(input.ids,ids) && input.awaitResults===true &&
+            eq(Object.keys(input).toSorted(),(mode==="nested"?["awaitResults","ids","timeoutSeconds"]:["awaitResults","ids"])) &&
+            (mode!=="nested" || input.timeoutSeconds===1));
+          rec.ids=input.ids.map(hash);rec.all=input.awaitResults;rec.seconds=input.timeoutSeconds??null;
+          stage.observedCalls++;rec.enter=us();admission.resolve();const actual=await execute(...args);
+          rec.exit=us();rec.native=received(actual.details as Data);return actual;
+        };
+        const h=createCatalogCodeModeHarness([tool],{agentId:"main",codeMode:{timeoutMs:30_000}});catalogs.push(h);
+        need(h.ctx.sessionKey===owner);const input=mode==="cell"?{ids}:mode==="nested"?{ids,awaitResults:true,timeoutSeconds:1}:{ids,awaitResults:true};
+        const params={code:"return await agents_wait("+JSON.stringify(input)+");",...(mode==="cell"?{awaitResults:true}:{})};
+        const result=h.tools[0]!.execute("collect-"+mode,params,signal).then(resultDetails).then(d=>{
+          if(mode==="cell")cellReturned=true;need(d.status==="completed");
+          const got=received(d.value as Data);need(eq(got,rec.native));evidence.values[mode]=got;return got;});
+        launched.push(result);void result.catch(()=>{});return {admission:admission.promise,result};
+      };
+      const full={completed:mixed.map((x,i)=>[x![0],x![1],"done",hash(finals[i]!)]),pending:[],errors:0};
+      const partial={completed:full.completed.slice(0,1),pending:[hash(ids[1]!)],errors:0};
+      const cell=runCell("cell");await withinTest(Promise.race([cell.admission,cell.result.then(()=>{throw Error("unparked cell");})]),signal);
+      mark("cell-admitted");const timed=runCell("nested");const part=await withinTest(timed.result,signal);
+      need(eq(part,partial) && evidence.calls.nested.exit-evidence.calls.nested.enter>=1_000_000);
+      need(!cellReturned && !evidence.calls.cell.exit && eq(snap("expired"),mixed));evidence.time.expiredRead=us();mark("deadline");
+      // Only this success path may publish B's final. Cleanup never supplies it.
+      evidence.time.releaseB=us();await finish(1);
+      const joined=await withinTest(cell.result,signal);need(eq(joined,full));const done=snap("settled");
+      need(eq(done[0],mixed[0]) && done[1]![3]===mixed[1]![3] && done[1]![4]==="done");
+      mark("reread");const again=await withinTest(runCell("reread").result,signal);need(eq(again,full) && eq(snap("reread"),done));
+      need(!gateway.requests.length && !gateway.errors.length);evidence.time.end=us();save();mark("complete");
+    }finally{safe.abort();await Promise.allSettled(launched);for(const h of catalogs)clearToolSearchCatalog(h.ctx);
+      await resetCodeModeTestState();await gateway.close();diag();}
+  });
+});
