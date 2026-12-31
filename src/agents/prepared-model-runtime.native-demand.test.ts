@@ -160,9 +160,24 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
     await upsertSessionEntryCore({ agentId, sessionKey: target.key }, entry);
-    const recap = await service.ensure(target, entry);
-    expect(recap.state).toBe("updating");
-    expect((await service.ensure(target, entry)).state).toBe("updating");
+    const cached: SessionEntry = {
+      ...entry,
+      activitySummary: {
+        version: 1,
+        sessionId: entry.sessionId,
+        text: "Saved recap",
+        updatedAt: 1,
+        generation: null,
+        maxSeq: 1,
+        leafEntryId: null,
+        coveredMessages: 1,
+        totalMessages: 1,
+        omittedContent: false,
+      },
+    };
+    const pending = { state: "updating", text: "Saved recap", updatedAt: 1 };
+    expect(await service.ensure(target, cached)).toEqual(pending);
+    expect(await service.ensure(target, cached)).toEqual(pending);
     expect(catalog.authoritative).toBe(false);
     listing.resolve([]);
     await vi.waitFor(() => expect(catalog.authoritative).not.toBe(false));

@@ -11,6 +11,7 @@ import {
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
+import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -61,6 +62,7 @@ import {
   activitySummaryScope,
   createActivitySummaryStorePaths,
   prepareSessionActivitySummaryView,
+  projectSessionActivitySummary,
   resolveActivitySummaryEventTarget,
   sessionActivitySummaryOwnerIsCurrent,
   setSessionActivitySummaryState,
@@ -139,6 +141,15 @@ export function createSessionActivitySummaries(deps: {
   onChanged: (target: ActivitySummaryTarget & { storePath: string }) => void;
 }): SessionActivitySummaryService {
   const states = new Map<string, Tracked>();
+  const stopDiscovery = new AbortController();
+  const pendingRoutes = new Map<
+    string,
+    {
+      runEnded: boolean;
+      load: NonNullable<PreparedModelRuntimeSnapshot["loadNativeModelCatalog"]>;
+      ready: Promise<unknown>;
+    }
+  >();
   const queue: Tracked[] = [];
   const running = new Set<Promise<void>>();
   const admissions = new Set<Promise<unknown>>();
@@ -200,6 +211,18 @@ export function createSessionActivitySummaries(deps: {
     }
     setSessionActivitySummaryState(state, owner);
   };
+  const reserveSlot = () => {
+    if (states.size + pendingRoutes.size >= MAX_TRACKED) {
+      const evictable = [...states.values()].find(
+        (candidate) => !candidate.inFlight && !queue.includes(candidate),
+      );
+      if (!evictable) {
+        return false;
+      }
+      drop(evictable);
+    }
+    return true;
+  };
   const canTrack = (target: ActivitySummaryTarget) =>
     !disposed &&
     !isCronSessionKey(target.key) &&
@@ -237,14 +260,8 @@ export function createSessionActivitySummaries(deps: {
     if (state) {
       return state;
     }
-    if (states.size >= MAX_TRACKED) {
-      const evictable = [...states.values()].find(
-        (candidate) => !candidate.inFlight && !queue.includes(candidate),
-      );
-      if (!evictable) {
-        return undefined;
-      }
-      drop(evictable);
+    if (!reserveSlot()) {
+      return undefined;
     }
     state = {
       ...target,
@@ -662,9 +679,11 @@ export function createSessionActivitySummaries(deps: {
     void work.finally(() => admissions.delete(work)).catch(() => {});
     return work;
   };
-  const logAdmissionFailure = (error: unknown) =>
-    log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
-  const pendingRoutes = new Map<string, { runEnded: boolean }>();
+  const logAdmissionFailure = (error: unknown) => {
+    if (!disposed) {
+      log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
+    }
+  };
   const ensure = async (
     requested: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
@@ -695,16 +714,32 @@ export function createSessionActivitySummaries(deps: {
           entry.sessionId,
           entry.lifecycleRevision,
         ]);
+        const view = projectSessionActivitySummary({
+          ...target,
+          cfg: deps.getConfig(),
+          entry,
+          enabled: false,
+        });
+        const updating = { ...view, state: "updating" as const };
         const pending = pendingRoutes.get(key);
-        if (pending) {
+        const load = runtime.loadNativeModelCatalog;
+        if (pending?.load === load) {
           pending.runEnded ||= runEnded;
-          return { state: "updating" as const };
+          return updating;
         }
-        const request = { runEnded };
+        if (pending || !reserveSlot()) {
+          return { ...view, state: "unavailable" as const };
+        }
+        const ready =
+          [...pendingRoutes.values()].find((item) => item.load === load)?.ready ??
+          runInDetachedAsyncContext(() =>
+            racePromiseWithAbortSignal(() => load(undefined, { wait: true }), stopDiscovery.signal),
+          );
+        const request = { runEnded, load, ready };
         pendingRoutes.set(key, request);
         const resume = async () => {
           try {
-            await runtime.loadNativeModelCatalog?.(undefined, { wait: true });
+            await ready;
             if (disposed || storePathFor(target.agentId) !== storePath) {
               return;
             }
@@ -721,19 +756,22 @@ export function createSessionActivitySummaries(deps: {
             ) {
               return;
             }
+            pendingRoutes.delete(key);
             const resumed = admit(target, currentEntry, storePath);
             if (resumed && (request.runEnded || !isActive(resumed))) {
               schedule(resumed);
             }
           } finally {
-            pendingRoutes.delete(key);
+            if (pendingRoutes.get(key) === request) {
+              pendingRoutes.delete(key);
+            }
             if (!disposed && storePathFor(target.agentId) === storePath) {
               deps.onChanged({ ...target, storePath });
             }
           }
         };
         void trackAdmission(runInDetachedAsyncContext(resume)).catch(logAdmissionFailure);
-        return { state: "updating" as const };
+        return updating;
       }
     }
     if (runEnded) {
@@ -823,6 +861,7 @@ export function createSessionActivitySummaries(deps: {
     },
     async dispose() {
       disposed = true;
+      stopDiscovery.abort();
       pumpJob?.cancel();
       pumpJob = undefined;
       modelBackoffs.clear();
