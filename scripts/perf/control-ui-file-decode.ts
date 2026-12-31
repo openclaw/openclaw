@@ -390,7 +390,7 @@ async function countWork(page: Page, byteLength: number, action: () => Promise<n
   const counter = await page.evaluateHandle((size) => {
     const counts = { atob: 0, fromBase64: 0, byteCallbacks: 0 };
     const decode = Uint8Array.fromBase64;
-    const from = Uint8Array.from;
+    const from = Reflect.get(Uint8Array, "from");
     const atob = window.atob;
     const length = Math.ceil(size / 3) * 4;
     window.atob = (value) => {
