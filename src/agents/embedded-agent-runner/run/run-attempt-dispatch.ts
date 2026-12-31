@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import * as sourceTurn from "../../../auto-reply/reply/source-turn-id.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -108,7 +109,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -140,7 +140,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedAccessProgram === undefined
       ? undefined
       : resolveOperatorCompatibleCyberAccessProgram(
-          runAdmission.readRunOperatorAuthority(params),
+          runAdmission.readRunAccessProgramPolicy(params),
           cyberAccessPrograms,
           requestedAccessProgram,
         );
@@ -186,7 +186,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
-      runAdmission.readRunOperatorAuthority(params),
+      runAdmission.readRunAccessProgramPolicy(params),
     ),
   });
   if (!params.admittedRunContext) {
@@ -473,6 +473,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    onReplyUsage: params.onReplyUsage,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -611,7 +612,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: createToolTerminalObserver(
+      params.runId,
+      params.trigger === "cron" ? params.modelWorkState : undefined,
+    ),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -742,6 +746,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     codeModeOverride: params.codeModeOverride,
     disableToolSearch: params.disableToolSearch,
     compactionForbidden: params.disableCompactionRecovery,
+    reuseChatPrompt: params.reuseChatPrompt,
+    onlyAccount: params.onlyAccount,
     sessionReadScopeKey: params.sessionReadScopeKey,
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,
@@ -771,6 +777,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionKey: string;
     agentHarnessId: string;
   };
+  const modelChangedFromRequest =
+    normalizeProviderId(provider) !== normalizeProviderId(runInput.provider) ||
+    modelId !== runInput.modelId ||
+    modelId !== requestedModelId;
+  const harnessRequestedThinkLevel = params.requestedThinkLevel ?? params.thinkLevel;
   const attemptParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     agentId: string;
     sessionKey: string;
@@ -789,9 +800,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           thinkLevel: runtime.thinking.level,
           ...(!runtime.pluginHarnessOwnsTransport ? { preparedThinking } : {}),
           ...(runtime.pluginHarnessOwnsTransport &&
-          params.thinkLevel !== undefined &&
+          harnessRequestedThinkLevel !== undefined &&
           params.thinkingExplicit !== false
-            ? { requestedThinkLevel: params.thinkLevel }
+            ? {
+                requestedThinkLevel: harnessRequestedThinkLevel,
+                ...(fallbackActive ||
+                modelChangedFromRequest ||
+                params.thinkingTurnExplicit !== true
+                  ? { allowThinkLevelClamp: true }
+                  : {}),
+              }
             : {}),
           ...(nativeSessionRuntime
             ? {

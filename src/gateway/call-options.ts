@@ -37,11 +37,6 @@ export type CallGatewayBaseOptions = Pick<
     onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
-    onResponse?: (
-      request: GatewayRequestFunction,
-      signal: AbortSignal,
-      result: unknown,
-    ) => Promise<void>;
     clientDisplayName?: string;
     clientVersion?: string;
     platform?: string;
@@ -60,8 +55,17 @@ export type CallGatewayBaseOptions = Pick<
     serviceTargetUrl?: string;
   };
 
-export type CallGatewayCliOptions = CallGatewayOptions;
+export type CallGatewayCliOptions<T = unknown> = CallGatewayOptions<T>;
 
-export type CallGatewayOptions = CallGatewayBaseOptions & {
+export type CallGatewayResponseOptions<T> = CallGatewayBaseOptions & {
+  onResponse?: (
+    request: GatewayRequestFunction,
+    signal: AbortSignal,
+    result: NoInfer<T>,
+    refreshTimeout?: () => void,
+  ) => Promise<void>;
+};
+
+export type CallGatewayOptions<T = unknown> = CallGatewayResponseOptions<T> & {
   scopes?: OperatorScope[];
 };

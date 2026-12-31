@@ -155,15 +155,26 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
             }
           }
           if (performance.now() - started < duration) {
-            requestAnimationFrame(frame);
             return;
           }
+          sampler.disconnect();
+          probe.remove();
           result.remounted = [...new Set(result.remounted)];
           result.removed = [...new Set(result.removed)];
           result.moved = [...new Set(result.moved)];
           resolve(result);
         };
-        requestAnimationFrame(frame);
+        const probe = document.body.appendChild(document.createElement("div"));
+        probe.style.cssText = "position:fixed;left:0;top:0;height:1px;visibility:hidden";
+        const sampler = new ResizeObserver(frame);
+        sampler.observe(probe);
+        const tick = () => {
+          if (probe.isConnected) {
+            probe.style.width = probe.style.width === "1px" ? "2px" : "1px";
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
       }),
     { target: sessionKey, duration: durationMs },
   );

@@ -187,6 +187,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
+    func gatewayChecksExpectedLeaf() async -> Bool? {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
+        else { return nil }
+        return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
@@ -238,6 +245,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     idempotencyKey: id,
                     attachments: attachments,
                     replyToId: target.replyToId,
+                    expectedLeafEntryID: target.expectedLeafEntryID,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -438,7 +446,12 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             search: search,
             archived: archived,
             agentID: agentID)
-        let res = try await gateway.request(request)
+        var params = request.params
+        if search == nil { params["ifRowsRevision"] = AnyCodable("") }
+        let res = try await ChatSessionRowsRequest.send(params) { params in
+            try await self.gateway.request(OpenClawChatGatewayRequest(
+                method: request.method, params: params, timeoutMs: request.timeoutMs))
+        }
         return try OpenClawChatGatewayPayloadCodec.decodeSessionsList(res, agentID: agentID)
     }
 
@@ -494,11 +507,18 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     }
 
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
-        guard let route = await self.currentSessionMutationRoute(),
-              await self.gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true,
-              let agentID = agentID ?? self.globalAgentId
+        guard let route = await self.currentSessionMutationRoute(), let agentID = agentID ?? self.globalAgentId
         else { return nil }
-        let gateway = self.gateway
+        return await Self.modelSignInContext(agentID: agentID, gateway: self.gateway, route: route)
+    }
+
+    private static func modelSignInContext(
+        agentID: String,
+        gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute) async -> OpenClawChatModelSignInContext?
+    {
+        guard await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true
+        else { return nil }
         let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route) ?? []
         async let keyMethod = gateway.supportsServerMethod("models.authSetApiKey", ifCurrentRoute: route)
         async let probeMethod = gateway.supportsServerMethod("models.probe", ifCurrentRoute: route)
@@ -515,7 +535,17 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 26 * 60 * 1000),
                     ifCurrentRoute: route)
             },
-            isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true })
+            isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true },
+            reconnect: {
+                let next = await gateway.currentRoute()
+                guard await gateway.hasSameLogin(as: route) else { return .replaced }
+                guard let next else { return .waiting }
+                if let context = await Self.modelSignInContext(agentID: agentID, gateway: gateway, route: next) {
+                    return .ready(context)
+                }
+                let offered = await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: next)
+                return offered == false ? .replaced : .waiting
+            })
     }
 
     func loadModelCatalog(
@@ -1049,7 +1079,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
         // Keep the former window when the cap clips live text, a complete display group, or unpageable rows.
-        if payload.inFlightRun != nil || (payload.hasMore == true && payload.olderCursor == nil) { return true }
+        payload.inFlightRun != nil || self.clipsUnpageableHistory(payload)
+    }
+
+    static func clipsUnpageableHistory(_ payload: OpenClawChatHistoryPayload) -> Bool {
+        if payload.hasMore == true, payload.olderCursor == nil { return true }
         return payload.messages?.contains {
             $0.dictionaryValue?["__openclaw"]?.dictionaryValue?["reason"]?.stringValue == "oversized"
         } == true

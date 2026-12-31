@@ -5,6 +5,7 @@ import {
   type SessionsPatchMutation,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { SessionsPatchResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -16,15 +17,39 @@ import {
 import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
+import {
+  notifyConfirmedRestore,
+  notifyArchiveOutcome,
+  offerAutomationReview,
+} from "./session-automation-outcome.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
 registerSessionOrganizationSharedEnglish();
+
+export function notifySessionAutomationChange(
+  host: SessionActionHost,
+  scope: SidebarSessionMutationScope,
+  session: SessionActionRow,
+  archived: boolean,
+  result: SessionsPatchResult,
+) {
+  if (archived) {
+    if (result.automationPause || session.hasAutomation) {
+      notifyArchiveOutcome(result.automationPause, session.hasAutomation);
+    }
+    return;
+  }
+  notifyConfirmedRestore(scope, session, result, () =>
+    host.sessionData.isSessionMutationScopeCurrent(scope),
+  );
+}
 
 export type SessionActionRow = Pick<
   SidebarRecentSession,
@@ -173,8 +198,14 @@ export async function patchSessionRows(
       const result = await scope.sessions.patch(row.key, patch, {
         agentId: params.agentId,
         expectedSessionId: row.sessionId,
-        onConfirmed: () => {
-          if (patch.archived) {
+        onConfirmed: (receipt) => {
+          if (
+            typeof patch.archived === "boolean" &&
+            deps.sessionData.isSessionMutationScopeCurrent(scope)
+          ) {
+            notifySessionAutomationChange(deps, scope, row, patch.archived, receipt);
+          }
+          if (patch.archived && deps.sessionData.isSessionMutationScopeCurrent(scope)) {
             deps.pruneSidebarSessionEntry(row.key);
           }
         },
@@ -259,6 +290,22 @@ export async function patchSessionRows(
       return row ? [row] : [];
     }),
   );
+  if (patch.archived) {
+    for (const { rows: batch, result } of dispatched) {
+      if (
+        result.automationPause ||
+        batch.some((row, index) => row.hasAutomation && result.outcomes[index]?.ok)
+      ) {
+        notifyArchiveOutcome(result.automationPause, true);
+      }
+    }
+  } else if (patch.archived === false && successful.length === 1) {
+    offerAutomationReview(scope, successful[0]!, () =>
+      deps.sessionData.isSessionMutationScopeCurrent(scope),
+    );
+  } else if (patch.archived === false && successful.length) {
+    showToast({ severity: "success", message: t("sessionsView.restoredBatch") });
+  }
   const terminalErrorMessage = terminalError === null ? "" : formatUiError(terminalError);
   if (terminalErrorMessage) {
     errors.push(terminalErrorMessage);

@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
-import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../../src/shared/assistant-error-format.js";
 import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import {
@@ -320,15 +319,18 @@ describe("session input lifecycle", () => {
     },
   );
   it(
-    "fails an over-window turn once when its one compaction commits nothing",
+    "answers once with shortened history when compaction commits nothing, keeping the saved chat intact",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
+      const answers: string[] = [];
       for (const n of [1, 2]) {
+        const text = `Long answer ${n} ${randomBytes(225_000).toString("hex")}`;
+        answers.push(text);
         gateway.model.script(async (request, response) => {
           const inputTokens = Math.ceil(JSON.stringify(request).length / 4);
           writeOpenAiResponsesText(response, {
-            text: `Long answer ${n} ${randomBytes(225_000).toString("hex")}`,
+            text,
             messageId: `long-answer-${n}`,
             responseId: `long-answer-${n}`,
             usage: { input_tokens: inputTokens, output_tokens: 1, total_tokens: inputTokens + 1 },
@@ -342,19 +344,33 @@ describe("session input lifecycle", () => {
       gateway.model.onSummary(async (_request, response) =>
         replyText(response, "Not a checkpoint."),
       );
-      const run = await session.send("This question no longer fits.");
+      const question = "This question no longer fits.";
+      const answer = "Answered with shorter history.";
+      gateway.model.script(reply(answer));
+      const run = await session.send(question);
 
-      expect(await session.wait(run.runId)).toMatchObject({
-        status: "error",
-        error: CONTEXT_OVERFLOW_ERROR_MESSAGE,
-      });
-      expect(session.chatStates(run.runId).filter((state) => state === "error")).toHaveLength(1);
+      expect(await session.wait(run.runId)).toMatchObject({ status: "ok" });
+      expect(finalText(await session.final(run.runId))).toBe(answer);
+      expect(session.chatStates(run.runId).filter((state) => state === "final")).toHaveLength(1);
       expect(gateway.model.summaryRequests - summaryRequests).toBe(4);
-      expect(session.requests()).toHaveLength(agentRequests);
+      expect(session.requests()).toHaveLength(agentRequests + 1);
+      expect(deliveries(session, question).slice(agentRequests)).toEqual([1]);
+      const request = await session.request(agentRequests);
+      const sent = roleTexts({ messages: request.input }, "assistant");
+      expect(sent[0]).toContain("Long answer 1");
+      expect(sent[0]).toContain("characters omitted");
+      expect(sent[0]?.length).toBeLessThan(answers[0]!.length);
       expect(session.compaction(run.runId)).toEqual([
         expect.objectContaining({ phase: "start" }),
         expect.objectContaining({ phase: "end", completed: false }),
+        expect.objectContaining({ phase: "context_bounded" }),
       ]);
+      const saved = await gateway.operator.request<Awaited<ReturnType<typeof session.history>>>(
+        "sessions.get",
+        { key: session.sessionKey },
+      );
+      expect(roleTexts(saved, "user")).toEqual(["Long question 1", "Long question 2", question]);
+      expect(roleTexts(saved, "assistant")).toEqual([...answers, answer]);
     },
   );
   it(

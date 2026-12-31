@@ -38,7 +38,7 @@ To opt out, set this on the node machine:
 ```
 
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
-Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. Use this only for nodes that start from the `openclaw` installation you update. Nodes installed or started with `npx` have their own copy.
+Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. Use this only for nodes that start from the `openclaw` installation you update. For `npx`, see [Update a node by hand](#update-a-node-by-hand).
 `update.auto.enabled` controls only the Gateway.
 
 ### Update a node now
@@ -49,6 +49,13 @@ is still compatible stays available for chats. The device downloads the release 
 next hourly check or the 12-hour gap between restarts. A node service whose installed `openclaw` package predates
 this feature keeps the 12-hour gap for this button too, until you update that package once. The device still waits for active work to
 finish, and it still refuses a release that would change the state database schema.
+
+An admin can also use **Update** on a device whose version is too old to support this button. The Gateway then runs
+`npm install -g` with its own version there and restarts the node. This needs a macOS or Linux
+node service installed with npm that allows `system.run`. If a Gateway on that machine uses the same npm
+installation, restart that Gateway afterwards. **Update** refuses while chats or commands from this Gateway
+run there. There is no automatic way back to the old version. If the update fails,
+**Investigate in a chat** opens a chat with the error filled in.
 
 The device installs the Gateway's version when that version is published, newer than its
 own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
@@ -78,7 +85,18 @@ openclaw update
 openclaw node start
 ```
 
-**Service added with `npx`.** It has its own copy of OpenClaw, which `openclaw update` does not change. Use `beta` or an exact version instead of `latest` if needed:
+If `openclaw update` says that a newer OpenClaw release wrote the database, follow [these steps](/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error) instead, for a service or a node in a terminal.
+
+**Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
+
+To update both, update the Gateway first. Then run the node command below with the same version.
+
+- If a Linux system service runs the Gateway, ask its administrator to update or repair the existing installation and restart the service. Skip `gateway install --force`, which installs a user service.
+- Otherwise, for a Gateway installed with `npx`, run `npx -y openclaw@latest gateway install --force`. This restarts the Gateway.
+
+To keep the Gateway on its current version, use that exact version instead of `latest` for the node. If the shared copy needs repair, follow the steps above at that version, then retry the node command.
+
+For a node with its own copy, run only the node command. You can replace `latest` with `beta` or an exact version.
 
 ```bash
 npx -y openclaw@latest node install --force

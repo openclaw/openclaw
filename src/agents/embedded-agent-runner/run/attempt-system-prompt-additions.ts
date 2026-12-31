@@ -28,7 +28,7 @@ import { resolveUtilityModelRefForAgent } from "../../utility-model.js";
 const INCOGNITO_SYSTEM_PROMPT =
   "This chat is incognito; do not store its conversation content in memory files or long-term notes.";
 const PROGRESS_CARD_SYSTEM_PROMPT =
-  "Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Include remaining actionable steps in plan on every update, even with a bar. If nothing can proceed, record the blocker and resume condition in markdown without a plan.";
+  "For substantial work with at least two meaningful sequential steps, call progress_card before starting and keep every remaining step in plan on each update. Never for greetings, quick questions, or one small change: looking, editing and checking it is a single step. Lead with a progress bar of observed completed/total counts when known; never invent percentages. If nothing can proceed, record the blocker and resume condition in markdown without a plan.";
 
 export async function prepareAttemptSystemPromptAdditions(params: {
   agentId: string;

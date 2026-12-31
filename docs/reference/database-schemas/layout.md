@@ -64,7 +64,7 @@ On SQLite, `transcript_events` stores each event as `event_json` text or compres
 
 ### Durable background processes
 
-The shared `durable_background_processes` table tracks [durable background commands](/gateway/background-process), which need Linux with systemd 250 or newer. It stores a command summary, working directory, log path, times, exit code, and the session that started the command. It never stores environment values, command arguments, output, or credentials. Output goes to a separate log file in the state directory.
+The shared `durable_background_processes` table tracks [durable background commands](/gateway/background-process), which need Linux with systemd 250 or newer. It stores a command summary, working directory, log path, how much of the log a `process poll` has already returned, times, exit code, and the session that started the command. It never stores environment values, command arguments, output, or credentials. Output goes to a separate log file in the state directory.
 
 After a restart, the Gateway checks each command and reports its real outcome, or reports it as lost. It never runs a command again automatically.
 

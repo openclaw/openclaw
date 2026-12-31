@@ -130,6 +130,7 @@ async function createFixture(delayWrites = false) {
   const context = { client, state, chatLog, tui, setActivityStatus };
   const actions = createTestSessionActions(context);
   const commands = createCommandHandlers({
+    returnTextToEditor: vi.fn(),
     ...context,
     ...actions,
     loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),

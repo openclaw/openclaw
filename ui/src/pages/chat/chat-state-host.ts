@@ -35,6 +35,7 @@ import type { SidebarLayout } from "./sidebar-layout.ts";
 import type {
   CompactionStatus,
   ChatContextHandoff,
+  ChatRunContinuation,
   FallbackStatus,
   WaitingApprovalStatus,
 } from "./tool-stream-contract.ts";
@@ -120,6 +121,7 @@ export type ChatPageHost = ChatHost &
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
     chatContextHandoff: ChatContextHandoff | null;
+    chatRunContinuation: ChatRunContinuation | null;
     observerDigest: SessionObserverDigest | null;
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;

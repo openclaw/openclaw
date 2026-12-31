@@ -118,4 +118,6 @@ Set the provider under `tools.media.audio`; see [Media tools overview](/tools/me
 | `ackReactionScope`      | per-account -> channel -> `messages.ackReactionScope` -> default `"group-mentions"` |
 | `reactionNotifications` | per-account -> channel -> default `"own"`                                           |
 
+With the default `ackReactionScope`, a message that joins a running task gets 👍 if it has no ack reaction. This includes DMs. An empty `ackReaction` or any other scope turns it off, and it does not appear where the agent replies only through the message tool.
+
 `reactionNotifications: "own"` tells the agent when someone reacts to one of its messages. Removed reactions are not reported.

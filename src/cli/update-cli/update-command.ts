@@ -1,4 +1,6 @@
+import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { withStateMaintenanceWait } from "../../infra/gateway-state-owner-cold-admission.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -13,6 +15,7 @@ import { selectInstalledNodeVersion } from "../../node-host/installed-version-se
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
 import { tryRunSystemServicePackageUpdate } from "../../update/cli.js";
 import { VERSION } from "../../version.js";
 import type { createUpdateProgress } from "./progress.js";
@@ -49,7 +52,7 @@ import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-comm
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 
-type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>;
+type PreparedUpdate = Parameters<typeof tryRunReleaseUpdateCommand>[1];
 
 export async function updateCommand(
   inputOpts: UpdateCommandOptions,
@@ -68,7 +71,13 @@ export async function updateCommand(
       await preparePostgresPoolForUpdate("openclaw update repair");
       const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");
       return await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
-        updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+        withStateMaintenanceWait(
+          () => updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+          Math.min(
+            OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            positiveSecondsToSafeMilliseconds(inputOpts.timeout?.trim()) ?? Infinity,
+          ),
+        ),
       );
     }),
   );
@@ -124,7 +133,7 @@ async function updateCommandWithRuntime(
               await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
             }
           };
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
+          if (configReadable && (await tryRunReleaseUpdateCommand(inputOpts, prepared, env))) {
             return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
@@ -301,6 +310,7 @@ async function updateCommandInternal(
     const schemaPreflight = await preflightUpdateCommandSchemas({
       ...target,
       callerLegacyConfigPlan: initialization?.callerLegacyConfigPlan,
+      preparesRelease: prepared.preparesRelease,
       shouldRestart,
       updateStepTimeoutMs,
       invocationCwd,
