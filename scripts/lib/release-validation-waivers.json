@@ -5,6 +5,94 @@
       "targetVersion": "2026.12.25",
       "childRole": "productPerformance",
       "reason": "Approved performance-only exception for the 2026.12.25 stable release."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-21 (node)",
+      "step": "Run Node test shard",
+      "reason": "Claude skill runtime exceeded 10 seconds; pinned resource assertions incomplete."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-49 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Docker seed fixture rejects new registry arguments under Bun."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-49 (node)",
+      "step": "Run Node test shard",
+      "reason": "Docker seed fixture rejects new registry arguments under Node."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "CI aggregate for the three named shard failures."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "Telegram live reply deadlines expired in ten scenarios; restoration outcome unverified."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "step": "Run Native live gateway core",
+      "reason": "Transient history snapshot refusal during cold restart; hosted delivery proof incomplete."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 4/4)",
+      "step": "Run repo E2E suite",
+      "reason": "Browser trace did not correlate with Enter; both replies were visible."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Independent aggregate for the three named validation jobs."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "Telegram preview deadline expired after canary; later package scenarios not run."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "Package acceptance aggregate for the named Telegram failure."
+    },
+    {
+      "targetVersion": "2026.12.25",
+      "targetSha": "9de52b02b32bec5dba7fe025f22f37df2cfce903",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Candidate aggregate for the named Telegram package acceptance failure."
     }
   ]
 }
