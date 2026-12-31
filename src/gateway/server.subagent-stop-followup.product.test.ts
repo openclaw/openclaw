@@ -478,6 +478,61 @@ it.each([
   );
 });
 
+it("keeps the answer to a message typed into a finished child in that child's chat", async () => {
+  const task = "Finish the original child task before anyone writes to this chat.";
+  const typed = "Check the retained item again from this chat.";
+  const typedAnswer = "The retained item is still blocked.";
+  const spawned = createDeferred<ChildReceipt>();
+  const parentBodies: string[] = [];
+  const label = "subagent-typed-child-message";
+  const parentRunId = `${label}-parent`;
+  const handle: ModelHandler = async (body, _request, response, sequence) => {
+    const { spawn, reply } = modelActions(response, sequence);
+    if (!body.includes(parentPrompt)) {
+      if (body.includes(typed)) {
+        return reply(typedAnswer);
+      }
+      return body.includes(task) ? reply("The original child task is done.") : false;
+    }
+    parentBodies.push(body);
+    if (parentBodies.length === 1) {
+      return spawn(task);
+    }
+    const [child] = spawnReceipts(body);
+    if (child) {
+      spawned.resolve(child);
+    }
+    return reply("The parent has reported the original result.");
+  };
+
+  await withProof({ handle }, label, async (client) => {
+    await startParentTurn(client, parentRunId);
+    const child = await spawned.promise;
+    await waitForAgent(client, parentRunId);
+    await waitForAgent(client, child.runId);
+    await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+    const followup = await client.request<{ runId: string }>("chat.send", {
+      sessionKey: child.sessionKey,
+      message: typed,
+      idempotencyKey: `${label}-typed`,
+      deliver: false,
+    });
+    await waitForAgent(client, followup.runId);
+    await waitForRun(
+      followup.runId,
+      (row) =>
+        row.execution.status === "terminal" &&
+        (row.delivery?.status === "not_required" || row.delivery?.status === "delivered"),
+    );
+    expect(parentBodies.filter((body) => body.includes(typedAnswer))).toEqual([]);
+    const history = await client.request<{ messages: unknown[] }>("chat.history", {
+      sessionKey: child.sessionKey,
+    });
+    expect(JSON.stringify(history.messages)).toContain(typedAnswer);
+    await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+  });
+});
+
 it.each(["active", "paused", "delete", "stop"] as const)(
   "delivers exactly one successor after retiring an %s source",
   async (kind) => {
