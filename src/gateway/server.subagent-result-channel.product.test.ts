@@ -1,6 +1,9 @@
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { listSubagentRunsForRequester } from "../agents/subagents/registry/subagent-registry-read.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
@@ -234,6 +237,97 @@ it.for<{
           allow: ["sessions_spawn", "read", "message", ...(yields ? ["sessions_yield"] : [])],
           toolsBySender,
         },
+      },
+    );
+  },
+);
+
+it.for([
+  { turn: "was still reading it", cutOff: childResult, shown: 0 },
+  { turn: "came after the one that read it", cutOff: "Keep working.", shown: 1 },
+])(
+  "a private result is read once when a restart cuts off a turn that $turn",
+  { timeout: 180_000 },
+  async ({ cutOff, shown }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const { key } = await fixture.sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main", label: "Nightly build" },
+          { signal },
+        );
+        const target = { agentId: "main", sessionKey: key };
+        const interrupted = createDeferred();
+        const resumed: string[] = [];
+        let restarted = false;
+        let sequence = 0;
+        fixture.providerReplies.reply = (body, response) => {
+          const say = (text: string) => {
+            const id = `restart-${++sequence}`;
+            writeOpenAiResponsesText(response, { text, messageId: id, responseId: `${id}-r` });
+          };
+          if (body.includes("Generate a concise session title")) {
+            say("Nightly build");
+          } else if (!body.includes("Please start.")) {
+            say(childResult);
+          } else if (restarted) {
+            resumed.push(body);
+            say(body.includes("Anything else?") ? "No." : parentAnswer);
+          } else if (body.includes(cutOff)) {
+            interrupted.resolve();
+          } else if (body.includes(childResult)) {
+            say("Reviewed.");
+          } else if (body.includes("function_call_output")) {
+            say("Started.");
+          } else {
+            writeToolCall(response, "sessions_spawn", {
+              task,
+              label: "nightly build",
+              completionTarget: "parent",
+            });
+          }
+        };
+        const send = (message: string) =>
+          fixture.sender.request(
+            "chat.send",
+            { ...target, message, idempotencyKey: message },
+            { signal },
+          );
+        const delivered = () =>
+          vi.waitFor(
+            () => expect(listSubagentRunsForRequester(key)[0]?.delivery?.status).toBe("delivered"),
+            { timeout: 60_000 },
+          );
+        await send("Please start.");
+        if (cutOff !== childResult) {
+          await delivered();
+          await send(cutOff);
+        }
+        await withinTest(interrupted.promise, signal);
+        await fixture.restart(async () => {
+          restarted = true;
+          resetSubagentRegistryForTests({ persist: false });
+        });
+        await vi.waitFor(() => expect(resumed).toHaveLength(1), { timeout: 60_000 });
+        await delivered();
+        await sleep(5_000, undefined, { signal });
+        const { messages } = await fixture.sender.request<{ messages: unknown[] }>(
+          "chat.history",
+          target,
+          { signal },
+        );
+        expect(JSON.stringify(messages).split(parentAnswer)).toHaveLength(shown + 1);
+        await send("Anything else?");
+        await vi.waitFor(() => expect(resumed).toHaveLength(2), { timeout: 60_000 });
+        for (const body of resumed) {
+          expect(body.split(childResult)).toHaveLength(2);
+          expect(body.split("The Gateway restarted while you were working.")).toHaveLength(2);
+        }
+      },
+      {
+        ...generatedMediaGateway,
+        tools: { ...generatedMediaGateway.tools, allow: ["sessions_spawn"] },
       },
     );
   },
