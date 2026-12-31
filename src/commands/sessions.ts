@@ -251,8 +251,6 @@ export async function sessionsCommand(
 
   const { resolveCurrentSessionAgentRuntimeMetadata } =
     await import("../agents/agent-runtime-metadata.js");
-  const { createConfiguredModelWindowFilter } =
-    await import("../agents/configured-model-windows.js");
   const { resolveModelContextTokenProjection } = await import("../agents/context.js");
   const { prepareCliProviderClassifier } = await import("../agents/model-selection.js");
   const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
@@ -279,16 +277,19 @@ export async function sessionsCommand(
       entry,
     })),
   });
-  const prepareCatalog = (snapshot: ModelCatalogSnapshot | undefined) => {
+  const prepareCatalog = (snapshot: (ModelCatalogSnapshot & { offline?: boolean }) | undefined) => {
     if (!snapshot) {
       return undefined;
     }
-    const { entries, routeVariants } = snapshot;
-    return { entries, view: createModelCatalogView({ cfg, catalog: entries, routeVariants }) };
+    const { entries, routeVariants, offline } = snapshot;
+    return {
+      entries,
+      offline,
+      view: createModelCatalogView({ cfg, catalog: entries, routeVariants }),
+    };
   };
   const catalogs = new Map<string, Promise<ReturnType<typeof prepareCatalog>>>();
   const limitSavedCatalog = pLimit(1);
-  const filterConfiguredModelWindows = createConfiguredModelWindowFilter(cfg);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
     if (!catalogWarningShown) {
@@ -347,11 +348,7 @@ export async function sessionsCommand(
             readOnly: true,
             providerDiscoveryProviderIds: [modelRef.provider],
           })
-            .then((saved) => ({
-              ...saved,
-              entries: saved.entries.map(filterConfiguredModelWindows),
-              routeVariants: saved.routeVariants.map(filterConfiguredModelWindows),
-            }))
+            .then((saved) => ({ ...saved, offline: true }))
             .catch(() => undefined);
         });
       const useGatewayCatalog =
@@ -443,6 +440,7 @@ export async function sessionsCommand(
       model: modelRef.model,
       modelContextWindow: contextWindowProfile.contextTokens,
       contextWindowCap: contextWindowProfile.contextWindowCap,
+      offlineCatalog: catalog?.offline,
       modelContextTokens: catalogEntry?.contextTokens,
       allowCacheLookup: false,
       allowAsyncLoad: false,

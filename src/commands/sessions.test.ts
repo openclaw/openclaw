@@ -87,7 +87,7 @@ function configureModels(
   models: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["models"],
   providers?: Record<
     string,
-    { models: Array<{ id: string; contextTokens: number; contextWindow?: number }> }
+    { models: Array<{ id: string; contextTokens?: number; contextWindow?: number }> }
   >,
   store?: string,
 ) {
@@ -229,44 +229,71 @@ describe("sessionsCommand", () => {
     },
   );
 
-  const limited = { anthropic: { models: [{ id: "claude-opus-5-6", contextTokens: 500_000 }] } };
   it.each([
-    { contextWindow: "200k", source: "Gateway", providers: {}, contextTokens: 200_000 },
-    { contextWindow: "1m", source: "Gateway", providers: {}, contextTokens: 1_000_000 },
-    { contextWindow: "200k", source: "saved", providers: {}, contextTokens: 200_000 },
-    { contextWindow: "200k", source: "saved", providers: limited, contextTokens: 500_000 },
-  ])(
-    "reports $contextTokens for a $contextWindow session from the $source catalog",
-    async ({ contextWindow, source, providers, contextTokens }) => {
-      const model = {
-        provider: "anthropic",
-        id: "claude-opus-5-6",
-        name: "Claude Opus 5.6",
-        contextWindow: 1_000_000,
-        contextWindows: [
-          { id: "200k", label: "200K", contextWindow: 200_000 },
-          { id: "1m", label: "1M", contextWindow: 1_000_000 },
-        ],
-        contextWindowDefault: "1m",
-      };
-      if (source === "Gateway") {
-        catalogState.readActiveGatewayLockIdentity.mockResolvedValue(gatewayOwner);
-        catalogState.callGateway.mockResolvedValue({ models: [model] });
-      } else {
-        catalogState.catalog = { entries: [model], routeVariants: [] };
-      }
-      const store = await writeSession("chosen-window", {
-        updatedAt: Date.now(),
-        modelProvider: "anthropic",
-        model: "claude-opus-5-6",
-        contextWindow,
-      });
-      configureModels("anthropic/claude-opus-5-6", {}, providers, store);
+    ["200k", 200_000],
+    ["1m", 1_000_000],
+  ])("reports the %s window chosen for the session", async (contextWindow, contextTokens) => {
+    catalogState.readActiveGatewayLockIdentity.mockResolvedValue(gatewayOwner);
+    catalogState.callGateway.mockResolvedValue({
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ],
+    });
+    const store = await writeSession("chosen-window", {
+      updatedAt: Date.now(),
+      modelProvider: "anthropic",
+      model: "claude-opus-5-6",
+      contextWindow,
+    });
+    configureModels("anthropic/claude-opus-5-6", {}, {}, store);
 
-      const payload = await runSessionsJson<SessionsJsonPayload>(
-        (options, runtime) => sessionsCommand({ ...options, store: undefined }, runtime),
-        store,
-      );
+    const payload = await runSessionsJson<SessionsJsonPayload>(
+      (options, runtime) => sessionsCommand({ ...options, store: undefined }, runtime),
+      store,
+    );
+
+    expect(payload.sessions?.[0]).toMatchObject({ contextTokens });
+  });
+
+  it.each([
+    { provider: "anthropic", limit: { contextTokens: 500_000 }, contextTokens: 500_000 },
+    { provider: "anthropic", limit: {}, contextTokens: 1_000_000 },
+    { provider: "fixture", limit: {}, contextTokens: 200_000 },
+    { provider: "fixture", limit: { contextTokens: 500_000 }, contextTokens: 200_000 },
+  ])(
+    "reports $contextTokens offline for a configured $provider model with $limit",
+    async ({ provider, limit, contextTokens }) => {
+      const id = "claude-opus-5-6";
+      catalogState.catalog = {
+        entries: [
+          {
+            provider,
+            id,
+            name: "Configured model",
+            contextWindow: 1_000_000,
+            contextWindows: [{ id: "200k", label: "200K", contextWindow: 200_000 }],
+          },
+        ],
+        routeVariants: [],
+      };
+      const store = await writeSession("configured-window", {
+        modelProvider: provider,
+        model: id,
+        contextWindow: "200k",
+      });
+      configureModels(`${provider}/${id}`, {}, { [provider]: { models: [{ id, ...limit }] } });
+
+      const payload = await readSessionsJson(store);
 
       expect(payload.sessions?.[0]).toMatchObject({ contextTokens });
     },

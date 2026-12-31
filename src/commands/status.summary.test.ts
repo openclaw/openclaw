@@ -703,63 +703,78 @@ describe("getStatusSummary", () => {
   );
 
   it.each([
-    { name: "lists the model", listed: "claude-opus-5-6", mode: "merge", contextTokens: 500_000 },
-    {
-      name: "replaces built-in models",
-      listed: "other",
-      mode: "replace",
-      contextTokens: 1_000_000,
-    },
-  ] as const)(
-    "ignores the manifest window when the config $name",
-    async ({ listed, mode, contextTokens }) => {
+    { name: "limits the model", provider: "anthropic", limit: 500_000, contextTokens: 500_000 },
+    { name: "lists the model", provider: "fixture", contextTokens: 200_000 },
+    { name: "moves the model", provider: "fixture", moved: true, contextTokens: 1_000_000 },
+    { name: "replaces the model", provider: "fixture", replace: true, contextTokens: 1_000_000 },
+  ])(
+    "reports $contextTokens offline when the config $name",
+    async ({ provider, limit, moved, replace, contextTokens }) => {
       vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
         resolveContextTokensForModelFromCache,
       );
-      const model = { provider: "anthropic", model: "claude-opus-5-6" };
-      vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
+      const id = "claude-opus-5-6";
+      const config = modelConfig(provider, id, { contextWindow: 1_000_000, contextTokens: limit });
+      config.models!.mode = replace ? "replace" : "merge";
+      vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue({
+        provider,
+        model: id,
+      });
       statusSummaryMocks.resolveManifestStaticModel.mockReturnValue({
-        provider: model.provider,
-        id: model.model,
-        name: "Claude Opus 5.6",
+        provider,
+        id,
+        name: "Configured model",
+        api: "openai-completions",
+        baseUrl: moved ? "https://catalog.invalid" : config.models!.providers![provider]!.baseUrl,
         contextWindow: 1_000_000,
         contextWindows: [{ id: "200k", label: "200K", contextWindow: 200_000 }],
-        contextWindowDefault: "200k",
       });
-      setSession({ modelProvider: model.provider, model: model.model, contextWindow: "200k" });
+      setSession({ modelProvider: provider, model: id, contextWindow: "200k" });
 
-      const config = modelConfig(model.provider, listed, { contextTokens: 500_000 });
-      config.models!.mode = mode;
       const summary = await getStatusSummary({ config });
 
       expect(summary.sessions.recent[0]).toMatchObject({ contextTokens });
     },
   );
 
-  it("keeps a native runtime's saved capacity when the chosen window no longer exists", async () => {
-    vi.mocked(statusSummaryRuntime.resolveSessionRuntime).mockReturnValueOnce({
-      id: "native-fixture",
-      label: "Native",
-    });
-    vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
-      resolveContextTokensForModelFromCache,
-    );
-    const model = { provider: "ollama", model: "qwen3:4b" };
-    vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
-    statusSummaryMocks.resolveManifestStaticModel.mockReturnValue({ contextWindow: 128_000 });
-    setSession({
-      modelProvider: model.provider,
-      model: model.model,
-      agentHarnessId: "native-fixture",
-      contextTokens: 96_000,
-      contextTokensSource: "resolved-v1",
-      contextWindow: "200k",
-    });
+  it.each([
+    undefined,
+    {
+      contextWindow: 128_000,
+      contextWindows: [{ id: "64k", label: "64K", contextWindow: 64_000 }],
+      contextWindowDefault: "64k",
+    },
+  ])(
+    "keeps a native runtime's saved capacity without its chosen window in %o",
+    async (manifest) => {
+      vi.mocked(statusSummaryRuntime.resolveSessionRuntime).mockReturnValueOnce({
+        id: "native-fixture",
+        label: "Native",
+      });
+      vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
+        resolveContextTokensForModelFromCache,
+      );
+      const model = { provider: "ollama", model: "qwen3:4b" };
+      vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
+      statusSummaryMocks.resolveManifestStaticModel.mockReturnValue(manifest);
+      setSession({
+        modelProvider: model.provider,
+        model: model.model,
+        agentHarnessId: "native-fixture",
+        contextTokens: 96_000,
+        contextTokensSource: "resolved-v1",
+        contextWindow: "200k",
+      });
 
-    const summary = await getStatusSummary();
+      const summary = await getStatusSummary();
 
-    expect(summary.sessions.recent[0]).toMatchObject({ contextTokens: 96_000 });
-  });
+      expect(summary.sessions.recent[0]).toMatchObject({ contextTokens: 96_000 });
+      expect(statusSummaryMocks.resolveProviderStaticModel).not.toHaveBeenCalledWith({
+        provider: model.provider,
+        modelId: model.model,
+      });
+    },
+  );
 
   it.each([
     {

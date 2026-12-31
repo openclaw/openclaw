@@ -39,6 +39,7 @@ export type ContextTokenResolutionParams = {
   modelContextWindow?: number;
   modelContextTokens?: number;
   contextWindowCap?: number;
+  offlineCatalog?: boolean;
   allowAsyncLoad?: boolean;
   allowUnscopedModelLookup?: boolean;
   claudeCli1M?: boolean;
@@ -256,8 +257,12 @@ export function resolveModelContextTokenProjectionFromCache(
       );
     const configuredTokens = effectiveConfiguredTokens ?? fixedContextWindow;
     if (configuredTokens !== undefined) {
+      const contextWindowCap =
+        params.offlineCatalog && configuredModel && fixedContextWindow !== undefined
+          ? undefined
+          : params.contextWindowCap;
       return {
-        contextTokens: minPositiveContextTokens(configuredTokens, params.contextWindowCap),
+        contextTokens: minPositiveContextTokens(configuredTokens, contextWindowCap),
         authoredContextTokens,
       };
     }

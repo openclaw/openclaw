@@ -7,7 +7,6 @@ import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readon
 import { resolveSessionStorePathForAcp } from "../acp/runtime/session-meta.js";
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { createConfiguredModelWindowFilter } from "../agents/configured-model-windows.js";
 import {
   resolveAuthoredModelContextTokens,
   resolveContextTokensForModelFromCache as resolveContextTokensForModel,
@@ -16,8 +15,12 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
-import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
+import {
+  buildConfiguredModelCatalog,
+  resolveConfiguredModelRef,
+} from "../agents/model-selection-shared.js";
 import { parseModelRef, resolvePersistedSelectedModelRef } from "../agents/model-selection.js";
 import { getPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
@@ -55,21 +58,29 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
     await staticModelCatalogResolverLoader.load();
   const resolveProviderContext = createProviderContextResolver({ cfg });
   const staticModels = new Map<string, Promise<ModelContextEntry | undefined>>();
-  const filterConfiguredModelWindows = createConfiguredModelWindowFilter(cfg);
-  const resolveStaticModel = async (
+  let configuredModels: ModelCatalogEntry[] | undefined;
+  const readManifestModel = async (
     provider: string,
     modelId: string,
   ): Promise<ModelContextEntry | undefined> => {
     const manifestModel = resolveManifestModel({ provider, modelId });
-    return manifestModel
-      ? filterConfiguredModelWindows(manifestModel)
-      : await resolveProviderContext({ provider, modelId });
+    if (!manifestModel) {
+      return undefined;
+    }
+    configuredModels ??= buildConfiguredModelCatalog({ cfg });
+    const configuredModel = findModelInCatalog(configuredModels, provider, modelId);
+    return cfg.models?.mode === "replace" ||
+      (configuredModel && !modelTransportRoutesMatch(manifestModel, configuredModel))
+      ? { ...manifestModel, contextWindows: undefined, contextWindowDefault: undefined }
+      : manifestModel;
   };
   const readStaticModel = (provider: string, modelId: string) => {
     const key = `${provider}\0${modelId}`;
     let model = staticModels.get(key);
     if (!model) {
-      model = resolveStaticModel(provider, modelId).catch(() => undefined);
+      model = readManifestModel(provider, modelId)
+        .then((manifestModel) => manifestModel ?? resolveProviderContext({ provider, modelId }))
+        .catch(() => undefined);
       staticModels.set(key, model);
     }
     return model;
@@ -105,8 +116,10 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
           runtimeId,
           allowApiFallback: false,
         }).entry;
-    } else if (readsStaticCapacity || sessionEntry?.contextWindow) {
+    } else if (readsStaticCapacity) {
       entry = await readStaticModel(provider, model);
+    } else if (sessionEntry?.contextWindow) {
+      entry = await readManifestModel(provider, model).catch(() => undefined);
     }
     const contextWindowProfile = resolveModelContextWindowProfile({
       catalogEntry: entry,
@@ -114,13 +127,14 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
     });
     if (!catalog && !readsStaticCapacity) {
       return contextWindowProfile.contextWindow === sessionEntry?.contextWindow
-        ? { contextWindowCap: contextWindowProfile.contextWindowCap }
+        ? { contextWindowCap: contextWindowProfile.contextWindowCap, offlineCatalog: true }
         : {};
     }
     return {
       modelContextWindow: contextWindowProfile.contextTokens,
       contextWindowCap: contextWindowProfile.contextWindowCap,
       modelContextTokens: entry?.contextTokens,
+      offlineCatalog: !catalog,
     };
   };
 }
