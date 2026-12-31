@@ -195,7 +195,7 @@ function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
       ? { noOutputTimedOut: finished.noOutputTimedOut }
       : {}),
     ...(finished.finalizationFailed ? { finalizationFailed: true } : {}),
-    name: deriveSessionName(finished.command),
+    name: finished.title || deriveSessionName(finished.command),
   };
 }
 
@@ -378,7 +378,7 @@ async function findProcessesByShortId(
 function shortProcessIdMessage(shortId: string, matches: readonly ProcessSession[]): string {
   const commands = matches.map(
     (record) =>
-      `${record.id} (${deriveSessionName(record.command) ?? "unnamed command"}), ${processStatus(record)}`,
+      `${record.id} (${record.title || deriveSessionName(record.command) || "unnamed command"}), ${processStatus(record)}`,
   );
   return `${shortId} is not a full session ID. Matching command${matches.length > 1 ? "s" : ""}: ${commands.join("; ")}. Check that it is the one you mean, then retry with the full ID.`;
 }
@@ -460,7 +460,7 @@ export function createProcessTool(
                 runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
                 cwd: s.cwd,
                 command: s.command,
-                name: deriveSessionName(s.command),
+                name: s.title || deriveSessionName(s.command),
                 tail: s.tail,
                 truncated: s.truncated,
               },
@@ -474,7 +474,7 @@ export function createProcessTool(
             ),
           );
         const lines = sessions.map((s) => {
-          const label = formatProcessListLabel(s.command);
+          const label = formatProcessListLabel(s.command, s.name);
           const timeoutReason =
             "exitReason" in s &&
             (s.exitReason === "overall-timeout" || s.exitReason === "no-output-timeout")
@@ -563,7 +563,7 @@ export function createProcessTool(
         textResult(text, {
           status: "running",
           sessionId,
-          name: deriveSessionName(sessionLocal.command),
+          name: sessionLocal.title || deriveSessionName(sessionLocal.command),
         });
 
       switch (params.action) {
@@ -632,7 +632,7 @@ export function createProcessTool(
               sessionId,
               output: text,
               aggregated: scopedSession.aggregated,
-              name: deriveSessionName(scopedSession.command),
+              name: scopedSession.title || deriveSessionName(scopedSession.command),
               stdinWritable: runtime.stdinWritable,
               waitingForInput: runtime.waitingForInput,
               ...(poll ? { retryInMs: poll.retryInMs } : {}),
@@ -674,7 +674,7 @@ export function createProcessTool(
               ? {
                   status: record.exited ? "completed" : "running",
                   sessionId,
-                  name: deriveSessionName(record.command),
+                  name: record.title || deriveSessionName(record.command),
                   stdinWritable: runtime.stdinWritable,
                   waitingForInput: runtime.waitingForInput,
                 }
@@ -810,7 +810,7 @@ export function createProcessTool(
               {
                 status: "completed",
                 sessionId,
-                name: deriveSessionName(scopedSession.command),
+                name: scopedSession.title || deriveSessionName(scopedSession.command),
                 cancellationRequested: true,
                 terminationConfirmed: false,
                 followUp: { action: "poll", sessionId },

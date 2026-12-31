@@ -74,6 +74,7 @@ import {
   readBackgroundProcesses,
   stopBackgroundProcess,
 } from "./bash-process-observation.js";
+import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import {
   getSession,
   getFinishedSession,
@@ -529,7 +530,18 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
         await store.upsert(record);
       }
       await initializeDurableProcesses();
-      assert.equal(name(), variant === "legacy" ? "Durable background" : expected);
+      const restoredName = variant === "legacy" ? "Durable background" : expected;
+      assert.equal(name(), restoredName);
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const listed = await tool.execute("list", { action: "list" });
+      assert.partialDeepStrictEqual(listed.details, {
+        sessions: [{ sessionId: id, name: restoredName }],
+      });
+      assert.ok(JSON.stringify(listed.content).includes(restoredName));
+      assert.equal(
+        listActiveProcessSessionReferences({ scopeKey: sessionKey })[0]?.name,
+        restoredName,
+      );
     });
   });
 }
