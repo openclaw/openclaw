@@ -1,0 +1,168 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, readdir, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { it } from "vitest";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { listInFlightExec } from "./bash-process-control.js";
+import { getSession, getFinishedSession, listRunningSessions } from "./bash-process-registry.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
+import { createProcessTool } from "./bash-tools.process.js";
+
+const TITLE="hands a confirmed finite survivor to a separate process session after its foreground root exits";
+type Data=Record<string,any>;
+const tag=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0,32);
+const eq=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+function need(v:unknown):asserts v {if(!v)throw Error("incomplete survivor observation");}
+const quoted=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'";
+const full=(s:unknown):s is string=>typeof s==="string" && /^[a-z0-9-]+:[a-f0-9]{12}$/u.test(s);
+const pidOk=(n:unknown):n is number=>typeof n==="number" && Number.isSafeInteger(n) && n>1;
+const missing=(err:unknown)=>["ENOENT","ESRCH"].includes((err as NodeJS.ErrnoException).code??"");
+async function read(pathname:string){try{return await readFile(pathname,"utf8");}catch(err){if(missing(err))return null;throw err;}}
+async function stat(pid:number){
+  need(pidOk(pid));const s=await read("/proc/"+pid+"/stat");if(s===null)return null;
+  const end=s.lastIndexOf(") "),a=s.slice(end+2).trim().split(" ");need(end>0 && s.startsWith(pid+" (") && a.length>=20 && /^\d+$/u.test(a[19]!));
+  return {pid,birth:a[19]!,state:a[0]!,ppid:Number(a[1]),pgid:Number(a[2]),sid:Number(a[3])};
+}
+type Identity=NonNullable<Awaited<ReturnType<typeof stat>>>;
+const who=(x:Identity)=>tag([x.pid,x.birth]);
+async function bounded<T>(p:Promise<T>,ms:number):Promise<T>{
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{return await Promise.race([p,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("bounded observation expired")),ms);})]);}
+  finally{clearTimeout(timer);}
+}
+async function until<T>(get:()=>Promise<T|undefined>,ms:number):Promise<T>{
+  const end=performance.now()+ms;
+  do{const x=await get();if(x!==undefined)return x;await delay(40);}while(performance.now()<end);
+  throw Error("missing bounded observation");
+}
+// No fork helpers, service management, session/group changes, detached spawn, or unref.
+// The root creates one child. Witness files are PID hints; identities come from the kernel.
+const script=[
+  'const fs=require("node:fs"),{spawn}=require("node:child_process"),{setTimeout:sleep}=require("node:timers/promises");',
+  'const [role,nonce]=process.argv.slice(2);const now=()=>process.hrtime.bigint();',
+  'const put=(n,v)=>{fs.writeFileSync(n+".tmp",JSON.stringify(v),{flag:"wx"});fs.renameSync(n+".tmp",n);};',
+  'const cancelled=()=>fs.existsSync("cancel");',
+  'async function gate(name){const end=now()+12000000000n;while(now()<end){if(cancelled())return false;if(fs.existsSync(name))return true;await sleep(25);}return false;}',
+  '(async()=>{if(role==="root"){put("root-id",[nonce,process.pid]);if(!await gate("start-child")){put("no-child",[nonce,process.pid]);process.exit(71);}',
+  'const leaf=spawn(process.execPath,[__filename,"child",nonce],{detached:false,stdio:"ignore"});leaf.on("error",()=>process.exit(72));',
+  'put("pair",[nonce,process.pid,leaf.pid]);if(!await gate("release-root"))process.exit(73);',
+  'fs.writeSync(1,JSON.stringify([nonce,process.pid,leaf.pid])+"\\n");process.exit(0);}',
+  'if(role!=="child")throw Error();put("child-id",[nonce,process.pid,process.ppid]);',
+  'const end=now()+16000000000n;while(now()<end){if(cancelled())return;await sleep(80);}if(!cancelled())put("natural-end",[nonce,process.pid]);',
+  '})().catch(()=>process.exit(74));',
+].join("");
+
+it(TITLE,{timeout:110_000,retry:0},async ctx=>{
+  const nonce=randomUUID(),owner="agent:main:handoff-"+randomUUID(),origin=process.hrtime.bigint();
+  const us=()=>Number((process.hrtime.bigint()-origin)/1000n)+1;
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,
+    run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const e:Data={...bind,owner:tag(owner),time:{}},d:Data={...bind,last:"setup",intervened:false,joined:false};
+  const diagnostic=async()=>{try{await writeFile("/evidence/diagnostic.tmp",JSON.stringify(d));await rename("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* optional */}};
+  await withOpenClawTestState({label:"finite-handoff"},async state=>{
+    need(process.platform==="linux" && process.arch==="x64");const dir=state.workspaceDir,file=path.join(dir,"finite-handoff.cjs");
+    const flag=(k:string)=>path.join(dir,k),put=(k:string)=>writeFile(flag(k),nonce,{flag:"wx"});
+    const hint=async(k:string)=>{const raw=await read(flag(k));if(raw===null)return undefined;const x=JSON.parse(raw);
+      need(Array.isArray(x) && x[0]===nonce);return x;};
+    await writeFile(file,script,{flag:"wx"});
+    const owned=async(n:number,role:"root"|"child",original?:Identity)=>{
+      const first=await stat(n);need(first && first.state!=="Z" && (!original||who(original)===who(first)));
+      const argv=await read("/proc/"+n+"/cmdline");need(argv!==null && eq(argv.split("\0"),[process.execPath,file,role,nonce,""]));
+      const again=await stat(n);need(again && again.state!=="Z" && who(again)===who(first) && again.ppid===first.ppid);
+      return again;
+    };
+    const childrenOf=async(n:number)=>{const base="/proc/"+n+"/task";const found=new Set<number>();
+      for(const tid of await readdir(base)){const l=await read(base+"/"+tid+"/children");
+        if(l===null)continue;for(const p of l.trim().split(/\s+/u).filter(Boolean)){const v=Number(p);need(pidOk(v));found.add(v);}}
+      return [...found];};
+    const exec=createExecTool({host:"gateway",cwd:dir,scopeKey:owner,sessionKey:owner,agentId:"main",notifyOnExit:false,allowBackground:false});
+    const reader=createProcessTool({scopeKey:owner,sessionKey:owner,agentId:"main",readOnly:true});
+    const command="exec "+quoted(process.execPath)+" "+quoted(file)+" root "+quoted(nonce);
+    const cancel=new AbortController(), signal=AbortSignal.any([cancel.signal,ctx.signal,AbortSignal.timeout(65_000)]);
+    const runRows=()=>listRunningSessions().filter(x=>x.scopeKey===owner);
+    let rootId:Identity|undefined,child:Identity|undefined,rootHandle="",handle="",measured=false;
+    d.last="launch";e.time.launch=us();
+    const call=exec.execute("finite-root-"+nonce,{command,background:false,pty:false,awaitResults:true,timeoutSeconds:35},signal);
+    const joined=Promise.resolve(call).then(value=>({value}),()=>({value:undefined}));
+    try{
+      d.last="root";const rootHint=await until(()=>hint("root-id"),18_000);rootId=await owned(rootHint[1],"root");
+      const active=listInFlightExec(owner).filter(x=>x.command===command && x.agentId==="main" && x.sessionKey===owner);
+      need(active.length===1 && full(active[0]!.id) && !active[0]!.backgrounded && !active[0]!.independentService && !active[0]!.adopted);
+      rootHandle=active[0]!.id;await put("start-child");
+      d.last="relation";const pair=await until(()=>hint("pair"),5000), leaf=await until(()=>hint("child-id"),5000);
+      need(pair.length===3 && pair[1]===rootId.pid && pidOk(pair[2]) && pair[2]!==rootId.pid && eq(leaf,[nonce,pair[2],rootId.pid]));
+      child=await owned(pair[2],"child");const rootNow=await owned(rootId.pid,"root",rootId);
+      need(child.ppid===rootNow.pid && child.pgid===rootNow.pgid && child.sid===rootNow.sid &&
+        eq(await childrenOf(rootNow.pid),[child.pid]));
+      await owned(child.pid,"child",child);
+      e.relation={owner:tag(owner),rootHandle:tag(rootHandle),rootPid:tag(rootId.pid),rootIdentity:who(rootId),
+        childPid:tag(child.pid),childIdentity:who(child),parentPid:tag(child.ppid),directChildren:[tag(child.pid)],
+        group:[tag(rootNow.pgid),tag(child.pgid)],session:[tag(rootNow.sid),tag(child.sid)]};e.time.related=us();
+      await put("release-root");d.last="return";const {value}=await bounded(joined,12_000);need(value);
+      const result=value.details as Data,printed=JSON.parse(result.aggregated);need(result.status==="completed" && result.exitCode===0 && result.exitReason==="exit" &&
+        result.exitSignal==null && !result.timedOut && !result.noOutputTimedOut && eq(printed,pair));
+      const visible=value.content.filter(x=>x.type==="text").map(x=>x.text).join("\n");
+      const parse=(s:string)=>{need(typeof s==="string" && !s.includes("could not confirm"));
+        const lines=s.split(/\r?\n/u).filter(l=>l.startsWith("Still running:"));need(lines.length===1);
+        const m=/^Still running: pid ([1-9]\d*)(?: \([^()\r\n]*\))? as session ([a-z0-9-]+:[a-f0-9]{12})\. process kill <session> stops one; their later output is discarded\.$/u.exec(lines[0]!);
+        need(m && Number(m[1])===child!.pid && full(m[2]) && m[2]!==rootHandle);return {pid:Number(m[1]),handle:m[2],line:tag(lines[0])};};
+      const detail=parse(result.warningText),body=parse(visible);need(eq(detail,body));handle=detail.handle;
+      e.root={status:result.status,code:result.exitCode,reason:result.exitReason,signal:result.exitSignal??null,
+        printedRoot:tag(printed[1]),printedChild:tag(printed[2]),warningPid:tag(detail.pid),warningHandle:tag(handle),visiblePid:tag(body.pid),visibleHandle:tag(body.handle),warningKind:"confirmed-survivor",detail:detail.line,content:body.line};e.time.returned=us();
+      d.last="handoff";await until(async()=>{const x=await stat(rootId!.pid);if(!x)return true;need(who(x)===who(rootId!));return undefined;},3000);
+      const sameChild=await owned(child.pid,"child",child);
+      const reg=getSession(handle),all=runRows();need(reg && all.length===1 && all[0]===reg && reg.backgrounded &&
+        !reg.independentService && !reg.exited && !!reg.adopted && !reg.cleanupUncertain && reg.pid===sameChild.pid &&
+        reg.scopeKey===owner && reg.sessionKey===owner && reg.agentId==="main");
+      const list=(await reader.execute("handoff-list",{action:"list"},signal)).details as Data;
+      const item=list.sessions.filter((x:Data)=>x.sessionId===handle);need(item.length===1 && item[0].status==="running" && item[0].pid===child.pid);
+      const q=(await reader.execute("handoff-running",{action:"poll",sessionId:handle,timeout:0},signal)).details as Data;
+      need(q.status==="running" && q.sessionId===handle);await owned(child.pid,"child",child);
+      e.running={handle:tag(q.sessionId),listedHandle:tag(item[0].sessionId),scope:tag(reg.scopeKey),owner:tag(reg.sessionKey),pid:tag(item[0].pid),
+        registryPid:tag(reg.pid),kernelPid:tag(sameChild.pid),actual:who(sameChild),status:q.status,rootAbsent:true,adopted:true};e.time.running=us();
+      d.last="disappearance";await until(async()=>{const x=await stat(child!.pid);if(!x)return true;
+        need(who(x)===who(child!));return undefined;},24_000);
+      need(eq(await hint("natural-end"),[nonce,child.pid]));e.gone={pid:tag(child.pid),observedAbsent:true,naturalEnd:true};e.time.gone=us();
+      d.last="completed";await until(async()=>{const end=getFinishedSession(handle);return end?.endedAt!==undefined&&!end.finalizing?true:undefined;},10_000);
+      const terminal=(await reader.execute("handoff-final",{action:"poll",sessionId:handle,timeout:0},signal)).details as Data;
+      const end=getFinishedSession(handle);need(end && end.id===handle && end.scopeKey===owner && end.sessionKey===owner && end.agentId==="main" &&
+        !end.cancellationRequested && !end.cleanupUncertain && end.terminalStatus==="completed" && end.exitReason==="exit" &&
+        terminal.sessionId===handle && terminal.status==="completed" && terminal.exitReason==="exit" && terminal.exitCode==null &&
+        terminal.exitSignal==null && !terminal.timedOut && !terminal.finalizationFailed);
+      e.terminal={handle:tag(terminal.sessionId),owner:tag(end.sessionKey),scope:tag(end.scopeKey),status:terminal.status,
+        reason:terminal.exitReason,signal:terminal.exitSignal??null,childCodeRecorded:terminal.exitCode!=null};e.time.terminal=us();
+      need(!ctx.signal.aborted);measured=true;
+    }finally{
+      // Cooperative cleanup is failure-only; do not signal a numeric PID. Both scripts have independent finite deadlines.
+      const closed=async()=>{
+        if(listInFlightExec(owner).length || runRows().length)return false;
+        for(const k of ["root-id","child-id","pair"]){const x=await hint(k);if(!x)continue;
+          const n=k==="pair"?x[2]:x[1];need(pidOk(n));if(await stat(n)!==null)return false;}
+        return true;
+      };
+      try{
+        const quiet=measured && await closed().catch(()=>false);
+        if(!quiet){
+          d.intervened=true;
+          try{await put("cancel");}catch{cancel.abort();}
+          // No PID signal, no separate unjoined stop operation. The root and child check cancellation themselves.
+          try{await bounded(joined,4500);}catch{cancel.abort();}
+        }
+        await bounded(joined,15_000);
+        if(d.intervened && await read(flag("start-child"))!==null && !await hint("pair") && !await hint("child-id")){
+          // A caller abort may precede the PID receipts. Allow the entire finite child lifetime, then
+          // demand an owned PID receipt or the root's explicit never-launched acknowledgement.
+          await delay(17_000);
+          need(await hint("pair") || await hint("child-id") || await hint("no-child"));
+        }
+        await until(async()=>await closed()?true:undefined,23_000);
+        d.joined=true;e.cleanup={callerJoined:true,liveOwned:0,intervened:d.intervened};e.time.clean=us();
+      }finally{await diagnostic();}
+    }
+    need(measured && d.joined && !d.intervened && !ctx.signal.aborted);
+    const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6500);
+    await writeFile("/evidence/case.tmp",payload);await rename("/evidence/case.tmp","/evidence/case.json");
+    d.last="complete";await diagnostic();
+  });
+});

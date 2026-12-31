@@ -116,6 +116,101 @@ env:
   OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
 
 jobs:
+  authorize_agent_tools_031:
+    name: Authorize agent-tools-031
+    if: inputs.qa_profile == 'agent-tools-031'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      authorized: ${{ steps.gate.outputs.authorized }}
+      deadline: ${{ steps.gate.outputs.deadline }}
+    steps:
+      - name: Verify direct dispatch and parent evidence
+        id: gate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          HOSTED: ${{ runner.environment }}
+        with:
+          retries: 0
+          script: |
+            const parent = "15caa9091cf33cb4634def09d779712a16c3cd41";
+            const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+            const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+            const prior = 52995519841;
+            const deadline = performance.now()+80000;
+            let calls = 0, bytes = 0, check = "origin";
+            const ok = v => { if (!v) throw Error("hold"); };
+            const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+            const get = async (label,path,prefix=false) => {
+              check=label; ok(++calls<=5);
+              const r=await fetch("https://api.github.com/repos/"+repo+path,{
+                redirect:"error", signal:timeout(),
+                headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-031","X-GitHub-Api-Version":"2022-11-28"}});
+              core.info(label+" HTTP="+r.status);
+              ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+              const remaining=r.headers.get("x-ratelimit-remaining");
+              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+              const parts=[]; let size=0;
+              for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+              return JSON.parse(Buffer.concat(parts).toString("utf8"));
+            };
+            try {
+              const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+              ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+                context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+                /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+                process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+                process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="agent-tools-031" &&
+                i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+                !i.journal_xz && !i.runner_group);
+              check="actor-permission";
+              const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+                request:{retries:0,signal:timeout()}});
+              ok(["write","maintain","admin"].includes(perm.data.permission));
+              // Coordinator precondition outside these five reads: after remote signature verification,
+              // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+              // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=2&page=1",true);
+              const heads=[current,parent],parents=[parent,"eabf6a6a7e49724e40ac26af7039c0044ddc7faf"];
+              ok(Array.isArray(commits) && commits.length===2 && new Set(heads).size===2);
+              for(let n=0;n<2;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+                c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+              const oneRun=async(head,profile,id,live)=>{
+                const result=await get(live?"unique-child":"unique-predecessor","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+                ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+                ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+                  Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+                  r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+                ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="success");
+                return r;
+              };
+              const previous=await oneRun(parent,"agent-tools-051",prior,false);
+              const fresh=await oneRun(current,"agent-tools-031",context.runId,true);
+              const created=Date.parse(fresh.created_at);
+              ok(previous.workflow_id===fresh.workflow_id && Date.parse(previous.created_at)<=created);
+              const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+              ok(jobs.total_count===28 && jobs.jobs?.length===28 && new Set(jobs.jobs.map(j=>j.id)).size===28);
+              for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+                j.head_sha===parent && j.status==="completed" && j.conclusion===([164088572503,164088653101].includes(j.id)?"success":"skipped"));
+              const job=(id,name)=>{const hits=jobs.jobs.filter(j=>j.name===name);ok(hits.length===1 && hits[0].id===id);return hits[0];};
+              const step=(j,n,name)=>{const hits=j.steps.filter(s=>s.name===name);ok(hits.length===1 && hits[0].number===n &&
+                hits[0].status==="completed" && hits[0].conclusion==="success");};
+              step(job(164088572503,"Authorize agent-tools-051"),2,"Verify direct dispatch and parent evidence");
+              const ran=job(164088653101,"Verify writable PTY idle and resumed output");
+              step(ran,6,"Observe one offline PTY case");step(ran,7,"Retain only the bounded verified receipt");
+              const arts=await get("predecessor-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+              ok(arts.total_count===1 && arts.artifacts?.length===1);const z=arts.artifacts[0];
+              ok(z.id===18341992888 && z.name==="agent-tools-051-"+parent+"-"+prior+"-1" && z.expired===false &&
+                z.digest==="sha256:53ec3faf564f021329dece3e313934816fae69fc788190423327bccfc6a78901" && z.workflow_run?.id===prior &&
+                z.workflow_run.head_sha===parent && z.workflow_run.head_branch===branch);
+              ok(calls===5 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+              core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+            } catch {core.setFailed("agent-tools-031 HOLD: "+check);}
+
   authorize_agent_tools_051:
     name: Authorize agent-tools-051
     if: inputs.qa_profile == 'agent-tools-051'
@@ -543,7 +638,7 @@ jobs:
             } catch {core.setFailed("chat-state-012 HOLD: "+check);}
 
   authorize_actor:
-    if: inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051'
+    if: inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006' && inputs.qa_profile != 'agent-tools-049' && inputs.qa_profile != 'agent-tools-051' && inputs.qa_profile != 'agent-tools-031'
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
@@ -4542,6 +4637,79 @@ jobs:
         with:
           name: child-result-while-followup-pending-${{ github.sha }}-${{ github.run_id }}-1
           path: ${{ runner.temp }}/child-result-while-followup-pending/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
+  agent_tools_031:
+    name: Verify confirmed foreground survivor handoff
+    needs: authorize_agent_tools_031
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'agent-tools-031' &&
+      needs.authorize_agent_tools_031.outputs.authorized == 'true' && needs.authorize_agent_tools_031.outputs.deadline != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_agent_tools_031.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=15caa9091cf33cb4634def09d779712a16c3cd41
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          # Same public signer as the verified, immutable parent. Ephemeral trust file only.
+          signer="$RUNNER_TEMP/handoff-allowed-signers"
+          printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
+          [[ "$(git show -s --format=%P "$parent")" == "eabf6a6a7e49724e40ac26af7039c0044ddc7faf" ]]
+          for commit in "$parent" "$GITHUB_SHA"; do
+            git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
+          done
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/agent-tools-031-run.sh scripts/qa/chaos-claw/agent-tools-031-verify.py scripts/qa/chaos-claw/agent-tools-031.test.ts.txt)
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+            [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
+          done
+          sha256sum -c --strict --status <<'SHA256'
+          9696f7a69222684acfcc82c5ba10c8e2714b6ccc4310a229294d714a9f91ff5d  scripts/qa/chaos-claw/agent-tools-031-run.sh
+          6664c2c2e5c93d6f9ea82f49e7eba68b4dc6539842383aa8702116f360dce4ac  scripts/qa/chaos-claw/agent-tools-031-verify.py
+          5ea034ee94e39c12cd521b4755076103a650cfe3018130f8b7d344db6d7f6af3  scripts/qa/chaos-claw/agent-tools-031.test.ts.txt
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b4cca98b424fe37bf1e99c485fe1d58db181b6ae
+          path: source
+          persist-credentials: false
+      - name: Observe one offline survivor handoff
+        id: trial
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: bash harness/scripts/qa/chaos-claw/agent-tools-031-run.sh
+      - name: Retain only the bounded verified receipt
+        if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-tools-031-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/agent-tools-031/receipt.json
           if-no-files-found: error
           retention-days: 7
       - name: Confirm the dispatch evidence window did not expire
