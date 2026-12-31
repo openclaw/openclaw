@@ -92,6 +92,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+private const val INPUT_CUSTODY_CAPABILITY = "chat-input-custody-v1"
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
@@ -635,6 +636,7 @@ class ChatController internal constructor(
     data class Applied(
       val branchState: ChatOutboxBranchState?,
       val purpose: HistoryRefreshPurpose,
+      val sessionId: String?,
     ) : HistoryRefreshResult
 
     data object Superseded : HistoryRefreshResult
@@ -900,7 +902,7 @@ class ChatController internal constructor(
   private val sessionBranchesRefreshGeneration = AtomicLong(0)
   private val sessionBranchSwitchGeneration = AtomicLong(0)
   private val sessionBranchSwitchClaimed = AtomicBoolean(false)
-  private val reconciledOutboxBranchScopes = ConcurrentHashMap.newKeySet<ReconciledOutboxBranchScope>()
+  private val reconciledOutboxSessionIds = ConcurrentHashMap<ReconciledOutboxBranchScope, String>()
   private val ambiguousMutationReconciliationStates = ConcurrentHashMap<ReconciledOutboxBranchScope, ChatOutboxBranchState>()
   private val outboxSessionMutationEventLock = Any()
   private val activeOutboxSessionMutations = ConcurrentHashMap<ReconciledOutboxBranchScope, ActiveOutboxSessionMutation>()
@@ -922,6 +924,7 @@ class ChatController internal constructor(
   private val liveRunTelemetryByRunId = mutableMapOf<String, LiveRunTelemetryState>()
   private val disconnectedPendingRunIds = mutableSetOf<String>()
   private val timedOutRunIds = ConcurrentHashMap.newKeySet<String>()
+  private val resendGrants = ConcurrentHashMap<String, ChatCacheScope>()
   private val terminalWithoutReplyRunIds = ConcurrentHashMap.newKeySet<String>()
   private val unknownOutcomeRunIds = ConcurrentHashMap.newKeySet<String>()
   private val pendingRunTimeoutJobs = ConcurrentHashMap<String, Job>()
@@ -1388,7 +1391,7 @@ class ChatController internal constructor(
   }
 
   private fun clearOutboxBranchReconciliation() {
-    reconciledOutboxBranchScopes.clear()
+    reconciledOutboxSessionIds.clear()
     ambiguousMutationReconciliationStates.clear()
     synchronized(outboxSessionMutationEventLock) {
       activeOutboxSessionMutations.clear()
@@ -2176,15 +2179,16 @@ class ChatController internal constructor(
   private fun isOutboxBranchReconciled(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
-  ): Boolean = reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxBranchScopes::contains) == true
+  ): Boolean = reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxSessionIds::containsKey) == true
 
   private fun markOutboxBranchReconciled(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
+    sessionId: String? = null,
   ): Boolean {
     val key = reconciledOutboxBranchScope(gatewayScope, branchScope) ?: return false
     if (gatewayScope != currentCacheScope()) return false
-    reconciledOutboxBranchScopes.add(key)
+    reconciledOutboxSessionIds[key] = sessionId.orEmpty()
     return true
   }
 
@@ -2192,7 +2196,7 @@ class ChatController internal constructor(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
   ) {
-    reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxBranchScopes::remove)
+    reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxSessionIds::remove)
   }
 
   private fun releaseOutboxSessionMutation(
@@ -2504,7 +2508,7 @@ class ChatController internal constructor(
       if (!stateApplied) return false
       synchronized(gatewayScopeApplyLock) {
         if (!isCurrent()) return false
-        if (!markOutboxBranchReconciled(snapshot.gatewayScope, scope)) {
+        if (!markOutboxBranchReconciled(snapshot.gatewayScope, scope, _sessionId.value)) {
           return false
         }
         _sessionBranches.value = branches
@@ -3877,7 +3881,9 @@ class ChatController internal constructor(
     }
     // Atomically claim the row for this direct dispatch: a vanished row (user delete) or a
     // concurrent flush claim must not lead to a second send of the same idempotency key.
-    val claimed = claimOutboxRowOrNull(journaled, currentCacheScope()?.connectionGeneration, retryCount = 0, lastError = null)
+    val sentSessionId = resendableSessionId(journaled)
+    val claimed =
+      claimOutboxRowOrNull(journaled, currentCacheScope()?.connectionGeneration, retryCount = 0, lastError = null, sentSessionId = sentSessionId)
     publishOutbox()
     if (claimed == null) {
       // The claim could not be made durable, so the admitted row still has no dispatcher.
@@ -3892,7 +3898,7 @@ class ChatController internal constructor(
       PendingRunProjection(
         owner = capturedOwner,
         optimisticMessage = optimisticUserMessage(runId = runId, text = text, attachments = attachments),
-        outboxItem = journaled.copy(status = ChatOutboxStatus.Sending),
+        outboxItem = journaled.copy(status = ChatOutboxStatus.Sending, sentSessionId = sentSessionId),
       )
     pendingRunProjectionsByRunId[runId] = projection
     // Until the request settles, an idle recovery snapshot cannot prove this input ended.
@@ -5476,7 +5482,7 @@ class ChatController internal constructor(
                   history.messages,
                   appliedHistoryEntry.takeIf { appliedPurpose == HistoryRefreshPurpose.RestoreSession && history.sessionInfo != null },
                 )
-                HistoryRefreshResult.Applied(historyBranchState, appliedPurpose)
+                HistoryRefreshResult.Applied(historyBranchState, appliedPurpose, history.sessionId)
               }
             }
           } finally {
@@ -6679,7 +6685,8 @@ class ChatController internal constructor(
       val session: Any = row.outboxScope() ?: normalizeRequestedSessionKey(row.sessionKey)
       val branchReady =
         row.outboxScope()?.let { isOutboxBranchReconciled(gatewayScope, it) } == true
-      if (row.status == ChatOutboxStatus.Queued && session !in blockedSessions && branchReady) return row
+      val ready = row.status == ChatOutboxStatus.Queued || (row.status == ChatOutboxStatus.Accepted && resendGrants[row.id] == gatewayScope)
+      if (ready && session !in blockedSessions && branchReady) return row
       if (outboxRowUnresolved(row)) blockedSessions.add(session)
     }
     return null
@@ -6715,6 +6722,7 @@ class ChatController internal constructor(
         val isVisibleScope =
           sameOutboxSession(branchScope.sessionKey, _sessionKey.value) &&
             branchScope.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+        val sessionId: String?
         val activeTranscriptEntryIds =
           if (isVisibleScope) {
             val snapshot =
@@ -6724,6 +6732,7 @@ class ChatController internal constructor(
             val generation = historyLoadGeneration.incrementAndGet()
             val history = refreshHistoryForSessionAction(snapshot, generation, mutationReconciliationState) ?: continue
             savedState = history.branchState ?: continue
+            sessionId = history.sessionId
             _messages.value.mapNotNullTo(mutableSetOf()) { it.entryId }
           } else {
             val historyJson =
@@ -6733,6 +6742,7 @@ class ChatController internal constructor(
                 sessionRequestParams(sessionKey, branchScope.ownerAgentId).toString(),
               )
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
+            sessionId = history.sessionId
             if (mutationReconciliationState == null) {
               savedState = reconcileOutboxHistory(flushScope.gatewayId, branchScope, savedState, history) ?: continue
             }
@@ -6755,7 +6765,7 @@ class ChatController internal constructor(
             lastError = OUTBOX_BRANCH_CHANGED_ERROR,
           ) != null
         ) {
-          markOutboxBranchReconciled(flushScope, branchScope)
+          markOutboxBranchReconciled(flushScope, branchScope, sessionId)
           if (savedCandidate != null) ambiguousMutationReconciliationStates.remove(reconciliationKey, savedCandidate)
         }
       } catch (err: Throwable) {
@@ -6833,7 +6843,7 @@ class ChatController internal constructor(
    * Applies canonical history proof to durable rows: any row whose `id:user` idempotency key is
    * persisted retires (regardless of state; proof always wins so a manual retry of an actually
    * delivered row can never double-send). Orphaned accepted rows absent from an idle history are
-   * parked as delivery-unconfirmed only after two independent sightings, so a transcript write
+   * resent or parked only after two independent sightings, so a transcript write
    * that briefly lags the ACK is not misread as loss.
    */
   private suspend fun reconcileDurableSendsAgainstHistory(
@@ -6879,10 +6889,24 @@ class ChatController internal constructor(
         scheduleQueuedOutboxRecheck(gatewayId)
         // The run is still alive on the gateway; its user turn persists with the run.
         unconfirmedSightings.remove(row.id)
+        resendGrants.remove(row.id)
         continue
       }
+      val known = row.id in history.knownInputIds || acknowledgedId?.let { it in history.knownInputIds } == true
+      if (known) resendGrants.remove(row.id)
       val sightings = (unconfirmedSightings[row.id] ?: 0) + 1
       if (sightings >= 2) {
+        val lost =
+          !known && row.canResend && row.sentSessionId == history.sessionId &&
+            gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) == true
+        val grantScope = currentCacheScope()
+        if (lost && grantScope != null) {
+          if (resendGrants.put(row.id, grantScope) != grantScope) changed = true
+          unconfirmedSightings.remove(row.id)
+          acknowledgedRunIdByRowId.remove(row.id)
+          continue
+        }
+        resendGrants.remove(row.id)
         val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
         if (persisted == null) {
           // The park write failed; reporting a change anyway would spin confirm/park passes
@@ -6946,10 +6970,21 @@ class ChatController internal constructor(
     dispatchEpoch: Long?,
     retryCount: Int = item.retryCount,
     lastError: String? = item.lastError,
+    sentSessionId: String? = null,
   ): Int? =
     runCatchingCancellable {
-      commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError, dispatchEpoch)
+      commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError, dispatchEpoch, sentSessionId)
     }.getOrNull()
+
+  private fun resendableSessionId(item: ChatOutboxItem): String? {
+    if (gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) != true || item.text.trimStart().startsWith("/")) return null
+    val visible =
+      sameOutboxSession(item.sessionKey, _sessionKey.value) &&
+        item.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)
+    if (visible) return _sessionId.value
+    val key = item.outboxScope()?.let { reconciledOutboxBranchScope(currentCacheScope(), it) } ?: return null
+    return reconciledOutboxSessionIds[key]?.takeIf { it.isNotEmpty() }
+  }
 
   private suspend fun queuedRenameConflict(
     item: ChatOutboxItem,
@@ -6986,9 +7021,13 @@ class ChatController internal constructor(
     val rename = desired?.let { historyPublicationMutex.withLock { synchronized(gatewayScopeApplyLock) { queuedRenames[queuedItem.id] } } }
     // A live-intent bypass authorizes only this connection, even if the durable claim suspends.
     val renameLease = rename?.liveIntent?.takeIf { it.isCurrent() }
+    val currentSessionId = resendableSessionId(queuedItem)
+    val resendSessionId = queuedItem.sentSessionId.takeIf { resendGrants.remove(queuedItem.id, flushScope) }
+    if (queuedItem.status == ChatOutboxStatus.Accepted && resendSessionId == null) return OutboxSendOutcome.Continue
     val parkReason =
       when {
         ownerAgentId == null -> OUTBOX_OWNER_CHANGED_ERROR
+        resendSessionId != null && currentSessionId != null && currentSessionId != resendSessionId -> OUTBOX_DELIVERY_UNCONFIRMED_ERROR
         desired != null && renameLease == null && rename?.explicitlyRetried != true -> queuedRenameConflict(queuedItem, desired, flushScope, ownerAgentId, rename?.expected)
         else -> null
       }
@@ -7005,7 +7044,9 @@ class ChatController internal constructor(
     checkNotNull(ownerAgentId)
     // Claiming changes Queued to Sending without changing the attempt. Carry both forward so
     // completion's attempt/status check still rejects a later delete, retry, or branch change.
-    val claimed = claimOutboxRowOrNull(queuedItem, flushScope.connectionGeneration)
+    val sentSessionId = resendSessionId ?: currentSessionId
+    val retryCount = if (resendSessionId == null) queuedItem.retryCount else queuedItem.retryCount + 1
+    val claimed = claimOutboxRowOrNull(queuedItem, flushScope.connectionGeneration, retryCount, sentSessionId = sentSessionId)
     publishOutbox()
     if (claimed == null) {
       // Never bypass an older row when its claim could not be made durable.
@@ -7013,7 +7054,7 @@ class ChatController internal constructor(
       return OutboxSendOutcome.Stop
     }
     if (claimed == 0) return OutboxSendOutcome.Continue
-    val item = queuedItem.copy(status = ChatOutboxStatus.Sending)
+    val item = queuedItem.copy(status = ChatOutboxStatus.Sending, retryCount = retryCount, sentSessionId = sentSessionId)
     // Bytes are loaded once per item; a storage failure here parks the row instead of sending
     // a message without the attachments the user staged with it.
     val attachments =
@@ -7134,6 +7175,16 @@ class ChatController internal constructor(
       error: String?,
     ): Int? = persistJournaledSendState(item, status, error, direct = direct != null)
 
+    suspend fun persistUndispatched(error: String?): Int? {
+      val resend = item.sentSessionId != null && item.retryCount > 0
+      return persistJournaledSendState(
+        if (resend) item.copy(retryCount = item.retryCount - 1) else item,
+        if (resend) ChatOutboxStatus.Accepted else ChatOutboxStatus.Queued,
+        error,
+        direct = direct != null,
+      )
+    }
+
     suspend fun attempt(): OutboxSendResult {
       val sessionKey = if (direct == null) normalizeRequestedSessionKey(item.sessionKey) else item.sessionKey
       if (direct == null) {
@@ -7173,7 +7224,7 @@ class ChatController internal constructor(
         }
 
         is OutboxSendResult.NotDispatched -> {
-          persist(ChatOutboxStatus.Queued, result.error)
+          persistUndispatched(result.error)
           _healthOk.value = false
           return OutboxSendOutcome.Stop
         }
@@ -7248,7 +7299,7 @@ class ChatController internal constructor(
               err.gatewayError.details?.reason == "gateway-restarting" && err.gatewayError.details.retryable
           ) -> {
           // The restart admission fence rejected before execution; preserve the same ID for reconnect.
-          persist(ChatOutboxStatus.Queued, if (direct != null) err.message else err.message ?: "send failed")
+          persistUndispatched(if (direct != null) err.message else err.message ?: "send failed")
           direct?.let { settleOutboxRun(item.id, it.projection.owner) }
           if (direct == null || direct.gatewayScope == currentCacheScope()) _healthOk.value = false
           if (direct != null) publishOutbox()
@@ -7278,9 +7329,10 @@ class ChatController internal constructor(
         err is GatewayRequestOutcomeUnknown -> {
           // Interactive ambiguity retains its live owner for history recovery; reconnect
           // has no pre-ACK projection and parks the input for explicit retry instead.
+          val awaitsReceipt = direct != null || item.canResend
           persist(
-            if (direct == null) ChatOutboxStatus.Failed else ChatOutboxStatus.Accepted,
-            if (direct == null) OUTBOX_DELIVERY_UNCONFIRMED_ERROR else null,
+            if (awaitsReceipt) ChatOutboxStatus.Accepted else ChatOutboxStatus.Failed,
+            if (awaitsReceipt) null else OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
           )
           if (direct == null) {
             _healthOk.value = false
@@ -7575,7 +7627,7 @@ class ChatController internal constructor(
       val ownerAgentId = payload["agentId"].asStringOrNull()?.trim()?.lowercase()
       val eventGatewayScope = currentCacheScope()
       val matchingScopes =
-        reconciledOutboxBranchScopes
+        reconciledOutboxSessionIds.keys
           .filter { candidate ->
             candidate.gatewayScope == eventGatewayScope &&
               sameOutboxSession(candidate.branchScope.sessionKey, sessionKey) &&
@@ -7684,6 +7736,14 @@ class ChatController internal constructor(
         ?: entry?.ownerAgentId
         ?: payload.nonBlankString("agentId")
     val visibleOwner = resolveAgentIdForSessionKey(_sessionKey.value)
+    if (eventKey != null && entry?.sessionId != null) {
+      val gatewayScope = currentCacheScope()
+      reconciledOutboxSessionIds.keys
+        .filter {
+          it.gatewayScope == gatewayScope && it.branchScope.ownerAgentId == eventOwner &&
+            sameOutboxSession(it.branchScope.sessionKey, eventKey)
+        }.forEach { reconciledOutboxSessionIds.replace(it, entry.sessionId) }
+    }
     // Retire remembered choices for every agent before filtering updates to the visible session.
     if (entry?.archived == true && eventOwner != null) {
       synchronized(gatewayScopeApplyLock) {
@@ -8429,24 +8489,28 @@ class ChatController internal constructor(
         if (unresolvedRepliesByRunId.containsKey(runId)) {
           // Clearing this run cancels its watchdog. Persist recovery ownership before that
           // cancellation can interrupt Room and leave an invisible Accepted row behind.
-          parkUnconfirmedDurableSend(runId)
+          val awaitsResend = parkUnconfirmedDurableSend(runId)
           removeOptimisticMessage(runId)
           unresolvedRepliesByRunId.remove(runId)
           terminalWithoutReplyRunIds.remove(runId)
           timedOutRunIds.add(runId)
-          updateLocalizedErrorText(nativeText("Timed out waiting for a reply; try again or refresh."))
+          if (!awaitsResend) updateLocalizedErrorText(nativeText("Timed out waiting for a reply; try again or refresh."))
         }
         clearPendingRun(runId)
       }
   }
 
-  /** Parks a still-accepted journaled row as delivery-unconfirmed once local ownership expires. */
-  private suspend fun parkUnconfirmedDurableSend(runId: String) {
+  /** Parks a still-accepted journaled row once local ownership expires. */
+  private suspend fun parkUnconfirmedDurableSend(runId: String): Boolean {
     val row =
       _outboxItems.value.firstOrNull {
         it.status == ChatOutboxStatus.Accepted &&
           (it.id == runId || acknowledgedRunIdByRowId[it.id] == runId)
-      } ?: return
+      } ?: return false
+    if (row.canResend) {
+      requestOutboxFlush()
+      return true
+    }
     val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     if (persisted == null) {
       rearmOutboxRecovery()
@@ -8455,6 +8519,7 @@ class ChatController internal constructor(
       acknowledgedRunIdByRowId.remove(row.id)
     }
     publishOutbox()
+    return false
   }
 
   private fun clearPendingRun(
@@ -9008,6 +9073,9 @@ class ChatController internal constructor(
       loadedOlder = delta && previousHistory?.loadedOlder == true,
       pendingInputIds = queuedInputIds,
       consumedInputIds = consumedInputIds,
+      knownInputIds =
+        (pendingInputItems + root["inputReceipts"].asArrayOrNull().orEmpty().mapNotNull { it.asObjectOrNull() })
+          .mapNotNullTo(mutableSetOf()) { it["runId"].asJsonStringOrNull() },
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true

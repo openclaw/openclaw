@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createQaBusState } from "./bus-state.js";
+import { createQaBusWaiterStore } from "./bus-waiters.js";
 import {
   createQaStateBackedTransportAdapter,
   waitForQaTransportAccountReady,
@@ -99,6 +100,124 @@ describe("waitForQaTransportAccountReady", () => {
 });
 
 describe("createQaStateBackedTransportAdapter", () => {
+  describe("outbound deadline", () => {
+    const match = {
+      conversation: { id: "alice", kind: "direct" as const },
+      textIncludes: "Identity",
+      sinceIndex: 1,
+      timeoutMs: 70,
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      outbound(state, "Identity", { accountId: "sut" });
+      return () => {
+        vi.useRealTimers();
+      };
+    });
+
+    it("finds a repeat published during send before the wait starts", async () => {
+      const adapter = createAdapter(state, {
+        sendInbound: async (input) => {
+          const receipt = state.addInboundMessage(input);
+          outbound(state, "Identity", { accountId: "sut", replyToId: receipt.id });
+          return receipt;
+        },
+      });
+      const receipt = await adapter.sendInbound({
+        conversation: match.conversation,
+        senderId: "alice",
+        text: "/whoami",
+      });
+      await expect(adapter.waitForOutbound(match)).resolves.toMatchObject({
+        replyToId: receipt.id,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("observes a fresh repeat in the last interval, ignoring earlier rows and other routes", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      await vi.advanceTimersByTimeAsync(10);
+      outbound(state, "Identity", { accountId: "sut", to: "dm:bob" });
+      await vi.advanceTimersByTimeAsync(59);
+      const reply = outbound(state, "Identity", { accountId: "sut", timestamp: 1 });
+      const result = expect(pending).resolves.toEqual(reply);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+    });
+
+    it("uses publication time even when a pending long poll consumes the remaining budget", async () => {
+      const longPoll = state.waitForCursorAdvance(1, 200, () => {
+        vi.setSystemTime(Date.now() + 2);
+        return true;
+      });
+      const pending = createAdapter(state).waitForOutbound(match);
+      await vi.advanceTimersByTimeAsync(69);
+      const reply = outbound(state, "Identity", { accountId: "sut" });
+      await longPoll;
+      await expect(pending).resolves.toEqual(reply);
+    });
+
+    it("times out without a publication and stops checking the bus", async () => {
+      const read = vi.fn(state.getSnapshot);
+      const store = createQaBusWaiterStore(read);
+      const pending = createAdapter({ ...state, waitForMatch: store.waitForMatch }).waitForOutbound(
+        match,
+      );
+      const result = expect(pending).rejects.toThrow("timed out after 70ms");
+      await vi.advanceTimersByTimeAsync(70);
+      await result;
+      read.mockClear();
+      store.settle();
+      expect(read).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("cancels on bus reset", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      state.reset();
+      await expect(pending).rejects.toThrow("qa-bus reset");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("rejects a backdated publication when the timeout callback is delayed", async () => {
+      const pending = createAdapter(state).waitForOutbound(match);
+      const result = expect(pending).rejects.toThrow("timed out after 70ms");
+      await vi.advanceTimersByTimeAsync(1);
+      vi.setSystemTime(Date.now() + 70);
+      outbound(state, "Identity", { accountId: "sut", timestamp: 1 });
+      await vi.advanceTimersByTimeAsync(70);
+      await result;
+    });
+
+    it("checks health while the bus stays quiet", async () => {
+      const assertTransportHealthy = vi.fn();
+      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound({
+        ...match,
+        timeoutMs: 200,
+      });
+      const result = expect(pending).rejects.toThrow("transport stopped");
+      assertTransportHealthy.mockImplementation(() => {
+        throw new Error("transport stopped");
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("propagates transport failure instead of accepting a matching publication", async () => {
+      const assertTransportHealthy = vi.fn();
+      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound(match);
+      const result = expect(pending).rejects.toThrow("transport stopped");
+      await vi.advanceTimersByTimeAsync(10);
+      assertTransportHealthy.mockImplementation(() => {
+        throw new Error("transport stopped");
+      });
+      outbound(state, "Identity", { accountId: "sut" });
+      await vi.advanceTimersByTimeAsync(60);
+      await result;
+    });
+  });
+
   it("runs transport reset before clearing shared state", async () => {
     inbound("hello");
     const resetTransport = vi.fn(() => {

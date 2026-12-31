@@ -138,10 +138,35 @@ function isWriteRecoveryCandidate(error: unknown, signal: AbortSignal | undefine
   );
 }
 
-function successfulWriteResult(path: string, content: string, details: WriteToolDetails) {
+function countWhitespaceWords(path: string, content: string): number | undefined {
+  if (!/\.(?:md|markdown)$/i.test(path) && !(content.length >= 1024 && /\.txt$/i.test(path))) {
+    return undefined;
+  }
+  const word = /\S+/gu;
+  let count = 0;
+  while (word.test(content)) {
+    count++;
+  }
+  return count;
+}
+
+function writeResult(
+  path: string,
+  absolutePath: string,
+  content: string,
+  details: WriteToolDetails,
+) {
+  const whitespaceWordCount = countWhitespaceWords(absolutePath, content);
+  const target =
+    whitespaceWordCount === undefined
+      ? path
+      : `${path} (${whitespaceWordCount} ${whitespaceWordCount === 1 ? "word" : "words"}) by whitespace`;
+  const receipt = details.changed
+    ? `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${target}`
+    : `No changes made to ${target}. The file already has identical content.`;
   return textResult(
-    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}`,
-    details,
+    receipt,
+    whitespaceWordCount === undefined ? details : { ...details, whitespaceWordCount },
   );
 }
 
@@ -174,12 +199,7 @@ export function createWriteTool(
           const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
             observer?.record(requestedContent, requestedContent);
-            return textResult(
-              `No changes made to ${path}. The file already has identical content.`,
-              {
-                changed: false,
-              } satisfies WriteToolDetails,
-            );
+            return writeResult(path, absolutePath, requestedContent, { changed: false });
           }
           const content =
             precheck.beforeStat === null
@@ -236,7 +256,7 @@ export function createWriteTool(
               );
             }
             observer?.record(beforeText, content);
-            return successfulWriteResult(path, content, details);
+            return writeResult(path, absolutePath, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
               const verified = await verifyPersistedUtf8File(absolutePath, content, ops, signal);
@@ -246,7 +266,7 @@ export function createWriteTool(
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
                 observer?.record(beforeText, content);
-                return successfulWriteResult(path, content, details);
+                return writeResult(path, absolutePath, content, details);
               }
             }
             throw error;
