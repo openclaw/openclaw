@@ -62,7 +62,6 @@ export function loadSubagentRegistryFromSqlite(
   );
 }
 
-/** Changes a saved row's JSON, for example to the shape an older version wrote. */
 export function editStoredSubagentRun(
   runId: string,
   edit: (payload: Record<string, unknown>) => void,

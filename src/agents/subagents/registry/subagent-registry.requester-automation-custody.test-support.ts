@@ -64,7 +64,6 @@ type ParentTurn = {
 };
 type ToolCaller = Parameters<typeof withGatewayToolCallerIdentity>[0];
 
-/** The result is saved and its wake admitted for real; each turn stops before a model would run. */
 export function watchParentTurns(duringTurn?: (turn: ParentTurn) => Promise<void> | void) {
   const turns: ParentTurn[] = [];
   const sleep = spyOnScaledBackoffSleep();
@@ -101,7 +100,6 @@ export function finishChild(draft: SubagentRunRecord, text: string) {
   draft.delivery = { status: "pending" };
 }
 
-/** Starts the child from a turn that has this permission. */
 export async function registerFromTurn(params: {
   context: ReturnType<typeof createContext>;
   authority: AdmittedRunOperatorAuthority;

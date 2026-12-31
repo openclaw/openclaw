@@ -20,7 +20,6 @@ export type HarnessCompletionLifecycle<Completion> = {
   onError(error: unknown): void;
 };
 
-/** Everyone who registered the same completion. Only the holder of `token` delivers it. */
 type SharedCompletion = {
   consumed: boolean;
   retiring: boolean;

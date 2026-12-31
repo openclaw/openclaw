@@ -226,7 +226,6 @@ it.each<EndCause>([
             .mockRejectedValue(new Error("Binding service unavailable"))
         : undefined;
       await end(runId, childKey);
-      // A stopped run leaves the registry once its cleanup is done.
       await vi.waitFor(
         () => {
           const run = subagentRuns.get(runId);

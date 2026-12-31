@@ -65,7 +65,6 @@ const childKey = (id: string) => "agent:main:subagent:" + id;
 
 const writeSession = (sessionKey: string, defaultSessionId: string, lifecycleRevision?: string) =>
   writeChildSession(fixture.stateDir, sessionKey, defaultSessionId, lifecycleRevision);
-/** Cleanup removes a stopped run, so its last published row shows how it ended. */
 const displayStatus = (id: string) =>
   resolveSubagentDisplayStatus((subagentRuns.get(id) ?? lastPublished.get(id))!);
 

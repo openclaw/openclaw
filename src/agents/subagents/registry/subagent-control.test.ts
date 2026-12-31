@@ -305,11 +305,9 @@ afterEach(async () => {
     receipt.withdraw();
     await receipt.settled;
   }
-  // The wake loop may still be in its first pause, which counts as work.
   await vi.waitFor(() => expect(getActiveGatewayRootWorkHolders()).toEqual([]), { timeout: 5_000 });
 });
 
-/** A saved result that waits: its parent may not start a turn before the test allows it. */
 async function waitingResult(run: SubagentRunRecord) {
   const storePath = run.requesterStorePath!;
   replaceSessionEntrySync(

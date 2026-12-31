@@ -273,7 +273,6 @@ const waitsForParentMessage = (entry: SubagentRunRecord): boolean =>
   entry.waitForMessage === true &&
   owesRequesterCompletion(entry);
 
-/** A helper that waits for a message tells its parent so. That is one more saved result. */
 function offerPauseNotice(paused: SubagentRunRecord): void {
   void runWithGatewayDetachedWorkAdmission(async () => {
     await requesterTurnEnd(paused);
@@ -291,7 +290,6 @@ function offerPauseNotice(paused: SubagentRunRecord): void {
   });
 }
 
-/** The paused turn has gone on, so it no longer waits for this helper. */
 const clearRequesterTurn = (entry: SubagentRunRecord) =>
   mutateSubagentRuns(
     [entry.runId],

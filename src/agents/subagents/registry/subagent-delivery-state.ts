@@ -92,7 +92,6 @@ export function projectSubagentRunForMaintenance(
   };
 }
 
-/** Fields of rows from versions that didn't save a result with the parent. */
 type LegacyResultFields = {
   retireAfterRequesterTurn?: boolean;
   requesterSettleWake?: {
@@ -133,7 +132,6 @@ function convertLegacyResult(entry: SubagentRunRecord): void {
     const read = delivery.requesterDelivery;
     const readByRunId =
       delivery.readByRunId ?? (read?.state === "consumed" ? read.runId : undefined);
-    // The parent read the result and then paused. One result of the batch lets it go on.
     const parentStillPaused =
       !readByRunId &&
       wake?.requesterYieldBatch === true &&
@@ -312,7 +310,6 @@ export function isSubagentResultSettled(
   );
 }
 
-/** Runs whose result a turn has accepted. That turn must not wait for them again. */
 export const resultsBeingRead = new Set<string>();
 export const resultsReadSilently = new Set<string>();
 

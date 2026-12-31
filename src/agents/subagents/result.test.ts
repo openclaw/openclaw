@@ -479,7 +479,6 @@ it.each([
 ])(
   "after an update, goes on with a result only if the cut-off turn %s",
   async (_name, status, announcedAt, interruptedRunId, label) => {
-    // The row as v2026.12.24 saved it.
     const requesterDelivery = { state: "consumed", runId: "old-turn", at: 6_500 };
     const run = structuredClone(finishedRun({ requesterOrigin: telegram }));
     Object.assign(run, { delivery: { status, announcedAt, requesterDelivery } });

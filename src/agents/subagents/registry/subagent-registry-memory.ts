@@ -289,7 +289,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.releaseCompletionAuthority(entry);
   }
 
-  /** After a restart: the result is delivered again, and its stored row decides who may read it. */
   resumeCompletionDelivery(entry: SubagentRunRecord): void {
     this.retiredCompletionEntries.delete(getSubagentRunRuntimeKey(entry));
   }

@@ -52,7 +52,6 @@ const lateReportMessage = (entry: SubagentRunRecord, report: string) =>
     wrapPromptDataBlock({ label: "Report", text: report }),
   ].join("\n");
 
-/** The corrected result for the parent, or nothing once that parent chat is gone. */
 async function lateSubagentResult(
   entry: SubagentRunRecord,
   continuationRunId: string,

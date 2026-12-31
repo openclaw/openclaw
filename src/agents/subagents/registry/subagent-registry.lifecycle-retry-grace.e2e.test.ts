@@ -248,7 +248,6 @@ const endParentTurn = (runId: string) => {
   heldTurns.get(resultId(runId))?.resolve();
   heldTurns.delete(resultId(runId));
 };
-/** Notices that a child paused are no results. */
 const resultsFor = (sessionKey: string) =>
   parentWakes.filter(({ id, to }) => to === sessionKey && !id.endsWith(":paused"));
 async function advanceAndFlush(ms: number) {
@@ -352,7 +351,6 @@ async function restartRegistry(context = createGatewayContext()) {
   await flushAsync();
 }
 
-/** What Gateway startup does for a chat that still waits for results. */
 async function restartGateway() {
   const context = createGatewayContext();
   await restartRegistry(context);

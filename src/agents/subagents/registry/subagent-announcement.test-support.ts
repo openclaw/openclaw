@@ -66,7 +66,6 @@ export const updateRun = (runId: string, edit: (draft: SubagentRunRecord) => voi
     return { value: undefined, postimages: new Map([[runId, next]]) };
   });
 
-/** The result is really saved and handed over; only the requester's own turn is stood in for. */
 export const stubRequesterTurns = () =>
   vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation(() => ({
     id: "requester-turn",

@@ -145,7 +145,6 @@ export async function retireSubagentObligationsInContext(
   return retired.missed;
 }
 
-/** The parent's own running turn stopped the helper, so it already knows. */
 function isStoppedByItsParent(entry: SubagentRunRecord): boolean {
   const caller = getCurrentSessionControllerOwner();
   if (!caller || caller.result || !isCurrentSessionControllerOperation(caller)) {

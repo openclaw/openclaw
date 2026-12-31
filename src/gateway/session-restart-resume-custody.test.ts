@@ -50,7 +50,6 @@ const withParent = (entry: Partial<InternalSessionEntry>, run: () => Promise<voi
     await run();
   });
 
-// After a restart nobody may deliver a stored result until its parent chat was checked.
 function storedHelper(runId: string, overrides: Partial<SubagentRunRecordOverrides> = {}) {
   const helper = createSubagentRunRecord({
     runId,

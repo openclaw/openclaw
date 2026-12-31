@@ -129,7 +129,6 @@ export function scheduleResumeSubagentRun(
         }
       });
   };
-  // A retry arms the next one, so an inherited context would keep every earlier attempt alive.
   const timer = runInDetachedAsyncContext(() => setTimeout(resume, delayMs));
   timer.unref();
   const scheduled = { timer };

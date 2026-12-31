@@ -1,9 +1,3 @@
-/**
- * A finished subagent owes its parent one result.
- *
- * The result is a stored row in the parent's chat (see sessions/owed.ts). sessions/wake.ts starts
- * the turn that reads it, live and after a restart.
- */
 import { truncateUtf16Safe, truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import {
   captureSessionEventTargetForHost,
@@ -75,7 +69,6 @@ const helperName = (run: SubagentRunRecord) =>
 
 type GatewayResolver = ReturnType<typeof getGatewayContextResolver>;
 
-/** What the parent's turn does with a result that isn't private. */
 function replyInstruction(parentSessionKey: string, completedOk: boolean): string {
   if (isSubagentSessionKey(parentSessionKey)) {
     return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise update for your parent agent in your own words.`;
@@ -93,7 +86,6 @@ function isSilent(run: SubagentRunRecord): boolean {
   );
 }
 
-/** Where the answer to this result goes. A plugin or a thread of its own can move it. */
 async function answerDestination(run: SubagentRunRecord): Promise<DeliveryContext | undefined> {
   return run.completionTarget === "parent" || isSubagentSessionKey(run.requesterSessionKey)
     ? run.requesterOrigin
@@ -165,10 +157,6 @@ async function resultText(
   ]);
 }
 
-/**
- * A sender without a sign-in has no saved permission, and the turn gets none either.
- * A permission that can't be saved is "unavailable". It counts only while the helper still holds it.
- */
 async function checkRequester(
   { to, originFacts }: Owed,
   resolveGateway: GatewayResolver,
@@ -202,7 +190,6 @@ async function admitRequester(owed: Owed, resolveGateway: GatewayResolver) {
   return admitted;
 }
 
-/** Results that wait for a turn or are being read by one, by the helper's run. */
 const waitingResults = new Map<string, Set<ReturnType<typeof wakeForOwed>>>();
 
 /** Every wake for a helper's result starts here, so that Stop can take the result back. */
@@ -226,7 +213,6 @@ export function withdrawSubagentResult(runId: string): void {
   }
 }
 
-/** Stop marks the run. That can happen before its result is saved, or be confirmed only later. */
 function withdrawIfDropped(runId: string): void {
   if (!resultsBeingRead.has(runId) && isSubagentDeliveryClosed(subagentRuns.get(runId))) {
     withdrawSubagentResult(runId);
@@ -238,7 +224,6 @@ subscribeSubagentRunChanges("projection", () => {
   }
 });
 
-/** The turn that paused to wait for this helper. */
 function pausedTurnOf(helperRunId: string): string | undefined {
   const helper = subagentRuns.get(helperRunId);
   return helper && hasRequesterTurnYielded(helper) ? helper.requesterTurnRunId : undefined;
@@ -247,7 +232,6 @@ function pausedTurnOf(helperRunId: string): string | undefined {
 const parentRunOf = ({ to }: Owed) =>
   getLatestLiveSubagentRunByChildSessionKey(to.sessionKey, undefined, to.agentId);
 
-/** The paused turn that this result continues. With several helpers, the last open result does. */
 function resumedTurnRunId(owed: Owed, helperRunId: string): string | undefined {
   const parent = parentRunOf(owed);
   if (parent && isYieldedSubagentRun(parent)) {
@@ -263,11 +247,9 @@ function resumedTurnRunId(owed: Owed, helperRunId: string): string | undefined {
     : undefined;
 }
 
-/** A parent that yielded to wait for the helper answers its user, even if the result is private. */
 const staysPrivate = (subagent: SubagentOrigin) =>
   subagent.private === true && !pausedTurnOf(subagent.runId);
 
-/** Someone waits for the answer of the paused turn, so it isn't sent to the chat's channel. */
 const isCollected = (subagent: SubagentOrigin) =>
   isRunAnswerCollected(pausedTurnOf(subagent.runId));
 
@@ -432,7 +414,6 @@ export async function deliverSubagentResult(
   replyAfterChildren?: string,
 ): Promise<void> {
   const silent = replyAfterChildren ? isSilentReplyText(replyAfterChildren) : isSilent(run);
-  // A paused parent goes on only with a result, even if there is nothing to say.
   if (silent && !pausedTurnOf(run.runId)) {
     return;
   }
@@ -446,7 +427,6 @@ export async function deliverSubagentResult(
   });
 }
 
-/** A helper that waits for a message from its parent says so. This is not its result. */
 export const deliverSubagentPauseNotice = (run: SubagentRunRecord) =>
   deliverToParent(
     run,

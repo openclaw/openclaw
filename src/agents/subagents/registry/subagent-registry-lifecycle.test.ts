@@ -202,11 +202,6 @@ vi.mock("../../../runtime.js", () => ({
   },
 }));
 
-// mock-isolation: Lifecycle cases decide each announce outcome without running real delivery.
-vi.mock("../announce/subagent-announce.js", () => ({
-  captureSubagentCompletionReply: vi.fn(async () => undefined),
-}));
-
 // mock-isolation: Lifecycle cases control retry timing, persistence, and attachment cleanup without touching real session files.
 vi.mock("./subagent-registry-helpers.js", () => ({
   FROZEN_RESULT_TEXT_MAX_BYTES: 100 * 1024,

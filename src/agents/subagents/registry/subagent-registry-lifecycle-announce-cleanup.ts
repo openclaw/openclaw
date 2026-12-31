@@ -62,7 +62,6 @@ export const resumeAncestorCleanup = (
   }
 };
 
-/** Hands a finished run's result to its parent, waits until it was read, then cleans up. */
 export const startSubagentAnnounceCleanupFlow = (
   context: SubagentLifecycleAnnounceCleanupContext,
   observedEntry: SubagentRunRecord,
@@ -106,7 +105,6 @@ export const startSubagentAnnounceCleanupFlow = (
       onPublished,
     });
   };
-  /** A run with unfinished children isn't finished; the last of them resumes this clean-up. */
   const waitsForChildren = async () => {
     const unfinished = () =>
       params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent);

@@ -5,7 +5,6 @@ import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.j
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 
-/** The turn that started this helper, while it still runs. */
 function findRequesterTurn(entry: SubagentRunRecord) {
   const runId = entry.requesterTurnRunId;
   if (entry.expectsCompletionMessage !== true || !runId) {
@@ -39,6 +38,5 @@ export async function requesterTurnEnd(entry: SubagentRunRecord): Promise<void> 
   await findRequesterTurn(entry)?.ownerSettlement;
 }
 
-/** The turn may still yield, so the result can't be offered yet. */
 export const isClaimedByLiveRequesterTurn = (entry: SubagentRunRecord): boolean =>
   !hasRequesterTurnYielded(entry) && isRequesterTurnLive(entry);

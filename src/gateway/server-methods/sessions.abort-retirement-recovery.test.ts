@@ -51,8 +51,8 @@ beforeEach(async () => {
   withdraw.mockClear();
   vi.mocked(wakeForOwed).mockReturnValueOnce({ withdraw, settled: resultRead.promise });
   fixture.announce.mockImplementationOnce(async (run) => {
-    // SAFETY: the stubbed wake never reads its input.
-    await wakeForResultOf(run.runId, {} as OwedWake).settled;
+    const unreadWake = {} as OwedWake;
+    await wakeForResultOf(run.runId, unreadWake).settled;
   });
   await captureRuntimeConfigAsyncReader()();
   await writeChildSession(fixture.stateDir, childKey, childId, "original-incarnation");

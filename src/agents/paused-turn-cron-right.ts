@@ -1,9 +1,3 @@
-/**
- * A turn that waits for its helpers keeps its right to manage automations.
- *
- * The turn that continues it gets the same right back, never more. A new message from the user,
- * a reset, an archive or a Gateway restart ends it.
- */
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolvePersonalCronProfileId } from "../cron/personal-management.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";

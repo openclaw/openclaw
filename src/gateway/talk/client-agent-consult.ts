@@ -448,8 +448,7 @@ export function createTalkClientAgentConsultRunner(params: {
     owner.resolveBackendOwner();
     owner.cleanup?.();
   };
-  /** The run waits for its helpers, so its answer is spoken once they have finished. */
-  const speakFinalAnswer = ({ identity, requesterFinal }: PromptOwner): void => {
+  const speakAnswerAfterHelpers = ({ identity, requesterFinal }: PromptOwner): void => {
     if (!identity || !requesterFinal || helpersAwaitedByTurn(identity.runId).length === 0) {
       return;
     }
@@ -488,7 +487,7 @@ export function createTalkClientAgentConsultRunner(params: {
     const embeddedCompleted = owner.completionClaim?.claimCompletion() === true;
     const completed = owner.commandCompleted === true || embeddedCompleted;
     if (current && completed) {
-      speakFinalAnswer(owner);
+      speakAnswerAfterHelpers(owner);
     }
     clearOwner(owner);
     return current && completed;
