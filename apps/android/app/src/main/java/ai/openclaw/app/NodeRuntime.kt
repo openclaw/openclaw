@@ -1297,7 +1297,6 @@ class NodeRuntime internal constructor(
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
   private val _skillsAgentId = MutableStateFlow<String?>(null)
 
-  /** The agent whose skill list is loaded. Availability differs per agent; the on/off switch does not. */
   val skillsAgentId: StateFlow<String?> = _skillsAgentId.asStateFlow()
   private val _gatewayHostPlatform = MutableStateFlow<String?>(null)
   val gatewayHostPlatform: StateFlow<String?> = _gatewayHostPlatform.asStateFlow()
@@ -2808,7 +2807,6 @@ class NodeRuntime internal constructor(
     scope.launch { searchClawHubSkillsFromGateway(query) }
   }
 
-  /** Opens a result's own page. An attempt that is still running, blocked or unconfirmed stays as it was. */
   fun openClawHubRelease(skill: GatewayClawHubSkillSummary) {
     val current = _clawHubSkillSearchState.value.releases[skill.reference]
     val keepsOutcome =
@@ -2842,7 +2840,6 @@ class NodeRuntime internal constructor(
     if (reviewable) scope.launch { reviewClawHubRelease(gatewayScope, opened) }
   }
 
-  /** Installs exactly the release on screen. A second tap cannot claim it again. */
   internal fun installClawHubRelease(reference: String): Job? {
     val gatewayScope = captureGatewayDataScope() ?: return null
     var claimed: GatewayClawHubRelease? = null
@@ -8081,7 +8078,6 @@ class NodeRuntime internal constructor(
         .filterValues { it.stage == GatewayClawHubReleaseStage.Unknown && it.agentId == agentId }
         .keys
     synchronized(gatewayDataScopeLock) {
-      // Another agent's list must not stay on screen under this agent's name.
       if (_skillsAgentId.value != agentId) skillsSummary.reset()
       _skillsAgentId.value = agentId
     }
@@ -8246,7 +8242,6 @@ class NodeRuntime internal constructor(
     }
   }
 
-  /** Reads the list of the agent that received the install, even after the chat moved to another one. */
   private suspend fun readClawHubInstall(
     gatewayScope: GatewayDataScope,
     release: GatewayClawHubRelease,

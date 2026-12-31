@@ -14,7 +14,6 @@ private const val CLAWHUB_DOWNLOAD_BLOCKED = "clawhub_download_blocked"
 private const val CLAWHUB_SECURITY_UNAVAILABLE = "clawhub_security_unavailable"
 internal const val CLAWHUB_UNSCANNED_TRUST_STATE = "not-scanned-by-clawhub"
 
-/** What the Gateway host still lacks, named exactly as the Gateway reported it. */
 data class GatewaySkillRequirements(
   val programs: List<String> = emptyList(),
   val anyPrograms: List<String> = emptyList(),
@@ -23,7 +22,6 @@ data class GatewaySkillRequirements(
   val platforms: List<String> = emptyList(),
 )
 
-/** The one reason a skill can or cannot run. Policy outranks setup: a blocked skill is not missing a package. */
 internal enum class GatewaySkillAvailability {
   Ready,
   Off,
@@ -119,7 +117,6 @@ internal fun parseGatewayHostPlatform(presence: JsonArray?): String? =
     ?.substringBefore(' ')
     ?.let(::skillPlatformName)
 
-/** Product names for the platform ids skills declare and the Gateway reports. */
 internal fun skillPlatformName(platform: String): String =
   when (platform.lowercase()) {
     "darwin", "macos" -> "macOS"
@@ -131,10 +128,8 @@ internal fun skillPlatformName(platform: String): String =
 data class GatewayClawHubSkillSearchState(
   val query: String = "",
   val searching: Boolean = false,
-  /** Null until ClawHub answers; an empty list means nothing matched. */
   val results: List<GatewayClawHubSkillSummary>? = null,
   val searchFailed: Boolean = false,
-  /** Releases someone reviewed or tried to install, by the reference search returned. */
   val releases: Map<String, GatewayClawHubRelease> = emptyMap(),
   val openReference: String? = null,
 ) {
@@ -176,7 +171,6 @@ data class GatewayClawHubSkillSummary(
   val isUnscannedSource: Boolean
     get() = trustState == CLAWHUB_UNSCANNED_TRUST_STATE
 
-  /** An external source has no ClawHub publisher, so its exact reference stands in for one. */
   val publisher: String
     get() =
       when {
@@ -185,19 +179,15 @@ data class GatewayClawHubSkillSummary(
       }
 }
 
-/** One release from review to its recorded outcome. Its page and its Browse row read the same stage. */
 data class GatewayClawHubRelease(
   val reference: String,
   val installReference: String,
   val displayName: String,
   val publisher: String,
   val summary: String?,
-  /** The exact version shown and sent. Only an external source has none. */
   val version: String?,
   val unscanned: Boolean,
-  /** An external source has no details to review and records its reference instead of a version. */
   val installOnly: Boolean,
-  /** Skills live in an agent's workspace, so install and readback must name the same agent. */
   val agentId: String?,
   val stage: GatewayClawHubReleaseStage,
 )
@@ -280,7 +270,6 @@ internal fun GatewayClawHubSkillSummary.toRelease(
     stage = stage,
   )
 
-/** Binds the review to the version the detail response selected, never the older one search listed. */
 internal fun GatewayClawHubRelease.withDetail(
   raw: String,
   json: Json,
