@@ -6,7 +6,7 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/client";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
-import { isLocalhostOrIpLiteral } from "../infra/net/hostname.js";
+import { isLocalhostOrIpLiteral } from "../infra/net/ssrf.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
