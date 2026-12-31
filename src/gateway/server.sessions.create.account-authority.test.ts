@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as modelCatalogRuntime from "../agents/model-catalog.runtime.js";
+import * as entryMutation from "../config/sessions/session-accessor.entry-mutation.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import * as inventoryRuntime from "../config/sessions/session-transcript-worker-resources.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
@@ -313,6 +316,57 @@ test.each(["disconnect", "explicit disconnect"] as const)(
       },
     ),
 );
+
+test("sessions.create fails alone when its connection drops while it reads session stores", () =>
+  withFixture(["operator.write", true], async (fixture) => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    onTestFinished(() => {
+      process.off("unhandledRejection", onUnhandled);
+    });
+    const databases: Promise<PromiseSettledResult<unknown>[]>[] = [];
+    const prepareDatabases = entryMutation.prepareSessionEntryMutationDatabases;
+    const preparationSpy = vi
+      .spyOn(entryMutation, "prepareSessionEntryMutationDatabases")
+      .mockImplementation((...args) => {
+        const custody = prepareDatabases(...args);
+        databases.push(Promise.allSettled(custody.preparations));
+        return custody;
+      });
+    onTestFinished(() => preparationSpy.mockRestore());
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const readInventory = inventoryRuntime.prepareSessionStoreCandidatesInWorker;
+    const inventorySpy = vi
+      .spyOn(inventoryRuntime, "prepareSessionStoreCandidatesInWorker")
+      .mockImplementation(async (...args) => {
+        if (databases.length > 0) {
+          entered.resolve();
+          await release.promise;
+        }
+        return readInventory(...args);
+      });
+    onTestFinished(() => inventorySpy.mockRestore());
+    const request = fixture.send({ key: undefined, model });
+    try {
+      await Promise.race([entered.promise, request]);
+      expect(databases).toHaveLength(1);
+      fixture.clients.delete(fixture.client);
+      const [settled] = await Promise.all(databases);
+      expect(settled?.[0]?.status).toBe("rejected");
+      await setImmediate();
+    } finally {
+      release.resolve();
+      await request;
+    }
+    expect(fixture.respond.mock.calls[0]?.slice(0, 3)).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    ]);
+    expect(unhandled).toEqual([]);
+  }));
 
 test("session-only creation does not authorize an explicit personal account selection", () =>
   withFixture(["operator.sessions.write", true], async (fixture) => {
