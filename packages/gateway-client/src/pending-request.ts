@@ -36,6 +36,13 @@ export type GatewayRequestTrace = {
   end: (timing: GatewayProtocolRequestTiming) => void;
 };
 
+export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
+  onHistoryWindow?: (
+    expire: (timeoutMs: number) => void,
+    setLimit: (timeoutMs: number) => void,
+  ) => void;
+};
+
 type GatewayPendingRequest = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -181,7 +188,7 @@ export class GatewayPendingRequests {
     sender: { send: (data: string) => void },
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayPendingRequestOptions,
     deferUntilHello: boolean | "cursor" = false,
   ): Promise<T> {
     let id: string;
@@ -257,7 +264,7 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const mode = options?.initialHistoryResponseWindow;
+      const mode = options?.onHistoryWindow ?? options?.initialHistoryResponseWindow;
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
       const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
       const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {

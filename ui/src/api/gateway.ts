@@ -20,6 +20,7 @@ import type {
 } from "@openclaw/gateway-client/scope-upgrade";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { GatewayPendingRequestOptions } from "../../../packages/gateway-client/src/pending-request.js";
 import {
   FIRST_REPLY_TIMEOUT_MS,
   isLongOperationRequest,
@@ -1295,7 +1296,7 @@ export class GatewayBrowserClient {
     let retiring: Set<Pending> | undefined;
     let sent: Pending;
     let arm: Deadline | undefined, timer: ReturnType<typeof setTimeout> | undefined;
-    const requestOptions: GatewayProtocolRequestOptions = {
+    const requestOptions: GatewayPendingRequestOptions = {
       ...options,
       timeoutMs: presenceReport
         ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
@@ -1398,7 +1399,7 @@ export class GatewayBrowserClient {
       let expire: ((timeoutMs: number) => void) | undefined;
       let setLimit: (ms: number) => void;
       if (timeoutMs === undefined) {
-        requestOptions.initialHistoryResponseWindow = (timeout, limit) => {
+        requestOptions.onHistoryWindow = (timeout, limit) => {
           expire = timeout;
           setLimit = limit;
         };
