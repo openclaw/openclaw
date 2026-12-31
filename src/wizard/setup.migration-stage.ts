@@ -6,6 +6,7 @@ import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { clearRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
@@ -399,7 +400,7 @@ export async function createSetupMigrationStage(params: {
             retainForRecovery = true;
             await writePromotionJournal(journalPath, journal);
             throw new Error(
-              `Migration config commit is indeterminate. Review ${journalPath} and run openclaw doctor before retrying.`,
+              `Migration config commit is indeterminate. Review ${journalPath} and run ${formatRecoveryCommand("openclaw doctor")} before retrying.`,
               { cause: error },
             );
           }
@@ -430,7 +431,7 @@ export async function createSetupMigrationStage(params: {
         retainForRecovery = true;
         await writePromotionJournal(journalPath, journal);
         throw new Error(
-          `Migration promotion could not be rolled back. Review ${journalPath} and run openclaw doctor before retrying.`,
+          `Migration promotion could not be rolled back. Review ${journalPath} and run ${formatRecoveryCommand("openclaw doctor")} before retrying.`,
           { cause: error },
         );
       }

@@ -248,7 +248,7 @@ async function readImportReport(root: string): Promise<{
 }
 
 beforeEach(async () => {
-  environment = captureEnv(["OPENCLAW_STATE_DIR"]);
+  environment = captureEnv(["OPENCLAW_STATE_DIR", "OPENCLAW_PROFILE", "OPENCLAW_CONTAINER_HINT"]);
   mocks.origin = "global";
   fixture = await createImportFixture();
   mocks.canonicalMutateConfigFile.mockReset();
@@ -564,6 +564,8 @@ it.each([
 
 it("routes deferred writes through the canonical runtime and retries only failed activations", async () => {
   const { root } = fixture;
+  process.env.OPENCLAW_PROFILE = "work";
+  delete process.env.OPENCLAW_CONTAINER_HINT;
   const activationCalls: string[] = [];
   const installDeferred = (retry: boolean) =>
     fixture.install({
@@ -591,7 +593,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
     { status: "warning" },
   ]);
   expect(initialReport.warnings?.join("\n")).toContain(
-    "Retry only those steps with openclaw onboard --flow import --import-from claude",
+    "Retry only those steps with openclaw --profile work onboard --flow import --import-from claude",
   );
   expect(JSON.stringify(initialReport)).not.toContain(".openclaw-migration-");
   installDeferred(true).plan = plan;

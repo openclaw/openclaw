@@ -87,13 +87,16 @@ describe("Hermes memory provider", () => {
     await expect(h.apply({}, plan)).rejects.toThrow("mixes memory-only copy and append items");
     await expect(fs.access(path.join(h.workspaceDir, "MEMORY.md"))).rejects.toThrow();
   });
-  it("keeps the selected profile in the next step", async () => {
-    await memoryCase();
-    vi.stubEnv("OPENCLAW_PROFILE", "work");
-    expect((await h.plan()).nextSteps).toEqual([
-      "Run openclaw --profile work doctor after applying the migration.",
-    ]);
-  });
+  it.each(["work", "default"])(
+    "keeps the selected profile %s in the next step",
+    async (profile) => {
+      await memoryCase();
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      expect((await h.plan()).nextSteps).toEqual([
+        `Run openclaw --profile ${profile} doctor after applying the migration.`,
+      ]);
+    },
+  );
   it("rejects missing sources", async () => {
     const source = path.join(h.root, "missing-hermes");
     await expect(h.plan({ source })).rejects.toThrow(`Hermes state was not found at ${source}`);

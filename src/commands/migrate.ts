@@ -4,7 +4,7 @@ import {
   stylePromptMessage,
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { withProgress } from "../cli/progress.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { redactMigrationPlan, summarizeMigrationItems } from "../plugin-sdk/migration.js";
@@ -247,7 +247,7 @@ export async function migrateListCommand(runtime: RuntimeEnv, opts: { json?: boo
     }
     if (providers.length === 0) {
       runtime.log(
-        `No migration providers found. Run ${formatCliCommand("openclaw plugins list")} to verify provider plugins are installed and enabled.`,
+        `No migration providers found. Run ${formatRecoveryCommand("openclaw plugins list")} to verify provider plugins are installed and enabled.`,
       );
       return;
     }
@@ -271,7 +271,7 @@ export async function migratePlanCommand(
   const providerId = opts.provider?.trim();
   if (!providerId) {
     throw new Error(
-      `Migration provider is required. Run ${formatCliCommand("openclaw migrate list")} to choose one.`,
+      `Migration provider is required. Run ${formatRecoveryCommand("openclaw migrate list")} to choose one.`,
     );
   }
   const resolvedOpts = resolveDefaultIncludeSecrets(opts);
@@ -325,7 +325,7 @@ export async function migrateApplyCommand(
   const providerId = opts.provider?.trim();
   if (!providerId) {
     throw new Error(
-      `Migration provider is required. Run ${formatCliCommand("openclaw migrate list")} to choose one.`,
+      `Migration provider is required. Run ${formatRecoveryCommand("openclaw migrate list")} to choose one.`,
     );
   }
   assertMigrationOptions(providerId, opts);
@@ -334,7 +334,7 @@ export async function migrateApplyCommand(
   }
   if (!opts.yes && !process.stdin.isTTY) {
     throw new Error(
-      `openclaw migrate apply requires --yes in non-interactive mode. Preview first with ${formatCliCommand(`openclaw migrate plan '${providerId.replaceAll("'", "'\\''")}'`)}.`,
+      `openclaw migrate apply requires --yes in non-interactive mode. Preview first with ${formatRecoveryCommand(`openclaw migrate plan '${providerId.replaceAll("'", "'\\''")}'`)}.`,
     );
   }
   if (!provider) {

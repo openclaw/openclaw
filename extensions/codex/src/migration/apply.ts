@@ -26,7 +26,7 @@ import type {
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
+import { formatRecoveryCommand } from "openclaw/plugin-sdk/setup-tools";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defaultCodexAppInventoryCache } from "../app-server/app-inventory-cache.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "../app-server/auth-bridge.js";
@@ -68,7 +68,9 @@ import {
 
 const CODEX_PLUGIN_AUTH_REQUIRED_REASON = "auth_required";
 const CODEX_PLUGIN_NOT_SELECTED_REASON = "not selected for migration";
-const CODEX_PLUGIN_LOAD_WARNING = `Some Codex plugins could not be migrated. Run \`${formatCliCommand("openclaw migrate codex")}\` after onboarding.`;
+function codexPluginLoadWarning(): string {
+  return `Some Codex plugins could not be migrated. Run \`${formatRecoveryCommand("openclaw migrate codex")}\` after onboarding.`;
+}
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_POLL_MS = 250;
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_MS = 30_000;
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_ENV =
@@ -182,8 +184,9 @@ export async function applyCodexMigrationPlan(params: {
     reportDir,
   };
   if (items.some(isCodexPluginLoadWarningItem)) {
-    result.warnings = uniqueStrings([...(result.warnings ?? []), CODEX_PLUGIN_LOAD_WARNING]);
-    result.nextSteps = uniqueStrings([CODEX_PLUGIN_LOAD_WARNING, ...(result.nextSteps ?? [])]);
+    const warning = codexPluginLoadWarning();
+    result.warnings = uniqueStrings([...(result.warnings ?? []), warning]);
+    result.nextSteps = uniqueStrings([warning, ...(result.nextSteps ?? [])]);
   }
   await writeMigrationReport(result, { title: "Codex Migration Report" });
   return result;
@@ -249,7 +252,7 @@ async function applyCodexPluginInstallItem(
     } else if (result.reason === "plugin_missing" || result.reason === "marketplace_missing") {
       applied.status = "warning";
       applied.message = `Codex plugin "${policy.pluginName}" could not be migrated automatically`;
-      applied.details = { ...applied.details, warningReason: CODEX_PLUGIN_LOAD_WARNING };
+      applied.details = { ...applied.details, warningReason: codexPluginLoadWarning() };
     }
     return applied;
   } catch (error) {
@@ -262,7 +265,7 @@ async function applyCodexPluginInstallItem(
         details: {
           ...item.details,
           code: "plugin_inventory_unavailable",
-          warningReason: CODEX_PLUGIN_LOAD_WARNING,
+          warningReason: codexPluginLoadWarning(),
           diagnostic: coerceErrorMessage(error),
         },
       };
@@ -339,7 +342,7 @@ function isCodexPluginLoadWarningItem(item: MigrationItem): boolean {
     item.kind === "plugin" &&
     item.action === "install" &&
     item.status === "warning" &&
-    item.details?.warningReason === CODEX_PLUGIN_LOAD_WARNING
+    item.details?.warningReason === codexPluginLoadWarning()
   );
 }
 

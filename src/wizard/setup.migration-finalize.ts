@@ -1,5 +1,5 @@
 import path from "node:path";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { writeMigrationReport } from "../plugin-sdk/migration-runtime.js";
@@ -38,8 +38,12 @@ export function assertDeferredMigrationApplyContract(
   }
 }
 
+const DEFERRED_RETRY_PREFIX =
+  "Some post-promotion migration activation steps are still pending. Retry only those steps with ";
+
 function deferredRetryInstruction(providerId: string): string {
-  return `Some post-promotion migration activation steps are still pending. Retry only those steps with openclaw onboard --flow import --import-from ${providerId}.`;
+  const command = formatRecoveryCommand("openclaw onboard --flow import --import-from");
+  return `${DEFERRED_RETRY_PREFIX}${command} ${providerId}.`;
 }
 
 function deferredMigrationFailure(plan: MigrationPlan, error: unknown): MigrationApplyResult {
@@ -103,20 +107,23 @@ function mergeDeferredMigrationResults(
       ? (previousById.get(item.id) ?? item)
       : item,
   );
-  const retry = deferredRetryInstruction(next.providerId);
   return {
     ...next,
     items,
     summary: summarizeMigrationItems(items),
     warnings: [
       ...new Set([
-        ...(previous.warnings ?? []).filter((warning) => warning !== retry),
+        ...(previous.warnings ?? []).filter(
+          (warning) => !warning.startsWith(DEFERRED_RETRY_PREFIX),
+        ),
         ...(next.warnings ?? []),
       ]),
     ],
     nextSteps: [
       ...new Set([
-        ...(previous.nextSteps ?? []).filter((nextStep) => nextStep !== retry),
+        ...(previous.nextSteps ?? []).filter(
+          (nextStep) => !nextStep.startsWith(DEFERRED_RETRY_PREFIX),
+        ),
         ...(next.nextSteps ?? []),
       ]),
     ],
@@ -234,7 +241,7 @@ export async function finalizeSetupMigrationPromotion(params: {
   );
   if (!continuation.continueOnboarding) {
     await params.prompter.outro(
-      t("wizard.migration.complete", { command: formatCliCommand("openclaw doctor") }),
+      t("wizard.migration.complete", { command: formatRecoveryCommand("openclaw doctor") }),
     );
   } else {
     await params.prompter.note(

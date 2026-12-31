@@ -1,5 +1,5 @@
 import path from "node:path";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -212,7 +212,7 @@ function assertListedMigrationProvider(
     available.length > 0
       ? ` Available providers: ${available.join(", ")}.`
       : " No migration providers are installed.";
-  const listCommand = formatCliCommand("openclaw migrate list");
+  const listCommand = formatRecoveryCommand("openclaw migrate list");
   throw new Error(
     `Unknown migration provider "${providerId}".${suffix} Run ${listCommand} to see the current list.`,
   );
