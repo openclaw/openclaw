@@ -71,7 +71,8 @@ function describeSteer(
   note: ChatSteerNote | undefined,
   t: PendingInputPreparation["t"],
 ): string | undefined {
-  const recorded = input.steerOutcome && t(queuedSteerNoteKey(input.steerOutcome.reason));
+  const outcome = input.steerOutcome ?? note?.previousOutcome;
+  const recorded = outcome && t(queuedSteerNoteKey(outcome.reason));
   if (!note || !recorded || note.kind === "queued") {
     return note?.text ?? recorded;
   }

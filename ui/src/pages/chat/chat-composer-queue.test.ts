@@ -445,10 +445,13 @@ describe("chat composer steering queue", () => {
         applyChatPendingInputs(host, { items: [{ ...queued, ...item }], total: 1, queuedCount: 1 });
       read(outcome("incompatible"));
       await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
-      read(outcome("incompatible"));
       const recorded = t("chat.pendingInputs.steerRecorded", {
         outcome: t("chat.pendingInputs.steerIncompatible"),
       });
+      expect((kind === "refused" ? queuedNotes : rowNotes)(view)).toEqual([
+        `${steerNote(view)}\n${recorded}`,
+      ]);
+      read(outcome("incompatible"));
       expect(queuedNotes(view)).toEqual([`${steerNote(view)}\n${recorded}`]);
       expect(steerNote(view)).toContain(error.message);
       read(outcome("target_ended"));
