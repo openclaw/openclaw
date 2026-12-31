@@ -16,7 +16,17 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
-import { Composer, isAlias, isCollection, isMap, isPair, isScalar, Parser, visit } from "yaml";
+import {
+  Composer,
+  isAlias,
+  isCollection,
+  isMap,
+  isPair,
+  isScalar,
+  isSeq,
+  Parser,
+  visit,
+} from "yaml";
 
 const allowedKeys = new Set([
   "name",
@@ -143,6 +153,9 @@ function resolveTimestamp(value) {
 // exponent-only descriptions as strings.
 function skillYamlTags(tags) {
   const resolved = tags.flatMap((tag) => {
+    // The library collapses each pairs/omap entry before aliases can see its
+    // anchors. SafeLoader keeps the mapping intact until construction.
+    if (pairSequenceTags.has(tag.tag)) return { ...tag, nodeClass: undefined, resolve: undefined };
     if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
     if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
     if (tag.tag === "tag:yaml.org,2002:merge") {
@@ -210,6 +223,7 @@ function skillYamlTags(tags) {
 
 const yamlTag = (name) => "tag:yaml.org,2002:" + name;
 const valueTag = yamlTag("value");
+const pairSequenceTags = new Set(["pairs", "omap"].map(yamlTag));
 const projectionTags = new Set(["str", "null", "bool", "int", "float", "binary"].map(yamlTag));
 
 function valueKey(node) {
@@ -302,6 +316,18 @@ function constructedNodes(doc, targets, projected) {
   // SafeLoader creates containers first, then populates them in order. Each
   // mapping turns its value-tagged keys into strings before constructing values.
   for (const coll of pending) {
+    if (isSeq(coll) && pairSequenceTags.has(coll.tag)) {
+      for (const child of coll.items) {
+        const item = targets.get(child) ?? child;
+        if (!isMap(item) || item.items.length !== 1)
+          throw new Error("Expected a single mapping entry in pairs or omap");
+        // PyYAML constructs these as tuples. The enclosing mapping is only
+        // constructed as a dictionary if another reference requests it.
+        construct(item.items[0].key);
+        construct(item.items[0].value);
+      }
+      continue;
+    }
     if (isMap(coll)) {
       for (const entry of mappingEntries(coll)) {
         construct(entry.key);
@@ -359,7 +385,9 @@ function constructFields(doc, source) {
   const isTagProblem = ({ code }) =>
     code === "TAG_RESOLVE_FAILED" || code === "BAD_COLLECTION_TYPE";
   const live =
-    projected.size || nodes.some(valueKey) || problems.some(isTagProblem)
+    projected.size ||
+    nodes.some((node) => valueKey(node) || pairSequenceTags.has(node.tag)) ||
+    problems.some(isTagProblem)
       ? constructedNodes(doc, targets, projected)
       : null;
   // Composition validates syntax throughout the document. Merges read mapping
@@ -406,6 +434,7 @@ function constructFields(doc, source) {
       if (
         position === "key" &&
         isMap(parents.at(-2)) &&
+        (!live || live.has(parents.at(-2))) &&
         isCollection(target) &&
         !projected.has(target)
       ) {

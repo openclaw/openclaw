@@ -87,6 +87,23 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    [
+      "%TAG !t! tag:example.com,%ZZ\n--- {<<: !t!map {name: sample, description: Useful}}",
+      false,
+      "Invalid YAML",
+    ],
+    ["%TAG !t! tag:yaml.org,2002:%73\n--- {name: sample, description: !t!tr yes}", true, "valid"],
+    [
+      "name: sample\ndescription: !!str {=: Useful, ignored: !!pairs [{k: v, unused: *missing}]}",
+      false,
+      "Invalid YAML",
+    ],
+    [
+      "name: sample\ndescription: !!str {ignored: !!pairs [{k: v, unused: &h Useful}], =: *h}",
+      true,
+      "valid",
+    ],
+    ["name: sample\nmetadata: !!omap [&h {description: Useful}]\n<<: *h", true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: [?-]", true, "valid"],
     ["<<: !<!!> {name: valid, description: useful}", true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: !<!!> {k: v}", false, "Invalid YAML"],

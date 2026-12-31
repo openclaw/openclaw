@@ -47,18 +47,25 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92ad912f104 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..bb3dbae465f7ffdab67747d3036e5b28aa0c33ff 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
-@@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+@@ -99,8 +99,14 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+  * - `\x1f` (Unit Separator): Next token is a scalar value
+  * - `\u{FEFF}` (Byte order mark): Emitted separately outside documents
   */
++function decodeTagUri(uri) {
++    if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
++        throw new SyntaxError('Invalid YAML tag URI');
++    return uri.includes('%') ? decodeURIComponent(uri) : uri;
++}
  class Lexer {
      constructor() {
-+        this.pyYaml = false;
++        this.pyYaml = null;
          /**
           * Flag indicating whether the end of the current buffer marks the end of
           * all input
-@@ -173,9 +174,9 @@ class Lexer {
+@@ -173,9 +179,9 @@ class Lexer {
      charAt(n) {
          return this.buffer[this.pos + n];
      }
@@ -70,7 +77,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
              let indent = 0;
              while (ch === ' ')
                  ch = this.buffer[++indent + offset];
-@@ -184,7 +185,7 @@ class Lexer {
+@@ -184,7 +190,7 @@ class Lexer {
                  if (next === '\n' || (!next && !this.atEnd))
                      return offset + indent + 1;
              }
@@ -79,7 +86,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                  ? offset + indent
                  : -1;
          }
-@@ -249,6 +250,17 @@ class Lexer {
+@@ -249,6 +255,27 @@ class Lexer {
              line = line.substring(1);
          }
          if (line[0] === '%') {
@@ -88,7 +95,17 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
 +                if (!name) throw new SyntaxError('Invalid directive name');
 +                // SafeLoader skips the whole payload of an unknown directive,
 +                // including tabs that would be invalid token separators elsewhere.
-+                if (name !== 'YAML' && name !== 'TAG') {
++                if (name === 'TAG') {
++                    const parts = /^%TAG +(!(?:[a-zA-Z0-9_-]*!)?) +([^ \t]+)(?: +(?:#.*)?)?$/.exec(line);
++                    if (!parts || this.pyYaml.has(parts[1])) throw new SyntaxError('Invalid or duplicate TAG directive');
++                    this.pyYaml.set(parts[1], decodeTagUri(parts[2]));
++                }
++                else if (name === 'YAML') {
++                    if (!/^%YAML +0*1\.[0-9]+(?: +(?:#.*)?)?$/.test(line) || this.pyYaml.has(name))
++                        throw new SyntaxError('Invalid or duplicate YAML version');
++                    this.pyYaml.set(name, '1');
++                }
++                else {
 +                    yield* this.pushCount(line.length);
 +                    yield* this.pushNewline();
 +                    return 'stream';
@@ -97,7 +114,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
              let dirEnd = line.length;
              let cs = line.indexOf('#');
              while (cs !== -1) {
-@@ -339,7 +351,7 @@ class Lexer {
+@@ -339,7 +366,7 @@ class Lexer {
                  yield* this.pushCount(1);
                  return 'doc';
              case '*':
@@ -106,7 +123,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                  return 'doc';
              case '"':
              case "'":
-@@ -372,7 +384,7 @@ class Lexer {
+@@ -372,7 +399,7 @@ class Lexer {
          const line = this.getLine();
          if (line === null)
              return this.setNext('flow');
@@ -115,7 +132,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
              (indent === 0 &&
                  (line.startsWith('---') || line.startsWith('...')) &&
                  isEmpty(line[3]))) {
-@@ -415,7 +427,8 @@ class Lexer {
+@@ -415,7 +442,8 @@ class Lexer {
                  this.flowLevel -= 1;
                  return this.flowLevel ? 'flow' : 'doc';
              case '*':
@@ -125,7 +142,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                  return 'flow';
              case '"':
              case "'":
-@@ -423,7 +436,7 @@ class Lexer {
+@@ -423,7 +451,7 @@ class Lexer {
                  return yield* this.parseQuotedScalar();
              case ':': {
                  const next = this.charAt(1);
@@ -134,7 +151,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                      this.flowKey = false;
                      yield* this.pushCount(1);
                      yield* this.pushSpaces(true);
-@@ -459,12 +472,14 @@ class Lexer {
+@@ -459,12 +487,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
              while (nl !== -1) {
@@ -150,7 +167,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                  // this is an error caused by an unexpected unindent
                  end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
              }
-@@ -472,6 +487,8 @@ class Lexer {
+@@ -472,6 +502,8 @@ class Lexer {
          if (end === -1) {
              if (!this.atEnd)
                  return this.setNext('quoted-scalar');
@@ -159,7 +176,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
              end = this.buffer.length;
          }
          yield* this.pushToIndex(end + 1, false);
-@@ -580,6 +597,7 @@ class Lexer {
+@@ -580,6 +612,7 @@ class Lexer {
                  end = i;
              }
              else if (isEmpty(ch)) {
@@ -167,7 +184,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -593,14 +611,14 @@ class Lexer {
+@@ -593,14 +626,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -184,7 +201,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                      break;
                  end = i;
              }
-@@ -639,7 +657,7 @@ class Lexer {
+@@ -639,7 +672,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '&':
@@ -193,7 +210,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -647,7 +665,10 @@ class Lexer {
+@@ -647,7 +680,10 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
@@ -205,7 +222,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -663,6 +684,23 @@ class Lexer {
+@@ -663,6 +699,21 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -220,16 +237,14 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
 +                    (sep !== -1 && !/^[a-zA-Z0-9_-]*$/.test(tag.slice(1, sep))))
 +                    throw new SyntaxError('Invalid YAML tag');
 +                const uri = verbatim ? tag.slice(2, -1) : tag.slice(sep === -1 ? 1 : sep + 1);
-+                if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
-+                    throw new SyntaxError('Invalid YAML tag URI');
-+                if (uri.includes('%')) decodeURIComponent(uri);
++                decodeTagUri(uri);
 +            }
 +            return yield* this.pushToIndex(end, false);
 +        }
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -703,12 +741,23 @@ class Lexer {
+@@ -703,12 +754,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -254,7 +269,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92a
          let i = this.pos;
          let ch = this.buffer[i];
 diff --git a/browser/dist/parse/parser.js b/browser/dist/parse/parser.js
-index 2009ddc2b96bed1b71d02054725f602876a96dc5..254af6837375664628197ed2b835c74113a83833 100644
+index 2009ddc2b96bed1b71d02054725f602876a96dc5..a59065084922dafb2e4a20bdd3fed0238730971b 100644
 --- a/browser/dist/parse/parser.js
 +++ b/browser/dist/parse/parser.js
 @@ -126,6 +126,15 @@ function fixFlowSeqItems(fc) {
@@ -267,13 +282,13 @@ index 2009ddc2b96bed1b71d02054725f602876a96dc5..254af6837375664628197ed2b835c741
 +        if (/[^\x09\x0a\x0d\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(source))
 +            throw new SyntaxError('Non-printable character in YAML input');
 +        const parser = new Parser();
-+        parser.lexer.pyYaml = true;
++        parser.lexer.pyYaml = new Map();
 +        yield* parser.parse(source);
 +    }
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -230,6 +239,14 @@ class Parser {
+@@ -230,6 +239,19 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
@@ -283,6 +298,11 @@ index 2009ddc2b96bed1b71d02054725f602876a96dc5..254af6837375664628197ed2b835c741
 +                if (this.source === '!') st.resolvedTag = '!';
 +                else if (this.source.startsWith('!<'))
 +                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
++                else if (this.lexer.pyYaml.size) {
++                    const end = this.source.indexOf('!', 1) + 1 || 1;
++                    const prefix = this.lexer.pyYaml.get(this.source.slice(0, end));
++                    if (prefix !== undefined) st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
++                }
 +            }
 +        }
          return st;
@@ -371,18 +391,25 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c9f3a6223 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..121c7dcba839f396602f95ce8b7f80ce06050135 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
-@@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+@@ -101,8 +101,14 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+  * - `\x1f` (Unit Separator): Next token is a scalar value
+  * - `\u{FEFF}` (Byte order mark): Emitted separately outside documents
   */
++function decodeTagUri(uri) {
++    if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
++        throw new SyntaxError('Invalid YAML tag URI');
++    return uri.includes('%') ? decodeURIComponent(uri) : uri;
++}
  class Lexer {
      constructor() {
-+        this.pyYaml = false;
++        this.pyYaml = null;
          /**
           * Flag indicating whether the end of the current buffer marks the end of
           * all input
-@@ -175,9 +176,9 @@ class Lexer {
+@@ -175,9 +181,9 @@ class Lexer {
      charAt(n) {
          return this.buffer[this.pos + n];
      }
@@ -394,7 +421,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
              let indent = 0;
              while (ch === ' ')
                  ch = this.buffer[++indent + offset];
-@@ -186,7 +187,7 @@ class Lexer {
+@@ -186,7 +192,7 @@ class Lexer {
                  if (next === '\n' || (!next && !this.atEnd))
                      return offset + indent + 1;
              }
@@ -403,7 +430,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                  ? offset + indent
                  : -1;
          }
-@@ -251,6 +252,17 @@ class Lexer {
+@@ -251,6 +257,27 @@ class Lexer {
              line = line.substring(1);
          }
          if (line[0] === '%') {
@@ -412,7 +439,17 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
 +                if (!name) throw new SyntaxError('Invalid directive name');
 +                // SafeLoader skips the whole payload of an unknown directive,
 +                // including tabs that would be invalid token separators elsewhere.
-+                if (name !== 'YAML' && name !== 'TAG') {
++                if (name === 'TAG') {
++                    const parts = /^%TAG +(!(?:[a-zA-Z0-9_-]*!)?) +([^ \t]+)(?: +(?:#.*)?)?$/.exec(line);
++                    if (!parts || this.pyYaml.has(parts[1])) throw new SyntaxError('Invalid or duplicate TAG directive');
++                    this.pyYaml.set(parts[1], decodeTagUri(parts[2]));
++                }
++                else if (name === 'YAML') {
++                    if (!/^%YAML +0*1\.[0-9]+(?: +(?:#.*)?)?$/.test(line) || this.pyYaml.has(name))
++                        throw new SyntaxError('Invalid or duplicate YAML version');
++                    this.pyYaml.set(name, '1');
++                }
++                else {
 +                    yield* this.pushCount(line.length);
 +                    yield* this.pushNewline();
 +                    return 'stream';
@@ -421,7 +458,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
              let dirEnd = line.length;
              let cs = line.indexOf('#');
              while (cs !== -1) {
-@@ -341,7 +353,7 @@ class Lexer {
+@@ -341,7 +368,7 @@ class Lexer {
                  yield* this.pushCount(1);
                  return 'doc';
              case '*':
@@ -430,7 +467,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                  return 'doc';
              case '"':
              case "'":
-@@ -374,7 +386,7 @@ class Lexer {
+@@ -374,7 +401,7 @@ class Lexer {
          const line = this.getLine();
          if (line === null)
              return this.setNext('flow');
@@ -439,7 +476,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
              (indent === 0 &&
                  (line.startsWith('---') || line.startsWith('...')) &&
                  isEmpty(line[3]))) {
-@@ -417,7 +429,8 @@ class Lexer {
+@@ -417,7 +444,8 @@ class Lexer {
                  this.flowLevel -= 1;
                  return this.flowLevel ? 'flow' : 'doc';
              case '*':
@@ -449,7 +486,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                  return 'flow';
              case '"':
              case "'":
-@@ -425,7 +438,7 @@ class Lexer {
+@@ -425,7 +453,7 @@ class Lexer {
                  return yield* this.parseQuotedScalar();
              case ':': {
                  const next = this.charAt(1);
@@ -458,7 +495,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                      this.flowKey = false;
                      yield* this.pushCount(1);
                      yield* this.pushSpaces(true);
-@@ -461,12 +474,14 @@ class Lexer {
+@@ -461,12 +489,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
              while (nl !== -1) {
@@ -474,7 +511,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                  // this is an error caused by an unexpected unindent
                  end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
              }
-@@ -474,6 +489,8 @@ class Lexer {
+@@ -474,6 +504,8 @@ class Lexer {
          if (end === -1) {
              if (!this.atEnd)
                  return this.setNext('quoted-scalar');
@@ -483,7 +520,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
              end = this.buffer.length;
          }
          yield* this.pushToIndex(end + 1, false);
-@@ -582,6 +599,7 @@ class Lexer {
+@@ -582,6 +614,7 @@ class Lexer {
                  end = i;
              }
              else if (isEmpty(ch)) {
@@ -491,7 +528,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -595,14 +613,14 @@ class Lexer {
+@@ -595,14 +628,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -508,7 +545,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                      break;
                  end = i;
              }
-@@ -641,7 +659,7 @@ class Lexer {
+@@ -641,7 +674,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '&':
@@ -517,7 +554,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -649,7 +667,10 @@ class Lexer {
+@@ -649,7 +682,10 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
@@ -529,7 +566,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -665,6 +686,23 @@ class Lexer {
+@@ -665,6 +701,21 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -544,16 +581,14 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c
 +                    (sep !== -1 && !/^[a-zA-Z0-9_-]*$/.test(tag.slice(1, sep))))
 +                    throw new SyntaxError('Invalid YAML tag');
 +                const uri = verbatim ? tag.slice(2, -1) : tag.slice(sep === -1 ? 1 : sep + 1);
-+                if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
-+                    throw new SyntaxError('Invalid YAML tag URI');
-+                if (uri.includes('%')) decodeURIComponent(uri);
++                decodeTagUri(uri);
 +            }
 +            return yield* this.pushToIndex(end, false);
 +        }
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -705,12 +743,23 @@ class Lexer {
+@@ -705,12 +756,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -591,7 +626,7 @@ index b7ab5451171a2fdd3e8743b315c26bd7f63a7e2f..944f62eab023efc9387b1afd7e53217a
       * Parse `source` as a YAML stream.
       * If `incomplete`, a part of the last line may be left as a buffer for the next call.
 diff --git a/dist/parse/parser.js b/dist/parse/parser.js
-index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..b85cf8b2e1fc21909883d20bcc1707111e456a88 100644
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..e540e7e0f6d078b910732a8c84b5b620273a62aa 100644
 --- a/dist/parse/parser.js
 +++ b/dist/parse/parser.js
 @@ -129,6 +129,15 @@ function fixFlowSeqItems(fc) {
@@ -604,13 +639,13 @@ index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..b85cf8b2e1fc21909883d20bcc170711
 +        if (/[^\x09\x0a\x0d\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(source))
 +            throw new SyntaxError('Non-printable character in YAML input');
 +        const parser = new Parser();
-+        parser.lexer.pyYaml = true;
++        parser.lexer.pyYaml = new Map();
 +        yield* parser.parse(source);
 +    }
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -235,6 +244,14 @@ class Parser {
+@@ -235,6 +244,19 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
@@ -620,6 +655,11 @@ index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..b85cf8b2e1fc21909883d20bcc170711
 +                if (this.source === '!') st.resolvedTag = '!';
 +                else if (this.source.startsWith('!<'))
 +                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
++                else if (this.lexer.pyYaml.size) {
++                    const end = this.source.indexOf('!', 1) + 1 || 1;
++                    const prefix = this.lexer.pyYaml.get(this.source.slice(0, end));
++                    if (prefix !== undefined) st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
++                }
 +            }
 +        }
          return st;
