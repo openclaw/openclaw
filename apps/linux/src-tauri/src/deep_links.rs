@@ -2108,7 +2108,7 @@ fn register_handler(
     let package_removal = (evict_package && default.is_ok()).then(|| withdrawal(false));
     // Resolve the previous executable before any cache write. The
     // selected command can be on a disconnected drive.
-    let update = |id: &str, position, adjustment| {
+    let update = |id: &str, position, adjustment: Option<CacheAdjustment<'_>>| {
         begin_write()?;
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
