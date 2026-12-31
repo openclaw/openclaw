@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -36,9 +37,16 @@ internal fun ChatEventLine(
   Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       HorizontalDivider(Modifier.weight(1f), color = ClawTheme.colors.border)
-      Text(label, Modifier.weight(4f, fill = false), style = style, color = ClawTheme.colors.textMuted)
+      Text(label, Modifier.leaveRoomForLines(), style = style, color = ClawTheme.colors.textMuted)
       HorizontalDivider(Modifier.weight(1f), color = ClawTheme.colors.border)
     }
     body?.takeIf { it.isNotBlank() }?.let { Text(it, style = style, color = ClawTheme.colors.textMuted) }
   }
 }
+
+/** A short label gives its spare width to the lines; a long one wraps before they disappear. */
+private fun Modifier.leaveRoomForLines(): Modifier =
+  layout { measurable, constraints ->
+    val label = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - 72.dp.roundToPx()).coerceAtLeast(constraints.minWidth)))
+    layout(label.width, label.height) { label.place(0, 0) }
+  }
