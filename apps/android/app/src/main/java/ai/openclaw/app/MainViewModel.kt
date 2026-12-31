@@ -9,6 +9,8 @@ import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.chat.ChatPeople
+import ai.openclaw.app.chat.ChatPeopleTarget
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatQuestionDraft
@@ -718,6 +720,19 @@ class MainViewModel internal constructor(
   internal val chatMessageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = runtimeState(initial = emptyMap()) { it.chat.messageReactions }
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
+  internal val chatPeople: StateFlow<ChatPeople> = runtimeState(initial = ChatPeople()) { it.chatPeople.state }
+
+  internal fun showChatPeople(
+    target: ChatPeopleTarget?,
+    visible: Boolean,
+  ) {
+    runtimeRef.value?.chatPeople?.show(target, visible)
+  }
+
+  internal fun setChatTyping(typing: Boolean) {
+    runtimeRef.value?.chatPeople?.setTyping(typing)
+  }
+
   val chatTranscriptAnchor: StateFlow<ChatTranscriptAnchorState?> =
     runtimeState(initial = null) { it.chat.transcriptAnchor }
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
