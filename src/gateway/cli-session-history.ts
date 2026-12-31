@@ -407,7 +407,7 @@ export async function prepareCliSessionHistoryReader(
   const indexCursorSource = createTranscriptDisplaySource([key]);
   const windowFor = (expected?: TranscriptReadWindow) => {
     let count = index.count;
-    let source = cached.readSource;
+    let readSource = cached.readSource;
     const retained = expected?.anchor?.seq;
     if (
       cached.database &&
@@ -419,18 +419,18 @@ export async function prepareCliSessionHistoryReader(
       if (cached.prefixKey?.count !== count) {
         cached.prefixKey = { count, key: keyForWindow({ ...cached, index }, count) };
       }
-      source = cached.prefixKey.key;
+      readSource = cached.prefixKey.key;
     }
     return {
       count,
       readWindow: {
-        source,
+        source: readSource,
         latestResetRawSeq: null,
         anchor: count ? { rawSeq: count, seq: count } : undefined,
       },
       reset: Boolean(
         expected &&
-        (expected.source !== source ||
+        (expected.source !== readSource ||
           expected.latestResetRawSeq !== null ||
           expected.anchor?.seq !== count ||
           expected.anchor?.rawSeq !== count),

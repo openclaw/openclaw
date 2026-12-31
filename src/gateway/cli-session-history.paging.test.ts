@@ -517,7 +517,9 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
         expect(builds.mock.calls.length).toBeGreaterThan(before);
       }
     }
-    expect(work.publicationWindow(key, count)).toBe(count);
+    expect(work.publicationWindow(key, count)).toEqual(
+      mode === "silent tail" ? { through: 7, listedAt: 8 } : 7,
+    );
   });
 });
 

@@ -586,10 +586,8 @@ it("ignores late replies after a restart and leaves a sibling chat publishable",
   const { work, read, request, observe } = scribeHistory(
     key,
     3,
-    (request) =>
-      asOptionalRecord(request.params)?.sessionKey === sibling
-        ? stable(request)
-        : changing(request),
+    (call) =>
+      asOptionalRecord(call.params)?.sessionKey === sibling ? stable(call) : changing(call),
     { sibling },
   );
   expect(await read(0, 1, 8000, sibling)).toMatchObject({ nextOffset: 1 });

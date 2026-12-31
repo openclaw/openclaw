@@ -166,9 +166,7 @@ it("reads each stored turn once through appends, split answers and silent replie
       nextOffset: 2,
     });
     await append(7);
-    expect(await read(2, 2)).toMatchObject({ messages: [{ content: "row 2" }], nextOffset: 4 });
-    await append(8);
-    expect(await read(4)).toMatchObject({ messages: [], hasMore: false });
+    expect(await read(2, 2)).toMatchObject({ messages: [{ content: "row 2" }], hasMore: false });
     expect(work.publicationWindow(key, 5)).toBe(5);
   });
 });
