@@ -127,6 +127,11 @@ type LaneSource = {
     unmanagedLineEnd: number;
     closeEnd: number;
   };
+  timestampSplit?: {
+    chunkChars: number;
+    closingBracketOffset: number;
+    trailingSpaceInNextDelta: boolean;
+  };
 };
 
 type MinimaxQuotedRolloverState = {
@@ -184,6 +189,12 @@ type LaneRun = {
   continuedLiveAfterPublishedItem: boolean;
   minimaxQuotedRollover?: MinimaxQuotedRolloverState;
   markdownCodeMedia?: MarkdownCodeMediaState;
+  timestampSplit?: {
+    chunkChars: number;
+    closingBracketOffset: number;
+    splitAtChunkBoundary: boolean;
+    trailingSpaceInNextDelta: boolean;
+  };
 };
 
 type LaneResult = {
@@ -209,6 +220,12 @@ type LaneResult = {
   continuedLiveAfterPublishedItem: boolean;
   minimaxQuotedRollover?: MinimaxQuotedRolloverState;
   markdownCodeMedia?: MarkdownCodeMediaState;
+  timestampSplit?: {
+    chunkChars: number;
+    closingBracketOffset: number;
+    splitAtChunkBoundary: boolean;
+    trailingSpaceInNextDelta: boolean;
+  };
   historyPlaceholderOrVisibleContinuation: boolean;
   reconnectHistoryPlaceholderOrVisibleContinuation: boolean;
   historyVisibleTextPreserved: boolean;
@@ -308,11 +325,15 @@ function hiddenAudio(sentinel: string): string {
   return `[[audio_as_voice]]\n[[reply_to:${sentinel}]]`;
 }
 
-function hiddenInbound(sentinel: string): string {
+function hiddenInbound(sentinel: string, paddingChars = 0): string {
   return [
     `Sender: ⟦openclaw:ctx⟧`,
     "```json",
-    JSON.stringify({ label: sentinel }),
+    JSON.stringify(
+      paddingChars > 0
+        ? { label: sentinel, padding: "x".repeat(paddingChars) }
+        : { label: sentinel },
+    ),
     "```",
     "Context:",
     "<active_memory_plugin>",
@@ -336,7 +357,7 @@ function hiddenMemoryOrTool(sentinel: string): string {
 function buildLaneSource(
   lane: LaneId,
   audioPath?: string,
-  options?: { benchmark?: boolean; benchmarkChars?: number },
+  options?: { benchmark?: boolean; benchmarkChars?: number; chunkChars?: number },
 ): LaneSource {
   const sentinel = PRIVATE_SENTINEL;
   const endMarker = `STREAMING_PROOF_END_${lane.toUpperCase().replaceAll("-", "_")}`;
@@ -346,6 +367,7 @@ function buildLaneSource(
   let requiredVisibleText: string | undefined;
   let minimaxQuotedRollover: LaneSource["minimaxQuotedRollover"];
   let markdownCodeMedia: LaneSource["markdownCodeMedia"];
+  let timestampSplit: LaneSource["timestampSplit"];
 
   if (lane === "runtime-context") {
     const sourcePrefix = `${startMarker}\n`;
@@ -453,15 +475,33 @@ function buildLaneSource(
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
   } else if (lane === "inbound-metadata") {
-    const head = `${startMarker}\nContext:\n`;
-    const hidden = hiddenInbound(sentinel);
-    const tailPrefix = `${ORDINARY_CONTEXT_ANSWER}\n${hidden}\n`;
+    const chunkChars = options?.chunkChars ?? 4096;
+    const timestamp = "[Wed 2026-03-11 23:51 PDT]";
+    const probeHidden = hiddenInbound(sentinel, 1);
+    const paddingChars = chunkChars - probeHidden.length - 2 - timestamp.length + 1;
+    assert(
+      paddingChars >= 1,
+      "inbound-metadata proof fixture cannot fit its timestamp at a chunk boundary",
+    );
+    const hidden = hiddenInbound(sentinel, paddingChars);
+    const timestampPrefix = `${hidden}\n\n${timestamp}`;
+    assert(
+      timestampPrefix.length === chunkChars,
+      "inbound-metadata proof fixture did not place the timestamp bracket at the chunk boundary",
+    );
+    const prefix = `${timestampPrefix} `;
     const endSuffix = `\n${endMarker}`;
-    const remaining = LIVE_CAP_CHARS - tailPrefix.length - endSuffix.length;
+    const remaining =
+      LIVE_CAP_CHARS + 1024 - prefix.length - ORDINARY_CONTEXT_ANSWER.length - 1 - endSuffix.length;
     assert(remaining > 0, "inbound-metadata proof fixture does not fit under the live cap");
-    source = head + tailPrefix + makeProse().slice(0, remaining) + endSuffix;
+    source = `${prefix}${ORDINARY_CONTEXT_ANSWER}\n${makeProse().slice(0, remaining)}${endSuffix}`;
     requiredVisibleText = ORDINARY_CONTEXT_ANSWER;
-    forbiddenTokens.push("⟦openclaw:ctx⟧", "<active_memory_plugin>");
+    forbiddenTokens.push("⟦openclaw:ctx⟧", "<active_memory_plugin>", timestamp);
+    timestampSplit = {
+      chunkChars,
+      closingBracketOffset: timestampPrefix.length - 1,
+      trailingSpaceInNextDelta: source[timestampPrefix.length] === " ",
+    };
   } else if (lane === "small-history") {
     source = `${startMarker}\n${makeProse(SMALL_HISTORY_CHARS).slice(0, SMALL_HISTORY_CHARS)}\n${endMarker}`;
   } else if (lane === "minimax-encoded") {
@@ -544,6 +584,7 @@ function buildLaneSource(
     requiredVisibleText,
     minimaxQuotedRollover,
     markdownCodeMedia,
+    timestampSplit,
   };
 }
 
@@ -918,6 +959,7 @@ async function createModelServer(params: {
             const source = buildLaneSource(lane, audioPath, {
               benchmark: params.benchmark,
               benchmarkChars: params.benchmarkChars,
+              chunkChars: params.chunkChars,
             }).source;
             if (
               await streamTextResponse({
@@ -935,6 +977,7 @@ async function createModelServer(params: {
           const source = buildLaneSource(lane, undefined, {
             benchmark: params.benchmark,
             benchmarkChars: params.benchmarkChars,
+            chunkChars: params.chunkChars,
           }).source;
           if (
             await streamTextResponse({
@@ -963,6 +1006,7 @@ async function createModelServer(params: {
       const source = buildLaneSource(lane, undefined, {
         benchmark: params.benchmark,
         benchmarkChars: params.benchmarkChars,
+        chunkChars: params.chunkChars,
       }).source;
       if (
         await streamTextResponse({
@@ -1512,8 +1556,19 @@ async function runSingleLane(params: {
   const source = buildLaneSource(
     params.lane,
     params.lane === "tts-managed-media" ? [...params.harness.model.audioPaths][0] : undefined,
-    { benchmark: params.benchmark, benchmarkChars: params.harness.benchmarkChars },
+    {
+      benchmark: params.benchmark,
+      benchmarkChars: params.harness.benchmarkChars,
+      chunkChars: params.harness.chunkChars,
+    },
   );
+  const timestampSplit = source.timestampSplit
+    ? {
+        ...source.timestampSplit,
+        splitAtChunkBoundary:
+          source.timestampSplit.closingBracketOffset + 1 === params.harness.chunkChars,
+      }
+    : undefined;
   const forbidden = source.forbiddenTokens;
   let liveText = "";
   let maxLiveChars = 0;
@@ -1713,6 +1768,7 @@ async function runSingleLane(params: {
     continuedLiveAfterPublishedItem,
     minimaxQuotedRollover,
     markdownCodeMedia,
+    timestampSplit,
     latencyMs,
   };
 }
@@ -1900,6 +1956,20 @@ function assertLaneResult(result: LaneResult): void {
       );
     }
   }
+  if (result.lane === "inbound-metadata") {
+    const split = result.timestampSplit;
+    check(split !== undefined, `${result.lane}: missing timestamp split state`);
+    if (split) {
+      check(
+        split.splitAtChunkBoundary,
+        `${result.lane}: timestamp closing bracket did not end the first delta`,
+      );
+      check(
+        split.trailingSpaceInNextDelta,
+        `${result.lane}: timestamp trailing space did not arrive in the next delta`,
+      );
+    }
+  }
   if (result.lane === "tts-managed-media") {
     const markdown = result.markdownCodeMedia;
     check(markdown !== undefined, `${result.lane}: missing Markdown code media state`);
@@ -1977,7 +2047,7 @@ async function runProof(params: {
     for (const run of runs) {
       const audioPath =
         run.lane === "tts-managed-media" ? [...harness.model.audioPaths][0] : undefined;
-      const laneSource = buildLaneSource(run.lane, audioPath);
+      const laneSource = buildLaneSource(run.lane, audioPath, { chunkChars: params.chunkChars });
       const forbidden = laneSource.forbiddenTokens;
       const reconnectHistory = reconnectHistories.get(run.lane);
       const expectedMarkdownSpan = laneSource.markdownCodeMedia?.span;
@@ -2051,6 +2121,7 @@ async function runProof(params: {
         continuedLiveAfterPublishedItem: run.continuedLiveAfterPublishedItem,
         minimaxQuotedRollover: run.minimaxQuotedRollover,
         markdownCodeMedia: run.markdownCodeMedia,
+        timestampSplit: run.timestampSplit,
         historyPlaceholderOrVisibleContinuation: historyHasContinuation(
           run.initialHistory,
           run.endMarker,
@@ -2620,7 +2691,9 @@ function renderMarkdown(summary: {
           : "pass";
       const requiredText =
         lane.lane === "inbound-metadata"
-          ? lane.requiredVisibleTextPreserved
+          ? lane.requiredVisibleTextPreserved &&
+            lane.timestampSplit?.splitAtChunkBoundary &&
+            lane.timestampSplit.trailingSpaceInNextDelta
             ? "pass"
             : "FAIL"
           : lane.lane === "settled-context-continuation"
@@ -2670,6 +2743,7 @@ function renderMarkdown(summary: {
       "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame.",
       "",
       "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span.",
+      "The inbound-metadata lane places a leading timestamp so its closing bracket ends the first delta and its trailing space starts the next delta; it requires the timestamp to stay hidden, the ordinary answer to remain visible, and the timestamp split to preserve canonical text across live, terminal, history, and reconnect reads.",
       "",
       "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
