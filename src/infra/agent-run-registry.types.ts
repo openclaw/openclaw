@@ -54,6 +54,7 @@ export type AgentRunContext = {
   activeModel?: AgentRunModel;
   verboseLevel?: VerboseLevel;
   isControlUiVisible?: boolean;
+  unreadVisible?: false;
   webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;

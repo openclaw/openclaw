@@ -41,6 +41,10 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
+import {
+  releaseQuietUnreadSession,
+  retainQuietUnreadSession,
+} from "../../sessions/session-run-error.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
@@ -256,6 +260,7 @@ export async function admitChatSend(
     kind: "chat-send",
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
+    ...(request.goalContinuation ? { unreadVisible: false } : {}),
     lifecycleGeneration,
   });
   if (admittedRunAbort.registered) {
@@ -728,13 +733,26 @@ export async function admitChatSend(
       isActive: () => acquiredGatewayWorkAdmission.isActive(),
     },
   });
-  const { cleanup: cleanupAdmittedRun, setDiscardPreparedMedia } = createAdmittedChatSendCleanup({
-    cleanupAbort: () => {
-      sessionPreparationActive = false;
-      admittedRunAbort.cleanup();
-    },
-    releaseRetainedWork: retainedWork.release,
-  });
+  const { cleanup: cleanupAdmittedRunBase, setDiscardPreparedMedia } =
+    createAdmittedChatSendCleanup({
+      cleanupAbort: () => {
+        sessionPreparationActive = false;
+        admittedRunAbort.cleanup();
+      },
+      releaseRetainedWork: retainedWork.release,
+    });
+  let quietUnreadRetained = false;
+  if (request.goalContinuation) {
+    retainQuietUnreadSession(sessionKey);
+    quietUnreadRetained = true;
+  }
+  const cleanupAdmittedRun = () => {
+    cleanupAdmittedRunBase();
+    if (quietUnreadRetained) {
+      quietUnreadRetained = false;
+      releaseQuietUnreadSession(sessionKey);
+    }
+  };
   const rejectSessionRoutingChanged = () => {
     cleanupAdmittedRun();
     clearAgentRunContext(clientRunId, lifecycleGeneration);
@@ -751,6 +769,7 @@ export async function admitChatSend(
     sessionId: admittedSessionId,
     lifecycleGeneration,
     ...internalTurnRunProjection(request.systemInputProvenance),
+    ...(request.goalContinuation ? { unreadVisible: false as const } : {}),
   });
 
   return {

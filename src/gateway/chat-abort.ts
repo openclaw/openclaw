@@ -166,6 +166,7 @@ export function registerChatAbortController(params: {
   providerId?: string;
   authProviderId?: string;
   controlUiVisible?: boolean;
+  unreadVisible?: boolean;
   projectSessionActive?: boolean;
   onRemoved?: () => void;
   onQueueTimeout?: (entry: RpcSourceRef) => void;
@@ -203,6 +204,7 @@ export function registerChatAbortController(params: {
     providerId: normalizeOptionalLowercaseString(params.providerId),
     authProviderId: normalizeOptionalLowercaseString(params.authProviderId),
     controlUiVisible: params.controlUiVisible ?? params.projectSessionActive,
+    unreadVisible: params.unreadVisible,
     projectSessionActive: params.projectSessionActive,
     kind: params.kind,
     turnKind: params.turnKind,

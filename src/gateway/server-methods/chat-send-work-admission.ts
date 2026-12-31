@@ -466,6 +466,9 @@ export function createChatSendWorkAdmission(params: {
             recordGatewaySessionRunFailure({
               ...failure,
               target,
+              controlUiVisible:
+                terminal.sourceRef.adapter.unreadVisible ??
+                terminal.sourceRef.adapter.controlUiVisible,
               assertCommitAllowed,
               sessionEntryCurrent: admittedSource
                 ? {

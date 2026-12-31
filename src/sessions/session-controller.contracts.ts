@@ -704,6 +704,7 @@ export type SessionControllerSourceAdapter = {
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
   readonly preparation?: Readonly<{ agentId?: string }>;
   readonly controlUiVisible?: boolean;
+  readonly unreadVisible?: boolean;
   readonly projectSessionActive?: boolean;
   readonly turnKind?: "main" | "btw";
   cancel?(reason?: unknown): void;
