@@ -9,6 +9,8 @@ import {
 it.each([
   ["openai/gpt-5.6-luna", "openai/gpt-5.6-sol"],
   [" openai /gpt-5.6-luna ", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-terra", "openai/gpt-5.6-terra"],
   ["openai/gpt-5.6-sol", "openai/gpt-5.6-sol"],
   ["openai/gpt-5.6-terra", "openai/gpt-5.6-terra"],
   ["other/gpt-5.6-luna", "other/gpt-5.6-luna"],

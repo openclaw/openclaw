@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { bundledPluginFileAt } from "openclaw/plugin-sdk/test-fixtures";
 import { expect } from "vitest";
@@ -402,7 +403,8 @@ async function verifyNativeChildTakeoverRefusal(params: {
 
 export function resolveNativeTakeoverModel(requested: string) {
   const { provider, modelId } = parseModelKey(requested);
-  return provider === "openai" && modelId === "gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
+  const key = `${normalizeProviderId(provider)}/${modelId}`;
+  return key === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : key;
 }
 
 export async function runNativeChildTakeoverProbe({
