@@ -1,6 +1,5 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
-import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   resolveOpenAICodexAuthIdentity,
@@ -8,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
-import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -158,31 +157,6 @@ function codexAppServerModelsToCatalogEntries(
   });
 }
 
-function createDiscoveryPreflight(timeoutMs: number) {
-  const deadline = performance.now() + timeoutMs;
-  const { signal, cleanup } = buildTimeoutAbortSignal({ timeoutMs, logTimeout: false });
-  const remainingMs = () => {
-    signal?.throwIfAborted();
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) {
-      throw new Error("codex app-server request timed out");
-    }
-    return Math.ceil(remaining);
-  };
-  return {
-    signal,
-    remainingMs,
-    wait: <T>(operation: Promise<T>) =>
-      racePromiseWithAbortSignal(operation, signal, (aborted) => aborted.reason),
-    finish() {
-      const remaining = remainingMs();
-      cleanup();
-      return remaining;
-    },
-    [Symbol.dispose]: cleanup,
-  };
-}
-
 export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = CodexModelListing & {
     models: CodexAppServerModel[];
@@ -254,14 +228,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       if (discovery?.enabled === false) {
         return { entries: [] };
       }
-      using deadline = createDiscoveryPreflight(
-        discovery?.timeoutMs ??
-          resolveTimeoutMs(
-            "plugin.codex.model-discovery",
-            DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-            params.config,
-          ),
-      );
       const options = resolveCodexAppServerRuntimeOptions({
         pluginConfig: configured,
         config: params.config,
@@ -269,12 +235,10 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const ownsLocalProcess = ownsCodexAppServerProcess(options.start);
       const authProfileStore =
         options.start.homeScope === "agent"
-          ? await deadline.wait(
-              resolveCodexAppServerAuthProfileStore({
-                agentDir: params.agentDir,
-                config: params.config,
-              }),
-            )
+          ? await resolveCodexAppServerAuthProfileStore({
+              agentDir: params.agentDir,
+              config: params.config,
+            })
           : undefined;
       const authProfileId = authProfileStore
         ? resolveCodexAppServerAuthProfileId({ store: authProfileStore, config: params.config })
@@ -291,16 +255,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       }
       const usesNativeHome = ownsLocalProcess && options.start.homeScope === "user";
       const native = usesNativeHome
-        ? await deadline.wait(
-            probeCodexNativeAuth({
-              pluginConfig: configured,
-              config: params.config,
-              signal: deadline.signal,
-              remainingMs: deadline.remainingMs,
-            }),
-          )
+        ? await probeCodexNativeAuth({ pluginConfig: configured, config: params.config })
         : undefined;
-      const remainingMs = deadline.finish();
       if ((usesNativeHome && !native) || disposed || observations.get(key) !== observation) {
         return { entries: [] };
       }
@@ -311,7 +267,13 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           pluginConfig: configured,
           config: params.config,
           agentDir: params.agentDir,
-          timeoutMs: remainingMs,
+          timeoutMs:
+            discovery?.timeoutMs ??
+            resolveTimeoutMs(
+              "plugin.codex.model-discovery",
+              DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+              params.config,
+            ),
           ...(authProfileStore ? { authProfileStore, authProfileId } : {}),
           ...(ownsLocalProcess && start.homeScope === "agent" && !authProfileId
             ? { authRequirement: "environment-api-key" as const }

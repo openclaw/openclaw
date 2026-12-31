@@ -20,10 +20,10 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
 
 ### Settings
 
-| `plugins.entries.codex.config` field | Default | Meaning                                                                                                                   |
-| ------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                                 |
-| `discovery.timeoutMs`                | `10000` | Time in milliseconds for account checks and all catalog pages together. Shared app-server startup has a separate timeout. |
+| `plugins.entries.codex.config` field | Default | Meaning                                                                                                    |
+| ------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                  |
+| `discovery.timeoutMs`                | `10000` | Time in milliseconds for account checks and all catalog pages after sign-in and shared app-server startup. |
 
 ```json5
 {
@@ -38,7 +38,9 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
 }
 ```
 
-If you omit `discovery.timeoutMs`, OpenClaw uses `timeouts["plugin.codex.model-discovery"]`, then 10 seconds. An explicit value takes precedence, even if it is 10 seconds. Codex can need five seconds to refresh its list or fall back. If a cold start is slow, check the [shared startup timeout](/plugins/codex-harness/timeouts) before raising the discovery limit.
+If you omit `discovery.timeoutMs`, OpenClaw uses `timeouts["plugin.codex.model-discovery"]`, then 10 seconds. An explicit value takes precedence, even if it is 10 seconds. Codex can need five seconds to refresh its list or fall back.
+
+The local login check has its own 3-second timeout (`timeouts["plugin.codex.native-auth.probe"]`). It and [shared startup](/plugins/codex-harness/timeouts) do not use up the catalog timeout.
 
 ### A model fails or is missing
 

@@ -25,7 +25,6 @@ export async function probeCodexNativeAuth(params: {
   pluginRoot?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  remainingMs?: () => number;
 }): ReturnType<NonNullable<ProviderPlugin["prepareSyntheticAuth"]>> {
   params.signal?.throwIfAborted();
   try {
@@ -57,12 +56,10 @@ export async function probeCodexNativeAuth(params: {
       }),
       buildCodexLoginStatusArgs(start.args),
     );
+    params.signal?.throwIfAborted();
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
-      timeoutMs: Math.min(
-        resolveTimeoutMs("plugin.codex.native-auth.probe", 3_000, params.config),
-        params.remainingMs?.() ?? Infinity,
-      ),
+      timeoutMs: resolveTimeoutMs("plugin.codex.native-auth.probe", 3_000, params.config),
       signal: params.signal,
       killProcessTree: true,
     });

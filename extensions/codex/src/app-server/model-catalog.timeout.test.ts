@@ -174,9 +174,9 @@ describe("Codex catalog refresh deadline", () => {
       total: 10_000,
       probe: 3_000,
     },
-    { name: "shorter", configuredMs: 750, overrideMs: undefined, total: 750, probe: 750 },
+    { name: "shorter", configuredMs: 750, overrideMs: undefined, total: 750, probe: 3_000 },
     { name: "longer override", configuredMs: 750, overrideMs: 12_000, total: 12_000, probe: 350 },
-  ])("shares the $name budget across login and RPCs but not shared startup", async (testCase) => {
+  ])("starts the $name catalog budget after login and shared startup", async (testCase) => {
     const owner = createCodexAppServerModelCatalog("codex");
     const config = {
       timeouts: {
@@ -211,9 +211,7 @@ describe("Codex catalog refresh deadline", () => {
     await vi.advanceTimersByTimeAsync(200);
     await modelRequestStarted.promise;
     const signal = transport.request.mock.calls.at(-1)?.[2].signal as AbortSignal;
-    await vi.advanceTimersByTimeAsync(testCase.total - 301);
-    expect(signal.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(testCase.total - 1);
     expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
@@ -224,20 +222,27 @@ describe("Codex catalog refresh deadline", () => {
     expect(owner.read({ ...readParams, config }, configured)).toBeUndefined();
   });
 
-  it.each(["login", "startup", "late lease"] as const)(
+  it("does not acquire a client or publish readiness when the independent login probe times out", async () => {
+    const owner = createCodexAppServerModelCatalog("codex");
+    const config = { timeouts: { "plugin.codex.native-auth.probe": 350 } };
+    transport.login.mockResolvedValueOnce({ ...loggedIn, termination: "timeout" });
+    await expect(owner.load({ ...params, config }, nativeConfig)).resolves.toEqual({ entries: [] });
+    expect(transport.login).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Array),
+      expect.objectContaining({ timeoutMs: 350, killProcessTree: true }),
+    );
+    expect(transport.acquire).not.toHaveBeenCalled();
+    expect(transport.request).not.toHaveBeenCalled();
+    expect(owner.read({ ...readParams, config }, nativeConfig)).toBeUndefined();
+  });
+
+  it.each(["startup", "late lease"] as const)(
     "cancels a stalled %s without starting late work",
     async (phase) => {
       const owner = createCodexAppServerModelCatalog("codex");
       const configured = { ...nativeConfig, discovery: { timeoutMs: 750 } };
       const started = Promise.withResolvers<AbortSignal | undefined>();
       const finish = Promise.withResolvers<void>();
-      transport.login.mockImplementationOnce(async (_argv, options) => {
-        if (phase === "login") {
-          started.resolve(options.signal);
-          await finish.promise;
-        }
-        return loggedIn;
-      });
       transport.acquire.mockImplementationOnce(async (options) => {
         started.resolve(options.abandonSignal);
         if (phase === "startup") {
@@ -254,9 +259,7 @@ describe("Codex catalog refresh deadline", () => {
       const input = { ...params, config: { timeouts: { "plugin.codex.app-server.startup": 750 } } };
       const result = owner.load(input, configured).catch((error: unknown) => error);
       const signal = await started.promise;
-      if (phase !== "login") {
-        expect(transport.acquire.mock.calls[0]?.[0].timeoutMs).toBe(750);
-      }
+      expect(transport.acquire.mock.calls[0]?.[0].timeoutMs).toBe(750);
       await vi.advanceTimersByTimeAsync(749);
       expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
@@ -268,7 +271,7 @@ describe("Codex catalog refresh deadline", () => {
       expect(await result).toBeInstanceOf(Error);
       finish.resolve();
       await vi.advanceTimersByTimeAsync(1);
-      expect(transport.acquire).toHaveBeenCalledTimes(phase === "login" ? 0 : 1);
+      expect(transport.acquire).toHaveBeenCalledOnce();
       expect(transport.release).toHaveBeenCalledTimes(phase === "late lease" ? 1 : 0);
       expect(transport.request).not.toHaveBeenCalled();
       expect(owner.read({ ...readParams, config: input.config }, configured)).toBeUndefined();
