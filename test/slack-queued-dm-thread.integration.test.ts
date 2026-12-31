@@ -223,7 +223,12 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
           originatingReplyToId: ctx.ReplyToId,
           originatingReplyToMode: ctx.ReplyToMode,
           originatingThreadId:
-            route.threadId ?? resolveRoutedDeliveryThreadId({ ctx, sessionKey: key }),
+            route.threadId ??
+            resolveRoutedDeliveryThreadId({
+              ctx,
+              replyChannel: route.channel,
+              sessionKey: key,
+            }),
         },
         {
           config: cfg,
