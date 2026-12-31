@@ -462,6 +462,24 @@ describe("backupVerifyCommand", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "rejects a directory suffix on an existing archive without modifying it",
+    async () => {
+      const archive = await createArchiveFixture({
+        payloads: [archivePayload(`${STATE_ROOT}/note.txt`, "payload\n")],
+      });
+      const original = await fs.readFile(archive);
+
+      for (const suffix of ["/", "/."]) {
+        await expect(
+          backupVerifyCommand(createTestRuntime(), { archive: `${archive}${suffix}` }),
+        ).rejects.toThrow(`Could not resolve <archive>: ENOTDIR: not a directory, '${archive}'`);
+      }
+
+      expect(await fs.readFile(archive)).toEqual(original);
+    },
+  );
+
   it("rejects a missing path header after valid backup entries", async () => {
     const tempDir = tempDirs.make("openclaw-backup-verify-invalid-header-");
     const archivePath = path.join(tempDir, "invalid.tar.gz");
