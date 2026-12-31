@@ -104,7 +104,9 @@ internal fun PreparedChatHistory.projectToolActivity(
       }
     val argumentName = resolvedName ?: name
     val provisional = tool.activity?.takeIf { it.unpairedCall && it.status == null }
-    val completed = provisional != null && call.activity?.phase == "end" && call.activity.status == "completed"
+    val completed =
+      provisional != null && call.activity?.phase == "end" && call.activity.status == "completed" &&
+        (tool.result == null || tool.isSyntheticMissingResult)
     tools[index] =
       entry.copy(
         activity =

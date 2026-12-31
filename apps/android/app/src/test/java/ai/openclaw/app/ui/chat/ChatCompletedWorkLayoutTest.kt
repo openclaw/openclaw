@@ -385,6 +385,24 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).assertDoesNotExist() }
     assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertDoesNotExist() }
     assertEquals(stored, model.chatMessages.value)
+    val unmarked = JsonObject(missing - "details")
+    historyResponse = """{"kind":"delta","messages":[{"sessionKey":"$SESSION","agentId":"main","message":$unmarked}],"deltaCursor":"script-unmarked","sessionInfo":{"sessionId":"completed-work-proof"},"activity":[{"messageId":"confirmed-script-start","items":$unpaired},{"messageId":"confirmed-script-missing","items":$unpaired}]}"""
+    composeRule.runOnIdle { model.refreshChat() }
+    composeRule.waitUntil {
+      composeRule.runOnIdle {
+        !model.chatHistoryLoading.value &&
+          model.chatMessages.value
+            .last()
+            .content
+            .single()
+            .toolActivity
+            ?.isSyntheticMissingResult == false
+      }
+    }
+    assertions.checkSucceeds { confirmed.assert(hasText("Commands")) }
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertDoesNotExist() }
+    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Script execution")) and hasClickAction()).assertExists() }
+    assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertIsDisplayed() }
     resetLiveTools()
     showToolResults(emptyList())
     composeRule.runOnIdle {
