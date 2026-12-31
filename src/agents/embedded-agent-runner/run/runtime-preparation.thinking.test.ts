@@ -70,7 +70,10 @@ vi.mock("../../model-auth.js", async (importOriginal) => ({
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
     ({
       apiKey: "fixture-key",
-      mode: profileId === "openai:subscription" ? "token" : "api-key",
+      mode:
+        profileId === "openai:subscription" || profileId.startsWith("github-copilot:")
+          ? "token"
+          : "api-key",
       source: "fixture",
       profileId,
     }) satisfies ResolvedProviderAuth,
