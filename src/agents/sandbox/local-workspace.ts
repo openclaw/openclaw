@@ -241,12 +241,17 @@ export async function prepareLocalSandboxWorkspace(params: {
       });
     }
     const workspaceDir = settledDir ?? (await prepareProjection());
-    const unsaved = !settledDir && (await hasUnsavedLocalWorkspaceChanges(executionOwner));
+    const leftUnsaved = async () => {
+      await reuseCheck;
+      return await hasUnsavedLocalWorkspaceChanges(executionOwner);
+    };
+    const unsaved = !settledDir && (await leftUnsaved());
     assertCurrent();
     return {
       workspaceDir,
       workspaceCwd: path.join(workspaceDir, relativeCwd),
       unsaved,
+      leftUnsaved,
       assertCurrent,
       reuseChecked: async () => (await reuseCheck) !== undefined,
       protectRuntimeScope: async (scopeKey: string) => {
@@ -316,7 +321,7 @@ export async function prepareLocalSandboxWorkspace(params: {
 function createWorkspaceSync(projection: {
   checkpoint: () => Promise<void>;
   retain: () => () => void;
-  unsaved?: boolean;
+  leftUnsaved?: () => Promise<boolean>;
   reportSyncFailure?: (error: unknown) => Promise<void>;
 }) {
   const quietMs = resolveTimeoutMs("sandbox.workspace-sync-quiet", 500);
@@ -325,9 +330,8 @@ function createWorkspaceSync(projection: {
   let noticed = false;
   let changed: Array<() => void> = [];
   let running: Promise<void> | undefined;
-  let failure: { error: unknown; reported: boolean } | undefined = projection.unsaved
-    ? { error: new Error("Earlier sandbox changes are not saved yet"), reported: true }
-    : undefined;
+  let failure: { error: unknown; reported: boolean } | undefined;
+  let earlierChecked: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   const synchronize = async () => {
     const releases = changed;
@@ -363,7 +367,17 @@ function createWorkspaceSync(projection: {
       await drain();
     }
   };
+  const checkEarlier = async () => {
+    try {
+      if (await projection.leftUnsaved?.()) {
+        failure ??= { error: new Error("Earlier sandbox changes are not saved"), reported: true };
+      }
+    } catch (error) {
+      failure ??= { error, reported: true };
+    }
+  };
   const copyAll = async () => {
+    await (earlierChecked ??= checkEarlier());
     await drain();
     if (failure) {
       await start();
@@ -433,8 +447,8 @@ export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
     NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-    "protectRuntimeScope" | "reuseChecked" | "unsaved"
-  > & { unsaved?: boolean },
+    "protectRuntimeScope" | "reuseChecked" | "unsaved" | "leftUnsaved"
+  > & { leftUnsaved?: () => Promise<boolean> },
 ) {
   const backend = sandbox.backend;
   if (!backend) {

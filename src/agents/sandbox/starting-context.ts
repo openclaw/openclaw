@@ -36,7 +36,7 @@ type StartedSandbox = SandboxContext & {
 export function createStartingSandboxContext(
   planned: StartedSandbox,
   start: Promise<StartedSandbox>,
-  workspaceChecked?: () => Promise<unknown>,
+  leftUnsaved?: () => Promise<boolean>,
 ): SandboxContext {
   let started: StartedSandbox | undefined;
   const ready = async (signal?: AbortSignal) =>
@@ -111,7 +111,9 @@ export function createStartingSandboxContext(
           () => undefined,
         ),
       settle: async () => {
-        await workspaceChecked?.();
+        if (!started && (await leftUnsaved?.())) {
+          await ready();
+        }
         await started?.workspaceSync?.settle();
       },
       finish: async () => await started?.workspaceSync?.finish(),

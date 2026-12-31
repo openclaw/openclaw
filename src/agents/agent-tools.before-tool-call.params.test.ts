@@ -222,7 +222,7 @@ it("waits for sandbox changes only before tools that read the project folder", a
   let settle = async () => {
     order.push("copied");
   };
-  const run = async (name: string, workspaceAccess?: boolean) => {
+  const run = async (name: string, workspaceAccess?: boolean, args = {}) => {
     const tool: AnyAgentTool = {
       name,
       label: name,
@@ -242,7 +242,7 @@ it("waits for sandbox changes only before tools that read the project folder", a
         settleSandboxWorkspace: () => settle(),
       },
       { emitDiagnostics: false },
-    ).execute(`call-${name}`, {});
+    ).execute(`call-${name}`, args);
   };
   await run("exec");
   await run("edit");
@@ -256,8 +256,15 @@ it("waits for sandbox changes only before tools that read the project folder", a
   };
   await run("remote_search", false);
   await expect(run("local_lint", true)).rejects.toThrow("copy refused");
+  await run("sessions_send", undefined, { mode: "notify" });
+  await expect(run("sessions_send")).rejects.toThrow("copy refused");
   await run("dispatch_action");
   await run("subagents");
   await expect(run("sessions_spawn")).rejects.toThrow("copy refused");
-  expect(order.slice(-3)).toEqual(["remote_search", "dispatch_action", "subagents"]);
+  expect(order.slice(-4)).toEqual([
+    "remote_search",
+    "sessions_send",
+    "dispatch_action",
+    "subagents",
+  ]);
 });

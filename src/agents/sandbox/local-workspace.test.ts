@@ -312,7 +312,12 @@ describe("deferred workspace sync", () => {
       finalizeExec: async () => {},
       buildExecSpec: async () => ({ argv: ["true"], env: {}, stdinMode: "pipe-closed" }),
     });
-    local.bind({ checkpoint, reportSyncFailure, retain: () => released, unsaved });
+    local.bind({
+      checkpoint,
+      reportSyncFailure,
+      retain: () => released,
+      leftUnsaved: async () => unsaved,
+    });
     const sync = local.sandbox.workspaceSync!;
     sync.defer();
     const exec = async () => {

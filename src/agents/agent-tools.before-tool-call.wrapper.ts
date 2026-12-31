@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -116,6 +117,22 @@ const INTERNAL_DISPOSED_RESULT = {
   details: { status: "skipped", deniedReason: "internal-dispose" },
 };
 
+function usesProjectFolder(tool: AnyAgentTool, args: unknown): boolean {
+  const name = normalizeToolPolicyName(tool.name || "tool");
+  if (
+    isCodeModeControlTool(tool) ||
+    getPluginToolMeta(tool)?.workspaceAccess === false ||
+    TOOLS_WITHOUT_PROJECT_FOLDER.has(name)
+  ) {
+    return false;
+  }
+  return !(
+    isRecord(args) &&
+    ((name === "sessions_send" && args.mode === "notify") ||
+      (name === "github_publish" && args.action === "inspect_pr"))
+  );
+}
+
 export async function prepareBeforeToolCallExecutionParams(params: {
   tool: AnyAgentTool;
   params: unknown;
@@ -123,12 +140,7 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   ctx?: HookContext;
   signal?: AbortSignal;
 }): Promise<unknown> {
-  if (
-    params.ctx?.settleSandboxWorkspace &&
-    !isCodeModeControlTool(params.tool) &&
-    getPluginToolMeta(params.tool)?.workspaceAccess !== false &&
-    !TOOLS_WITHOUT_PROJECT_FOLDER.has(normalizeToolPolicyName(params.tool.name || "tool"))
-  ) {
+  if (params.ctx?.settleSandboxWorkspace && usesProjectFolder(params.tool, params.params)) {
     await params.ctx.settleSandboxWorkspace();
     params.signal?.throwIfAborted();
   }

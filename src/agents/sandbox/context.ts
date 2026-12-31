@@ -551,7 +551,7 @@ async function resolveSandboxContextWithAuthority(
           const starting = createStartingSandboxContext(
             planned,
             started,
-            localWorkspace?.reuseChecked,
+            localWorkspace?.leftUnsaved,
           );
           bindStreamSandboxContext(starting, streamContext);
           ownedByTurn = true;
