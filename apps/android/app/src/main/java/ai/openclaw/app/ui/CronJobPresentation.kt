@@ -107,6 +107,15 @@ private fun formatCronPattern(
 
 internal fun formatCronTimestamp(timeMs: Long?): String = timeMs?.let { formatCronPattern(it, "MMMdjmm") } ?: nativeString("None")
 
+internal fun formatCronRunTime(
+  timeMs: Long,
+  nowMs: Long = System.currentTimeMillis(),
+): String {
+  val zone = ZoneId.systemDefault()
+  val sameDay = Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+  return if (sameDay) nativeString("Today, \${time}", formatCronPattern(timeMs, "jmm")) else formatCronTimestamp(timeMs)
+}
+
 internal fun formatCronMoment(
   timeMs: Long,
   nowMs: Long = System.currentTimeMillis(),

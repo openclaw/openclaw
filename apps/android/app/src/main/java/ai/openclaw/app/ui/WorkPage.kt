@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +71,7 @@ internal class ShellLinks(
 
 internal val LocalShellLinks = staticCompositionLocalOf { ShellLinks() }
 
+private const val ROW_VALUE_WIDTH = 0.42f
 private val pageMaxWidth = 780.dp
 private val pairMinWidth = 600.dp
 
@@ -163,6 +165,7 @@ internal fun WorkRow(
   horizontalPadding: Dp = 12.dp,
   leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
   trailing: (@Composable () -> Unit)? = value?.let { { WorkRowValue(it, valueColor, valueWeight) } },
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   onClick: (() -> Unit)? = null,
 ) {
   ClawRow(
@@ -175,6 +178,7 @@ internal fun WorkRow(
     horizontalPadding = horizontalPadding,
     leading = leading,
     trailing = trailing,
+    verticalAlignment = verticalAlignment,
     onClick = onClick,
   )
 }
@@ -187,7 +191,11 @@ private fun WorkRowValue(
 ) {
   Text(
     text,
-    Modifier.widthIn(max = 160.dp),
+    Modifier.layout { measurable, constraints ->
+      val width = if (constraints.hasBoundedWidth) (constraints.maxWidth * ROW_VALUE_WIDTH).toInt() else constraints.maxWidth
+      val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = width))
+      layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    },
     style = ClawTheme.type.label.copy(fontWeight = weight, lineHeight = 21.sp),
     color = color,
     textAlign = TextAlign.End,

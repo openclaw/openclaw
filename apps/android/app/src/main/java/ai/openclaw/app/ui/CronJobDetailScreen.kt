@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.CronEditorDraftState
+import ai.openclaw.app.CronRunReturn
 import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobDetail
 import ai.openclaw.app.GatewayCronJobDetailFailure
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +62,8 @@ import androidx.compose.ui.unit.sp
 private enum class CronDetailPage {
   Overview,
   Configuration,
+  History,
+  Run,
   Edit,
 }
 
@@ -80,7 +84,12 @@ internal fun CronJobDetailScreen(
   val activeGatewayId by viewModel.activeGatewayStableId.collectAsState()
   val connected = connection.isConnected
   val activity = LocalActivity.current
-  var page by rememberSaveable(jobId) { mutableStateOf(CronDetailPage.Overview) }
+  val runReturn = remember(jobId) { viewModel.cronRunReturn?.takeIf { it.jobId == jobId } }
+  var page by rememberSaveable(jobId) { mutableStateOf(if (runReturn == null) CronDetailPage.Overview else CronDetailPage.Run) }
+  var selectedRun by remember(jobId) { mutableStateOf(runReturn?.run) }
+  var runFromHistory by rememberSaveable(jobId) { mutableStateOf(runReturn?.fromHistory == true) }
+  val historyListState = rememberLazyListState()
+  LaunchedEffect(jobId) { viewModel.cronRunReturn = null }
   val ownerGatewayId by rememberSaveable(jobId) { mutableStateOf(activeGatewayId) }
 
   fun leave() {
@@ -90,7 +99,11 @@ internal fun CronJobDetailScreen(
   }
 
   fun navigateUp() {
-    if (page == CronDetailPage.Overview) leave() else page = CronDetailPage.Overview
+    when {
+      page == CronDetailPage.Overview -> leave()
+      page == CronDetailPage.Run && runFromHistory -> page = CronDetailPage.History
+      else -> page = CronDetailPage.Overview
+    }
   }
   BackHandler(onBack = ::navigateUp)
 
@@ -166,7 +179,49 @@ internal fun CronJobDetailScreen(
     return
   }
 
-  when (page) {
+  fun openRun(
+    run: GatewayCronRunSummary,
+    fromHistory: Boolean,
+  ) {
+    selectedRun = run
+    runFromHistory = fromHistory
+    page = CronDetailPage.Run
+  }
+
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val agentId = job.agentId ?: defaultAgentId
+  val agentName = agents.firstOrNull { it.id == agentId }?.name ?: agentId ?: nativeString("Default agent")
+  val shownRun = selectedRun
+  val shownPage = if (page == CronDetailPage.Run && shownRun == null) CronDetailPage.History else page
+
+  when (shownPage) {
+    CronDetailPage.History -> {
+      CronRunHistoryScreen(
+        jobName = job.name,
+        state = historyState,
+        connected = connected,
+        listState = historyListState,
+        onRefresh = { viewModel.refreshCronRunHistory(jobId) },
+        onLoadOlder = { viewModel.loadOlderCronRuns(jobId) },
+        onOpenRun = { openRun(it, fromHistory = true) },
+        onBack = { page = CronDetailPage.Overview },
+      )
+    }
+
+    CronDetailPage.Run -> {
+      CronRunDetailScreen(
+        run = requireNotNull(shownRun),
+        jobName = job.name,
+        agentName = agentName.takeIf { job.payloadKind == "agentTurn" || job.payloadKind == "systemEvent" },
+        onOpenFiles = {
+          viewModel.cronRunReturn = CronRunReturn(jobId, shownRun, runFromHistory)
+          links.openFiles()
+        },
+        onBack = ::navigateUp,
+      )
+    }
+
     CronDetailPage.Configuration -> {
       CronConfigurationPage(job, onBack = ::navigateUp)
     }
@@ -198,6 +253,9 @@ internal fun CronJobDetailScreen(
         notice = notice,
         unsavedChanges = draft?.requiresResolution == true,
         historyState = historyState,
+        agentName = agentName,
+        onOpenHistory = { page = CronDetailPage.History },
+        onOpenRun = { openRun(it, fromHistory = false) },
         onEdit = { page = CronDetailPage.Edit },
         onOpenConfiguration = { page = CronDetailPage.Configuration },
         onBack = ::leave,
@@ -269,12 +327,13 @@ private fun CronOverviewPage(
   notice: GatewayCronActionState.Notice?,
   unsavedChanges: Boolean,
   historyState: GatewayCronRunHistoryState,
+  agentName: String,
+  onOpenHistory: () -> Unit,
+  onOpenRun: (GatewayCronRunSummary) -> Unit,
   onEdit: () -> Unit,
   onOpenConfiguration: () -> Unit,
   onBack: () -> Unit,
 ) {
-  val agents by viewModel.gatewayAgents.collectAsState()
-  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val models by viewModel.modelCatalog.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val active = queued || job.runningAtMs != null
@@ -344,10 +403,9 @@ private fun CronOverviewPage(
       WorkPair(
         first = {
           WorkBox { Text(cronTaskText(job), Modifier.padding(12.dp), style = ClawTheme.type.body, color = ClawTheme.colors.text) }
-          CronRecentRuns(job.id, historyState, onRefresh = { viewModel.refreshCronRunHistory(job.id) })
+          CronRecentRuns(historyState, onOpenHistory, onOpenRun, onRefresh = { viewModel.refreshCronRunHistory(job.id) })
         },
         second = {
-          val agentId = job.agentId ?: defaultAgentId
           val boundChat = job.sessionKey?.takeIf { job.sessionTarget == "current" || job.sessionTarget.startsWith("session:") }
           val boundSession = sessions.firstOrNull { it.key == boundChat }
           val usesModel = job.payloadKind == "agentTurn" || job.payloadKind == "systemEvent"
@@ -355,7 +413,7 @@ private fun CronOverviewPage(
           if (job.scheduleKind != "on-exit") WorkRow(nativeString("Schedule"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_repeat), value = job.scheduleLabel.resolveNativeText())
           WorkRow(nativeString("Run in"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat_bubble_outline), value = cronSessionTargetLabel(job.sessionTarget))
           if (usesModel) {
-            WorkRow(nativeString("Agent"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_person_outline), value = agents.firstOrNull { it.id == agentId }?.name ?: agentId ?: nativeString("Default agent"))
+            WorkRow(nativeString("Agent"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_person_outline), value = agentName)
             WorkRow(
               nativeString("Model"),
               icon = ImageVector.vectorResource(R.drawable.ic_symbol_deployed_code),
@@ -479,39 +537,30 @@ private fun CronActionBar(
   }
 }
 
-@Composable
-private fun CronRecentRuns(
-  jobId: String,
-  state: GatewayCronRunHistoryState,
-  onRefresh: () -> Unit,
-) {
-  val runs = (state as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == jobId }?.runs
-  val failed = (state as? GatewayCronRunHistoryState.Error)?.id == jobId
-  WorkHeading(nativeString("Recent runs")) {
-    ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), nativeString("Refresh runs"), onRefresh)
-  }
-  when {
-    failed -> WorkNote(nativeString("Couldn’t load runs"))
-    runs == null -> WorkNote(nativeString("Loading runs"))
-    runs.isEmpty() -> WorkNote(nativeString("No runs yet"))
-    else -> runs.forEach { CronRunRow(it) }
-  }
-}
+private const val RECENT_RUN_COUNT = 3
 
 @Composable
-internal fun CronRunRow(
-  run: GatewayCronRunSummary,
-  onClick: (() -> Unit)? = null,
+private fun CronRecentRuns(
+  state: GatewayCronRunHistoryState,
+  onOpenHistory: () -> Unit,
+  onOpenRun: (GatewayCronRunSummary) -> Unit,
+  onRefresh: () -> Unit,
 ) {
-  val failed = run.status.equals("error", ignoreCase = true)
-  WorkRow(
-    title = formatCronTimestamp(run.ts),
-    detail = run.error ?: run.summary ?: run.durationMs?.let(::cronDurationLabel),
-    value = cronRunStatusLabel(run.status),
-    valueColor = if (failed) ClawTheme.colors.warning else ClawTheme.colors.textMuted,
-    valueWeight = if (failed) FontWeight.SemiBold else FontWeight.Medium,
-    onClick = onClick,
-  )
+  val loaded = state as? GatewayCronRunHistoryState.Loaded
+  val runs = loaded?.runs.orEmpty()
+  WorkHeading(nativeString("Recent runs")) {
+    if (runs.size >= RECENT_RUN_COUNT) {
+      ClawTextButton(nativeString("Run history"), onOpenHistory)
+    } else {
+      ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), nativeString("Refresh runs"), onRefresh, enabled = loaded?.busy != true)
+    }
+  }
+  when {
+    state is GatewayCronRunHistoryState.Error -> WorkNote(nativeString("Couldn’t load runs"))
+    loaded == null -> WorkNote(nativeString("Loading runs"))
+    runs.isEmpty() -> WorkNote(nativeString("No runs yet"))
+    else -> runs.take(RECENT_RUN_COUNT).forEach { run -> CronRunRow(run) { onOpenRun(run) } }
+  }
 }
 
 @Composable

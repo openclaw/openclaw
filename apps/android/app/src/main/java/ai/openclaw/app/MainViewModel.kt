@@ -262,6 +262,12 @@ internal fun shouldStartRuntimeOnForeground(
   onboardingCompleted: Boolean,
 ): Boolean = foreground && onboardingCompleted
 
+internal data class CronRunReturn(
+  val jobId: String,
+  val run: GatewayCronRunSummary,
+  val fromHistory: Boolean,
+)
+
 internal class CronEditorDraftMemory {
   private var retained: Pair<String, CronEditorDraftState>? = null
 
@@ -319,6 +325,7 @@ class MainViewModel internal constructor(
   // One bounded heap-only slot follows the ViewModel across Activity recreation.
   // Detail disposal clears it; process death drops it with the ViewModel.
   internal val cronEditorDraftMemory = CronEditorDraftMemory()
+  internal var cronRunReturn: CronRunReturn? = null
 
   @Volatile private var permissionRequester: PermissionRequester? = null
 
@@ -1687,6 +1694,8 @@ class MainViewModel internal constructor(
   fun loadCronJobDetail(id: String): Unit = ensureRuntime().loadCronJobDetail(id)
 
   fun refreshCronRunHistory(id: String): Unit = ensureRuntime().refreshCronRunHistory(id)
+
+  fun loadOlderCronRuns(id: String): Unit = ensureRuntime().loadOlderCronRuns(id)
 
   fun clearCronJobDetail(): Unit = ensureRuntime().clearCronJobDetail()
 

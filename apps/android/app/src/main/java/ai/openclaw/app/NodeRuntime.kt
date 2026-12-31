@@ -215,6 +215,7 @@ private const val NODE_APPROVAL_COMMAND_FRESH_MS = 30_000L
 private const val CRON_RUN_TRACKING_POLL_MS = 2_000L
 private const val MIC_LIVE_TEXT_WAIT_MS = 1_000L
 private const val CRON_JOBS_PAGE_SIZE = 200
+private const val CRON_RUNS_PAGE_SIZE = 20
 private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
 private const val USAGE_INCOMPLETE_RETRY_DELAY_MS = 5_000L
@@ -2581,7 +2582,7 @@ class NodeRuntime internal constructor(
     val detailRequest = cronJobDetailRequestGuard.begin(id) ?: return
     val historyRequest = cronRunHistoryRequestGuard.begin(detailRequest.id) ?: return
     _cronJobDetailState.value = GatewayCronJobDetailState.Loading(detailRequest.id)
-    _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(historyRequest.id)
+    _cronRunHistoryState.value = _cronRunHistoryState.value.loading(historyRequest.id)
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       applyScreenshotCronDetail(detailRequest = detailRequest, historyRequest = historyRequest)
       return
@@ -2592,12 +2593,22 @@ class NodeRuntime internal constructor(
 
   fun refreshCronRunHistory(id: String) {
     val request = cronRunHistoryRequestGuard.begin(id) ?: return
-    _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(request.id)
+    _cronRunHistoryState.value = _cronRunHistoryState.value.loading(request.id)
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       publishScreenshotCronHistory(request)
       return
     }
     scope.launch { loadCronRunHistoryFromGateway(request) }
+  }
+
+  fun loadOlderCronRuns(id: String) {
+    val loaded = (_cronRunHistoryState.value as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == id && !it.busy } ?: return
+    val offset = loaded.nextOffset ?: return
+    val request =
+      cronRunHistoryRequestGuard.beginIfCurrent(id) {
+        _cronRunHistoryState.value = loaded.loading(id, older = true)
+      } ?: return
+    scope.launch { loadCronRunHistoryFromGateway(request, offset) }
   }
 
   fun clearCronJobDetail() {
@@ -3097,9 +3108,8 @@ class NodeRuntime internal constructor(
       json
         .parseToJsonElement(screenshotRequester("cron.runs", cronJobGetParams(request.id)))
         .asObjectOrNull()
-    val runs = parseGatewayCronRunHistory(history?.get("entries") as? JsonArray)
     cronRunHistoryRequestGuard.publishIfCurrent(request) {
-      _cronRunHistoryState.value = GatewayCronRunHistoryState.Loaded(id = request.id, runs = runs)
+      _cronRunHistoryState.value = _cronRunHistoryState.value.withPage(request.id, parseGatewayCronRunPage(history))
     }
   }
 
@@ -7768,34 +7778,34 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private suspend fun loadCronRunHistoryFromGateway(request: CronJobDetailRequest) {
+  private suspend fun loadCronRunHistoryFromGateway(
+    request: CronJobDetailRequest,
+    olderOffset: Int? = null,
+  ) {
+    val older = olderOffset != null
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) {
       cronRunHistoryRequestGuard.publishIfCurrent(request) {
-        _cronRunHistoryState.value =
-          GatewayCronRunHistoryState.Error(
-            id = request.id,
-            message = nativeString("Connect the gateway to inspect automation run history."),
-          )
+        _cronRunHistoryState.value = _cronRunHistoryState.value.failed(request.id, older)
       }
       return
     }
     try {
-      val response =
-        requestGatewayData(
+      val root =
+        requestGatewayObject(
           gatewayScope,
           "cron.runs",
           buildJsonObject {
             put("id", JsonPrimitive(request.id))
-            put("limit", JsonPrimitive(20))
+            put("limit", JsonPrimitive(CRON_RUNS_PAGE_SIZE))
+            olderOffset?.let { put("offset", JsonPrimitive(it)) }
             put("sortDir", JsonPrimitive("desc"))
           }.toString(),
         )
-      val root = json.parseToJsonElement(response).asObjectOrNull()
-      val runs = parseGatewayCronRunHistory(root?.get("entries") as? JsonArray)
+      val page = parseGatewayCronRunPage(root)
       publishGatewayData(gatewayScope) {
         cronRunHistoryRequestGuard.publishIfCurrent(request) {
-          _cronRunHistoryState.value = GatewayCronRunHistoryState.Loaded(id = request.id, runs = runs)
+          _cronRunHistoryState.value = _cronRunHistoryState.value.withPage(request.id, page, older)
         }
       }
     } catch (err: CancellationException) {
@@ -7803,11 +7813,7 @@ class NodeRuntime internal constructor(
     } catch (_: Throwable) {
       publishGatewayData(gatewayScope) {
         cronRunHistoryRequestGuard.publishIfCurrent(request) {
-          _cronRunHistoryState.value =
-            GatewayCronRunHistoryState.Error(
-              id = request.id,
-              message = nativeString("Could not load automation run history."),
-            )
+          _cronRunHistoryState.value = _cronRunHistoryState.value.failed(request.id, older)
         }
       }
     }
@@ -7915,7 +7921,7 @@ class NodeRuntime internal constructor(
       }
     val historyRequest =
       cronRunHistoryRequestGuard.beginIfCurrent(jobId) { request ->
-        _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(request.id)
+        _cronRunHistoryState.value = _cronRunHistoryState.value.loading(request.id)
       }
     detailRequest?.let { scope.launch { loadCronJobDetailFromGateway(it) } }
     historyRequest?.let { scope.launch { loadCronRunHistoryFromGateway(it) } }
