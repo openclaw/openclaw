@@ -540,6 +540,8 @@ data class ChatSessionEntry(
   val hasActiveSubagentRun: Boolean? = null,
   val placement: ChatPlacement? = null,
   val hasPlacementMetadata: Boolean = placement != null,
+  val goal: ChatGoal? = null,
+  val hasGoalMetadata: Boolean = goal != null,
   val subagentRunState: String? = null,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,

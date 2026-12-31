@@ -284,6 +284,7 @@ internal fun ChatScreen(
   val snackbar = remember { SnackbarHostState() }
   val workRunning = selectedActiveRun.count > 0 || activeSession?.hasActiveSubagentRun == true
   val taskProgress = rememberChatTaskProgress(viewModel, workRunning, writable = canWriteSessionSettings, snackbar)
+  val goal = rememberChatGoal(viewModel, activeSession, gatewayConnectionDisplay.isConnected, workRunning, writable = canWriteSessionSettings)
   val fastMode = (activeSession?.effectiveFastMode ?: activeSession?.fastMode ?: selectedCatalogModel?.effectiveFastMode ?: ChatFastMode.Off).isEnabled
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
@@ -1103,6 +1104,7 @@ internal fun ChatScreen(
       activityPills = {
         val live = subagents.filter { !it.state.finished }
         ChatActivityPills(
+          goal = goal,
           progress = taskProgress,
           subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
           swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
