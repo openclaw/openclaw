@@ -764,6 +764,7 @@ async function revalidateSystemRunApprovedPathBindings(
     bindOperand,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
     reviewed: phase.policy.approvedByAsk,
+    segmentAllowlistEntries: phase.segmentAllowlistEntries,
     cwdBoundSegments: phase.cwdBoundSegments,
     authorizationPlan: phase.authorizationPlan,
   });
@@ -810,6 +811,7 @@ async function resolveLauncherAccess(
       argv,
       shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
       cwdBoundSegments: command.cwdBoundSegments,
+      segmentAllowlistEntries: command.segmentAllowlistEntries,
       cwd: command.cwd,
       env: command.env,
       bindOperand: false,

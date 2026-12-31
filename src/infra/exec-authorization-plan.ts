@@ -100,7 +100,7 @@ export type ExecAuthorizationPlan =
 type CommandStepWithSegment = {
   step: CommandStep;
   segment: ExecCommandSegment;
-  mayCallFunction?: boolean;
+  functionCall?: "local" | "possible";
 };
 
 type PlanningContext = {
@@ -888,6 +888,9 @@ async function planFromExplanation(params: {
     );
     const nested = nestedSteps.filter(({ step }) => !projected.has(step));
     if (nested.length) {
+      const simple = params.explanation.shapes.every(
+        (shape) => shape === "sequence" || shape === "group",
+      );
       for (const risk of params.explanation.risks) {
         if (risk.kind !== "function-definition") {
           continue;
@@ -896,12 +899,14 @@ async function planFromExplanation(params: {
           params.explanation.nestedCommands.findLast((step) => riskInsideStep(risk, step)) ??
           topLevelStep;
         for (const entry of nested) {
+          const { step } = entry;
           if (
-            entry.step.parentCommandId === owner.id &&
-            entry.step.executable === risk.name &&
-            entry.step.span.startIndex >= risk.span.endIndex
+            step.parentCommandId === owner.id &&
+            step.executable === risk.name &&
+            step.span.startIndex >= risk.span.endIndex
           ) {
-            entry.mayCallFunction = true;
+            const between = params.command.slice(risk.span.endIndex, step.span.startIndex).trim();
+            entry.functionCall = simple && (!between || between === ";") ? "local" : "possible";
           }
         }
       }

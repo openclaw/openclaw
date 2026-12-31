@@ -66,7 +66,10 @@ export function isSystemRunShellBuiltin(
     }
     return KSH_BUILTINS.has(token);
   }
-  if (mac && name === "bash" && ["mapfile", "readarray", "compopt"].includes(token)) {
+  if (name === "bash" && ["mapfile", "readarray", "compopt"].includes(token)) {
+    if (!mac) {
+      return true;
+    }
     if (resolvedShell === "/bin/bash") {
       return false;
     }
