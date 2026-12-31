@@ -22,6 +22,7 @@ import {
   ATTR_SERVICE_NAMESPACE,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -219,6 +220,8 @@ export function createDiagnosticsOtelService(
   serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
+  const interruptedChannelTurns = new Map<string, SpanContext | undefined>();
+  let previousTraceRoute: string | undefined;
   let preserveExporterRoutesOnNextStop = false;
 
   const stopStarted = async (
@@ -586,8 +589,25 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const dispatchSpans = createRpcDispatchSpans();
+      const traceRoute = sdkPreloaded
+        ? "external"
+        : sha256Hex(
+            JSON.stringify([
+              traceUrl,
+              headers,
+              process.env.OTEL_EXPORTER_OTLP_HEADERS,
+              process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS,
+            ]),
+          );
+      if (previousTraceRoute !== traceRoute) {
+        for (const key of interruptedChannelTurns.keys()) {
+          interruptedChannelTurns.set(key, undefined);
+        }
+      }
+      previousTraceRoute = traceRoute;
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
         dispatchSpans,
+        interruptedChannelTurns,
         captureContent,
         sdkPreloaded,
       });

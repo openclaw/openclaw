@@ -248,6 +248,7 @@ export async function sendOtelChannelReply(
     | "unknown"
     | "not-sent"
     | "mixed",
+  restart?: { when: "before" | "after"; run: () => void | Promise<void> },
 ) {
   try {
     if (phase === "direct-group") {
@@ -322,8 +323,15 @@ export async function sendOtelChannelReply(
           await deliverTestPayload(channel);
           await waitForDiagnosticEventsDrained();
         }
+        if (restart?.when === "before") {
+          await restart.run();
+        }
         if (phase !== "failed") {
           logMessageProcessed({ channel, sessionKey, outcome: "completed" });
+        }
+        if (restart?.when === "after") {
+          await waitForDiagnosticEventsDrained();
+          await restart.run();
         }
         if (phase === "early") {
           return result;

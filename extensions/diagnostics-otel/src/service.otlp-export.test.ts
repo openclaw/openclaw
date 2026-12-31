@@ -1193,6 +1193,64 @@ test("exports only the last processing result after a session initialization ret
   ]);
 });
 
+test.each(["before", "after"] as const)(
+  "links a late delivery when the exporter reloads %s processing",
+  async (when) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+    });
+    await sendOtelChannelReply("telegram", "late", {
+      when,
+      run: async () => {
+        await service.stop?.(ctx);
+        await service.start(ctx);
+        await service.start(ctx);
+      },
+    });
+    await service.stop?.(ctx);
+    const completedTurns = receiver.capturedSpans.filter(
+      (s) =>
+        s.name === "openclaw.message.processed" && s.attributes["openclaw.outcome"] === "completed",
+    );
+    expect(completedTurns).toHaveLength(1);
+    const deliveries = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.delivery");
+    expect(new Set(receiver.capturedSpans.map((s) => s.traceId)).size).toBe(1);
+    expect(deliveries).toMatchObject([
+      { parentSpanId: completedTurns[0]?.spanId, traceId: completedTurns[0]?.traceId },
+    ]);
+    expect(deliveries[0]?.attributes["openclaw.parent_missing"]).toBeUndefined();
+  },
+);
+
+test("does not reuse a turn exported only to a previous collector", async () => {
+  const first = startLocalOtlpReceiver();
+  const second = startLocalOtlpReceiver();
+  const port = await first.listen();
+  onTestFinished(() => first.close());
+  const next = createOtelContext("http://127.0.0.1:" + (await second.listen()), { traces: true });
+  onTestFinished(() => second.close());
+  releasePreloadedOtelGlobals();
+  const { service } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  await sendOtelChannelReply("telegram", "late", { when: "after", run: () => service.start(next) });
+  await service.stop?.(next);
+  expect(first.capturedSpans).toMatchObject([{ name: "openclaw.message.processed" }]);
+  expect(second.capturedSpans).toMatchObject([
+    {
+      name: "openclaw.message.delivery",
+      parent: false,
+      attributes: { "openclaw.parent_missing": true },
+    },
+  ]);
+});
+
 test("exports the recorded processing result when the exporter reloads during settlement", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();

@@ -35,7 +35,7 @@ export async function sendA2aChannelText(params: {
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
-}): Promise<{ to: string; messageId: string }> {
+}): Promise<{ to: string; messageId: string; meta?: { deliveryUnconfirmed: true } }> {
   const account = resolveA2aChannelAccount({
     cfg: params.cfg,
     accountId: params.accountId,
@@ -125,7 +125,12 @@ export async function sendA2aChannelText(params: {
         throw new Error(`peer ${peerName} returned an A2A response without a result`);
       }
 
-      return { to: params.to, messageId: parsed.data.result.task?.id ?? messageId };
+      const taskId = parsed.data.result.task?.id;
+      return {
+        to: params.to,
+        messageId: taskId ?? messageId,
+        ...(!taskId?.trim() ? { meta: { deliveryUnconfirmed: true } } : {}),
+      };
     } finally {
       await release();
     }

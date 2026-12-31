@@ -45,6 +45,7 @@ export function createDiagnosticsTraceRuntime(
     captureContent?: boolean;
     sdkPreloaded?: boolean;
     dispatchSpans: RpcDispatchSpans;
+    interruptedChannelTurns: Map<string, SpanContext | undefined>;
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
@@ -72,6 +73,7 @@ export function createDiagnosticsTraceRuntime(
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
   >();
   const retainedHttpContexts = new Map<string, SpanContext>();
+  const { interruptedChannelTurns } = runtimeOptions;
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
@@ -81,6 +83,16 @@ export function createDiagnosticsTraceRuntime(
       ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
+      const scope = channelTurnSpans.has(span) ? owners.get(span)?.trace : undefined;
+      if (scope?.spanId) {
+        const { traceId, spanId, traceFlags } = span.spanContext();
+        interruptedChannelTurns.set(retainedTrustedSpanContextKey(scope.traceId, scope.spanId), {
+          traceId,
+          spanId,
+          traceFlags,
+        });
+        pruneMapToMaxSize(interruptedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+      }
       endSpan(span, stopAt);
     }
     activeTrustedSpans.clear();
@@ -151,7 +163,8 @@ export function createDiagnosticsTraceRuntime(
           )
         : undefined) ??
       retainedHttpContexts.get(key) ??
-      retainedTrustedSpanContexts.get(key)
+      retainedTrustedSpanContexts.get(key) ??
+      interruptedChannelTurns.get(key)
     );
   };
   const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
@@ -441,6 +454,14 @@ export function createDiagnosticsTraceRuntime(
       }
       const exported = span.spanContext();
       owners.set(exported, { kind: "turn", trace: context });
+      const key = retainedTrustedSpanContextKey(context.traceId, context.spanId);
+      if (interruptedChannelTurns.has(key)) {
+        interruptedChannelTurns.set(key, {
+          traceId: exported.traceId,
+          spanId: exported.spanId,
+          traceFlags: exported.traceFlags,
+        });
+      }
       retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
       pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }

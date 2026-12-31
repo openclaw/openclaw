@@ -147,6 +147,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
       });
       return {
         messageId: result.messageId,
+        ...(result.meta ? { meta: result.meta } : {}),
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
           kind: "text",

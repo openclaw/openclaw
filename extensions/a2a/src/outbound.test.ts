@@ -130,6 +130,7 @@ describe("A2A outbound channel delivery", () => {
       params: { message: { messageId: string } };
     };
     expect(result.messageId).toBe(request.params.message.messageId);
+    expect(result).toMatchObject({ meta: { deliveryUnconfirmed: true } });
   });
 
   it("rejects missing outbound peer URLs as a permanent pre-dispatch rejection", async () => {
