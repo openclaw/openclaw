@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { NativeTerminalHost } from "../../app/native-terminal-toolbar.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -75,7 +75,6 @@ export function TerminalToolbar(props: {
   idPrefix: string;
   viewportId: string;
 }) {
-  const toolbar = untrack(() => props.state.toolbar!);
   const keyboardOpen = createKeyboardState();
   const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
   const gatewayName = () => nativeHost().gatewayName ?? "";
@@ -107,6 +106,10 @@ export function TerminalToolbar(props: {
     });
 
   onSettled(() => {
+    const { toolbar } = props.state;
+    if (!toolbar) {
+      return undefined;
+    }
     toolbar.setVisible(true);
     const stops = [
       toolbar.onHost(setNativeHost),
@@ -129,7 +132,7 @@ export function TerminalToolbar(props: {
           class="tp-toolbar__button"
           type="button"
           aria-label={t("common.back")}
-          onClick={() => (keyboardOpen() ? hideKeyboard() : toolbar.back())}
+          onClick={() => (keyboardOpen() ? hideKeyboard() : props.state.toolbar?.back())}
         >
           <MaterialIcon name="arrow_back" size={24} />
         </button>
