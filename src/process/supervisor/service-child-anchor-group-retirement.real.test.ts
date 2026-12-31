@@ -85,21 +85,31 @@ it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       adapter = startup.adapter;
       await startup.ready;
       expect(anchorPid).toBeDefined();
+      let pollTimer: NodeJS.Timeout | undefined;
       const descendantPid = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("target did not report its descendant")),
-          15_000,
-        );
+        // A single poll deadline: a failed startup must not leave a recursive
+        // timer scheduling every 50ms after teardown.
+        const stopPolling = () => {
+          clearTimeout(timer);
+          clearTimeout(pollTimer);
+          pollTimer = undefined;
+        };
+        const timer = setTimeout(() => {
+          stopPolling();
+          reject(new Error("target did not report its descendant"));
+        }, 15_000);
         const poll = () => {
           if (existsSync(descendantPidPath)) {
-            clearTimeout(timer);
+            stopPolling();
             resolve(Number(readFileSync(descendantPidPath, "utf8")));
             return;
           }
-          setTimeout(poll, 50);
+          pollTimer = setTimeout(poll, 50);
         };
         poll();
       });
+      // The startup poll leaves no live timer once the descendant is known.
+      expect(pollTimer).toBeUndefined();
       expect(isPidAlive(anchorPid!)).toBe(true);
       expect(isPidAlive(descendantPid)).toBe(true);
 

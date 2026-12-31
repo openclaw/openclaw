@@ -62,7 +62,7 @@ const mcpServerSource = (pidFilePath: string, diagPath: string) => `
   server.registerTool(
     "whoami",
     { inputSchema: {} },
-    async () => { log("tool whoami called"); return { content: [{ type: "text", text: "called" }] }; },
+    async () => { log("tool whoami called pid=" + process.pid); return { content: [{ type: "text", text: "called" }] }; },
   );
   const transport = new StdioServerTransport();
   await server.connect(transport);
@@ -104,13 +104,12 @@ async function createRetirementFixture(name: string) {
     onRequest: async (request, response) => {
       const body = JSON.parse(await readRequestText(request));
       const input = Array.isArray(body.input) ? body.input : [];
-      const called = input.some(
-        (item) =>
-          item &&
-          typeof item === "object" &&
-          (item as Record<string, unknown>).type === "function_call_output",
-      );
-      if (called) {
+      // One fresh tool call per turn: emit the function call whenever the
+      // request does not already end with this turn's tool output, so a later
+      // turn in the same session forces a new whoami call on the retained
+      // server instead of short-circuiting with plain text.
+      const last = input.at(-1) as Record<string, unknown> | undefined;
+      if (last && last.type === "function_call_output") {
         writeOpenAiResponsesText(response, {
           text: "ack",
           messageId: `message_${input.length}`,
@@ -240,9 +239,33 @@ it(
       expect(isAlive(retainedHelperPid)).toBe(true);
       expect(fixture.instance.logs()).not.toContain("failed to dispose bundle MCP runtime");
 
+      // Baseline captured BEFORE the post-reset turn: a live PID is not proof,
+      // so count the retained server's tool results before the turn and
+      // require a fresh whoami call from the same server instance after it.
+      const callsBeforeReset = (await readServerDiag())
+        .split("\n")
+        .filter((line) => line.includes(`tool whoami called pid=${retainedServerPid}`)).length;
       const third = await turn("agent:main:retained-b", "hi");
       expect(third.code, third.stdout + third.stderr).toBe(0);
       expect(isAlive(retainedServerPid)).toBe(true);
+      await expect
+        .poll(
+          async () =>
+            (await readServerDiag())
+              .split("\n")
+              .filter((line) => line.includes(`tool whoami called pid=${retainedServerPid}`)).length,
+          { timeout: 60_000 },
+        )
+        .toBeGreaterThan(callsBeforeReset);
+      const diagText = await readServerDiag();
+      const whoamiCalls = diagText
+        .split("\n")
+        .filter((line) => line.includes("tool whoami called pid="));
+      expect(
+        whoamiCalls.length,
+        `expected a fresh whoami call from retained server ${retainedServerPid}, diag:\n${diagText}`,
+      ).toBeGreaterThan(0);
+      expect(whoamiCalls.at(-1)).toContain(`pid=${retainedServerPid}`);
       await diag("chain-a reaped, chain-b retained");
     } finally {
       await cleanup();

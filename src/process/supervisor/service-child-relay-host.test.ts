@@ -1200,3 +1200,63 @@ it.each(["waiting", "native receipt", "group receipt"] as const)(
     expect(await result).toMatchObject({ cleanup: mode === "waiting" ? "forced" : "cooperative" });
   },
 );
+
+it("cleanup expiry bounded extinction join for a detached anchor: rescues a detached anchor group at expiry and settles cleanup on confirmed extinction", async () => {
+  const f = await createRelay();
+  const now = clock();
+  f.completeRoot();
+  await expect(f.adapter.wait()).resolves.toEqual(rootResult);
+  f.lineage.end();
+  await nextTurn();
+  // A stuck chain: the anchor never sends a closing receipt, the control
+  // channel stays open, and the relay never exits. The owner force-closes
+  // without a shutdown budget, so ordinary cleanup expiry must signal the
+  // detached anchor's group and keep the bounded join open until extinction
+  // is confirmed — a successful reap must settle cleanup, not reject it.
+  const [extinction] = observeSettlement(f.adapter.waitForExtinction());
+  f.adapter.kill("SIGKILL");
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS);
+  await nextTurn();
+  // The detached anchor's group was signalled at expiry.
+  expect(f.groupProbe).toHaveBeenCalledWith(-1235, "SIGKILL");
+  // Cleanup stays unsettled while extinction is unconfirmed: the relay has
+  // not exited yet.
+  f.exitRelay();
+  await vi.advanceTimersByTimeAsync(200);
+  await nextTurn();
+  // Relay exit plus group disappearance: cleanup settles successfully.
+  await expect(extinction).resolves.toBeUndefined();
+  expect(f.adapter.confirmExtinction()).toBe(true);
+  f.adapter.dispose();
+  });
+
+  it("rejects cleanup only when extinction genuinely remains unconfirmed", async () => {
+    const f = await createRelay();
+    const now = clock();
+    f.completeRoot();
+    await expect(f.adapter.wait()).resolves.toEqual(rootResult);
+    f.lineage.end();
+    await nextTurn();
+    // The anchor group ignores the SIGKILL (EPERM probe: the group never
+    // disappears), so extinction cannot be confirmed even after the join's
+    // own bounded deadline: cleanup must reject with the hard deadline error.
+    f.groupProbe.mockImplementation((_pid, signal) => {
+      if (typeof signal === "number") {
+        throw Object.assign(new Error("synthetic group persists"), { code: "EPERM" });
+      }
+      return true;
+    });
+    const [extinction] = observeSettlement(f.adapter.waitForExtinction());
+    f.adapter.kill("SIGKILL");
+    await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS);
+    await nextTurn();
+    expect(f.groupProbe).toHaveBeenCalledWith(-1235, "SIGKILL");
+    // Exhaust the bounded join: past its deadline, extinction unconfirmed.
+    // Exhaust the bounded join: past its deadline, extinction unconfirmed.
+    now.mockReturnValue(10_000 + 2 * GRACEFUL_CANCEL_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTurn();
+    await expect(extinction).rejects.toThrow("hard deadline");
+    f.adapter.dispose();
+  });
+
