@@ -3,7 +3,7 @@ import SwiftUI
 /// The working claw keeps its own height; only its horizontal slot is shared with tool rows.
 struct ChatTranscriptIconColumn: DynamicProperty {
     #if os(iOS)
-    @ScaledMetric(relativeTo: .body) var width: CGFloat = 20
+    @ScaledMetric(relativeTo: .body) var width: CGFloat = 16
     let spacing: CGFloat = 8
     #else
     let width: CGFloat? = nil
@@ -15,8 +15,7 @@ struct ChatTranscriptIconColumn: DynamicProperty {
 
 extension View {
     func chatActionRow() -> some View {
-        self.padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        self.frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
     }
 }
 
@@ -28,7 +27,7 @@ struct ChatToolRowLabel<Label: View>: View {
     var disclosure: Angle?
     @ViewBuilder let label: Label
     private var iconColumn = ChatTranscriptIconColumn()
-    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptBodySize
+    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptWorkSize
 
     init(
         asset: String? = nil,
@@ -63,7 +62,7 @@ struct ChatToolRowLabel<Label: View>: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 self.label
-                    .font(OpenClawChatTypography.transcriptBody)
+                    .font(OpenClawChatTypography.transcriptWork)
                     .fixedSize(horizontal: false, vertical: true)
                 if let disclosure {
                     Image(systemName: "chevron.right")
