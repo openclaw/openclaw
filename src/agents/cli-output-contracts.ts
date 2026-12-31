@@ -165,13 +165,13 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 };
 
 export type CliNativeReplyCallbacks = {
-  onInterruptionPolicy?: (isSuppressed: () => boolean) => void;
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
   onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
+  shouldSuppressAssistantOutput?: () => boolean;
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;

@@ -493,7 +493,6 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
-    let suppressInterruptedOutput: (() => boolean) | undefined;
     const persistRestart = async (output: CliOutput, error: unknown) => {
       if (
         !turnSideEffectsDisabled &&
@@ -501,9 +500,6 @@ async function runPreparedCliAgentOwned(
         !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
-        if (suppressInterruptedOutput?.()) {
-          return true;
-        }
         await persistCliAssistantTranscript({
           runParams: params,
           ...resolveCliRestartRows(
@@ -528,9 +524,6 @@ async function runPreparedCliAgentOwned(
             promptImageFailedCount,
             forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
-            onInterruptionPolicy: (isSuppressed) => {
-              suppressInterruptedOutput = isSuppressed;
-            },
             ...(diagnosticLifecycle
               ? {
                   onPhase: diagnosticLifecycle.setPhase,

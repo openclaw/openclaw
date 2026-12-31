@@ -277,6 +277,7 @@ export async function executeCliProcess(params: {
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
+        shouldSuppressAssistantOutput: params.toolTracking.shouldSuppressAssistantOutput,
         onCompletedReply: params.events.emitCliCompletedReply,
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
@@ -441,7 +442,6 @@ export async function executeCliProcess(params: {
     signalSpawn();
   }
   const interruptedOutput = () => {
-    params.options?.onInterruptionPolicy?.(params.toolTracking.shouldSuppressAssistantOutput);
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
     if (output?.partialOutputRejected && output.errorText) {

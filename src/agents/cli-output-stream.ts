@@ -74,6 +74,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
   const restart = claudeStreamJson && params.onNativeReply ? createClaudeReplyRanges() : undefined;
+  let beforeSuppression: CliOutput["restartSegments"];
   const nativeReplies = createClaudeNativeReplies(
     restart
       ? {
@@ -736,6 +737,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleJsonlLine = (rawLine: string) => {
+    if (restart && !beforeSuppression && params.shouldSuppressAssistantOutput?.()) {
+      beforeSuppression = restart.snapshot(
+        assistantText + pendingClaudeText,
+        params.turnTaint?.observed,
+      );
+    }
     if (parseErrorText) {
       return undefined;
     }
@@ -876,7 +883,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       return {
         ...parsed,
-        restartSegments: restart.snapshot(assistantText, params.turnTaint?.observed),
+        restartSegments:
+          beforeSuppression ?? restart.snapshot(assistantText, params.turnTaint?.observed),
       };
     },
   };
