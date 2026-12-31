@@ -3,10 +3,19 @@ import { renameSync, writeFileSync } from "node:fs";
 import { chromium, type Page, type WebSocket as BrowserSocket } from "playwright";
 import { expect as expectBrowser } from "playwright/test";
 import { inject, it } from "vitest";
-import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
-import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
-import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
-import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
+import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.ts";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.ts";
+import { projectLegacyRuntimeContextMessage } from "../../../packages/ai/src/transcript-transform.ts";
+import { sanitizeTransportPayloadText } from "../../../packages/ai/src/transports/transport-stream-shared.ts";
+import { prepareSystemPrompt } from "../../../packages/ai/src/utils/system-prompt-cache-boundary.ts";
+import { resolveUserTimezone } from "../../../src/agents/date-time.ts";
+import { normalizeMessagesForLlmBoundary } from "../../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts";
+import { resolveTranscriptPolicy } from "../../../src/agents/transcript-policy.ts";
+import { readSessionTranscriptReplayGroupsCore } from "../../../src/config/sessions/session-transcript-replay.kernel.ts";
+import { loadTranscriptEvents, loadTranscriptHeaderSync, readSessionSubmittedInput } from "../../../src/config/sessions/session-accessor.ts";
+import { readModelPromptProjection } from "../../../src/sessions/user-turn-transcript.message.ts";
+import { readSessionTranscriptRunId } from "../../../src/sessions/transcript-events.ts";
+import { isCompletionCheckRequest, writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { navigateToControlUiSession } from "../test-helpers/control-ui-e2e-session-urls.ts";
@@ -41,15 +50,12 @@ function authored(value:string) {
   }
   return s.replace(/\nCurrent time: (?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th), \d{4} - \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \([A-Za-z0-9_+:/-]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"");
 }
-function relocation(s:string,key:string) {
-  if(!s.startsWith("Runtime: "))return false;
-  const v=new Map<string,string>();
-  for(const field of s.slice(9).split(" | ")){
-    const m=/^(name|agent|session|sessionUrl|host|repo|os|arch|node|active_node|active_node_identity|model|default_model|shell|channel|channel_capabilities)=([A-Za-z0-9_@.:/(),+=~-]+(?: [A-Za-z0-9_@.:/(),+=~-]+)*)$/u.exec(field);
-    if(!m || v.has(m[1]!))return false;v.set(m[1]!,m[2]!);
-  }
-  return (v.get("agent")==="main" || v.get("session")===key) &&
-    (!v.has("session") || v.get("session")===key) && (!v.has("agent") || v.get("agent")==="main");
+type Step = "route"|"model"|"stream"|"predecessor"|"sourceJoin"|"currentText"|"typedContext"|"update"|"finish";
+type ReqFact = {at:Step; checks:Partial<Record<Step,"match"|"mismatch"|"absent">>};
+function textOnly(m:Row):string {
+  if(typeof m.content==="string")return m.content;
+  need(Array.isArray(m.content) && m.content.length===1 && m.content[0]?.type==="text" && typeof m.content[0].text==="string");
+  return m.content[0].text;
 }
 
 type Send = {card:Card; req:string; run:string; ack?:{req:string;run:string}; stamp:number};
@@ -62,6 +68,8 @@ it(TITLE,{timeout:240_000,retry:0},async()=>{
   let releasedAt=0,tick=0,changes=0,origin="",storeKey="",scope="",activeSocket:BrowserSocket|undefined;
   let permit!:(accepted:boolean)=>void;const gate=new Promise<boolean>(r=>{permit=r;});
   let disk:(()=>Promise<Row[]>)|undefined,chatHistory:Row[]=[],domEmpty=false,storageEmpty=false;
+  let arrivals=0,identifying=false;const requests:ReqFact[]=[];
+  let readScope:(()=>{agentId:string;sessionKey:string;sessionId:string;env:NodeJS.ProcessEnv})|undefined;
   let noEarly:Row|null=null;
   const evidence=()=>({validation:process.env.QA_VALIDATION,run:process.env.QA_RUN,session:key&&sid?[tag(key),tag(sid)]:null,
     diagnostic:{stage,firstStop,clean,storageEvents:Math.min(changes,999),sendCount:Math.min(sends.length,9),
@@ -69,38 +77,105 @@ it(TITLE,{timeout:240_000,retry:0},async()=>{
     completed:stage==="complete",observedClean:clean,display,noEarly,releasedAt,outbox:[...mapping].map(([row,m])=>[m.card,tag(row),tag(m.run),m.attempt]),
     sends:sends.map(s=>[s.card,tag(s.req),tag(s.run),s.stamp,s.ack?tag(s.ack.req):null,s.ack?tag(s.ack.run):null]),
     providers,finishes,settled,history:chatHistory,domEmpty,storageEmpty});
-  const save=()=>{const s=JSON.stringify(evidence());need(Buffer.byteLength(s)<=7800);
+  const saveRequests=()=>{try{
+    const s=JSON.stringify({validation:process.env.QA_VALIDATION,run:process.env.QA_RUN,arrivals:Math.min(arrivals,7),requests});
+    if(Buffer.byteLength(s)<=3072){writeFileSync("/trial/provider.tmp",s);renameSync("/trial/provider.tmp","/trial/provider.json");}
+  }catch{/* Optional observations cannot alter the result. */}};
+  const save=()=>{saveRequests();const s=JSON.stringify(evidence());need(Buffer.byteLength(s)<=7800);
     writeFileSync("/trial/case.tmp",s);renameSync("/trial/case.tmp","/trial/case.json");};
   const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=Date.now()+35_000;do{need(clean);if(await fn())return;
     await sleep(25);}while(Date.now()<end);throw Error("queue observation deadline");};
-  const provider=await listenChatProvider((req,res)=>{void(async()=>{
-    need(!closing && armed && req.method==="POST" && req.url==="/v1/responses");
-    const chunks:Buffer[]=[];let n=0;for await(const c of req){const b=Buffer.from(c);n+=b.length;need(n<=2_000_000);chunks.push(b);}
-    const b=JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    need(b.model==="folios" && b.stream===true && Array.isArray(b.input) && !b.previous_response_id);
-    const a:Row[]=b.input, start=a.findLastIndex(x=>x.role==="assistant")+1,first=a.findIndex(x=>x.role==="user");
-    let card:Card|undefined,carrier:string|undefined;
-    for(let j=start;j<a.length;j++){const x=a[j]!;
-      if(x.role==="system" || x.role==="developer" || x.type==="reasoning")continue;
-      need(x.role==="user");const parts:Row[]=typeof x.content==="string"?[{type:"input_text",text:x.content}]:[...x.content];
-      if(j===first && parts.length>1 && parts.at(-1)?.type==="input_text" && relocation(parts.at(-1)!.text,key))parts.pop();
-      need(parts.length===1 && parts[0]?.type==="input_text" && typeof parts[0].text==="string");
-      const t=parts[0].text;
-      if(t.startsWith("OpenClaw runtime context:\n") && t.endsWith("\nEnd OpenClaw runtime context.")){need(!carrier);carrier=t;}
-      else{need(!card);card=cardFor(authored(t));}
-    }
-    need(card && !providers.includes(card));const current=card;
-    await until(()=>sends.some(s=>s.card===current));const sent=sends.find(s=>s.card===current)!;
-    if(carrier){need(disk);const events=await disk(), last=events.findLastIndex(v=>v.type==="message" && v.message?.role==="assistant");
-      const m=events.slice(last+1).filter(v=>{const d=v.details;if(v.type!=="custom_message" || v.display!==false ||
-        v.customType!=="openclaw.runtime-context" || !d?.runtimeContextCarrier || d.source!=="openclaw-runtime-context" ||
-        (d.runId!==undefined && d.runId!==sent.run) || typeof v.content!=="string")return false;
-        return labelRuntimeContextText(Array.isArray(d.fragments)&&d.fragments.length?projectRuntimeContextFragments(d.fragments):v.content)===carrier;});
-      need(m.length===1);}
-    providers.push(current);if(current==="opening")need(!released && await gate);else need(released);
-    need(!closing);res.once("finish",()=>{if(!closing)finishes.push(current);});
-    writeOpenAiResponsesText(res,{text:answer(current),messageId:"msg_card_"+current,responseId:"resp_card_"+current});
-  })().catch(()=>{stop("provider");if(!res.headersSent)res.statusCode=422;res.end();});});
+  const provider=await listenChatProvider((req,res)=>{
+    const arrival=++arrivals,d:ReqFact={at:"route",checks:{}};
+    if(arrival<=6)requests.push(d);saveRequests();
+    const check=(k:Step,ok:boolean)=>{d.at=k;d.checks[k]=ok?"match":"mismatch";need(ok);};
+    void(async()=>{
+      check("route",!closing && armed && arrival<=5 && req.method==="POST" && req.url==="/v1/responses");
+      const chunks:Buffer[]=[];let n=0;for await(const c of req){const b=Buffer.from(c);n+=b.length;need(n<=2_000_000);chunks.push(b);}
+      d.at="model";const raw=Buffer.concat(chunks).toString("utf8"),b=JSON.parse(raw);
+      check("model",b.model==="folios" && !isCompletionCheckRequest(raw) && !String(b.instructions||"").includes("conversationLabelSource"));
+      check("stream",b.stream===true && !b.previous_response_id && Array.isArray(b.input));
+      d.at="sourceJoin";await until(()=>sends.some(s=>!providers.includes(s.card)));
+      const unclaimed=sends.filter(s=>!providers.includes(s.card));need(unclaimed.length===1 && !identifying && disk && readScope);
+      identifying=true;const sent=unclaimed[0]!,current=sent.card,sc=readScope(),src=sent.run+":user";
+      d.at="predecessor";const events=await disk(),a:Row[]=b.input,wirePrev=a.filter(x=>x.role==="assistant");
+      const turns=events.filter(x=>x.type==="message" && ["user","assistant"].includes(x.message?.role));
+      const prev=providers.map(c=>sends.find(s=>s.card===c)!);
+      check("predecessor",same(finishes,providers) && wirePrev.length===prev.length && turns.length===2*prev.length+1 && prev.every((s,i)=>{
+        const u=turns[2*i]!.message,asst=turns[2*i+1]!.message,out=wirePrev[i]!.content;
+        return u.role==="user" && u.idempotencyKey===s.run+":user" && asst.role==="assistant" && readSessionTranscriptRunId(asst)===s.run &&
+          textOnly(asst)===answer(s.card) && Array.isArray(out) && out.length===1 && out[0]?.type==="output_text" && out[0].text===answer(s.card);}));
+      d.at="sourceJoin";const stored=await readSessionSubmittedInput(sc,src),row=turns.at(-1)!;need(stored && row?.id);
+      const users=turns.filter(x=>x.message.role==="user"),entryIds=users.map(x=>id(x.id));
+      const groups=readSessionTranscriptReplayGroupsCore(sc,{entryIds,maxBytes:2_000_000}),last=groups.at(-1);
+      need(last && last.message.role==="user");
+      check("sourceJoin",stored.idempotencyKey===src && textOnly(stored)===question(current) && row.message.idempotencyKey===src &&
+        last.entryId===row.id && textOnly(last.message)===question(current) && groups.length===users.length &&
+        groups.every((g,i)=>g.entryId===entryIds[i] && g.message.role==="user" &&
+          Reflect.get(g.message,"idempotencyKey")===users[i]!.message.idempotencyKey));
+      d.at="currentText";const header=loadTranscriptHeaderSync(sc) as Row|undefined;
+      need(header?.type==="session" && header.id===sid && [3,4].includes(header.version) && typeof readModelPromptProjection(last.message)==="string");
+      const typed:AgentMessage[]=[];let runtimeCount=0,updateCount=0;
+      for(const [i,g] of groups.entries()){
+        typed.push(g.message);
+        for(const m of g.carriers){
+          d.at="typedContext";need(m.role==="custom" && m.display===false);
+          const details=m.details as Row|undefined, userKey=users[i]!.message.idempotencyKey;
+          need(details && (details.runId===undefined || details.runId===userKey.slice(0,-5)) &&
+            (details.beforeUserIdempotencyKey===undefined || details.beforeUserIdempotencyKey===userKey));
+          if(m.customType==="openclaw.runtime-context"){
+            need(details.runtimeContextCarrier===true && details.source==="openclaw-runtime-context");if(g===last)runtimeCount++;
+          }else{d.at="update";need(m.customType==="openclaw.system-update" && details.kind==="prompt-update" && details.turnScoped===false);
+            if(g===last)updateCount++;}
+          typed.push(m);
+        }
+        if(i<prev.length)typed.push(turns[2*i+1]!.message as AgentMessage);
+      }
+      // Reuse production projections, including before-user placement and repeat-instruction handling.
+      d.at="typedContext";const modeled=convertToLlm(normalizeMessagesForLlmBoundary(typed,{sessionVersion:header.version,
+        timezone:resolveUserTimezone(),supportsTurnInstructionReferences:resolveTranscriptPolicy({
+          provider:"fixture",modelId:"folios",modelApi:"openai-responses"}).supportsTurnInstructionReferences}));
+      const tail=modeled.slice(modeled.findLastIndex(m=>m.role==="assistant")+1);
+      let start=a.findLastIndex(x=>x.role==="assistant")+1;
+      const series=events.findLast(x=>x.type==="custom" && x.customType==="openclaw.system-prompt")?.data;
+      need(typeof series?.prefix==="string" && createHash("sha256").update(series.prefix).digest("hex")===series.hash);
+      const prompt=prepareSystemPrompt(series.prefix),rel=prompt.relocation;
+      if(!start && (a[0]?.role==="system" || a[0]?.role==="developer")){
+        need(same(a[0].content,[{type:"input_text",text:rel?.remainingPrompt??prompt.instructions}]));start++;
+      }
+      const now=a.slice(start);check("typedContext",tail.length===now.length && tail.length===1+runtimeCount+updateCount);
+      const first=a.findIndex(x=>x.role==="user");let found=0,rt=0,up=0;
+      for(const [i,m] of tail.entries()){
+        need(m.role==="user");const x=now[i]!,isUpdate=m.operatorMessage?.turnScoped===false,isRuntime=Reflect.get(m,"runtimeContextCarrier")===true;
+        const field:Step=isUpdate?"update":isRuntime?"typedContext":"currentText";d.at=field;
+        if(field==="currentText"){
+          need(!m.operatorMessage && Reflect.get(m,"idempotencyKey")===src);
+          // cardFor accepted the browser send by exact equality. Render that question independently:
+          // only typed arrival/sender facts may frame it; never copy modelPromptProjection.
+          const meta:Row=stored.__openclaw??{};
+          const canonical={role:"user" as const,content:question(sent.card),timestamp:stored.timestamp,idempotencyKey:src,
+            __openclaw:{senderId:meta.senderId,senderName:meta.senderName,senderUsername:meta.senderUsername,
+              transport:{senderTimeZone:meta.transport?.senderTimeZone}}};
+          const [framed]=normalizeMessagesForLlmBoundary([canonical],{sessionVersion:header.version,timezone:resolveUserTimezone()});
+          need(framed?.role==="user");
+          const independent=[{type:"input_text",text:sanitizeTransportPayloadText(textOnly(framed))}];
+          if(start+i===first && rel)independent.push({type:"input_text",text:rel.relocatable});
+          check("currentText",x.type==="message" && x.role==="user" && same(x.content,independent));
+        }
+        const shown=projectLegacyRuntimeContextMessage(m),parts=typeof shown.content==="string"?[{type:"text" as const,text:shown.content}]:shown.content;
+        const expected=parts.map(p=>{need(p.type==="text");return {type:"input_text",text:sanitizeTransportPayloadText(p.text)};});
+        if(start+i===first && rel)expected.push({type:"input_text",text:rel.relocatable});
+        check(field,x.type==="message" && x.role==="user" && same(x.content,expected));
+        if(isUpdate)up++;else if(isRuntime)rt++;else found++;
+      }
+      check("currentText",found===1);need(rt===runtimeCount && up===updateCount);
+      if(!rt)d.checks.typedContext="absent";if(!up)d.checks.update="absent";
+      need(clean && !closing && !providers.includes(current));providers.push(current);identifying=false;
+      d.at="finish";if(current==="opening")need(!released && await gate);else need(released);
+      need(!closing);res.once("finish",()=>{if(!closing){finishes.push(current);d.checks.finish="match";}});
+      writeOpenAiResponsesText(res,{text:answer(current),messageId:"msg_card_"+current,responseId:"resp_card_"+current});
+    })().catch(()=>{stop("provider");saveRequests();if(!res.headersSent)res.statusCode=422;res.end();});
+  });
   const server=await startChatGatewayServer(()=>createChatGatewayInstance({
     name:"connected-queue-cards",provider:"fixture",model:"folios",identity:"Folio",
     apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",entrypoint:["dist/index.js"],
@@ -144,6 +219,7 @@ it(TITLE,{timeout:240_000,retry:0},async()=>{
     await navigateToControlUiSession(page,key);await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
     const before=await rpc("chat.history",{sessionKey:key,offset:0,limit:80});need(activeSocket && before.sessionId===sid && before.sessionKey===key &&
       Array.isArray(before.messages) && !before.messages.some((m:Row)=>["user","assistant"].includes(m.role)));
+    readScope=()=>({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env});
     disk=async()=>await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}) as Row[];
     scope=key+"\u0000agent:main";const cdp=await ctx.newCDPSession(page);
     const updated=(x:{storageId:{securityOrigin?:string;storageKey?:string;isLocalStorage:boolean};key:string;newValue:string})=>{

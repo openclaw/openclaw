@@ -11,10 +11,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "chat-state-006"
-PARENT = "a987ba055a403cbd9072c3434f2fd44c961ea118"
+PARENT = "a3447ecfc5a7842cd1e970bee819021446fc30f4"
 PRODUCT = "71c5944e9afa102abb64b1d2ec1809d504ef51a4"
 TREE = "b262b343f86b8816772ce83ed0b001f5d5070f5f"
-STOP = {"head":PARENT,"run":"52975491514","attempt":1,"auth":"164021606195","authStep":2,"trial":"164021686558","trialConclusion":"skipped","terminalJobs":22,"skippedJobs":21,"artifacts":0,"retainedStatus":403,"assessmentSha256":"718a6bea70dcb598f68d9b65deb5dadc47fde3f6d7f63ca4c4e89f4a9bccea79"}
+STOP = {"head":"a987ba055a403cbd9072c3434f2fd44c961ea118","run":"52975491514","attempt":1,"auth":"164021606195","authStep":2,"trial":"164021686558","trialConclusion":"skipped","terminalJobs":22,"skippedJobs":21,"artifacts":0,"retainedStatus":403,"assessmentSha256":"718a6bea70dcb598f68d9b65deb5dadc47fde3f6d7f63ca4c4e89f4a9bccea79"}
+FIRST_TRIAL = {"head":PARENT,"run":"52983338393","attempt":1,"authorization":"164047644156","trial":"164047702081","artifact":"18337494589","zipSha256":"efab63b2ef9aa5355a0441496cebb0703775f2549c4f4f542def03f380509afc","receiptSha256":"9b482e4b5beff9defd3279380893525d3e948362317785d79307e045a56c8fde","outcome":"inconclusive"}
 IMAGES = {
     "node": "docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d",
     "pw": "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe",
@@ -169,7 +170,7 @@ def verify():
                   offlineTotal=mono[7]-mono[6], browser=times[2]-times[1], runtimeBuild=times[4]-times[3],
                   outputVerification=now-mono[7], preparationTotal=now-mono[3])
     result = dict(profile=PROFILE, qualification="preparation-only", harness=sha, signedParent=PARENT,
-                  admissionStop=STOP,
+                  admissionStop=STOP,firstTrial=FIRST_TRIAL,
                   workerNativeArchives=worker_inputs,
                   host={"kind":host[0], "os":host[1], "arch":host[2], "distribution":host[3],
                         "client":host[4], "pullOption":host[5], "imageCopyRetries":0},
@@ -218,6 +219,65 @@ def grade(c):
     need(c["domEmpty"] is True and c["storageEmpty"] is True and c["observedClean"] is True and c["completed"] is True,"settled empty queue")
     return {k:c[k] for k in ("session","display","noEarly","releasedAt","outbox","sends","providers","finishes","settled","history","domEmpty","storageEmpty","observedClean")}
 
+REQUEST_STEPS=("route","model","stream","predecessor","sourceJoin","currentText","typedContext","update","finish")
+
+def bound_to_build(o,build):
+    return type(o) is dict and o.get("validation")==build["harness"] and o.get("run")==build["run"]
+
+def provider_diagnostics(data,build):
+    o=obj(data/"provider.json",3072)
+    if not bound_to_build(o,build):return None
+    n=o["arrivals"];req=o["requests"]
+    if type(n) is not int or not 0<=n<=7 or type(req) is not list or len(req)!=min(n,6):return None
+    if any(type(x) is not dict or x.get("at") not in REQUEST_STEPS or type(x.get("checks")) is not dict for x in req):return None
+    rows=[]
+    for x in req:
+        marks=x["checks"]
+        if any(k not in REQUEST_STEPS or v not in ("match","mismatch") and not (k in ("typedContext","update") and v=="absent") for k,v in marks.items()):
+            return None
+        rows.append(dict(at=x["at"],checks={k:marks.get(k,"unobserved") for k in REQUEST_STEPS}))
+    return dict(arrivals=n,saturated=n==7,requests=rows)
+
+def partial_observations(c):
+    # Validate each prefix at its own boundary. Never treat a missing join as a negative observation.
+    out={}; d=c.get("display"); ds={}
+    if type(d) is not dict or not tags(d.get("initial"),3):return out
+    a,b,third=d["initial"];ds["initial"]=[a,b,third];out["display"]=ds
+    if d.get("once")!=[a,third,b]:return out
+    ds["once"]=d["once"]
+    if d.get("twice")!=[third,a,b]:return out
+    ds["twice"]=d["twice"];app=d.get("append")
+    if not tags(app,4) or app[:3]!=ds["twice"]:return out
+    ds["append"]=app; release=c.get("releasedAt"); sends=c.get("sends")
+    pre=c.get("noEarly")
+    if (not number(release) or type(pre) is not dict or
+        any(type(pre.get(k)) is not int or pre[k]!=v for k,v in (("sends",1),("providers",1),("finishes",0))) or
+        type(sends) is not list or not 1<=len(sends)<=5):return out
+    sent={}; requests=set(); cards=set(); rows=[]; prev=0
+    for s in sends:
+        if type(s) is not list or len(s)!=6:return out
+        card,req,run,stamp,aq,ar=s
+        if (card not in ORDER or card in cards or not tags([req],1) or req in requests or not tags([run],1) or run in sent or
+            not number(stamp) or not prev<stamp or (not sent and (card!="opening" or not stamp<release)) or
+            (sent and stamp<=release) or not ((aq is None and ar is None) or (aq==req and ar==run))):return out
+        sent[run]=s;requests.add(req);cards.add(card);prev=stamp
+        rows.append([card,req,run,stamp,aq,ar])
+    out["openingBarrier"]={"counts":[1,1,0],"openingSendAt":rows[0][3],"releaseAt":release}
+    out["observedSends"]=rows
+    mappings=c.get("outbox")
+    if type(mappings) is not list or len(mappings)>4:return out
+    obs=[];seen=set();runs=set()
+    by_row=dict(zip(app,ORDER[1:]))
+    for m in mappings:
+        if type(m) is not list or len(m)!=4:return out
+        card,row,run,n=m
+        if (not tags([row,run],2) or by_row.get(row)!=card or type(n) is not int or n!=1 or row in seen or run in runs):return out
+        seen.add(row);runs.add(run);s=sent.get(run)
+        if s is not None and s[0]!=card:return out
+        obs.append([card,row,run,n,s[1] if s else None,s[4] if s else None,s[5] if s else None])
+    out["observedRowJoins"]=obs
+    return out
+
 def trial(status):
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE; data=root/"trial"
     build=obj(root/"build-receipt.json",8192)
@@ -225,7 +285,7 @@ def trial(status):
          build["product"]==PRODUCT and build["tree"]==TREE and build["run"]==os.environ["GITHUB_RUN_ID"] and
          build["attempt"]==1 and build["networkAtQualification"]=="none","build binding")
     result=dict(profile=PROFILE,suite=SUITE,title=TITLE,validation=build["harness"],parent=PARENT,product=PRODUCT,tree=TREE,
-                run=build["run"],attempt=1,outcome="inconclusive",admissionStop=STOP,buildReceiptSha256=digest(root/"build-receipt.json",8192))
+                run=build["run"],attempt=1,outcome="inconclusive",admissionStop=STOP,firstTrial=FIRST_TRIAL,buildReceiptSha256=digest(root/"build-receipt.json",8192))
     diagnostic=None;boundary="selection"
     try:
         report=obj(data/"vitest.json",1_000_000);suite,=report["testResults"];test,=suite["assertionResults"]
@@ -246,6 +306,18 @@ def trial(status):
         result["witness"]=grade(c);result["outcome"]="pass";boundary="complete"
     except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):pass
     result["boundary"]=boundary
+    # Read independent, optional evidence even if the selection or trial did not complete.
+    if result["outcome"]!="pass":
+        try:
+            partial=obj(data/"case.json",7800)
+            if bound_to_build(partial,build):
+                obs=partial_observations(partial)
+                if obs:result["partialObservation"]=obs
+        except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):pass
+    try:
+        req=provider_diagnostics(data,build)
+        if req is not None:diagnostic=dict(diagnostic or {},provider=req)
+    except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):pass
     if diagnostic:result["diagnostic"]=diagnostic
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()
