@@ -97,7 +97,7 @@ Some `openclaw/plugin-sdk/*` subpaths ship as JavaScript-only facades without a 
 
 Exports that published external plugins import can be removed after 2027-01-15. Examples: `readApprovalReactionDeliveryMetadata` from `approval-reaction-runtime`, web-search credential setters from `provider-web-search`, and `wrapWebContent` from `provider-web-fetch`. Move to a typed public subpath or keep a plugin-local copy.
 
-`web_fetch` and `web_search` details keep a client-only `externalContent` stamp until mobile apps read unstamped results.
+`web_fetch`/`web_search` details keep client-only `externalContent` stamps, removed in the first mobile release with unstamped previews.
 
 ### Harness tool construction
 
