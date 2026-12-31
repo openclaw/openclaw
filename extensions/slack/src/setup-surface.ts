@@ -142,7 +142,7 @@ async function resolveSlackGroupAllowlist(params: {
       (await isSameSlackSetupConnection({
         cfg: params.cfg,
         path: `channels.slack.accounts.${params.accountId}.${credentialKey}`,
-        original: params.credentialValues.__slackOriginalCredential,
+        original: params.credentialValues["__slackOriginalCredential"],
         current: auth || accountWithTokens.config[credentialKey] || null,
       })),
   };
@@ -163,10 +163,10 @@ async function isSameSlackSetupConnection(params: {
   try {
     const original: unknown = JSON.parse(params.original);
     const [before, after] = await Promise.all(
-      [original, params.current].map((value) =>
+      [original, params.current].map(async (value) =>
         typeof value === "string"
           ? value
-          : resolveRequiredConfiguredSecretRefInputString({
+          : await resolveRequiredConfiguredSecretRefInputString({
               config: params.cfg,
               env: process.env,
               value,
