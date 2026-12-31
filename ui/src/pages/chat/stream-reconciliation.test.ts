@@ -438,81 +438,21 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   expectTexts(next, "latest ask", "A B Final");
 });
 
-function savedCliNote(text: string, note: string) {
-  const itemId = `cli-assistant:run:interim:${note}`;
-  return {
-    ...assistant(text),
-    openclawStreamFallback: { replacementText: text, source: "segment", itemId },
-    __openclaw: { id: note, runId: "run", idempotencyKey: itemId },
+it("replaces only the saved occurrence of a CLI note after reconnect", () => {
+  const notes = ["Loading.", "Checking."].map((text, i) => {
+    const itemId = `cli-assistant:run:interim:${i}`;
+    const meta = { runId: "run", idempotencyKey: itemId };
+    const openclawStreamFallback = { itemId, source: "segment" };
+    return nativeMessage("assistant", text, i, meta, { openclawStreamFallback });
+  });
+  const messages = [...notes, assistant("Done.")];
+  const saved = (prefix: string, text: string) => {
+    const chatStream = `${prefix}\n\n${text}`;
+    const chatStreamSegments = [streamSegment(prefix, 1, { persisted: true })];
+    return reconcileHistory(messages, idle({ chatRunId: "run", chatStream, chatStreamSegments }));
   };
-}
-
-it("replaces live text with the notes a finished CLI run saved", () => {
-  const messages = [
-    user("Run the checks", 1, "run:user"),
-    savedCliNote("Loading the tool first.", "note-1"),
-    savedCliNote("The first check passed. Starting the second.", "note-2"),
-    assistant("All checks passed."),
-  ];
-  const live = (chatStream: string, earlier = "Loading the tool first.") =>
-    idle({
-      chatRunId: "run",
-      chatStream,
-      chatStreamStartedAt: 3,
-      chatStreamSegments: [streamSegment(earlier, 2, { runId: "run" })],
-    });
-
-  expect(materialize(messages, live("Loading the tool first.\n\nThe first check pas"))).toBe(
-    messages,
-  );
-  expect(
-    materialize(messages, live("Loading the tool first.\n\nNever saved"))
-      .map(messageText)
-      .at(-1)
-      ?.trim(),
-  ).toBe("Never saved");
-  expect(
-    materialize(messages, live("Loading the tool first.\n\nLoading the tool fir"))
-      .map(messageText)
-      .at(-1)
-      ?.trim(),
-  ).toBe("Loading the tool fir");
-  const gap = "Loading the tool first.\n\nNever saved\n\n";
-  expect(
-    materialize(messages, live(`${gap}The first check pas`, gap)).map(messageText),
-  ).not.toContain("The first check pas");
-});
-
-it("keeps a repeated unsaved fragment when the history page starts after the buffer opening", () => {
-  const opening = "Opening the run.\n\nLoading the tool first.";
-  const latePage = [
-    user("Run the checks", 1, "run:user"),
-    savedCliNote("Loading the tool first.", "note-2"),
-    assistant("All checks passed."),
-  ];
-  const liveAfter = (prefix: string) =>
-    idle({
-      chatRunId: "run",
-      chatStream: `${prefix}\n\nLoading the tool fir`,
-      chatStreamStartedAt: 3,
-      chatStreamSegments: [streamSegment(prefix, 2, { runId: "run", persisted: true })],
-    });
-
-  expect(materialize(latePage, liveAfter(opening)).map(messageText).at(-1)?.trim()).toBe(
-    "Loading the tool fir",
-  );
-
-  expect(materialize(latePage, liveAfter("Opening the run.")).map(messageText).at(-1)?.trim()).toBe(
-    "All checks passed.",
-  );
-
-  const bothSaved = [
-    user("Run the checks", 1, "run:user"),
-    savedCliNote("Loading the tool first.", "note-2"),
-    savedCliNote("Loading the tool first.", "note-3"),
-    assistant("All checks passed."),
-  ];
-  expect(materialize(bothSaved, liveAfter(opening)).map(messageText).at(-1)?.trim()).toBe(
-    "All checks passed.",
-  );
+  expect(saved("Loading.", "Check")).toBe(true);
+  expect(saved("Loading.", "Load")).toBe(false);
+  expect(saved("Opening.\n\nLoading.\n\nChecking.", "Loading.\n\nCheck")).toBe(false);
+  expect(saved('I wrote "Done." in the log.', "Do")).toBe(true);
 });

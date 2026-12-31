@@ -195,54 +195,34 @@ export function hasAssistantStreamPartReplacement(
     }
     return extractText(message)?.trim() ?? null;
   });
-  let nextUnmatched = 0;
-  let unmatchedPrefix = "";
-  const candidates = [part.replacementText, part.text];
-  return candidates.some((text, attempt) => {
+  const prefix = part.replacementText.slice(0, -part.text.length).trim();
+  return [part.replacementText, part.text].some((text, attempt) => {
     const candidate = text.trim();
     if (!candidate) {
       return false;
     }
+    let earlier = attempt === 1 && prefix ? `\n\n${prefix}\n\n` : "";
     let tail = candidate;
-    const attemptStart = nextUnmatched;
-    for (const [index, saved] of persistedTexts.entries()) {
-      if (!saved || index < nextUnmatched) {
+    for (const saved of persistedTexts) {
+      if (!saved) {
         continue;
+      }
+      if (earlier) {
+        const at = earlier.indexOf(`\n\n${saved}\n\n`);
+        if (at >= 0) {
+          earlier = earlier.slice(at + saved.length + 2);
+          continue;
+        }
       }
       if (saved.startsWith(tail)) {
-        if (attempt === 0 || tail !== candidate) {
-          return true;
-        }
-        let earlierOccurrences = 0;
-        for (
-          let at = unmatchedPrefix.indexOf(saved);
-          at >= 0;
-          at = unmatchedPrefix.indexOf(saved, at + saved.length)
-        ) {
-          earlierOccurrences += 1;
-        }
-        let matchingRows = 0;
-        for (let i = attemptStart; i <= index; i++) {
-          if (persistedTexts[i] === saved) {
-            matchingRows += 1;
-          }
-        }
-        if (matchingRows > earlierOccurrences) {
-          return true;
-        }
-        continue;
+        return true;
       }
       if (tail.startsWith(saved)) {
+        earlier = "";
         tail = tail.slice(saved.length).trimStart();
-        nextUnmatched = index + 1;
       } else if (tail !== candidate) {
         break;
       }
-    }
-    if (attempt === 0) {
-      const suffix = part.text.trim();
-      unmatchedPrefix =
-        suffix && tail.endsWith(suffix) ? tail.slice(0, tail.length - suffix.length) : tail;
     }
     return false;
   });
