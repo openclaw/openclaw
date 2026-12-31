@@ -19,11 +19,14 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
+import { resolveConfigIncludes } from "../../config/includes.js";
+import { resolveIncludeRoots } from "../../config/paths.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
@@ -428,6 +431,77 @@ describe("runNodeDaemonInstall", () => {
     useRelativeDotEnvConfig();
     await runNodeDaemonInstall({ force: true });
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
+  });
+
+  it.each([
+    ["revokes file-owned approval", "home", undefined],
+    ["keeps file-owned delimiter paths revocable", `home${path.delimiter}part`, undefined],
+    ["retains an explicit override", "home", "~/explicit root"],
+  ] as const)("node include roots: %s", async (_name, homeName, explicitRoot) => {
+    useLinuxPlatform();
+    const root = launcherDirs.make("openclaw-node-includes-");
+    const homeDir = path.join(root, homeName);
+    const configDir = path.join(homeDir, "config");
+    const includeDir = explicitRoot ? "explicit root" : "shared";
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(path.join(homeDir, includeDir));
+    writeFileSync(
+      path.join(homeDir, includeDir, "node.json5"),
+      "{ browserProxy: { enabled: false } }",
+    );
+    const stateEnvPath = path.join(configDir, ".env");
+    writeFileSync(stateEnvPath, "OPENCLAW_INCLUDE_ROOTS=~/shared\n");
+    const installerEnv: NodeJS.ProcessEnv = {
+      HOME: homeDir,
+      OPENCLAW_STATE_DIR: configDir,
+      ...(explicitRoot ? { OPENCLAW_INCLUDE_ROOTS: explicitRoot } : {}),
+    };
+    loadGlobalRuntimeDotEnvFiles({ env: installerEnv, stateEnvPath });
+    expect(installerEnv.OPENCLAW_INCLUDE_ROOTS).toBe(explicitRoot ?? "~/shared");
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", configDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", installerEnv.OPENCLAW_INCLUDE_ROOTS);
+
+    await runNodeDaemonInstall({ force: true });
+
+    const plan = installedPlan();
+    const readInclude = () => {
+      const env = Object.fromEntries(
+        Object.entries(plan.environment ?? {}).filter(([, value]) => value !== undefined),
+      );
+      loadGlobalRuntimeDotEnvFiles({ env, stateEnvPath });
+      return resolveConfigIncludes(
+        { nodeHost: { $include: `../${includeDir}/node.json5` } },
+        path.join(configDir, "openclaw.json"),
+        undefined,
+        { allowedRoots: resolveIncludeRoots(env) },
+      );
+    };
+    const expected = { nodeHost: { browserProxy: { enabled: false } } };
+    expect(readInclude()).toEqual(expected);
+    writeFileSync(stateEnvPath, "");
+    if (explicitRoot) {
+      expect(readInclude()).toEqual(expected);
+    } else {
+      expect(readInclude).toThrow(/Include path escapes config directory/);
+    }
+    const hint = mocks.runtime.log.mock.calls
+      .flatMap(([message]) => message.split("\n"))
+      .find((line) => line.startsWith("Update this node:"));
+    expect(hint).toBeDefined();
+    expect(plan.environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
+      explicitRoot ? path.join(homeDir, "explicit root") : undefined,
+    );
+    if (explicitRoot) {
+      expect(hint).toContain(
+        `OPENCLAW_INCLUDE_ROOTS=${quoteCliArg(path.join(homeDir, "explicit root"))} `,
+      );
+    } else {
+      expect(hint).not.toContain("OPENCLAW_INCLUDE_ROOTS");
+    }
   });
 
   it("restores the PowerShell config path even if the node update fails", async () => {

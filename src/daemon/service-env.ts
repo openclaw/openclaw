@@ -266,10 +266,24 @@ export function buildNodeServiceEnvironment(
 ): Record<string, string | undefined> {
   const { env } = params;
   const platform = params.platform ?? process.platform;
+  const includeRoots = resolveIncludeRoots(env);
+  const serializedIncludeRoots = includeRoots.join(path.delimiter) || undefined;
+  const restoredIncludeRoots = resolveIncludeRoots({
+    ...env,
+    OPENCLAW_INCLUDE_ROOTS: serializedIncludeRoots,
+  });
+  if (
+    includeRoots.length !== restoredIncludeRoots.length ||
+    includeRoots.some((root, index) => root !== restoredIncludeRoots[index])
+  ) {
+    throw new Error(
+      "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
+    );
+  }
   const commonEnvironment = buildCommonServiceEnvironment(params, platform);
   return {
     ...commonEnvironment,
-    OPENCLAW_INCLUDE_ROOTS: resolveIncludeRoots(env).join(path.delimiter) || undefined,
+    OPENCLAW_INCLUDE_ROOTS: serializedIncludeRoots,
     OPENCLAW_HOME: normalizeHomeDirValue(env.OPENCLAW_HOME)
       ? resolveRequiredHomeDir(env)
       : undefined,

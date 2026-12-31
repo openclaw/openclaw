@@ -567,6 +567,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     ...process.env,
     OPENCLAW_CONFIG_PATH: undefined,
     OPENCLAW_PROXY_URL: undefined,
+    OPENCLAW_INCLUDE_ROOTS: undefined,
   });
   const freshShellConfig = resolveConfigPath(freshShellEnv);
 
@@ -663,10 +664,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         ? currentSystemCa
         : undefined) ?? systemCaChoice)
     : (currentSystemCa ?? resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"));
+  const includeRoots = resolveEnvironmentValue(installEnv, "OPENCLAW_INCLUDE_ROOTS");
+  const includeRootsFromDotEnv =
+    includeRoots !== undefined && includeRoots === freshShellEnv.OPENCLAW_INCLUDE_ROOTS;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
+      OPENCLAW_INCLUDE_ROOTS: includeRootsFromDotEnv ? undefined : includeRoots,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA: systemCa,
@@ -736,7 +741,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const updateSelectors =
     process.platform === "win32"
       ? []
-      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
+      : [
+          ...formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig),
+          ...(environment.OPENCLAW_INCLUDE_ROOTS
+            ? [`OPENCLAW_INCLUDE_ROOTS=${quoteCliArg(environment.OPENCLAW_INCLUDE_ROOTS)}`]
+            : []),
+        ];
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
