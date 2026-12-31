@@ -140,7 +140,11 @@ export async function runPreparedChannelTurnCore<
   TDispatchResult = DispatchedChannelTurnResult["dispatchResult"],
 >(
   params: PreparedChannelTurn<TDispatchResult>,
-  options: { suppressObserveOnlyDispatch: boolean; diagnosticsEnabled?: boolean },
+  options: {
+    suppressObserveOnlyDispatch: boolean;
+    diagnosticsEnabled?: boolean;
+    originalMessage?: object;
+  },
 ): Promise<ChannelTurnResult<TDispatchResult>> {
   const trace = createDiagnosticTraceContextFromActiveScope();
   const admission = params.admission ?? ({ kind: "dispatch" } as const);
@@ -162,7 +166,13 @@ export async function runPreparedChannelTurnCore<
     }
     return options.diagnosticsEnabled === false
       ? runAdmittedTurn()
-      : runWithChannelTurnTrace(params.channel, "prepared", params.ctxPayload, runAdmittedTurn);
+      : runWithChannelTurnTrace(
+          params.channel,
+          "prepared",
+          params.ctxPayload,
+          runAdmittedTurn,
+          options.originalMessage,
+        );
   });
 
   async function runAdmittedTurn(): Promise<ChannelTurnResult<TDispatchResult>> {

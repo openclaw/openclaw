@@ -292,11 +292,18 @@ export function createDiagnosticsTraceRuntime(
         );
       }
     }
-    const spanContext = exportedSpanContextForDiagnosticTraceContext(
-      traceContext,
-      "parent",
-      trustedSpanAliasOwner(evt),
-    );
+    const spanContext =
+      exportedSpanContextForDiagnosticTraceContext(
+        traceContext,
+        "parent",
+        trustedSpanAliasOwner(evt),
+      ) ??
+      ((evt.type === "run.started" || evt.type === "harness.run.started") &&
+      traceContext.parentKind !== "http"
+        ? retainedChannelTurns.get(
+            retainedTrustedSpanContextKey(traceContext.traceId, parentSpanId),
+          )?.context
+        : undefined);
     if (!spanContext) {
       return null;
     }

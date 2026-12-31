@@ -110,6 +110,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 const preparedTurn = new AsyncContext<{
   trace: DiagnosticTraceContext;
   message: object | undefined;
+  originalMessage?: object;
   canRetry?: (message: string) => boolean;
   resume: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
@@ -162,6 +163,7 @@ export async function runWithChannelTurnTrace<T>(
   origin: "prepared" | "inbound",
   message: object,
   run: () => Promise<T>,
+  originalMessage?: object,
 ): Promise<T> {
   let start = tracePropagationState.activeBridge?.startChannelTurn;
   if (!start) {
@@ -169,9 +171,13 @@ export async function runWithChannelTurnTrace<T>(
   }
   const active = getActiveDiagnosticTraceContext();
   const prepared = preparedTurn.getStore();
-  if (prepared?.message === message && prepared.trace === active) {
+  if (
+    prepared &&
+    (prepared.message === message || prepared.originalMessage === message) &&
+    prepared.trace === active
+  ) {
     prepared.resume();
-    return preparedTurn.run({ ...prepared, message: undefined }, run);
+    return preparedTurn.run({ ...prepared, message: undefined, originalMessage: undefined }, run);
   }
   const trace =
     origin === "prepared" && active ? active : createDiagnosticTraceContextFromActiveScope();
@@ -194,7 +200,7 @@ export async function runWithChannelTurnTrace<T>(
   let failed = true;
   try {
     const result = await (trace === active
-      ? preparedTurn.run({ trace, message, resume }, run)
+      ? preparedTurn.run({ trace, message, originalMessage, resume }, run)
       : runWithDiagnosticTraceContext(trace, () =>
           preparedTurn.run({ trace, message: undefined, resume }, run),
         ));

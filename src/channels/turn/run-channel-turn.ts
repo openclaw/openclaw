@@ -245,6 +245,7 @@ export async function runChannelTurn<
             { ...resolved, ...dispatchContext },
             {
               suppressObserveOnlyDispatch: true,
+              originalMessage: unresolved.ctxPayload,
               diagnosticsEnabled:
                 "cfg" in unresolved ? unresolved.cfg.diagnostics?.enabled : undefined,
             },

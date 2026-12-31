@@ -401,6 +401,32 @@ function bufferedContext(channel: string, group: boolean) {
   });
 }
 
+export async function dispatchCopiedTurn(store: string) {
+  const { runChannelTurn } = await import("../../../../src/channels/turn/run-channel-turn.js");
+  const ctxPayload = bufferedContext("discord", false);
+  const result = await runChannelTurn({
+    channel: "discord",
+    raw: {},
+    adapter: {
+      ingest: () => ({ id: "example", rawText: "Synthetic request" }),
+      resolveTurn: () => ({
+        channel: "discord",
+        route: {
+          agentId: "main",
+          sessionKey: "agent:main:discord:direct:example",
+          dmScope: "per-channel-peer",
+        },
+        cfg: { session: { store } },
+        ctxPayload,
+        runDispatchLifecycle: { turnAdoptionLifecycle: undefined, onDispatchSkipped: () => {} },
+        runDispatch: () => sendOtelBufferedReply("discord", false, undefined, ctxPayload),
+      }),
+    },
+  });
+  await waitForDiagnosticEventsDrained();
+  return result;
+}
+
 export async function rejectPlainDispatchSetup(error: Error) {
   const { dispatchInboundMessageWithDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");

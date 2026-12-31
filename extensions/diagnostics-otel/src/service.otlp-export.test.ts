@@ -53,6 +53,7 @@ import {
   deliverAnnouncement,
   deliverTestPayload,
   dispatchWithoutDiagnostics,
+  dispatchCopiedTurn,
   rejectPlainDispatchSetup,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
@@ -1239,6 +1240,23 @@ test("distinguishes a failed observer recording from suppressed dispatch", async
   ).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
 });
 
+test("keeps one processing span when assembly copies the prepared message", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "otel-assembly-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  await startOtelService({ traces: true });
+  await expect(dispatchCopiedTurn(path.join(dir, "sessions.json"))).resolves.toMatchObject({
+    dispatched: true,
+    ctxPayload: { DmScope: "per-channel-peer" },
+  });
+  const spans = sdk.exporter.getFinishedSpans();
+  const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.attributes["openclaw.outcome"]).toBe("completed");
+  expect(spans.find((s) => s.name === "openclaw.message.delivery")?.parentSpanContext?.spanId).toBe(
+    turns[0]?.spanContext().spanId,
+  );
+});
+
 test("reports plain dispatcher setup rejection without the exception text", async () => {
   await startOtelService({ traces: true });
   const failure = new Error("synthetic dispatcher setup failure");
@@ -1258,30 +1276,36 @@ test("respects a buffered dispatch diagnostics opt-out while the exporter is run
   );
 });
 
-test("keeps delivery inside a child run connected to the sending turn", async () => {
-  await startOtelService({ traces: true });
-  await sendOtelChannelReply("discord", "early", {
-    when: "before",
-    run: async () => {
-      const run = { ...runBase, trace: createDiagnosticTraceContextFromActiveScope() };
-      emit({ type: "run.started", ...run });
-      await waitForDiagnosticEventsDrained();
-      await runWithDiagnosticTraceContext(run.trace, () => deliverTestPayload("discord"));
-      emit({ type: "run.completed", ...run, ...completed });
-    },
-  });
-  const spans = sdk.exporter.getFinishedSpans();
-  const turn = spans.find((s) => s.name === "openclaw.message.processed");
-  const run = spans.find((s) => s.name === "openclaw.run");
-  expect(turn).toBeDefined();
-  expect(run?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
-  const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
-  expect(deliveries.map((s) => s.parentSpanContext?.spanId)).toEqual([
-    turn?.spanContext().spanId,
-    run?.spanContext().spanId,
-  ]);
-  expect(new Set(spans.map((s) => s.spanContext().traceId)).size).toBe(1);
-});
+test.each([false, true])(
+  "keeps delivery inside a child run connected to the sending turn (reload: %s)",
+  async (reload) => {
+    const { service, ctx } = await startOtelService({ traces: true });
+    await sendOtelChannelReply("discord", "early", {
+      when: "before",
+      run: async () => {
+        if (reload) {
+          await service.start(ctx);
+        }
+        const run = { ...runBase, trace: createDiagnosticTraceContextFromActiveScope() };
+        emit({ type: "run.started", ...run });
+        await waitForDiagnosticEventsDrained();
+        await runWithDiagnosticTraceContext(run.trace, () => deliverTestPayload("discord"));
+        emit({ type: "run.completed", ...run, ...completed });
+      },
+    });
+    const spans = sdk.exporter.getFinishedSpans();
+    const turn = spans.find((s) => s.name === "openclaw.message.processed");
+    const run = spans.find((s) => s.name === "openclaw.run");
+    expect(turn).toBeDefined();
+    expect(run?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+    const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+    expect(deliveries.map((s) => s.parentSpanContext?.spanId)).toEqual([
+      turn?.spanContext().spanId,
+      run?.spanContext().spanId,
+    ]);
+    expect(new Set(spans.map((s) => s.spanContext().traceId)).size).toBe(1);
+  },
+);
 
 test("resumes an unreported fast reply before delivery after a recording reload", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
