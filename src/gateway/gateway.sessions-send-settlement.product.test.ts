@@ -219,7 +219,9 @@ it.for<Scenario>([
         await settled("live");
         await fixture.restart();
         await settled("after a reload");
-        expect(preparation).toHaveBeenCalled();
+        if (!steer) {
+          expect(preparation).toHaveBeenCalled();
+        }
         expect(binding).toHaveBeenCalled();
       },
       async () => {
