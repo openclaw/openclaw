@@ -25,12 +25,24 @@ function resolvePendingInputRequestHash(
   // Keep the released receipt identity. Source tracking and sender aliases are derived metadata.
   const metadata = asOptionalRecord(message["__openclaw"]);
   const origin = asOptionalRecord(metadata?.requesterOrigin);
+  const media = Array.isArray(metadata?.media) ? metadata.media : undefined;
   const aliases = origin && Object.hasOwn(origin, "senderAliases");
-  if (metadata?.mediaSourceRecorded !== true && !aliases) {
+  if (!media && metadata?.mediaSourceRecorded !== true && !aliases) {
     return sha256Hex(stableStringify(message));
   }
   const stable = { ...metadata };
   delete stable.mediaSourceRecorded;
+  if (media) {
+    stable.media = media.map((value) => {
+      const item = asOptionalRecord(value);
+      if (item && ("metadata" in item || "exact" in item)) {
+        const key = "exact" in item ? "exact" : "metadata";
+        const fact = legacyAttachmentIdentity(item[key]);
+        return fact === item[key] ? item : Object.assign({}, item, { [key]: fact });
+      }
+      return legacyAttachmentIdentity(value);
+    });
+  }
   if (aliases) {
     const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
     stable.requesterOrigin = hashedOrigin;
@@ -213,8 +225,7 @@ export function resolvePendingInputReplayRequest(
   return original;
 }
 
-// Compare only against receipts that predate source tracking. Never update the accepted facts.
-export function legacyAttachmentIdentity(item: unknown) {
+function legacyAttachmentIdentity(item: unknown) {
   const fact = asOptionalRecord(item);
   if (!fact) {
     return item;

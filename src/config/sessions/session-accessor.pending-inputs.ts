@@ -23,7 +23,6 @@ import type { VoiceTranscriptRedelivery } from "../../sessions/user-turn-transcr
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
-  legacyAttachmentIdentity,
   preparePendingInputRequest,
   matchRedeliveredVoiceTranscript,
   resolveCommittedPendingInputRequestHash,
@@ -602,50 +601,40 @@ async function stagePreparedPendingInput(
         (reattachMedia && sameRunMedia))
         ? existing
         : undefined);
-    const prior = replayReceipt
-      ? parseSessionPendingInputMessage(replayReceipt.message_json)["__openclaw"]
-      : undefined;
-    if (
-      replayReceipt &&
-      prior &&
-      !("mediaSourceRecorded" in prior) &&
-      Array.isArray(prior.media) &&
-      !prior.media.some((fact) => Object.hasOwn(asOptionalRecord(fact) ?? {}, "source")) &&
-      !options.requestFingerprint &&
-      requestHash !== replayReceipt.request_hash &&
-      Array.isArray(media) &&
-      (meta?.mediaSourceRecorded === true || media.some((fact) => fact.source === "quote"))
-    ) {
-      const legacyIdentity = (value: unknown) => {
-        const item = asOptionalRecord(value);
-        if (!item) {
-          return value;
-        }
-        const field = "exact" in item ? "exact" : "metadata";
-        return { ...item, [field]: legacyAttachmentIdentity(item[field]) };
-      };
+    // Receipt identity must survive rollback. Bind provenance separately to the accepted facts.
+    if (existing && Array.isArray(media) && media.length && !options.requestFingerprint) {
+      const accepted = parseSessionPendingInputMessage(existing.message_json)["__openclaw"];
+      if (
+        Array.isArray(accepted?.media) &&
+        accepted.media.some((fact, index) => {
+          const before = asOptionalRecord(fact);
+          const after = asOptionalRecord(media[index]);
+          return (
+            (accepted.mediaSourceRecorded === true ||
+              before?.source !== undefined ||
+              before?.directUpload === true) &&
+            (before?.source !== after?.source || before?.directUpload !== after?.directUpload)
+          );
+        })
+      ) {
+        throw new Error("Pending input idempotency key conflicts with the accepted input");
+      }
+    }
+    if (replayReceipt && !options.requestFingerprint && Array.isArray(media)) {
       const source = options.sourceMedia;
-      // The original writer could store an exact path even if the retry can verify a digest.
-      const shapes = [source?.identities, source?.legacyIdentities, media];
-      for (const shape of shapes) {
-        if (!shape) {
-          continue;
-        }
-        const legacyMedia = shape.map(shape === media ? legacyAttachmentIdentity : legacyIdentity);
-        if (sourceTurnMediaRequestHash(message, legacyMedia) !== replayReceipt.request_hash) {
+      // An older writer may have accepted an exact path before a digest was available.
+      for (const shape of [source?.identities, source?.legacyIdentities, media]) {
+        if (!shape || sourceTurnMediaRequestHash(message, shape) !== replayReceipt.request_hash) {
           continue;
         }
         requestHash = replayReceipt.request_hash;
-        if (!cancelledSourceTurn) {
-          // The stored legacy row predates the verified location and quote restriction.
-          redeliveredMedia = reattachMedia;
-          break;
-        }
-        redeliveredMedia = media.map(
-          (fact, index) =>
-            source?.locations[index] ??
-            (fact.source === "quote" ? { source: "quote" as const } : undefined),
-        );
+        redeliveredMedia = cancelledSourceTurn
+          ? media.map(
+              (fact, index) =>
+                source?.locations[index] ??
+                (fact.source === "quote" ? { source: "quote" as const } : undefined),
+            )
+          : reattachMedia;
         break;
       }
     }
