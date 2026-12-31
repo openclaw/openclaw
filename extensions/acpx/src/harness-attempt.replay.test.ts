@@ -371,7 +371,7 @@ it("abandons a cancelled candidate before releasing its uncommitted worker", asy
     { sessionOrigin: "new" },
     {
       earlier: undefined,
-      refused: "Fixture setup cancelled",
+      refused: "kind: 'aborted'",
       cancelAtEnsure: new AbortController(),
       bindings: {
         read: async () => ({ revision: "initial", pending }),
