@@ -23,6 +23,8 @@ import * as pendingInputs from "../config/sessions/session-accessor.pending-inpu
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
@@ -33,6 +35,8 @@ import {
   agentCommandMock,
   installGatewayTestHooks,
   prepareGatewayReplyRuntimeForTest,
+  resetTestPluginRegistry,
+  setTestPluginRegistry,
 } from "./test-helpers.js";
 
 const MESSAGE = "Continue the retained review.";
@@ -79,6 +83,7 @@ async function withFollowup(
     invalidateAccepted: () => Promise<void>;
   }) => Promise<void | (() => Promise<void>)>,
   sameSession = false,
+  requesterOrigin?: DeliveryContext,
 ) {
   const context = kernel.gatewayRequestContext;
   const cfg = context.getRuntimeConfig();
@@ -171,6 +176,7 @@ async function withFollowup(
               agentSessionKey: parent,
               ...(sameSession ? {} : { completionOwner: "caller" as const }),
               idempotencyKey: runId,
+              requesterOrigin,
             });
             return await run({
               send: (sessionKey = sameSession ? parent : child, args = {}) =>
@@ -321,45 +327,68 @@ it.for(["success", "failure", "cancelled"] as const)(
   },
 );
 
-it("rejects late self-followup delivery after the accepted session is replaced", async ({
-  signal,
-}) => {
-  const gate = createEnteredGate();
-  const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
-  try {
-    await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
-      agentCommandMock.mockImplementation(async (input) => {
-        await persistApprovedInput(input);
-        await gate.hold();
-        throw new Error("The accepted review failed after its requester changed.");
-      });
-      await expect(send()).resolves.toMatchObject({
-        details: {
-          status: "accepted",
-          runId,
-          targetDisposition: "queued",
-          delivery: { status: "pending" },
+it.for([
+  { chat: "current", replaced: false, notices: 1 },
+  { chat: "replaced", replaced: true, notices: 0 },
+])(
+  "sends a late self-followup notice $notices times when its chat is $chat",
+  async ({ replaced, notices }, { signal }) => {
+    const gate = createEnteredGate();
+    const sendText = vi.fn(async () => ({ channel: "feishu", messageId: "late-notice" }));
+    setTestPluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "feishu",
+          source: "test",
+          plugin: createOutboundTestPlugin({
+            id: "feishu",
+            outbound: {
+              deliveryMode: "direct",
+              resolveTarget: ({ to }) => ({ ok: true, to: to ?? "" }),
+              sendText,
+            },
+            messaging: { normalizeTarget: (raw) => raw },
+          }),
         },
-      });
-      return async () => {
-        try {
-          await withinTest(gate.entered, signal);
-          await invalidateAccepted();
-          gate.release();
-          await waitForCompletion(signal);
-          expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
-          expect(agentCommandMock).toHaveBeenCalledOnce();
-          expect(delivery).not.toHaveBeenCalled();
-        } finally {
-          gate.release();
-        }
-      };
-    }, true);
-  } finally {
-    gate.release();
-    delivery.mockRestore();
-  }
-});
+      ]),
+    );
+    try {
+      await withFollowup(
+        async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
+          agentCommandMock.mockImplementation(async (input) => {
+            await persistApprovedInput(input);
+            await gate.hold();
+            throw new Error("The accepted review failed after its requester changed.");
+          });
+          await expect(send()).resolves.toMatchObject({
+            details: {
+              status: "accepted",
+              runId,
+              targetDisposition: "queued",
+              delivery: { status: "pending" },
+            },
+          });
+          return async () => {
+            await withinTest(gate.entered, signal);
+            if (replaced) {
+              await invalidateAccepted();
+            }
+            gate.release();
+            await waitForCompletion(signal);
+            expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
+            expect(agentCommandMock).toHaveBeenCalledOnce();
+            expect(sendText).toHaveBeenCalledTimes(notices);
+          };
+        },
+        true,
+        { channel: "feishu", to: "user:reviewer" },
+      );
+    } finally {
+      gate.release();
+      resetTestPluginRegistry();
+    }
+  },
+);
 
 it("rejects an unrelated target without persisting or executing input", async () => {
   await withFollowup(async ({ send, foreign, readInput }) => {
