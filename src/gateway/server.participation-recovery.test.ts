@@ -110,7 +110,7 @@ it("readmits persisted participant work after restart without substituting the c
       const jobs = (await loadCronJobsStore()).jobs;
       expect(jobs, JSON.stringify(outputs)).toHaveLength(1);
       const job = jobs[0]!;
-      expect(job.operatorSource?.source.snapshot.participationCeiling).toMatchObject({
+      expect(job.guestLimit).toMatchObject({
         profileId: carol.id,
         sessionKey: key,
         source: { agentId: "main" },
@@ -170,6 +170,12 @@ it("readmits persisted participant work after restart without substituting the c
         { signal },
       );
       await withinTest(resumeReached.promise, signal);
+      expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+        resumeAfterRestart: {
+          sourceRunId: "participant-supported-resume",
+          sourcePolicy: { sender: { messageProvider: "webchat", senderId: carol.id } },
+        },
+      });
       await fixture.invited.request(
         "chat.send",
         {
@@ -318,7 +324,7 @@ it("readmits persisted participant work after restart without substituting the c
       const history = await fixture.sender.request("chat.history", target, { signal });
       expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
-      expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
+      expect((await loadCronJobsStore()).jobs[0]?.guestLimit).toEqual(job.guestLimit);
       const activeSender = fixture.sender;
       let lastAlertId = job.state.lastFailureNotificationId;
       const runRefusedOccurrence = async () => {
@@ -340,7 +346,7 @@ it("readmits persisted participant work after restart without substituting the c
             { signal },
           );
           expect(receipt).toMatchObject({
-            run: { status: "error", error: expect.stringContaining("authority") },
+            run: { status: "error", error: expect.stringMatching(/invit/i) },
           });
           expect(await withinTest(alertDelivered.promise, signal)).toBe(true);
           return receipt;

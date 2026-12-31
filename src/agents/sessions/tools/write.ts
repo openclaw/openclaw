@@ -5,6 +5,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isMissingPathError } from "../../../infra/errors.js";
+import { normalizeNewFileLineEndings } from "../../line-endings.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { textResult } from "../../tools/tool-results.js";
 import {
@@ -156,18 +157,23 @@ export function createWriteTool(
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content }, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, { path, content: requestedContent }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
       return withFileMutationQueueKeyResolution(
         queueKey,
         async () => {
-          const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
+          const precheck = await readOriginalWriteState(
+            absolutePath,
+            requestedContent,
+            ops,
+            signal,
+          );
           assertFileToolNotAborted(signal);
           const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
-            observer?.record(content, content);
+            observer?.record(requestedContent, requestedContent);
             return textResult(
               `No changes made to ${path}. The file already has identical content.`,
               {
@@ -175,6 +181,10 @@ export function createWriteTool(
               } satisfies WriteToolDetails,
             );
           }
+          const content =
+            precheck.beforeStat === null
+              ? normalizeNewFileLineEndings(absolutePath, requestedContent)
+              : requestedContent;
           let beforeText = precheck.beforeStat === null ? "" : precheck.beforeText;
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {

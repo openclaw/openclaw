@@ -21,7 +21,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 - A job targeting `session:<key>` waits until that conversation is idle.
 - Up to eight jobs run at once, or up to 16 if at least 1 GiB of memory is free. More due jobs wait. A provider rate limit or overload can lower the limit for that provider's jobs until it recovers.
 - A job that cannot start yet retries after 30 seconds, then at growing intervals up to five minutes. The Automations page shows the reason and next retry, and warns after five attempts.
-- An automation uses the current Gateway access of the person who requested it. If its owner no longer exists, it does not run.
+- An automation runs as its owner, whoever edits it or starts it. Each run uses the access the owner had when they last changed its task, limited by their current role. If the owner no longer exists, it does not run. See [Who a job runs as](#who-a-job-runs-as).
 
 **While running**
 
@@ -33,7 +33,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 **Afterwards**
 
 - Agent, command, and script jobs write their result once into the chat or topic that receives it. See [Automation delivery](/automation/cron-jobs/delivery).
-- One-shot jobs (`--at`) are deleted after success. If a required delivery failed or is unknown, the job stays, disabled, so you can inspect it. Pass `--keep-after-run` to keep successful jobs too.
+- One-shot jobs (`--at`) are deleted after success by default. Use `--keep-after-run` or set a [job lifetime](/automation/cron-jobs/schedules#job-lifetime) to keep them disabled instead. If a required delivery failed or is unknown, the job stays disabled so you can inspect it.
 - When the Gateway starts, overdue agent jobs are rescheduled instead of run at once. Set `cron.skipMissedJobs` to skip missed recurring slots.
 - When webhook notices are overdue, each run takes the oldest ones that fit. A one-shot watcher stays disabled with notices left; change it to a repeating schedule and enable it to receive them. Disabling or removing a job discards its waiting notices.
 
@@ -68,6 +68,23 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 
   </Accordion>
 </AccordionGroup>
+
+## Who a job runs as
+
+A job belongs to the person who created it, and runs as them. It does not store their sign-in, so signing out, removing a device, or changing the Gateway token or password does not stop it.
+
+Each run checks the owner's current sign-in, role, and access-policy plugin:
+
+- If the owner's role allows less than before, the next run has less access too.
+- Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
+- If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
+- If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
+
+People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
 
 ## Suggested reminders
 

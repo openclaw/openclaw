@@ -190,3 +190,111 @@ it("installs agent bundles from an archive path", async () => {
   expect(result.pluginId).toBe("portable-sample");
   expect(exists(result.targetDir, "plugin.json")).toBe(true);
 });
+
+it.each([
+  { layout: "flat", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
+  { layout: "flat skills-only", components: ["skills/summarize/SKILL.md"] },
+  {
+    layout: "flat skills-only with skills/package.json",
+    components: ["skills/package.json", "skills/summarize/SKILL.md"],
+  },
+  { layout: "wrapped", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
+])(
+  "installs a manifestless Claude bundle from a $layout archive",
+  async ({ layout, components }) => {
+    const caseDir = suiteTempRootTracker.makeTempDir();
+    const pluginDir = path.join(caseDir, "review-kit");
+    writeArtifacts(
+      pluginDir,
+      Object.fromEntries(
+        components.map((file) => [
+          file,
+          file.endsWith("package.json")
+            ? { name: "skill-tooling", private: true }
+            : "---\ndescription: Demo\n---\n",
+        ]),
+      ),
+    );
+    const archivePath = await packToArchive({
+      pkgDir: pluginDir,
+      outDir: caseDir,
+      outName: "review-kit.tgz",
+      flatRoot: layout !== "wrapped",
+    });
+    const extensionsDir = path.join(caseDir, "state", "extensions");
+
+    const result = await installPluginFromPath({ path: archivePath, extensionsDir });
+
+    assert(result.ok, JSON.stringify(result));
+    expect(result.pluginId).toBe("review-kit");
+    expect(result.artifactInspection).toMatchObject({ format: "claude" });
+    for (const file of components) {
+      expect(exists(result.targetDir, file)).toBe(true);
+    }
+  },
+);
+
+it("installs a native plugin wrapped in a folder named like a Claude component", async () => {
+  const { caseDir, pluginDir: sourceDir, extensionsDir } = setupNativePluginInstallFixture();
+  const pluginDir = path.join(caseDir, "agents");
+  fs.renameSync(sourceDir, pluginDir);
+
+  const result = await installPluginFromPath({ path: await archive(pluginDir), extensionsDir });
+
+  assert(result.ok, JSON.stringify(result));
+  expect(result.pluginId).toBe("symlink-plugin");
+  expect(exists(result.targetDir, "dist", "index.js")).toBe(true);
+});
+
+it("keeps the folder-derived id for a flat archive with an unnamed Claude manifest", async () => {
+  const caseDir = suiteTempRootTracker.makeTempDir();
+  const pluginDir = path.join(caseDir, "review-kit");
+  writeArtifacts(pluginDir, {
+    ".claude-plugin/plugin.json": { description: "Review kit" },
+    "skills/summarize/SKILL.md": "---\ndescription: Demo\n---\n",
+  });
+  const archivePath = await packToArchive({
+    pkgDir: pluginDir,
+    outDir: caseDir,
+    outName: "review-kit.tgz",
+    flatRoot: true,
+  });
+
+  const result = await installPluginFromPath({
+    path: archivePath,
+    extensionsDir: path.join(caseDir, "state", "extensions"),
+  });
+
+  assert(result.ok, JSON.stringify(result));
+  expect(result.pluginId).toBe("extract");
+});
+
+it.each<{ kind: string; files: Record<string, string | object> }>([
+  {
+    kind: "hook pack",
+    files: {
+      "package.json": { name: "team-hooks", openclaw: { hooks: ["./hooks/one-hook"] } },
+      "hooks/one-hook/HOOK.md": "---\nname: one-hook\n---\n",
+    },
+  },
+  {
+    kind: "standalone hook",
+    files: {
+      "HOOK.md": "---\nname: team-hooks\n---\n",
+      "handler.js": "export default async () => {};\n",
+    },
+  },
+])(
+  "leaves a $kind wrapped in a folder named like a Claude component to the hook installer",
+  async ({ files }) => {
+    const caseDir = suiteTempRootTracker.makeTempDir();
+    const packDir = path.join(caseDir, "agents");
+    writeArtifacts(packDir, files);
+    const extensionsDir = path.join(caseDir, "state", "extensions");
+
+    const result = await installPluginFromPath({ path: await archive(packDir), extensionsDir });
+
+    expect(result.ok).toBe(false);
+    expect(fs.existsSync(extensionsDir) ? fs.readdirSync(extensionsDir) : []).toEqual([]);
+  },
+);

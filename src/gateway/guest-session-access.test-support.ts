@@ -8,6 +8,7 @@ import * as lifecycleRuntime from "../cli/gateway-cli/lifecycle.runtime.js";
 import { prepareGatewayRestartIteration } from "../cli/gateway-cli/run-loop-startup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -38,6 +39,7 @@ type GuestGatewayOptions = {
   imageInput?: true;
   invitedTools?: string[];
   cronEnabled?: boolean;
+  withoutRoles?: boolean;
   invitedAlsoAllow?: string[];
   invitedProjects?: "*" | string[];
   setupPlugins?: (
@@ -238,39 +240,41 @@ async function startInvitedGuestGateway(
         tls: { enabled: true, autoGenerate: false, certPath, keyPath },
         trustedProxies: ["127.0.0.1", "::1"],
         controlUi: { allowedOrigins: [origin] },
-        roles: {
-          default: "administrator",
-          definitions: {
-            administrator: {
-              agents: "*",
-              scopes: ["operator.admin"],
-              sessions: { others: "write" },
-            },
-            creator: {
-              agents: ["main"],
-              scopes: ["operator.read", "operator.write"],
-              sessions: { others: "write" },
-            },
-            invited: {
-              agents: ["main"],
-              scopes: invitedScopes,
-              ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
-              sessions: {
-                others: options.others ?? "invited",
-                maxInvitedAccess: options.maxInvitedAccess,
-                invitedTools: options.invitedTools,
-                invitedAlsoAllow: options.invitedAlsoAllow,
+        roles: options.withoutRoles
+          ? undefined
+          : {
+              default: "administrator",
+              definitions: {
+                administrator: {
+                  agents: "*",
+                  scopes: ["operator.admin"],
+                  sessions: { others: "write" },
+                },
+                creator: {
+                  agents: ["main"],
+                  scopes: ["operator.read", "operator.write"],
+                  sessions: { others: "write" },
+                },
+                invited: {
+                  agents: ["main"],
+                  scopes: invitedScopes,
+                  ...(options.invitedProjects ? { projects: options.invitedProjects } : {}),
+                  sessions: {
+                    others: options.others ?? "invited",
+                    maxInvitedAccess: options.maxInvitedAccess,
+                    invitedTools: options.invitedTools,
+                    invitedAlsoAllow: options.invitedAlsoAllow,
+                  },
+                },
+                guest: {
+                  agents: ["main"],
+                  scopes: guestScopes,
+                  sessions: {
+                    others: options.approvalOwnership ? "write" : (options.others ?? "invited"),
+                  },
+                },
               },
             },
-            guest: {
-              agents: ["main"],
-              scopes: guestScopes,
-              sessions: {
-                others: options.approvalOwnership ? "write" : (options.others ?? "invited"),
-              },
-            },
-          },
-        },
       },
     },
   } satisfies Parameters<typeof startGatewayWithClient>[0];
@@ -346,6 +350,7 @@ async function startInvitedGuestGateway(
       await disconnectGatewayClient(invited);
       await disconnectGatewayClient(sender);
       await disconnectGatewayClient(gateway.client);
+      markGatewayRestartDraining();
       await gateway.server.close({
         reason: "participation restart proof",
         restartExpectedMs: 1_500,

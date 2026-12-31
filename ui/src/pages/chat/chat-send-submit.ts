@@ -71,7 +71,11 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { canJoinSessionTurn, canSteerSessionTurn } from "./chat-send-queue-state.ts";
+import {
+  canJoinSessionTurn,
+  canSteerSessionTurn,
+  chatSendJoinsRun,
+} from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -654,7 +658,7 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
+    const applyRunPolicy = hasDirectSessionRun(host) || isChatBusy(host) || awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -670,12 +674,15 @@ async function submitChat(
       !intent &&
       followUpMode !== "queue" &&
       (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
-    const inheritedSteer =
+    const keepsOfflineOrder =
       followUpMode === "steer" &&
       !opts.followUpMode &&
       !host.settings?.chatFollowUpMode &&
-      !inlineEdit;
-    const activeRunQueueMode = allowFollowUpDuringRun && !inheritedSteer ? followUpMode : undefined;
+      !inlineEdit &&
+      (reconnectSafeQueuedSendState(host) === "waiting-reconnect" ||
+        host.chatQueue.some((item) => item.sendState === "waiting-reconnect"));
+    const activeRunQueueMode =
+      allowFollowUpDuringRun && !keepsOfflineOrder ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -749,6 +756,13 @@ async function submitChat(
     const allowActiveRunSend = intent
       ? isChatBusy(host) || canSteerSessionTurn(host)
       : allowFollowUpDuringRun;
+    queued.waitingForInjection = chatSendJoinsRun(
+      host,
+      sendRunId,
+      allowActiveRunSend &&
+        !awaitingInitialHistory &&
+        (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
+    );
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
       ...clearComposer(

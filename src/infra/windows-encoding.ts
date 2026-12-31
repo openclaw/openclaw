@@ -3,7 +3,11 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import iconv from "iconv-lite";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
 import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
-import { getWindowsCmdExePath, queryWindowsRegistryValue } from "./windows-install-roots.js";
+import {
+  getWindowsCmdExePath,
+  getWindowsPowerShellExePath,
+  queryWindowsRegistryValue,
+} from "./windows-install-roots.js";
 
 const WINDOWS_CODEPAGE_ENCODING_MAP: Record<number, string> = {
   65001: "utf-8",
@@ -92,7 +96,7 @@ function resolveWindowsSystemEncoding(): string | null {
     return cachedWindowsSystemEncoding;
   }
   cachedWindowsSystemEncoding = probeWindowsEncoding(
-    () => "powershell.exe",
+    () => getWindowsPowerShellExePath(),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"],
     WINDOWS_CODEPAGE_ENCODING_MAP,
   );

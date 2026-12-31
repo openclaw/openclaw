@@ -1,7 +1,6 @@
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
-import { cronCreatorChannelRefusal } from "../../cron/operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -9,6 +8,7 @@ import {
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
+import { cronCreatorChannelRefusal } from "../../cron/scheduled-tool-policy.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -68,7 +68,6 @@ export function resolveSessionEventReplyOptions(
   | "timeoutOverrideSeconds"
   | "bootstrapContextMode"
 > &
-  Pick<ScheduledSessionAutomation, "operatorAuthority"> &
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
@@ -76,7 +75,6 @@ export function resolveSessionEventReplyOptions(
   }
   const payload = automation.job.payload;
   return {
-    operatorAuthority: automation.operatorAuthority,
     sourceReplyDeliveryMode: "automatic",
     ...(payload.kind === "agentTurn"
       ? {
@@ -195,7 +193,7 @@ export async function settleSessionEventTurn(params: {
     params.outcome === "failed" &&
     turnStartedAtMs === undefined &&
     !params.signal.aborted
-      ? findErrorProperty(failureCause, (error) => cronCreatorChannelRefusal(error, automation.job))
+      ? findErrorProperty(failureCause, (error) => cronCreatorChannelRefusal(error))
       : undefined;
   const presentedError =
     channelRefusal?.error ||

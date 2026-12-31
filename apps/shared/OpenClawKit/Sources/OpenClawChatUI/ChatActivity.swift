@@ -29,6 +29,7 @@ struct ChatActivityChild: Equatable, Identifiable {
     let order: Int
     var model: String?
     var modelProvider: String?
+    var runsCommand = false
 
     var id: String {
         self.key
@@ -105,7 +106,8 @@ struct ChatActivityChild: Equatable, Identifiable {
                 runtimeMs: row.runtimeMs,
                 order: index,
                 model: activeModel ?? row.model,
-                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider)
+                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider,
+                runsCommand: (row.backgroundProcessCount ?? 0) > 0)
         }
     }
 }

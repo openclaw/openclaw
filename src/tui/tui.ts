@@ -46,6 +46,7 @@ import {
   parseAgentSessionKey,
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { ChatLog } from "./components/chat-log.js";
 import { ComposerLayout } from "./components/composer-layout.js";
 import { CustomEditor } from "./components/custom-editor.js";
@@ -1408,6 +1409,8 @@ async function runConfiguredTui(
           sessionInfo: state.sessionInfo,
           thinkingLevel: thinkingLevelOverride ?? state.sessionInfo.thinkingLevel,
           deliver: deliverDefault,
+          literalModel:
+            isAcpSessionKey(state.currentSessionKey) && !state.sessionInfo.modelProvider,
         }),
       ),
     );

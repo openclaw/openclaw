@@ -197,6 +197,8 @@ To send only when idle, set `requireIdle: true` with matching `sessionId` and `e
 
 Declare what your client supports in `connect.params.caps`. Unknown entries are ignored. Capabilities do not grant permission.
 
+If the Gateway advertises `node-invoke-traceparent-v1` in `connect.challenge.payload.capabilities`, a WebSocket node that can echo trace context can set `connect.params.nodeInvokeTraceparentMaxBytes` to its maximum incoming message size in bytes. The Gateway includes `traceparent` in the `node.invoke.request` payload only if the complete event fits. Return it on the request frame for `node.invoke.progress` and `node.invoke.result`, not in the method parameters. Omit the offer if the receive limit is unknown.
+
 | Capability                           | Effect                                                                                                                                                                                                                             |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hello-health-on-demand`             | Hello has `snapshot.health: {}`. Use the `health` method when you need it.                                                                                                                                                         |

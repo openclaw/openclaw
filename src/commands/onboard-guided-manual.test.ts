@@ -523,6 +523,24 @@ describe("guided provider catalog", () => {
       );
     });
 
+    it.each(["api-key", "local"])(
+      "keeps the %s choice when backing out of the provider list",
+      async (choice) => {
+        const h = start(["skip"]);
+        vi.mocked(h.prompter.select)
+          .mockResolvedValueOnce(choice)
+          .mockRejectedValueOnce(new WizardNavigationError("back"));
+        await expect(h.run()).resolves.toBeNull();
+        expect(h.questions()).toEqual([
+          question,
+          expect.stringContaining("Model/auth provider"),
+          question,
+        ]);
+        expect(vi.mocked(h.prompter.select).mock.calls[2]?.[0].initialValue).toBe(choice);
+        expect(h.activate).not.toHaveBeenCalled();
+      },
+    );
+
     it("keeps providers that ask for more than an API key", async () => {
       const h = start(["api-key", "gateway"]);
       h.activate.mockResolvedValueOnce(connected);
