@@ -86,6 +86,9 @@ let settingsSearchSegmenterLocale = "";
 let settingsSearchSegmenter: Intl.Segmenter | null = null;
 
 function settingsSearchHasWordPrefix(value: string, query: string): boolean {
+  if (!value.includes(query)) {
+    return false;
+  }
   const locale = i18n.getLocale();
   if (!settingsSearchSegmenter || settingsSearchSegmenterLocale !== locale) {
     settingsSearchSegmenterLocale = locale;
