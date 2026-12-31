@@ -159,13 +159,17 @@ it("searches partial packed usage in the report worker without decoding it on th
 });
 
 it.each([
-  ["model", true],
-  ["model", false],
-  ["provider", true],
-  ["provider", false],
+  ["model", true, "model:unknown"],
+  ["model", false, "model:unknown"],
+  ["provider", true, "provider:unknown"],
+  ["provider", false, "provider:unknown"],
+  ["model", false, "has:model"],
+  ["provider", false, "has:provider"],
+  ["model", false, "model:Atlas model:unknown"],
+  ["provider", false, "provider:cloud provider:unknown"],
 ] as const)(
-  "settles a reused %s label against the later quarter (literal first: %s)",
-  async (axis, literalFirst) => {
+  "settles a reused %s label against the later quarter (literal first: %s, query: %s)",
+  async (axis, literalFirst, query) => {
     const key = "agent:main:packed";
     const id = "packed";
     projectionFixture = createUsageSessionStoreFixture(
@@ -176,30 +180,41 @@ it.each([
       { sessionId: id, sessionFile: "/fixture/packed.jsonl", mtime: 100 },
     ]);
     const pair = axis === "model" ? { provider: "cloud" } : { model: "Atlas" };
+    const mixed = query !== axis + ":unknown";
+    const known = mixed
+      ? [{ model: "Atlas", provider: "cloud", count: 1, totals: usageTotals(7) }]
+      : [];
     const totals = usageTotals(literalFirst ? 20 : 80);
+    const session = mixed ? usageTotals(87) : totals;
     const label = { ...pair, ...(literalFirst ? { [axis]: "unknown" } : {}), count: 1, totals };
     mockPackedOverview(() => ({
-      ...totals,
-      modelUsage: [label],
+      ...session,
+      modelUsage: [...known, label],
       uncertainModels: new Set([label]),
     }));
     const recorded = { ...pair, ...(literalFirst ? {} : { [axis]: "unknown" }), count: 1, totals };
-    summaryLoader.mockResolvedValueOnce(freshUsageBatch([{ ...totals, modelUsage: [recorded] }]));
+    summaryLoader.mockResolvedValueOnce(
+      freshUsageBatch([{ ...session, modelUsage: [...known, recorded] }]),
+    );
     const result = await readSessionsUsage({
       agentId: "main",
       projection: "overview",
-      query: axis + ":unknown",
+      query,
       creatorModel: pair,
     });
     expect(summaryLoader).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ verifyCreatorModel: { [axis]: "unknown" }, requestRefresh: false }),
     );
     expect(result.sessions.map((row) => row.key)).toEqual(literalFirst ? [] : [key]);
-    expect(result.totals.totalTokens).toBe(literalFirst ? 0 : 80);
-    expect(result.overview?.filterOptions[axis]).toEqual(literalFirst ? [] : ["unknown"]);
-    expect(result.overview?.filterOptionCounts?.[axis]).toEqual(literalFirst ? {} : { unknown: 1 });
+    const tokens = mixed ? 87 : 80;
+    expect(result.totals.totalTokens).toBe(literalFirst ? 0 : tokens);
+    const names = literalFirst ? [] : [...known.map((item) => item[axis]), "unknown"];
+    expect(result.overview?.filterOptions[axis]).toEqual(names);
+    expect(result.overview?.filterOptionCounts?.[axis]).toEqual(
+      Object.fromEntries(names.map((name) => [name, 1])),
+    );
     expect(result.overview?.creatorModelUsage?.rows).toEqual(
-      literalFirst ? [] : [{ key: '["unknown"]', tokens: 80 }],
+      literalFirst ? [] : [{ key: '["unknown"]', tokens }],
     );
     expect(result.partial).toBeUndefined();
   },

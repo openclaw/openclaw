@@ -544,23 +544,10 @@ export function usageSearchCandidates(
   const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
   const checks: UsageSearchCheck[] = [];
   const candidates: SessionUsageEntry[] = [];
-  const filters = new Map(
-    [...axes].map((axis) => [
-      axis,
-      terms
-        .filter((term) => normalizeLowercaseStringOrEmpty(term.key) === axis && term.value)
-        .map((term) => normalizeLowercaseStringOrEmpty(term.value)),
-    ]),
-  );
   for (const row of rows) {
     const start = checks.length;
     for (const { names, ...check } of usageSearchChecks(row)) {
-      const values = filters.get(check.axis);
-      if (
-        !values ||
-        (values.length && !values.some((value) => "unknown".includes(value))) ||
-        names.some((name) => !values.length || values.some((value) => name.includes(value)))
-      ) {
+      if (!axes.has(check.axis) || names.includes("unknown")) {
         continue;
       }
       (possible[check.axis] ??= new Set()).add(check.key);
