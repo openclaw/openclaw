@@ -57,7 +57,10 @@ vi.mock("../exec-defaults.js", () => ({
 const state = useSandboxRegistryState("sandbox-shared-retirement-");
 const id = "a".repeat(64);
 const name = "old-shared";
-const target = { key: "docker:original", globalArgs: ["--host", "unix:///tmp/shared-test.sock"] };
+const target = {
+  key: "docker:original",
+  globalArgs: ["--host", "unix:///tmp/shared-test.sock"] satisfies [string, string],
+};
 let config: OpenClawConfig;
 let root: string;
 let workspaceDir: string;
