@@ -364,6 +364,7 @@ interface ChatCommandOutbox {
     activeLeafEntryId: String?,
     activeTranscriptEntryIds: Set<String>,
     lastError: String,
+    gatewayChecksLeaf: Boolean = false,
   ): ChatOutboxBranchState?
 
   suspend fun confirmBranchChange(
@@ -1061,6 +1062,7 @@ class RoomChatCommandOutbox internal constructor(
     activeLeafEntryId: String?,
     activeTranscriptEntryIds: Set<String>,
     lastError: String,
+    gatewayChecksLeaf: Boolean,
   ): ChatOutboxBranchState? {
     val database = openDatabase()
     val gateway = scopedGatewayId(gatewayId) ?: return null
@@ -1121,10 +1123,11 @@ class RoomChatCommandOutbox internal constructor(
         val earlierInput =
           pending > 0 &&
             (evidence is ChatOutboxBranchEvidence.History || previousState.hadPendingCommands || previousState.needsReconciliation)
-        if (previousLeaf != leaf && !advancedOnActivePath && (earlierInput || leaf == null)) {
-          parkPendingCommandsLocked(gateway, normalized, lastError)
-        }
-        if (!writeBranchStateLocked(gateway, normalized, state.epoch, leaf, expectedRevision = state.revision)) {
+        val needsProof = previousLeaf != leaf && !advancedOnActivePath && (earlierInput || leaf == null)
+        val deferToGateway = needsProof && gatewayChecksLeaf && previousLeaf != null && leaf != null && !previousState.needsReconciliation
+        if (needsProof && !deferToGateway) parkPendingCommandsLocked(gateway, normalized, lastError)
+        val confirmedLeaf = if (deferToGateway) previousLeaf else leaf
+        if (!writeBranchStateLocked(gateway, normalized, state.epoch, confirmedLeaf, expectedRevision = state.revision)) {
           return@withOutboxTransaction null
         }
       }

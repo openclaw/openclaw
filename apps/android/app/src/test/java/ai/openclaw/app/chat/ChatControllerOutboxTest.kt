@@ -514,10 +514,24 @@ class ChatControllerOutboxTest {
       assertEquals("offline hello", queuedRow.text)
       assertEquals(ChatOutboxStatus.Queued, queuedRow.status)
 
-      // Recreated controller (fresh process analog) republishes the durable row.
+      first.startNewChat()
+      advanceUntilIdle()
+      val newKey = first.sessionKey.value
+      assertTrue(newKey.startsWith("agent:main:"))
+      assertTrue(first.send("Plan the trip"))
+      assertTrue(first.send("Add a map"))
+
       val second = controller()
       advanceUntilIdle()
-      assertEquals(listOf("offline hello"), second.outboxItems.value.map { it.text })
+      val pending = second.sessions.value.single { it.key == newKey }
+      assertEquals("Plan the trip", pending.localFallbackTitle)
+      assertEquals(listOf("main", newKey, newKey), second.outboxItems.value.map { it.sessionKey })
+      gateway.online = true
+      second.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf("offline hello", "Plan the trip", "Add a map"), gateway.sentMessages)
+      assertEquals(listOf("main", newKey, newKey), gateway.sentSessionKeys)
+      assertTrue(second.outboxItems.value.isEmpty())
     }
 
   @Test
@@ -1519,6 +1533,7 @@ class ChatControllerOutboxTest {
       // Recent timestamp: startup recovery must surface this row before any retry decision.
       seed(
         id = "interrupted",
+        sessionKey = "agent:main:other",
         text = "crashed mid-send",
         createdAtMs = System.currentTimeMillis(),
         status = ChatOutboxStatus.Sending,
@@ -1533,6 +1548,13 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Failed, recovered.status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, recovered.lastError)
       assertEquals(1, recovered.retryCount)
+
+      gateway.historyMessagesJson = """[{"role":"user","content":"crashed mid-send","timestamp":1,"idempotencyKey":"interrupted:user"}]"""
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(chat.outboxItems.value.isEmpty())
+      assertTrue(gateway.sentMessages.isEmpty())
     }
 
   @Test
