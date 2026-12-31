@@ -66,7 +66,11 @@ type SearchPhrase = Extract<TextQuery, { kind: "phrase" }>;
 
 function searchSpellings(text: string): string[] {
   const composed = text.normalize("NFC");
-  return composed === text ? [text] : [text, composed];
+  const alternate =
+    composed === text
+      ? text.replace(/[\uac00-\ud7a3]/gu, (syllable) => syllable.normalize("NFD"))
+      : composed;
+  return alternate === text ? [text] : [text, alternate];
 }
 
 function phraseSpellings(phrase: SearchPhrase): SearchPhrase[] {
@@ -389,21 +393,21 @@ function* readSessionTranscriptSearch(
       group.map((needle) => engineStringPosition(database.db, foldedText, expression.val(needle))),
     );
     const focusPositions = termPositions[0] ?? [];
-    const [typedFocus, composedFocus] = focusPositions;
+    const [typedFocus, alternateFocus] = focusPositions;
     const substringFocus =
-      typedFocus && composedFocus
+      typedFocus && alternateFocus
         ? expression
             .case()
             .when(
               expression.and([
-                expression(composedFocus, ">", 0),
+                expression(alternateFocus, ">", 0),
                 expression.or([
                   expression(typedFocus, "=", 0),
-                  expression(composedFocus, "<", typedFocus),
+                  expression(alternateFocus, "<", typedFocus),
                 ]),
               ]),
             )
-            .then(composedFocus)
+            .then(alternateFocus)
             .else(typedFocus)
             .end()
         : typedFocus;
@@ -621,9 +625,9 @@ function* readSessionTranscriptSearch(
       if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
         const focusText = row.substring_text;
         const focusPosition = row.substring_focus;
-        const [typed, composed] = searchSpellings(substringTerms[0]!);
+        const [typed, alternate] = searchSpellings(substringTerms[0]!);
         let focusStart = 0;
-        if (composed !== undefined) {
+        if (alternate !== undefined) {
           for (let scalar = 1; scalar < focusPosition && focusStart < focusText.length; scalar++) {
             focusStart += focusText.codePointAt(focusStart)! > 0xffff ? 2 : 1;
           }
@@ -631,10 +635,10 @@ function* readSessionTranscriptSearch(
         const literal = boundSessionTranscriptSearchSnippet(focusText, {
           scalarPosition: focusPosition,
           term:
-            composed !== undefined &&
-            focusText.slice(focusStart, focusStart + composed.length).toLowerCase() ===
-              composed.toLowerCase()
-              ? composed
+            alternate !== undefined &&
+            focusText.slice(focusStart, focusStart + alternate.length).toLowerCase() ===
+              alternate.toLowerCase()
+              ? alternate
               : typed!,
         });
         const lines = new Set(preview.matchLines);

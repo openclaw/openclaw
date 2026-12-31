@@ -264,12 +264,29 @@ describe("searchSessionTranscripts", () => {
     },
   );
 
+  it("finds decomposed Korean text with a composed query", async () => {
+    await appendUserMessage("composed", "agent:main:main", "Please review 경비정산.pdf");
+    await appendUserMessage(
+      "decomposed",
+      "agent:main:other",
+      `Saved ${"경비정산".normalize("NFD")}.pdf`,
+    );
+    const { hits } = await searchSessionTranscriptsAsync({
+      agentId: "main",
+      env: env(),
+      query: "경비정산",
+    });
+    expect(hits.map((hit) => hit.sessionId).toSorted()).toEqual(["composed", "decomposed"]);
+  });
+
   it.each([
-    { name: "word", before: "", after: " 확인" },
-    { name: "interior", before: "내일", after: "합니다" },
-  ])(
-    "marks lines with either Unicode form of a decomposed $name query",
-    async ({ before, after }) => {
+    { name: "word", before: "", after: " 확인", form: "NFD" },
+    { name: "interior", before: "내일", after: "합니다", form: "NFD" },
+    { name: "word", before: "", after: " 확인", form: "NFC" },
+    { name: "interior", before: "내일", after: "합니다", form: "NFC" },
+  ] as const)(
+    "marks lines with either Unicode form of an $form $name query",
+    async ({ before, after, form }) => {
       const composed = `${before}경비정산${after}`;
       const scope = transcriptScope("lines", "agent:main:lines");
       await appendTranscriptMessage(scope, {
@@ -283,7 +300,7 @@ describe("searchSessionTranscripts", () => {
       });
       const { hits } = searchSessionTranscripts({
         ...scope,
-        query: "경비정산".normalize("NFD"),
+        query: "경비정산".normalize(form),
         includeMatchLines: true,
       });
       expect(hits.map((hit) => hit.matchLines)).toEqual([[0, 1]]);
