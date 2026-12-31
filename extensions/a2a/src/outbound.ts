@@ -6,10 +6,10 @@ import {
   PlatformMessageNotDispatchedError,
 } from "openclaw/plugin-sdk/error-runtime";
 import {
+  readProviderJsonResponse,
   readProviderTextResponse,
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import {
   fetchWithSsrFGuard,
@@ -30,7 +30,6 @@ import {
 
 export const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
-const A2A_SEND_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 const A2aOutboundResponseSchema = z.object({
   id: z.unknown().optional(),
@@ -211,25 +210,18 @@ export async function requestA2aPeer(params: {
       }
 
       const label = `peer ${peer.name} A2A response`;
-      const bytes = await readResponseWithLimit(
-        response,
-        reading ? A2A_TASK_READ_MAX_BYTES : A2A_SEND_RESPONSE_MAX_BYTES,
-        {
-          chunkTimeoutMs: timeoutMs,
-          onIdleTimeout: () => new Error(`${label}: response body stalled for ${timeoutMs}ms`),
-          onOverflow: ({ maxBytes }) =>
-            new Error(`${label}: JSON response exceeds ${maxBytes} bytes`),
-        },
-      ).catch((error: unknown) => {
-        params.report?.onUnreadResult();
+      const body = await readProviderJsonResponse<unknown>(response, label, {
+        requestHeaders: headers,
+        chunkTimeoutMs: timeoutMs,
+        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
+      }).catch((error: unknown) => {
+        const complete =
+          error instanceof Error && error.message === `${label}: malformed JSON response`;
+        if (!complete) {
+          params.report?.onUnreadResult();
+        }
         throw error;
       });
-      let body: unknown;
-      try {
-        body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      } catch {
-        throw new Error(`${label}: malformed JSON response`);
-      }
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
         params.report?.onRejectedResult(reportedResult(body));

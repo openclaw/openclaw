@@ -249,7 +249,7 @@ A `MessageReceipt` records that the platform accepted the message, not that a de
 
 When an adapter intentionally skips a send, return `outcome: "not_sent"` with an empty receipt and no message ID (an empty `messageId` for legacy adapters). OpenClaw records the reason `adapter_returned_no_send`. Do not use it for an acknowledged send without an ID or for an unknown result.
 
-If the plugin attaches private bookkeeping to `channelData`, implement `message.durableFinal.isTextOnlyChannelData(...)` and return `true` only when that bookkeeping is all it holds. Core then treats the payload as plain text for recovery. Set `auditTextOnlyChannelDataAsText: true` to also record such a send as `text` instead of `other` in the audit log.
+If the plugin attaches private bookkeeping to `channelData`, implement `message.durableFinal.isTextOnlyChannelData(...)` and return `true` only when that bookkeeping is all it holds. Core then treats the payload as plain text for recovery. Set `auditTextOnlyChannelDataAsText: true` to also report such a send as `text` instead of `other` in the audit log and in delivery diagnostics. Without it, both keep reporting `other`.
 
 <Warning>
 Throw `new PlatformMessageNotDispatchedError("...", options)` from `openclaw/plugin-sdk/error-runtime` only when you can prove that a retry cannot duplicate a visible send. Never throw it after a send call begins or returns an ambiguous result.
