@@ -312,6 +312,19 @@ describe("Claude native stdio boundary", () => {
     }
   });
 
+  it("leaves time for the prompt when a short turn gets no MCP status", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    context.timeoutMs = 2_000;
+    const next = await runDetail(context, {
+      useResume: true,
+      abortSignal: AbortSignal.timeout(context.timeoutMs),
+    });
+    expect(next).toMatchObject({ turn: 2, pid: first.pid });
+  });
+
   it("holds idle retirement during the MCP check and resumes it after cancellation", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => {

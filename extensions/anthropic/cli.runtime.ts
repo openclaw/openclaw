@@ -12,6 +12,7 @@ import type {
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -669,14 +670,17 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
 
 async function hasConnectedOpenClawMcp(
   session: ClaudeCliSession,
-  signal?: AbortSignal,
+  { abortSignal, timeoutMs }: Pick<ClaudeCliExecuteContext, "abortSignal" | "timeoutMs">,
 ): Promise<boolean> {
   if (!session.hasOpenClawMcp || !session.transport) {
     return true;
   }
-  const deadline = AbortSignal.timeout(resolveTimeoutMs("plugin.anthropic.cli-mcp-status", 5_000));
+  const statusTimeoutMs = resolveTimeoutMs("plugin.anthropic.cli-mcp-status", 5_000);
+  const deadline = AbortSignal.timeout(
+    Math.min(statusTimeoutMs, resolvePositiveTimerTimeoutMs(timeoutMs / 4, statusTimeoutMs)),
+  );
   const status = await session.transport
-    .request("mcp_status", signal ? AbortSignal.any([signal, deadline]) : deadline)
+    .request("mcp_status", abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline)
     .catch(() => undefined);
   if (!Array.isArray(status?.mcpServers)) {
     return true;
@@ -808,7 +812,7 @@ export async function* executeClaudeCli(
     if (
       candidate &&
       !candidate.closed &&
-      (await hasConnectedOpenClawMcp(candidate, context.abortSignal)) &&
+      (await hasConnectedOpenClawMcp(candidate, context)) &&
       !candidate.closed
     ) {
       reusable = candidate;
