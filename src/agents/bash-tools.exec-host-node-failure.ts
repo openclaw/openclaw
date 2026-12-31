@@ -155,7 +155,7 @@ export function formatNodeInvokeFailureFollowup(params: {
         : params.failure.reason === "policy-denied"
           ? `Exec denied (node=${params.nodeId} id=${params.approvalId}, policy-denied)`
           : params.failure.reason === "approval-read-failed"
-            ? `Exec could not read approvals (node=${params.nodeId} id=${params.approvalId})`
+            ? `Exec policy unread (node=${params.nodeId} id=${params.approvalId})`
             : `Exec not dispatched (node=${params.nodeId} id=${params.approvalId}, not-dispatched)`;
   return `${prefix}\n${formatNodeInvokeFailureText(params)}`;
 }
