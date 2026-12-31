@@ -14,6 +14,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
+import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
@@ -321,6 +322,46 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const writers = opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? []);
     expect(new Set(writers)).toEqual(new Set([0, 1, 2]));
   });
+  it.each([false, true])(
+    "prefers the resident patch writer only when idle (busy: %s)",
+    async (busy) => {
+      const [a, b] = pair();
+      await using owner = await actorFor(a);
+      const { version } = await owner.actor.read(authority);
+      const writer = version.postgresWriter;
+      assert(writer !== undefined);
+      using other = await reserve(b, (writer + 1) % 3);
+      other.release();
+      await other.done;
+      using held = busy ? await reserve(b, writer) : undefined;
+      const { sessionKey, agentId } = a.scope;
+      const selection = { kind: "entry" as const, sessionKey, exact: true };
+      const label = randomUUID();
+      let committed: number | undefined;
+      const result = await inTime(
+        patchSessionEntryInWorker({
+          database: dbFor(a),
+          agentId,
+          selection,
+          chatKeys: [sessionKey],
+          assertCurrent: checkCurrent,
+          reduction: {
+            selection,
+            sessionKey,
+            operationLabel: "session-entry.patch",
+            validateCanonicalKeys: true,
+            operation: { kind: "fields", patch: { label } },
+          },
+          prepare: async () => undefined,
+          onCommitted: () => {
+            committed = state.writer.getStore()?.index;
+          },
+        }),
+      );
+      expect(result).toMatchObject({ entry: { label } });
+      expect(committed).toBe(held ? other.index : writer);
+    },
+  );
   it("keeps sequential chats on the most recently released writer", async () => {
     const indices: number[] = [];
     for (let i = 0; i < 6; i++) {

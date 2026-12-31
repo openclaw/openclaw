@@ -41,7 +41,10 @@ import {
   type SessionEntryWorkerPreparation,
 } from "./session-accessor.sqlite-replacement-worker.js";
 import type { SessionEntryCommitContext } from "./session-accessor.types.js";
-import { readSessionActorEntryFacts } from "./session-actor-replica.js";
+import {
+  preferredSessionPatchWriter,
+  readSessionActorEntryFacts,
+} from "./session-actor-replica.js";
 import {
   projectSessionEntryPatch,
   type SessionEntryPatchWriteIntent,
@@ -114,6 +117,15 @@ export async function patchSessionEntryInWorker(params: {
     readCustody: source?.readCustody,
     releaseSource,
     candidateKind: "session-entry-patch",
+    preferredWriter: params.chatKeys
+      ? () =>
+          preferredSessionPatchWriter(
+            params.database.path,
+            params.selection.kind === "entry"
+              ? params.selection.sessionKey
+              : params.selection.target.canonicalKey,
+          )
+      : undefined,
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
@@ -427,6 +439,7 @@ export async function runSessionEntryWorkerOperation<
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
+  preferredWriter?: () => number | undefined;
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
   nativeSettlement?: {
@@ -679,5 +692,6 @@ export async function runSessionEntryWorkerOperation<
     params.workspaceEvidence,
     params.readCustody,
     params.chatKeys,
+    params.preferredWriter,
   );
 }

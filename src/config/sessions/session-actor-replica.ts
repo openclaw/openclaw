@@ -421,6 +421,11 @@ function readCurrentEntryCell(target: FileTarget, admitted?: DatabasePathIdentit
   return token ? { cell, state, incarnation: cell.generation } : undefined;
 }
 
+export function preferredSessionPatchWriter(path: string, sessionKey: string): number | undefined {
+  const scope = sqliteDatabaseWriteScopeOwnerForPath(path, sessionKey);
+  return scope && pool.postgresOwners.get(scope)?.version.postgresWriter;
+}
+
 export function readSessionActorEntryFacts(
   target: FileTarget,
   snapshotFields: SessionActorEntryFacts["snapshots"] = "full",
