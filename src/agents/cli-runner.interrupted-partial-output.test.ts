@@ -128,21 +128,43 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeTextDelta("\n" + example),
   ];
   const preamble = nativeNote(note);
+  const spanningRecord = {
+    ...preamble,
+    message: {
+      ...preamble.message,
+      stop_reason: null,
+      content: [...preamble.message.content, { type: "text", text: "Ready." }],
+    },
+  };
   const spanning = [
     claudeMessageStart("note"),
     claudeTextDelta(note),
     ...tool.slice(0, 2),
     claudeTextDelta("Ready."),
-    {
-      ...preamble,
-      message: {
-        ...preamble.message,
-        stop_reason: null,
-        content: [...preamble.message.content, { type: "text", text: "Ready." }],
-      },
-    },
+    spanningRecord,
   ];
   it.each([
+    {
+      name: "distinct notes before separate tools",
+      frames: [
+        claudeMessageStart("previous"),
+        claudeTextDelta(note),
+        ...tool,
+        claudeMessageStart("note"),
+        spanningRecord,
+      ],
+      expected: [note, note, "Ready."],
+    },
+    {
+      name: "a joined held result spanning a tool",
+      frames: [...spanning, held(note + "Ready.")],
+      expected: [note, "Ready."],
+    },
+    {
+      name: "a held paragraph spanning a tool",
+      frames: [...spanning, held(note + " Ready.")],
+      expected: [note, "Ready."],
+    },
     {
       name: "a single native record spanning a tool",
       frames: spanning,

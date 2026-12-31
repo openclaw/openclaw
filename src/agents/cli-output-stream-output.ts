@@ -196,6 +196,48 @@ function heldSegments(
   for (let i = 0; i < ranges.length;) {
     const first = ranges[i]!;
     let last = i + 1;
+    if (first.sourceId && first.kind === "commentary") {
+      while (ranges[last]?.sourceId === first.sourceId) {
+        last++;
+      }
+      const parts = ranges.slice(i, last);
+      for (const offset of boundaries) {
+        if (offset < cursor || !result.startsWith(first.text, offset)) {
+          continue;
+        }
+        const aligned: CliReplyRange[] = [];
+        let end = offset;
+        for (const part of parts) {
+          while (
+            end < result.length &&
+            /\s/u.test(result.charAt(end)) &&
+            !result.startsWith(part.text, end)
+          ) {
+            end++;
+          }
+          if (!result.startsWith(part.text, end)) {
+            break;
+          }
+          aligned.push({ ...part, start: end, end: end + part.text.length });
+          end += part.text.length;
+        }
+        if (
+          aligned.length === parts.length &&
+          parts.length > 1 &&
+          (end === result.length || result.startsWith("\n\n", end))
+        ) {
+          flushBefore(offset);
+          answer.push(...aligned);
+          cursor = end;
+          i = last;
+          break;
+        }
+      }
+      if (i === last) {
+        continue;
+      }
+      last = i + 1;
+    }
     while (
       last < ranges.length &&
       !ranges[last - 1]!.detached &&
@@ -254,6 +296,7 @@ export function createClaudeReplyRanges() {
   let rejectedSuffix = false;
   let messageStart = 0;
   let firstRange = 0;
+  let messageFloor = 0;
   function acceptedRanges(stream: string, current: ObservedRange[]): ObservedRange[] {
     const match = interruptedProtocolStart(stream.slice(messageStart));
     if (match === undefined) {
@@ -330,6 +373,9 @@ export function createClaudeReplyRanges() {
         }
       }
     }
+    if (kind === "pending") {
+      messageFloor = ranges.length;
+    }
     advance(stream.length);
   };
   return {
@@ -358,6 +404,7 @@ export function createClaudeReplyRanges() {
         const notes = parts.length - 1;
         const existing = ranges.slice(-notes);
         const streamed =
+          ranges.length - notes >= messageFloor &&
           existing.length === notes &&
           existing.every(
             (range, i) =>
@@ -452,6 +499,7 @@ export function createClaudeReplyRanges() {
         ...heldSegments(acceptedRanges(stream, ranges), result, settled.length, tainted),
       );
       ranges = [];
+      messageFloor = 0;
       origin = stream.length;
       advance(origin);
     },

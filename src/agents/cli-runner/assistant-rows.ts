@@ -82,11 +82,25 @@ export function resolveCliRestartRows(
     }
   }
   const checkpoint = output.sourceReplyCheckpoint;
-  const delivered =
+  const deliveredText =
     checkpoint &&
-    output.restartSegments?.find((segment) =>
+    output.messagingToolSourceReplyPayloads
+      ?.find((receipt) => receipt.idempotencyKey === checkpoint.mirrorKey)
+      ?.text?.trim();
+  const boundary =
+    checkpoint &&
+    output.restartSegments?.findIndex((segment) =>
       segment.ranges.some((range) => range.deliveryResultId === checkpoint.resultId),
     );
+  const delivered =
+    deliveredText && boundary !== undefined && boundary >= 0
+      ? output.restartSegments?.findLast(
+          (segment, index) =>
+            index <= boundary &&
+            applyPluginTextReplacements(segment.text.trimEnd(), replacements).trim() ===
+              deliveredText,
+        )
+      : undefined;
   let atDelivery = false;
   const consume = (text: string) => {
     const value = text.trim();
@@ -98,7 +112,7 @@ export function resolveCliRestartRows(
       (receipt) => !delivered || atDelivery || receipt.idempotencyKey !== checkpoint?.mirrorKey,
     );
     const receipt = at >= 0 ? matches.splice(at, 1)[0] : undefined;
-    if (matches?.length === 0) {
+    if (matches.length === 0) {
       receipts.delete(value);
     }
     return receipt;

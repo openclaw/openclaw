@@ -190,7 +190,7 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([false, true, "terminal", "later", "unheld"] as const)(
+  it.each([false, true, "terminal", "later", "unheld", "offset"] as const)(
     "does not save output suppressed by a final source send on restart (note: %s)",
     async (note) => {
       const reason = createAgentRunRestartAbortError();
@@ -217,11 +217,12 @@ describe("CLI execution cancellation", () => {
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
-          if (note === "later" || note === "unheld") {
+          if (note === "later" || note === "unheld" || note === "offset") {
             for (const [id, text] of [
               ["first", "Delivered."],
               ["middle", "Checking."],
               ["last", "Delivered."],
+              ...(note === "offset" ? [["other", "Working."] as const] : []),
             ] as const) {
               yield claudeMessageStart(id);
               yield claudeTextDelta(text);
@@ -318,10 +319,13 @@ describe("CLI execution cancellation", () => {
         reason,
       );
       expect(interrupt).toHaveBeenCalledWith("source_reply");
-      if (note === "later" || note === "unheld") {
+      if (note === "later" || note === "unheld" || note === "offset") {
         expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
           { content: [{ text: "Delivered." }], __openclaw: { externalId: "first" } },
           { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
+          ...(note === "offset"
+            ? [{ content: [{ text: "Working." }], __openclaw: { externalId: "other" } }]
+            : []),
         ]);
         expect(bind.mock.calls.map((call) => call[3])).toMatchObject([
           { cliCoveredExternalIds: ["last"] },
