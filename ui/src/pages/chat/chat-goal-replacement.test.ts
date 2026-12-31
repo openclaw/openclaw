@@ -343,6 +343,26 @@ it("preserves a completed goal and its proposal when replacement is cancelled", 
   expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
   expect(requestCalls(host.request, "sessions.goal.clear")).toHaveLength(0);
 });
+it("keeps completed-goal replacement valid when the reply finishes while confirming", async () => {
+  const { host, row } = fixture();
+  row.goal.status = "complete";
+  host.chatRunId = "original-turn";
+  const pending = dialogs.track(handleSendChat(host));
+  await waitForConfirmDialogActions();
+  host.chatRunId = null;
+  await answer("Replace objective");
+  expect(await pending).toBe(true);
+  expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toEqual([
+    expect.objectContaining({
+      message: "Write rollout notes",
+      sessionId: row.sessionId,
+      intent: expect.objectContaining({
+        expectedCompletedGoal: { id: row.goal.id, updatedAt: row.goal.updatedAt },
+      }),
+    }),
+  ]);
+  expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
+});
 it.each(["session", "incarnation", "connection", "goal", "revision", "status", "run"] as const)(
   "does not restart a completed goal after its %s changes while confirming",
   async (change) => {

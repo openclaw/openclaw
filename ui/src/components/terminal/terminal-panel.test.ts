@@ -61,6 +61,16 @@ async function startPanelWithPendingOpen(sessionKey?: string, hosted = false) {
   return { createOptions: createOptions!, open, panel, requests };
 }
 
+function emptySessionGateway() {
+  return eventGateway((method) =>
+    method === "terminal.open"
+      ? terminalOpenResult("session-1")
+      : method === "terminal.list"
+        ? { sessions: [] }
+        : { ok: true },
+  );
+}
+
 function embeddedSessionClient(sessionId: string): TerminalGatewayClient {
   createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
   const session = terminalOpenResult(sessionId);
@@ -274,13 +284,7 @@ describe("OpenClawTerminalPanel", () => {
       createOptions = options;
       return createTerminalController();
     });
-    const { client, calls } = eventGateway((method) =>
-      method === "terminal.open"
-        ? terminalOpenResult("session-1")
-        : method === "terminal.list"
-          ? { sessions: [] }
-          : { ok: true },
-    );
+    const { client, calls } = emptySessionGateway();
     const panel = mount(
       TERMINAL_PANEL_ELEMENT_NAME,
       { client, agentId: "ops", available: true },
@@ -318,13 +322,7 @@ describe("OpenClawTerminalPanel", () => {
   it("keeps the attached terminal canvas while typing and submitting composer input", async () => {
     const controller = createTerminalController();
     createGhosttyTerminalMock.mockResolvedValue(controller);
-    const { client } = eventGateway((method) =>
-      method === "terminal.open"
-        ? terminalOpenResult("session-1")
-        : method === "terminal.list"
-          ? { sessions: [] }
-          : { ok: true },
-    );
+    const { client } = emptySessionGateway();
     const panel = mount(
       TERMINAL_PANEL_ELEMENT_NAME,
       { client, available: true, embedded: true, mobile: true },
@@ -886,13 +884,7 @@ describe("OpenClawTerminalPanel", () => {
     createGhosttyTerminalMock
       .mockReturnValueOnce(firstBoot.promise)
       .mockResolvedValueOnce(createTerminalController());
-    const { client, calls } = eventGateway((method) =>
-      method === "terminal.open"
-        ? terminalOpenResult("session-1")
-        : method === "terminal.list"
-          ? { sessions: [] }
-          : { ok: true },
-    );
+    const { client, calls } = emptySessionGateway();
     const dock = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
     dock.toggle();
     await waitForFast(() => expect(createGhosttyTerminalMock).toHaveBeenCalledOnce());
@@ -921,13 +913,7 @@ describe("OpenClawTerminalPanel", () => {
 
   it("fullscreen mode auto-opens without dock chrome and survives last-tab close", async () => {
     createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
-    const { client, calls } = eventGateway((method) =>
-      method === "terminal.open"
-        ? terminalOpenResult("session-1")
-        : method === "terminal.list"
-          ? { sessions: [] }
-          : { ok: true },
-    );
+    const { client, calls } = emptySessionGateway();
     const panel = mount(
       TERMINAL_PANEL_ELEMENT_NAME,
       { client, available: true, fullscreen: true },

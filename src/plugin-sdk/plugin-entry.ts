@@ -23,6 +23,7 @@ export type { OpenClawConfig } from "../config/types.openclaw.js";
 export type {
   SuggestedWorkerProfile,
   WorkerProfileSuggestionDiscovery,
+  WorkerProfileSuggestionsDiscovery,
 } from "../plugins/worker-profile-suggestion.types.js";
 
 export type {

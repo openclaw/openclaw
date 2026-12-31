@@ -432,8 +432,17 @@ describe("CI check failure collection", () => {
       BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:env-var-count --base base",
+      "CHECK check:assertion-safety --base base",
+      "CHECK check:source-comments --base base",
+      "CHECK check:database-worker-ratchet --base base",
+      "CHECK check:database-dialect-ratchet --base base",
+      "CHECK check:test-timeout-race-ratchet --base base",
+      "CHECK check:test-mock-exports --base base",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(
@@ -1386,7 +1395,7 @@ describe("PR failure reporting", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "publishes the classification table and machine-readable failures without Node or a checkout",
+    "publishes the classification table and machine-readable failures without Node, Python or a checkout",
     () => {
       const gate = readCiWorkflow().jobs["ci-gate"];
       const step = gate.steps.find(
@@ -1402,7 +1411,7 @@ describe("PR failure reporting", () => {
         gate.steps.some((entry: WorkflowStep) => entry.uses?.startsWith("actions/checkout@")),
       ).toBe(false);
       const summary =
-        '| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\nUnicode: 🦞, quotes: "ok", backslash: \\n\n';
+        '| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\nUnicode: 🦞, quotes: "ok", backslash: \\n, NUL: \0\n\n';
       const failures = [
         {
           job: "checks-node-example",
@@ -1424,23 +1433,31 @@ describe("PR failure reporting", () => {
           failureReportOutputs: outputs,
         }),
       ).toBe(true);
-      const result = spawnSync(
-        "/bin/bash",
-        ["-c", `node() { return 99; }; export -f node\n${step.run}`],
-        {
+      const unavailable =
+        "node() { return 99; }; python() { return 99; }; python3() { return 99; }; export -f node python python3";
+      const runReport = (summaryJson: string) =>
+        spawnSync("/bin/bash", ["-eo", "pipefail", "-c", `${unavailable}\n${step.run}`], {
           encoding: "utf8",
           env: {
             ...process.env,
+            RUNNER_TEMP: path.dirname(summaryPath),
             GITHUB_STEP_SUMMARY: summaryPath,
-            SUMMARY_JSON: outputs.summary_json,
+            SUMMARY_JSON: summaryJson,
             FAILURES_JSON: outputs.failures_json,
           },
-        },
-      );
+        });
+      const result = runReport(outputs.summary_json);
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(summaryPath, "utf8")).toBe(summary);
-      expect(result.stdout).toContain(summary);
-      expect(result.stdout).toContain(outputs.failures_json);
+      expect(result.stdout).toBe(
+        `${summary}\nFailure classification JSON: ${outputs.failures_json}\n`,
+      );
+      for (const invalidSummary of ["incomplete", "null", "{}"]) {
+        const rejected = runReport(invalidSummary);
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stdout).toBe("");
+        expect(readFileSync(summaryPath, "utf8")).toBe(summary);
+      }
     },
   );
 });

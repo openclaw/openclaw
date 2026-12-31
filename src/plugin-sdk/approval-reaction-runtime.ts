@@ -582,32 +582,30 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
 }): ApprovalReactionTargetStore<TTarget> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const memory = new Map<string, InMemoryApprovalReactionTarget<TTarget>>();
-  let persistentStore: KeyedStore<PersistedApprovalReactionTarget<TTarget>> | undefined;
-  let persistentStoreDisabled = false;
+  const failedDeletes = new Map<string, number>();
+  let failureReported = false;
 
-  const disablePersistentStore = (error: unknown) => {
-    persistentStoreDisabled = true;
-    persistentStore = undefined;
-    params.logPersistentError?.(error);
-  };
-
-  const getPersistentStore = () => {
-    if (persistentStoreDisabled || !params.openStore) {
-      return undefined;
-    }
-    if (persistentStore) {
-      return persistentStore;
-    }
+  const withPersistentStore = async <T>(
+    operation: (store: KeyedStore<PersistedApprovalReactionTarget<TTarget>>) => Promise<T>,
+  ): Promise<T | null> => {
     try {
-      persistentStore = params.openStore({
+      const store = params.openStore?.({
         namespace: params.namespace,
         maxEntries: params.maxEntries,
         defaultTtlMs: params.defaultTtlMs,
       });
-      return persistentStore;
+      if (!store) {
+        return null;
+      }
+      const result = await operation(store);
+      failureReported = false;
+      return result;
     } catch (error) {
-      disablePersistentStore(error);
-      return undefined;
+      if (!failureReported) {
+        failureReported = true;
+        params.logPersistentError?.(error);
+      }
+      return null;
     }
   };
 
@@ -628,18 +626,15 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
         return;
       }
       const ttlMs = Math.max(1, opts?.ttlMs ?? params.defaultTtlMs);
+      failedDeletes.delete(normalizedKey);
       memory.set(normalizedKey, {
         target,
         expiresAtMs: nowMs() + ttlMs,
       });
       pruneMemory();
-      const store = getPersistentStore();
-      if (!store) {
-        return;
-      }
-      await store
-        .register(normalizedKey, { version: 1, target }, { ttlMs })
-        .catch(disablePersistentStore);
+      await withPersistentStore((store) =>
+        store.register(normalizedKey, { version: 1, target }, { ttlMs }),
+      );
     },
     async lookup(key: string): Promise<TTarget | null> {
       const normalizedKey = key.trim();
@@ -651,11 +646,11 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
       if (entry) {
         return entry.target;
       }
-      const store = getPersistentStore();
-      if (!store) {
+      const deletedUntil = failedDeletes.get(normalizedKey);
+      if (deletedUntil !== undefined && deletedUntil > nowMs()) {
         return null;
       }
-      try {
+      return withPersistentStore(async (store) => {
         const persisted = await store.lookup(normalizedKey);
         if (persisted?.version !== 1) {
           return null;
@@ -663,27 +658,28 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
         return params.readPersistedTarget
           ? params.readPersistedTarget(persisted.target)
           : persisted.target;
-      } catch (error) {
-        disablePersistentStore(error);
-        return null;
-      }
+      });
     },
     async delete(key: string): Promise<void> {
       const normalizedKey = key.trim();
       if (!normalizedKey) {
         return;
       }
+      const expiresAtMs =
+        memory.get(normalizedKey)?.expiresAtMs ?? failedDeletes.get(normalizedKey);
       memory.delete(normalizedKey);
-      const store = getPersistentStore();
-      if (!store) {
-        return;
+      const deleted = await withPersistentStore((store) => store.delete(normalizedKey));
+      if (deleted !== null) {
+        failedDeletes.delete(normalizedKey);
+      } else if (params.openStore && !memory.has(normalizedKey)) {
+        failedDeletes.set(normalizedKey, expiresAtMs ?? nowMs() + params.defaultTtlMs);
+        pruneMapToMaxSize(failedDeletes, params.maxEntries);
       }
-      await store.delete(normalizedKey).catch(disablePersistentStore);
     },
     clearForTest(): void {
       memory.clear();
-      persistentStore = undefined;
-      persistentStoreDisabled = false;
+      failedDeletes.clear();
+      failureReported = false;
     },
   };
 }

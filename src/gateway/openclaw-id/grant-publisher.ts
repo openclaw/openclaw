@@ -120,7 +120,11 @@ export async function planDelivery(
   } else {
     const publication = await signGrantPublication(
       state,
-      { membershipRevision, grantDigest, issuedAtMs: Date.now() },
+      {
+        membershipRevision,
+        grantDigest,
+        issuedAtMs: Math.max(Date.now(), (previous?.checkpoint.issuedAtMs ?? 0) + 1),
+      },
       sign,
     );
     const projection = await signDiscoveryProjection(state, publication, rows, sign, nativeMlDsa87);

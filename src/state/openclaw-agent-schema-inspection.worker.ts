@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
@@ -5,6 +6,7 @@ import {
   withDatabaseEngineSelection,
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { withStateMaintenanceWait } from "../infra/gateway-state-owner-cold-admission.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
@@ -160,11 +162,16 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
   }
 }
 
+const inspectWithinWait = withStateMaintenanceWait(
+  () => AsyncResource.bind(inspectRequest),
+  Number(process.argv[2] ?? 0),
+);
+
 // SAFETY: Only the schema preflight owner sends this private IPC input.
 process.on("message", (request: InspectionRequest | { type: "close" }) => {
   if (request.type === "close") {
     disconnect();
     return;
   }
-  void inspectRequest(request);
+  void inspectWithinWait(request);
 });
