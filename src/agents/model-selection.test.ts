@@ -744,6 +744,11 @@ it.each([
     ["anthropic/claude-opus-4-8", "openai/gpt-6"],
     ["anthropic/claude-opus-4-8", "openai/gpt-6"],
   ],
+  [
+    "resolves retired and current OpenRouter Gemini keys to one canonical ref",
+    ["openrouter/google/gemini-3-pro-preview", "openrouter/google/gemini-3.1-pro-preview"],
+    ["openrouter/google/gemini-3.1-pro-preview"],
+  ],
 ])(
   "derives the legacy allowlist from the authored config: %s",
   (_name, authoredModels, expected) => {

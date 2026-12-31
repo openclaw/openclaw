@@ -1,5 +1,6 @@
 // Shared legacy model allowlist detection for runtime, doctor, and config writes.
 import { isRecord } from "../utils.js";
+import { normalizeAgentModelRefForConfig } from "./model-input.js";
 import { createModelPolicyRefValidator } from "./model-policy-ref.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "./runtime-source-projection.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -32,10 +33,11 @@ export function computeAuthoredModelPolicyAllowlist(
     return null;
   }
   const authored = projectConfigOntoRuntimeSourceSnapshot(cfg);
-  return computeModelPolicyAllowlist({
+  const refs = computeModelPolicyAllowlist({
     root: authored,
     defaults: authored.agents?.defaults,
   });
+  return refs ? [...new Set(refs.map(normalizeAgentModelRefForConfig))] : null;
 }
 
 export function computeModelPolicyAllowlist(params: {
