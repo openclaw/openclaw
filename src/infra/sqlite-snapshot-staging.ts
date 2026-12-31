@@ -6,6 +6,7 @@ import {
   isPrivateDirectoryCreationRefused,
   markPrivateDirectoryCreationRefused,
 } from "./private-directory-creation.js";
+import { tryProcessCwd } from "./safe-cwd.js";
 import {
   markSqliteInspectionOperation,
   readSqliteInspectionOperation,
@@ -16,6 +17,7 @@ import {
   resolvePrivateSqliteSnapshotStagingRoot,
 } from "./sqlite-private-directory.js";
 import {
+  preparationCleanupError,
   registerSnapshotTempDirectory,
   removeTempDirectory,
   removeTempDirectoryAsync,
@@ -98,8 +100,11 @@ export function sqliteSnapshotStagingError(
       capacityDetail = `; estimated ${estimatedBytes} bytes needed; ${availableBytes === undefined ? "available bytes unknown" : `${availableBytes} bytes available`}; source ${liveWal ? "has live WAL sidecars" : "has no live WAL sidecars"}`;
     } catch {}
   }
-  let root = path.resolve(allocation ? tempDir : path.dirname(tempDir));
-  const temporary = path.resolve(tmpdir());
+  const cwd = tryProcessCwd();
+  const normalizeRoot = (directory: string) =>
+    cwd ? path.resolve(cwd, directory) : path.normalize(directory);
+  let root = normalizeRoot(allocation ? tempDir : path.dirname(tempDir));
+  const temporary = normalizeRoot(tmpdir());
   while (root !== temporary && isSqliteSnapshotStagingName(path.basename(root))) {
     root = path.dirname(root);
   }
@@ -197,19 +202,19 @@ export function createSqliteSnapshotStagingTokenSync(
 ): { directory: string; release: SnapshotToken } {
   let directory: string | undefined;
   try {
-    try {
-      directory = createPrivateSqliteTempDirectorySync(
-        root,
-        allowLegacyWorker ? `openclaw-sqlite-readonly-${process.pid}-` : prefix,
-      );
-    } catch (error) {
-      throw sqliteSnapshotStagingError(root, error, true);
-    }
+    directory = createPrivateSqliteTempDirectorySync(
+      root,
+      allowLegacyWorker ? `openclaw-sqlite-readonly-${process.pid}-` : prefix,
+    );
     return { directory, release: snapshotToken(directory, "create") };
   } catch (error) {
+    const failure = sqliteSnapshotStagingError(root, error, true);
     if (directory) {
-      removeTempDirectory(directory);
+      const errors: unknown[] = [failure];
+      if (!removeTempDirectory(directory, (cleanupError) => errors.push(cleanupError))) {
+        throw preparationCleanupError(errors, "SQLite snapshot allocation");
+      }
     }
-    throw error;
+    throw failure;
   }
 }

@@ -340,6 +340,25 @@ function createCustomPreviewStore() {
   return { store, discover, expectUnchanged };
 }
 
+it("refuses a custom store preview when the staging ownership file cannot fit", async () => {
+  const { discover, expectUnchanged } = createCustomPreviewStore();
+  const write = fs.writeFileSync;
+  const failed: string[] = [];
+  vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+    if (path.basename(String(file)) === "owner.sqlite") {
+      failed.push(path.dirname(String(file)));
+      throw Object.assign(new Error("ownership file full"), { code: "ENOSPC" });
+    }
+    write(file, data, options);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toThrow(/ownership file full.*free disk space/);
+  expect(failed).toHaveLength(1);
+  expect(fs.existsSync(failed[0]!)).toBe(false);
+  expectUnchanged();
+});
+
 it("stops preview when the worker cannot stage an unregistered custom store", async () => {
   const { store, discover, expectUnchanged } = createCustomPreviewStore();
   const run = sqliteWorker.runSqliteReadOnlyWorkerSync;

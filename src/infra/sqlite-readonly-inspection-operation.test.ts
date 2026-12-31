@@ -33,7 +33,12 @@ beforeEach(() => {
 });
 
 async function inspectFailure(
-  operation: "backup-source" | "source-copy" | "snapshot-copy" | "snapshot-backup",
+  operation:
+    | "backup-source"
+    | "source-copy"
+    | "snapshot-copy"
+    | "snapshot-backup"
+    | "snapshot-token",
   failure: Error,
 ) {
   const root = fs.realpathSync(tempDirs.make("sqlite-inspection-operation-"));
@@ -56,6 +61,18 @@ async function inspectFailure(
     opened.push(database);
     return database;
   });
+  if (operation === "snapshot-token") {
+    const writeFile = fs.writeFileSync;
+    vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+      if (
+        path.basename(String(file)) === "owner.sqlite" &&
+        path.dirname(path.dirname(String(file))) === stagingRoot
+      ) {
+        throw failure;
+      }
+      writeFile(file, data, options);
+    });
+  }
   if (operation === "snapshot-backup") {
     vi.spyOn(actual.requireNodeSqlite(), "backup").mockRejectedValue(failure);
   }
@@ -94,7 +111,7 @@ async function inspectFailure(
     process.execPath,
     "sqlite-readonly-location.worker.ts",
     "--openclaw-sqlite-readonly-child",
-    operation === "snapshot-copy" || operation === "source-copy" ? "sync" : "async",
+    operation === "backup-source" || operation === "snapshot-backup" ? "async" : "sync",
     sourcePath,
     stagingRoot,
   ];
@@ -111,6 +128,24 @@ async function inspectFailure(
     opened.filter((database) => database.isOpen).forEach((database) => database.close());
   }
 }
+
+it("returns a capacity refusal when the sync worker cannot create its ownership file", async () => {
+  const { write, observedFailure } = await inspectFailure(
+    "snapshot-token",
+    Object.assign(new Error("staging quota"), { code: "EDQUOT" }),
+  );
+  const { isSqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  expect(isSqliteSnapshotCapacityError(observedFailure)).toBe(true);
+  const stdout = String(write.mock.calls[0]?.[0]);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: false, operation: "snapshot" });
+  const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+  expect(() =>
+    readSqliteReadOnlyWorkerValue(
+      { kind: "launched", stdout, stderr: "", status: 1, failure: "exited with code 1" },
+      "sync",
+    ),
+  ).toThrow(/staging quota.*free disk space/);
+});
 
 it.each([
   ["backup-source", "opening the source database"],

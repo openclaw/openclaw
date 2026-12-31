@@ -5,7 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
-import { removeTempDirectoryAsync } from "./sqlite-readonly-location-cleanup.js";
+import {
+  removeTempDirectory,
+  removeTempDirectoryAsync,
+} from "./sqlite-readonly-location-cleanup.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
@@ -101,6 +104,28 @@ it("matches an absolute worker path to the relative temporary root used by the p
   });
 });
 
+it("preserves capacity errors when a relative temporary root has no working directory", () => {
+  const absolute = path.resolve("cache");
+  vi.stubEnv(process.platform === "win32" ? "TEMP" : "TMPDIR", "preview-temp");
+  const failure = Object.assign(new Error("quota exhausted"), { code: "EDQUOT" });
+  const cwd = vi.spyOn(process, "cwd").mockImplementation(() => {
+    throw new Error("unavailable working directory");
+  });
+  let errors: unknown[];
+  try {
+    errors = [absolute, tmpdir()].map((root) => sqliteSnapshotStagingError(root, failure, true));
+  } finally {
+    cwd.mockRestore();
+  }
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(SqliteSnapshotCapacityError);
+    expect(error).toMatchObject({
+      cause: failure,
+      message: expect.stringContaining("free disk space"),
+    });
+  }
+});
+
 it("reports the worker's temporary parent when a preview cannot fit a closed WAL store", async () => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
   const file = createTempDatabasePath("PRAGMA journal_mode=WAL; CREATE TABLE probe(value);");
@@ -185,6 +210,45 @@ it.each(["overwrite WAL", "WAL-only growth"] as const)(
     });
   },
 );
+
+it("retains both ownership and cleanup failures when allocation cannot finish", () => {
+  const root = tempDirs.make("sqlite-capacity-token-");
+  const full = Object.assign(new Error("ownership file full"), { code: "ENOSPC" });
+  const denied = Object.assign(new Error("cleanup denied"), { code: "EACCES" });
+  const write = fs.writeFileSync;
+  let directory = "";
+  vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+    if (path.basename(String(file)) === "owner.sqlite") {
+      directory = path.dirname(String(file));
+      throw full;
+    }
+    write(file, data, options);
+  });
+  const remove = fs.rmSync;
+  const cleanup = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+    if (target === directory) {
+      throw denied;
+    }
+    remove(target, options);
+  });
+  let failure: unknown;
+  try {
+    createSqliteSnapshotStagingDirectorySync(root);
+  } catch (error) {
+    failure = error;
+  } finally {
+    cleanup.mockRestore();
+  }
+  expect(path.dirname(directory)).toBe(root);
+  expect(removeTempDirectory(directory)).toBe(true);
+  expect(fs.readdirSync(root)).toEqual([]);
+  expect(failure).toBeInstanceOf(AggregateError);
+  expect(failure).toMatchObject({
+    errors: [expect.any(SqliteSnapshotCapacityError), denied],
+    cause: { cause: full },
+  });
+  expect(isSqliteSnapshotCapacityError(failure)).toBe(false);
+});
 
 it("keeps a failed copy blocking when snapshot cleanup also fails", async () => {
   const databasePath = createTempDatabasePath("CREATE TABLE probe(value);");
