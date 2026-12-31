@@ -107,6 +107,7 @@ export abstract class NewSessionModelSelection {
 
   private selectionOrigin: "none" | "restored" | "explicit" = "none";
   protected fastModeSelected = false;
+  protected thinkingDraftOnly = false;
   protected selectionGeneration = 0;
   protected restoringPreference = false;
   protected pendingDraftSelection: DurableDraftModelSelection | undefined;
@@ -142,12 +143,19 @@ export abstract class NewSessionModelSelection {
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
+    this.thinkingDraftOnly ||= this.holdsSavedModel();
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.persistSelection();
+    if (!this.thinkingDraftOnly) {
+      this.persistSelection();
+    }
     this.onDraftSelectionChange?.();
     this.notify();
   };
+
+  protected holdsSavedModel(): boolean {
+    return false;
+  }
 
   protected readonly selectFastMode = (value: ChatFastModeSelectValue) => {
     this.selectionGeneration += 1;
@@ -177,6 +185,7 @@ export abstract class NewSessionModelSelection {
     this.cyberAccessProgram = undefined;
     this.selectionOrigin = "none";
     this.fastModeSelected = false;
+    this.thinkingDraftOnly = false;
   }
 
   protected applyModelSelection(selection: ReturnType<typeof reconcileDraftModelSelection>) {
@@ -275,6 +284,7 @@ export abstract class NewSessionModelSelection {
       this.fastModeSelected = false;
     }
     this.pendingDraftSelection = undefined;
+    this.thinkingDraftOnly = false;
     this.selected = "";
     this.agentRuntime = undefined;
     this.thinkingLevel = "";
@@ -364,6 +374,7 @@ export abstract class NewSessionModelSelection {
       }
     }
     this.applyModelSelection(selection);
+    this.thinkingDraftOnly = false;
     this.markExplicitSelection();
     this.contextWindow = "";
     return { target, runtimeChanged };

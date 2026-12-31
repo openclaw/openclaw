@@ -51,7 +51,6 @@ const enNewSessionSetup = {
     hostedHint: "Runs in the provider’s workspace. Files aren’t copied to this computer.",
     hostedUnavailable:
       "This hosted workspace isn’t available. Check its setup or choose another workspace.",
-    effortAwaitsSavedModel: "Waiting for your saved model. Choose a model to change Effort now.",
     hostModelRequired: "Choose a model that can run outside a hosted workspace to use this option.",
     hostedSetup: "Agents API setup",
     hostedSetupHint:

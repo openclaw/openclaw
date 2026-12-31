@@ -183,7 +183,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private configuredDefaults = false;
-  private preferenceWasLoading = false;
 
   private get catalog(): ModelCatalogEntry[] {
     return this.metadataState.catalog;
@@ -335,11 +334,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const client = snapshot?.client;
     const normalizedAgentId = agentId.trim() ? normalizeAgentId(agentId) : "";
     this.pendingContext = context;
-    const preferenceLoading = this.savedPreferenceLoading();
-    if (this.preferenceWasLoading !== preferenceLoading) {
-      this.preferenceWasLoading = preferenceLoading;
-      this.notify();
-    }
     if (
       this.agentId !== normalizedAgentId ||
       (this.metadataClient && this.metadataClient !== client) ||
@@ -540,6 +534,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
+    const settles =
+      !linkedModel &&
+      !this.metadataState.refreshFailed &&
+      !this.metadataState.pendingProviders?.length &&
+      !policy?.restricted &&
+      this.modelDefaultsPolicy !== "configured" &&
+      this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -549,33 +550,31 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      !linkedModel &&
-        !this.metadataState.refreshFailed &&
-        !this.metadataState.pendingProviders?.length &&
-        !policy?.restricted &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+      settles,
     );
+    if (settles) {
+      this.pendingPreference = { ...this.pendingPreference, model: this.selected };
+    }
     if (changed) {
       this.notify();
     }
   }
 
-  // The saved model this draft would use; configured defaults keep history out of the draft.
   private hiddenSavedModel(): string | undefined {
     return this.selected ? undefined : this.pendingPreference?.model;
   }
 
-  private awaitsSavedModel(): boolean {
-    if (this.selected) {
+  protected override holdsSavedModel(): boolean {
+    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
+      return !this.selected;
+    }
+    const saved = this.pendingPreference?.model;
+    if (!saved || saved === this.selected) {
       return false;
     }
-    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
-      return true;
-    }
-    return Boolean(
-      this.hiddenSavedModel() &&
-      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
+    return (
+      this.metadataState.status !== "ready" ||
+      Boolean(this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length)
     );
   }
 
@@ -657,9 +656,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    const clearsHiddenModel = !value && Boolean(this.hiddenSavedModel());
+    const clearsHiddenModel =
+      !value && (this.thinkingDraftOnly || Boolean(this.hiddenSavedModel()));
+    this.pendingPreference = { ...this.pendingPreference, model: value };
     if (!value) {
-      this.pendingPreference = { ...this.pendingPreference, model: "" };
+      this.thinkingDraftOnly = false;
     }
     if (change === false) {
       if (clearsHiddenModel) {
@@ -741,10 +742,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: Boolean(this.hiddenSavedModel()),
-      thinkingMutationDisabledReason: this.awaitsSavedModel()
-        ? t("newSession.effortAwaitsSavedModel")
-        : undefined,
+      defaultResetsHiddenModel: this.thinkingDraftOnly || Boolean(this.hiddenSavedModel()),
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,

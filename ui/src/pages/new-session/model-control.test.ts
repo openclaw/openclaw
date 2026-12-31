@@ -1311,23 +1311,13 @@ function heldModel() {
   };
 }
 
-it("blocks Effort while the saved model is still loading", async () => {
+it("keeps the saved choice when Effort changes while the saved model is loading", async () => {
   const held = heldModel();
   await held.start();
-  expect(held.props().thinkingMutationDisabledReason).toBeTruthy();
-  const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
-  await held.publish({ models: [held.fallback, remembered] });
-  expect(held.props().thinkingMutationDisabledReason).toBeUndefined();
+  held.pick("low");
+  held.load();
+  held.pick("xhigh");
   expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
-});
-
-it("blocks Effort again when a later list drops the saved model while partial", async () => {
-  const held = heldModel();
-  await held.start();
-  const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
-  await held.publish({ models: [held.fallback, remembered] });
-  await held.publish(held.partial);
-  expect(held.props().thinkingMutationDisabledReason).toBeTruthy();
 });
 
 it.each(["while it is loading", "after it is confirmed gone"])(
@@ -1348,6 +1338,5 @@ it.each(["while it is loading", "after it is confirmed gone"])(
     await vi.waitFor(() => expect(findDefault()).toBeDefined());
     findDefault()!.click();
     expect(held.stored).toMatchObject({ model: "" });
-    expect(held.props().thinkingMutationDisabledReason).toBeUndefined();
   },
 );
