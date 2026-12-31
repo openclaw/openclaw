@@ -226,6 +226,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
   @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
+  @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
 )
 
 @Serializable

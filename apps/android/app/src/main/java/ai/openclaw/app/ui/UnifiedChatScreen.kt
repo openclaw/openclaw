@@ -32,7 +32,6 @@ internal fun UnifiedChatShellScreen(
   offlineNotice: ChatOfflineNoticeKind,
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
-  val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
   LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
 
   ClawScaffold(
@@ -46,13 +45,6 @@ internal fun UnifiedChatShellScreen(
         talkActive = talkModeEnabled,
         showSidebarButton = showSidebarButton,
         onOpenSidebar = onOpenSidebar,
-        onToggleTalk = {
-          if (talkModeEnabled) {
-            viewModel.setTalkModeEnabled(false)
-          } else {
-            startTalk()
-          }
-        },
         onOpenDashboard = onOpenDashboard,
         onOpenGatewaySettings = onOpenGatewaySettings,
         onOpenProvidersModels = onOpenProvidersModels,

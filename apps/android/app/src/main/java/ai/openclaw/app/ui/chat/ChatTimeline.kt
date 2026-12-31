@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatNodePermission
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -80,6 +81,10 @@ internal sealed class ChatTimelineItem {
     val recap: TurnRecap,
   ) : ChatTimelineItem()
 
+  data class NodePermission(
+    val permission: ChatNodePermission,
+  ) : ChatTimelineItem()
+
   data class SystemNotice(
     val key: String,
     val label: String,
@@ -123,6 +128,7 @@ internal data class PreparedChatHistory(
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
   val liveDisclosureKeys: Map<String, String>,
+  val nodePermission: ChatNodePermission? = null,
 )
 
 internal fun prepareChatHistory(
@@ -174,6 +180,7 @@ internal fun prepareChatHistory(
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
+    nodePermission = currentNodePermission(messages),
   )
 }
 
@@ -225,7 +232,9 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
+  val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
+  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -517,6 +526,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
+    is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
@@ -733,7 +743,7 @@ private fun coalesceToolActivity(
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsUserTurn(): Boolean =
+internal fun ChatMessage.startsUserTurn(): Boolean =
   role.equals("user", ignoreCase = true) &&
     (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
 

@@ -15,9 +15,7 @@ internal fun TalkChimesScreen(
   onBack: () -> Unit,
 ) {
   val readiness by viewModel.talkSetupReadiness.collectAsState()
-  val agents by viewModel.gatewayAgents.collectAsState()
-  val agentId by viewModel.chatSessionOwnerAgentId.collectAsState()
-  val agentName = agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: nativeString("OpenClaw")
+  val agentName = voiceAgentName(viewModel)
   VoicePage(title = nativeString("Status chimes"), onBack = onBack) {
     TalkChime.entries.forEach { cue ->
       val checked by viewModel.talkChimeEnabled(cue).collectAsState()

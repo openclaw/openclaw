@@ -185,6 +185,8 @@ internal fun ChatMessageList(
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
+  nodePermissionRetryEnabled: Boolean = false,
+  onRetryNodePermission: (String) -> Unit = {},
   browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
@@ -464,6 +466,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.TurnRecapSummary -> {
                       ChatTurnRecapRow(item.recap)
+                    }
+
+                    is ChatTimelineItem.NodePermission -> {
+                      ChatNodePermissionNotice(item.permission, nodePermissionRetryEnabled, onRetryNodePermission)
                     }
 
                     is ChatTimelineItem.SystemNotice -> {

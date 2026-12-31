@@ -1146,7 +1146,6 @@ class SidebarGatewayPickerTest {
                         talkActive = false,
                         showSidebarButton = false,
                         onOpenSidebar = {},
-                        onToggleTalk = {},
                         onOpenDashboard = {},
                         onOpenGatewaySettings = {},
                       )

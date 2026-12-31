@@ -17,6 +17,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
+import android.provider.Settings
 import android.view.inspector.WindowInspector
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
@@ -89,13 +91,28 @@ class ChatRealtimeTalkTest {
   fun talkTapAfterPermanentMicrophoneDenialOffersAndroidSettings() {
     requestMicrophone()
     deliverMicrophoneResult(PackageManager.PERMISSION_DENIED)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      ShadowLooper.idleMainLooper()
-      ShadowDialog.getLatestDialog()?.isShowing == true
+    composeRule.onNodeWithText("Microphone blocked").assertExists()
+    composeRule.onNodeWithText("Open settings").performClick()
+    assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(composeRule.activity).nextStartedActivity.action)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+  }
+
+  @Test
+  fun talkWaitsForAnotherRecordingInsteadOfInterruptingIt() {
+    gateway.respond = { request ->
+      if (request.method == "talk.session.create") """{"relaySessionId":"after-dictation"}""" else null
     }
-    val dialog = checkNotNull(ShadowDialog.getLatestDialog())
-    val title = checkNotNull(dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle))
-    assertEquals("Enable permission in Settings", title.text.toString())
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    assertTrue(runtime.tryAcquireDictationMic())
+    startTalk()
+    composeRule.onNodeWithText("Microphone in use").assertExists()
+    assertTrue(runtime.isLocalMicrophoneInUse())
+    runtime.releaseDictationMic()
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    composeRule.onNodeWithText("Try again").performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) { runtime.voiceCaptureMode.value == VoiceCaptureMode.TalkMode }
+    composeRule.onNodeWithText("Microphone in use").assertDoesNotExist()
   }
 
   @Test
@@ -166,9 +183,10 @@ class ChatRealtimeTalkTest {
   fun canceledMicrophonePromptLeavesTalkOffWithoutOfferingSettings() {
     requestMicrophone()
     deliverMicrophoneResult(null)
-    composeRule.waitForIdle()
-    ShadowLooper.idleMainLooper()
-    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+    composeRule.onNodeWithText("Allow microphone").assertExists()
+    composeRule.onNodeWithText("Open settings").assertDoesNotExist()
+    composeRule.onNodeWithText("Open chat").performClick()
+    composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
   }
 
@@ -225,7 +243,6 @@ class ChatRealtimeTalkTest {
           talkActive = false,
           showSidebarButton = true,
           onOpenSidebar = {},
-          onToggleTalk = {},
           onOpenDashboard = {},
           onOpenGatewaySettings = {},
         )
@@ -378,34 +395,12 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
-  fun liveMicrophonePermanentDenialOffersSettingsWithoutStartingCapture() {
-    val outcomes = mutableListOf<String>()
-    requestLivePermission(Manifest.permission.RECORD_AUDIO, outcomes)
-    deliverPermissionResult(Manifest.permission.RECORD_AUDIO, PackageManager.PERMISSION_DENIED)
-    assertLivePermissionSettings()
-    assertEquals(listOf("denied"), outcomes)
-    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
-  }
-
-  @Test
   fun liveCameraPermanentDenialOffersSettingsWithoutStartingCapture() {
     val outcomes = mutableListOf<String>()
     requestLivePermission(Manifest.permission.CAMERA, outcomes)
     deliverPermissionResult(Manifest.permission.CAMERA, PackageManager.PERMISSION_DENIED)
     assertLivePermissionSettings()
     assertEquals(listOf("denied"), outcomes)
-    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
-  }
-
-  @Test
-  fun liveMicrophoneCancellationSettlesWithoutSettingsOrCapture() {
-    val outcomes = mutableListOf<String>()
-    requestLivePermission(Manifest.permission.RECORD_AUDIO, outcomes)
-    deliverPermissionResult(Manifest.permission.RECORD_AUDIO, null)
-    composeRule.waitForIdle()
-    ShadowLooper.idleMainLooper()
-    assertEquals(listOf("canceled"), outcomes)
-    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
     assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
   }
 
@@ -462,19 +457,18 @@ class ChatRealtimeTalkTest {
   }
 
   private fun requestMicrophone() {
-    val activity = composeRule.activity
     shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+    startTalk()
+    composeRule.onNodeWithText("Allow microphone").performClick()
+  }
+
+  private fun startTalk() {
     val model = MainViewModel(app, prefs, SavedStateHandle())
+    model.setForeground(true)
     model.setVoiceScreenActive(true)
-    val requester = PermissionRequester(app)
-    composeRule.runOnUiThread {
-      requester.attach(activity)
-      requester.activate(activity)
-      model.attachRuntimeUi(activity, requester)
-    }
-    var startTalk: () -> Unit = {}
-    composeRule.setContent { startTalk = rememberChatRealtimeTalkLauncher(model) }
-    composeRule.runOnIdle { startTalk() }
+    lateinit var entry: TalkEntry
+    composeRule.setContent { ClawDesignTheme { entry = rememberTalkEntry(model) } }
+    composeRule.runOnIdle { entry.start() }
   }
 
   private fun deliverMicrophoneResult(grant: Int?) = deliverPermissionResult(Manifest.permission.RECORD_AUDIO, grant)
