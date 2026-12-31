@@ -5,7 +5,7 @@ import type {
   DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { cronJobSpanAttributes } from "./service-attributes.js";
+import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
 import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import {
@@ -296,17 +296,21 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
-      runtime.setSpanAttrs(span, spanAttrs);
-      if (evt.outcome === "error" && evt.error) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
+      const attributes = redactOtelAttributes(spanAttrs);
+      const error =
+        evt.outcome === "error" && evt.error ? redactSensitiveText(evt.error) : undefined;
+      const applyResult = () => {
+        span.setAttributes?.(attributes);
+        if (error !== undefined) {
+          span.setStatus({ code: SpanStatusCode.ERROR, message: error });
+        }
+      };
+      if (runtime.channelTurnSpans.has(span)) {
+        runtime.channelTurnSpans.set(span, applyResult);
+        return;
       }
-      if (!runtime.channelTurnSpans.has(span)) {
-        runtime.completeTurnSpan(
-          runtime.internalOrTrustedTraceContext(evt, metadata),
-          span,
-          evt.ts,
-        );
-      }
+      applyResult();
+      runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

@@ -12,6 +12,10 @@ import { makeAgentAssistantMessage } from "../../../../src/agents/test-helpers/a
 import { makeProviderModelFixture } from "../../../../src/agents/test-helpers/provider-model-fixture.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
 import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
+import {
+  ReplySessionInitConflictError,
+  runWithSessionInitConflictRetry,
+} from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -232,6 +236,8 @@ export async function sendOtelChannelReply(
     | "direct-group"
     | "nested"
     | "after-dispatch"
+    | "retry"
+    | "exhausted"
     | "failed"
     | "unknown"
     | "not-sent"
@@ -261,6 +267,27 @@ export async function sendOtelChannelReply(
       recordInboundSession: async () => {},
       runDispatch: async () => {
         const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        if (phase === "retry" || phase === "exhausted") {
+          let attempts = 0;
+          return runWithSessionInitConflictRetry(
+            async () => {
+              if (++attempts === 1 || phase === "exhausted") {
+                const error = new ReplySessionInitConflictError(routeSessionKey);
+                logMessageProcessed({
+                  channel,
+                  sessionKey,
+                  outcome: "error",
+                  reason: "conflict",
+                  error: error.message,
+                });
+                throw error;
+              }
+              await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+              return { ...result, attempts };
+            },
+            { retryDelaysMs: [0], sleep: async () => {} },
+          );
+        }
         if (phase === "group") {
           await sendOtelBufferedReply(channel, true, undefined, ctxPayload);
           return result;

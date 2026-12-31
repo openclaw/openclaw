@@ -70,7 +70,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
-  - Group replies share a turn trace. Each participant’s processing span stays separate from the delivery parent.
+  - When OpenClaw coordinates a group reply in the core dispatcher, participants share a turn trace. Each participant has a separate processing span, and deliveries point to the shared turn. For WhatsApp Web broadcasts, look for a separate turn trace for each agent instead.
 - `openclaw.harness.run`
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`

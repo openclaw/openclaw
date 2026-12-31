@@ -1165,6 +1165,34 @@ test.each(["direct", "group", "batch", "nested", "after-dispatch"] as const)(
   },
 );
 
+test("exports only the last processing result after a session initialization retry", async () => {
+  await startOtelService({ traces: true });
+  expect(await sendOtelChannelReply("discord", "retry")).toMatchObject({
+    dispatched: true,
+    dispatchResult: { attempts: 2 },
+  });
+  await expect(sendOtelChannelReply("discord", "exhausted")).rejects.toThrow(
+    "initialization conflicted",
+  );
+  const spans = sdk.exporter.getFinishedSpans();
+  const turns = spans.filter((span) => span.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(2);
+  const [recovered, failed] = turns;
+  expect.soft(recovered?.attributes["openclaw.outcome"]).toBe("completed");
+  expect.soft(recovered?.attributes["openclaw.reason"]).toBeUndefined();
+  expect.soft(recovered?.status).toEqual({ code: SpanStatusCode.UNSET });
+  expect(failed).toMatchObject({
+    attributes: { "openclaw.outcome": "error", "openclaw.reason": "conflict" },
+    status: {
+      code: SpanStatusCode.ERROR,
+      message: expect.stringContaining("initialization conflicted"),
+    },
+  });
+  expect(spans.filter((span) => span.name === "openclaw.message.delivery")).toMatchObject([
+    { parentSpanContext: { spanId: recovered?.spanContext().spanId } },
+  ]);
+});
+
 test("exports the recorded processing result when the exporter reloads during settlement", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();

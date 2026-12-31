@@ -48,7 +48,15 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const channelTurnSpans = new WeakSet<ReturnType<typeof tracer.startSpan>>();
+  const channelTurnSpans = new WeakMap<
+    ReturnType<typeof tracer.startSpan>,
+    (() => void) | undefined
+  >();
+  const endSpan = (span: ReturnType<typeof tracer.startSpan>, endTimeMs: number) => {
+    channelTurnSpans.get(span)?.();
+    channelTurnSpans.delete(span);
+    span.end(endTimeMs);
+  };
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -73,7 +81,7 @@ export function createDiagnosticsTraceRuntime(
       ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
-      span.end(stopAt);
+      endSpan(span, stopAt);
     }
     activeTrustedSpans.clear();
     activeGatewayHttpSpans.clear();
@@ -408,7 +416,7 @@ export function createDiagnosticsTraceRuntime(
     if (activeTrustedSpans.get(spanId) === span) {
       activeTrustedSpans.delete(spanId);
     }
-    span.end(endTimeMs);
+    endSpan(span, endTimeMs);
     for (const retainedKey of retainedKeys) {
       const traceId = traceContext.traceId;
       const retainedSpanId = retainedKey.spanId;
@@ -453,7 +461,7 @@ export function createDiagnosticsTraceRuntime(
           runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
       },
     );
-    channelTurnSpans.add(span);
+    channelTurnSpans.set(span, undefined);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
     return () => {
