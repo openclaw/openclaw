@@ -18,11 +18,18 @@ function resolveNormalizedBoundAccountMatch(binding: AgentRouteBinding) {
   if (!baseMatch) {
     return null;
   }
-  const peerId = match.peer && typeof match.peer.id === "string" ? match.peer.id.trim() : undefined;
-  const peerKind = match.peer ? normalizeChatType(match.peer.kind) : undefined;
+  let peerId: string | undefined;
+  let peerKind: ChatType | undefined;
+  if (match.peer) {
+    peerId = normalizeRouteBindingId(match.peer.id) || undefined;
+    peerKind = normalizeChatType(match.peer.kind);
+    if (!peerId || !peerKind) {
+      return null;
+    }
+  }
   return {
     ...baseMatch,
-    peerId: peerId || undefined,
+    peerId,
     peerKind,
     guildId: normalizeRouteBindingId(match.guildId) || null,
     teamId: normalizeRouteBindingId(match.teamId) || null,
