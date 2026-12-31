@@ -20,6 +20,12 @@ function describeCronWork({ payload, schedule, trigger }: CronJob): string {
         : payload.kind === "systemEvent"
           ? payload.text
           : payload.message,
+    payload.kind === "command" && payload.input
+      ? `${t("cron.owner.confirmInput")}\n${payload.input}`
+      : undefined,
+    payload.kind === "command" && payload.env && Object.keys(payload.env).length > 0
+      ? t("cron.owner.confirmEnv", { names: Object.keys(payload.env).join(", ") })
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");

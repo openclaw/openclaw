@@ -631,6 +631,20 @@ it.each([
     says: '/srv/team-a $ ./backup.sh\n\n/srv/team-b $ "backup" "--all files"',
   },
   {
+    name: "a command that gets its script as input",
+    job: {
+      payload: {
+        kind: "command" as const,
+        argv: ["sh"],
+        input: "cd /srv/garden\n./water.sh --all",
+        env: { GARDEN_TOKEN: "hidden-value", GARDEN_ZONE: "north-bed" },
+      },
+    },
+    on: true,
+    turnsOn: true,
+    says: '"sh"\n\nInput passed to the command:\ncd /srv/garden\n./water.sh --all\n\nEnvironment settings (values hidden): GARDEN_TOKEN, GARDEN_ZONE',
+  },
+  {
     name: "a command a person paused",
     job: { payload: hostCommand, enabled: false },
     on: false,
@@ -657,7 +671,9 @@ it.each([
   );
   page.patchForm({ description: "Unsaved words" });
   await page.settle();
-  expect(await takeOver()).toContain(says);
+  const confirmation = await takeOver();
+  expect(confirmation).toContain(says);
+  expect(confirmation).not.toContain("hidden-value");
   expect(updates()).toEqual(turnsOn ? [takeOverRequest, turnOnRequest] : [takeOverRequest]);
   expect(page.cron.cronEditingJob).toMatchObject({ ownerProfileId: "sam", enabled: on });
   expect(page.cron.cronForm.description).toBe("Unsaved words");

@@ -42,6 +42,8 @@ const enCron = {
       removed: "Waiting: the owner’s profile no longer exists, so this automation can’t run.",
       confirmTitle: "Take over “{name}”?",
       confirmOn: "You become the owner. From now on, this runs with your access:",
+      confirmInput: "Input passed to the command:",
+      confirmEnv: "Environment settings (values hidden): {names}",
       confirmOff:
         "You become the owner. This stays off until you turn it on. Then it runs with your access:",
       turnOnFailed:
