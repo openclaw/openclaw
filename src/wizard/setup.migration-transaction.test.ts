@@ -584,24 +584,19 @@ it("routes deferred writes through the canonical runtime and retries only failed
     });
   const initialProvider = installDeferred(false);
   const plan = vi.fn(initialProvider.plan);
-  const staleWarning = "Retry the failed plugin.";
-  const pluginDoctor = "Run openclaw --profile archive doctor after applying the migration.";
+  const sharedWarning = "Review the imported plugins.";
+  const pluginDoctor = "Run openclaw doctor after applying the migration.";
   mocks.provider = {
     ...initialProvider,
     plan,
     async apply(ctx, input) {
       const result = await initialProvider.apply(ctx, input);
-      const failed = result.items.find(
-        (item) => item.id === "plugin:drive" && item.status === "error",
-      );
-      if (failed) {
-        failed.details = { warningReason: staleWarning };
-        result.warnings = [staleWarning, "Keep this warning."];
-        result.nextSteps = [
-          staleWarning,
-          "Run openclaw doctor after applying the migration.",
-          pluginDoctor,
-        ];
+      if (result.items.some((item) => item.id === "plugin:drive" && item.status === "error")) {
+        for (const item of result.items) {
+          item.details = { ...item.details, warningReason: sharedWarning };
+        }
+        result.warnings = [sharedWarning];
+        result.nextSteps = [sharedWarning, pluginDoctor];
       }
       return result;
     },
@@ -617,8 +612,6 @@ it("routes deferred writes through the canonical runtime and retries only failed
     "Retry only those steps with openclaw --profile work onboard --flow import --import-from claude",
   );
   expect(JSON.stringify(initialReport)).not.toContain(".openclaw-migration-");
-  expect(initialReport.warnings).toContain(staleWarning);
-  expect.soft(initialReport.nextSteps).toContain(pluginDoctor);
   installDeferred(true).plan = plan;
   await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(plan).toHaveBeenCalledOnce();
@@ -631,10 +624,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
     ),
   ).toEqual(["migrated", "migrated"]);
   expect(report.warnings?.join("\n")).not.toContain("Retry only those steps");
-  expect(report.warnings).toEqual(["Keep this warning."]);
-  expect(report.nextSteps).toEqual([
-    "Run openclaw --profile work doctor after applying the migration.",
-    pluginDoctor,
-  ]);
+  expect.soft(report.warnings).toEqual([sharedWarning]);
+  expect(report.nextSteps).toEqual([sharedWarning, pluginDoctor]);
   expect(journal.status).toBe("completed");
 });

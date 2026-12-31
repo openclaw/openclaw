@@ -242,11 +242,20 @@ export function planHermesMcpServer(params: {
   const oauth = asOptionalRecord(raw.oauth);
   if (auth === "oauth" || oauth) {
     const command = formatCliCommand("openclaw mcp login", process.env, { recovery: true });
-    const login = `${command} ${/^[a-zA-Z0-9_.-]+$/.test(name) ? name : shellEscape(name)}`;
+    const arg = /^[a-zA-Z0-9_.-][a-zA-Z0-9_.@-]*$/.test(name)
+      ? name
+      : process.platform !== "win32"
+        ? shellEscape(name)
+        : /^[a-zA-Z0-9_.@ -]+$/.test(name)
+          ? `"${name}"`
+          : undefined;
+    const login = arg
+      ? `Run \`${command} ${arg}\``
+      : `Use \`${command}\` for the server named ${JSON.stringify(name)}`;
     add(
       "oauth-login",
       `Hermes MCP server "${name}" requires OAuth login in OpenClaw.`,
-      `Run "${login}" after migration.`,
+      `${login} after migration.`,
     );
     if (
       oauth &&
@@ -258,7 +267,7 @@ export function planHermesMcpServer(params: {
       add(
         "oauth-client",
         `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,
-        `Run "${login}" and configure supported OAuth metadata manually.`,
+        `${login} and configure supported OAuth metadata manually.`,
       );
     }
   }

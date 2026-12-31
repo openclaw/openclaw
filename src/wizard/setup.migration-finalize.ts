@@ -101,15 +101,7 @@ function mergeDeferredMigrationResults(
   if (!previous) {
     return next;
   }
-  const retriedWarnings = new Set(
-    previous.items
-      .filter(
-        (item) => item.applyPhase === "after-promotion" && !isCompletedDeferredMigrationItem(item),
-      )
-      .map((item) => item.details?.warningReason),
-  );
-  const keepPrevious = (message: string) =>
-    !message.startsWith(DEFERRED_RETRY_PREFIX) && !retriedWarnings.has(message);
+  const keepPrevious = (message: string) => !message.startsWith(DEFERRED_RETRY_PREFIX);
   const previousById = new Map(previous.items.map((item) => [item.id, item]));
   const items = next.items.map((item) =>
     item.status === "skipped" && item.reason === COMPLETED_AFTER_PROMOTION_REASON
@@ -165,7 +157,6 @@ export async function finalizeSetupMigrationPromotion(params: {
   logger: MigrationProviderContext["logger"];
   prompter: WizardPrompter;
   formatMigrationResult: (result: MigrationApplyResult) => string[];
-  refreshLegacyDoctorStep?: boolean;
 }): Promise<SetupMigrationImportOutcome> {
   const { continuation } = params.resume;
   const reportDir = path.dirname(params.resume.journalPath);
@@ -225,16 +216,6 @@ export async function finalizeSetupMigrationPromotion(params: {
     staged: continuation.stagedResult,
     ...(deferredResult ? { deferred: deferredResult } : {}),
   });
-  if (params.refreshLegacyDoctorStep && finalResult.nextSteps) {
-    const doctorStep = `Run ${formatRecoveryCommand("openclaw doctor")} after applying the migration.`;
-    finalResult.nextSteps = [
-      ...new Set(
-        finalResult.nextSteps.map((step) =>
-          step === "Run openclaw doctor after applying the migration." ? doctorStep : step,
-        ),
-      ),
-    ];
-  }
   finalResult.reportDir = reportDir;
   await writeMigrationReport(finalResult, {
     title: `${continuation.providerLabel} Migration Report`,
