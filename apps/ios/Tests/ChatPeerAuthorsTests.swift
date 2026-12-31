@@ -100,7 +100,8 @@ struct ChatPeerAuthorsTests {
         let own = try Self.message("a", sender: ("alpha", "Alex"))
         let history = try Self.message("b")
         let saved = try Self.message("c")
-        let echo = try Self.message("d")
+        var echo = try Self.message("d")
+        echo.transcriptMessageID = nil
         model.outboxStatesByMessageID[saved.id] = .queued
         model.pendingLocalUserEchoMessageIDsByRunID["local"] = echo.id
         let placements = ChatPeerAuthorship.placements(
@@ -110,10 +111,13 @@ struct ChatPeerAuthorsTests {
         for (message, label) in [(own, "Alex"), (history, "Message"), (saved, "You"), (echo, "You")] {
             model.setReplyTarget(message, assistantName: nil)
             #expect(model.replyTarget?.senderLabel == label)
+            #expect(model.replyTarget?.sourceMessageID == message.transcriptMessageID)
         }
     }
 
-    @MainActor @Test func `history keeps message sides while presence is unavailable`() throws {
+    @MainActor @Test func `history keeps message sides while presence is unavailable`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
         let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         app.apply(.connected(GatewaySessionInfo(profileID: "alpha")), to: .operator, route: nil)
         app.chatPresentation.sync(appModel: app)
@@ -125,7 +129,7 @@ struct ChatPeerAuthorsTests {
         model.healthOK = true
         model.sessionPresence.routeID = UUID()
         model.sessionPresence.viewerProfileID = "alpha"
-        model.applyTransportHealth(false)
+        model.resetSessionPresence()
         let history = OpenClawChatHistoryPayload(
             sessionKey: model.sessionKey, sessionId: "chat", messages: [], thinkingLevel: nil, hasMore: false)
         #expect(model.applyHistoryPayload(

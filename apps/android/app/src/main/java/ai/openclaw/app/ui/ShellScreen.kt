@@ -236,8 +236,11 @@ fun ShellScreen(
         if (commandOpen || pendingTrust != null) closeSidebar()
       }
 
+      val selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId
+      val homeSessionKey = viewModel.homeSessionKey()
       val activeSidebarDestination =
         when (nav.activeTab) {
+          Tab.Chat -> SidebarDestination.Home.takeIf { chatSessionKey == homeSessionKey }
           Tab.Settings -> SidebarDestination.entries.firstOrNull { it.settingsRoute == nav.settingsRoute } ?: SidebarDestination.Settings
           else -> SidebarDestination.entries.firstOrNull { it.tab == nav.activeTab }
         }
@@ -246,6 +249,9 @@ fun ShellScreen(
         if (route != null) {
           nav.openSettingsRoute(route)
         } else {
+          if (destination == SidebarDestination.Home && homeSessionKey != null) {
+            viewModel.switchChatSession(homeSessionKey, selectedAgentId)
+          }
           nav.selectTab(destination.tab ?: error("Missing sidebar route for $destination"))
         }
         closeSidebar()
@@ -261,7 +267,7 @@ fun ShellScreen(
             OpenClawSidebar(
               viewModel = viewModel,
               agents = gatewayAgents,
-              selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId,
+              selectedAgentId = selectedAgentId,
               sessions = chatSessions,
               activeSessionKey = chatSessionKey,
               activeDestination = activeSidebarDestination,
@@ -320,7 +326,7 @@ fun ShellScreen(
                 onOpenDashboard = nav::openSessionDashboard,
                 onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
                 onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
-                allowDesktopHandoffPresentation =
+                chatUnobscured =
                   !commandOpen && pendingTrust == null && gatewayAddition == null &&
                     (permanentSidebar || (sidebarDrawerState.currentValue == DrawerValue.Closed && sidebarDrawerState.targetValue == DrawerValue.Closed)),
               )

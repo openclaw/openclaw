@@ -4,7 +4,7 @@ import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { consumeSwarmStructuredOutput } from "../agents/tools/structured-output-tool.js";
+import { consumeSwarmStructuredOutput } from "../agents/subagents/swarm/swarm-structured-output.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,

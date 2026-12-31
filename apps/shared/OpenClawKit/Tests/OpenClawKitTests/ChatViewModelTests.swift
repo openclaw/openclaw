@@ -6046,10 +6046,10 @@ struct ChatViewModelTests {
             #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
             return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
         }
-        await vm.handleTransportEvent(try sideResult("another-client"))
+        try await vm.handleTransportEvent(sideResult("another-client"))
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
-        await vm.handleTransportEvent(try sideResult(runId))
-        await vm.handleTransportEvent(try sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
         let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
         await send.value
         await refresh?.value
@@ -6353,6 +6353,18 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "Here is the result")
         await vm.refreshHistoryAfterRun()
         #expect(vm.streamingAssistantText == "Here is the result")
+
+        vm.flushPendingStreamingAssistantDisplay()
+        #expect(vm.liveAssistantTextShape == "Here is the result")
+        let cleared = EventFrame(type: "event", event: "chat", payload: AnyCodable([
+            "runId": AnyCodable(runId), "sessionKey": AnyCodable("main"), "state": AnyCodable("delta"),
+            "replace": AnyCodable(true), "deltaText": AnyCodable(""), "message": assistantText("", at: 2),
+        ]))
+        let event = try #require(OpenClawChatGatewayPayloadCodec.event(from: cleared))
+        vm.handleTransportEvent(event)
+        #expect(vm.liveAssistantTextShape == nil)
+        vm.handleTransportEvent(agent)
+        #expect(vm.liveAssistantTextShape == "Here is the result")
     }
 
     @Test @MainActor func `detached transport ignores late events and in-flight history`() async throws {
@@ -12025,6 +12037,13 @@ struct ChatViewModelTests {
             OpenClawChatViewModel.normalizedThinkingLevel(
                 "ultra",
                 options: [thinkingOption("off"), thinkingOption("low"), thinkingOption("medium")]) == "medium")
+        for level in ["adaptive", "persistent"] {
+            #expect(
+                OpenClawChatViewModel.normalizedThinkingLevel(
+                    level,
+                    options: [thinkingOption("low"), thinkingOption("medium"), thinkingOption("high")],
+                    defaultLevel: "high") == "high")
+        }
     }
 
     @Test func `decodes authoritative model patch thinking state`() throws {
@@ -12686,8 +12705,9 @@ struct ChatViewModelTests {
             historyResponses: [history],
             sessionsResponses: [sessions]), sessionId: "sess-main")
 
-        #expect(await MainActor.run { vm.thinkingLevel } == "xhigh")
+        #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "xhigh")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off", "max"])
+        #expect(await MainActor.run { vm.thinkingLevel } == "max")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.label) } == ["off", "max"])
     }
 
@@ -12718,7 +12738,8 @@ struct ChatViewModelTests {
             sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off"])
-        #expect(await MainActor.run { vm.thinkingLevel } == "adaptive")
+        #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "adaptive")
+        #expect(await MainActor.run { vm.thinkingLevel } == "off")
         #expect(await MainActor.run { !vm.showsThinkingPicker })
     }
 
@@ -14954,6 +14975,29 @@ struct ChatHistoryDeltaTests {
         #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["exec", "completion", "wait"])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `confirming a send reads only what is new`(resets: Bool) async {
+        let (script, model) = self.fixture()
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await script.advance(to: 3)
+        if resets { await script.reset() }
+        let lease = OpenClawChatTransportRouteLease(
+            sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
+            requestHistoryWithReceipts: { sessionKey, _, cursor, _ in
+                try await script.read(sessionKey: sessionKey, cursor: cursor)
+            })
+        await model.refreshHistoriesAfterOutboxFlush(
+            targets: [OpenClawChatViewModel.OutboxDeliveryTarget(
+                presentationSessionKey: "main",
+                deliverySessionKey: "main",
+                agentID: nil): ["sent"]],
+            routeLease: lease)
+        let cursors = await script.snapshot().map { $0.params["cursor"]?.stringValue }
+        #expect(cursors == (resets ? [nil, "0", nil] : [nil, "0"]))
+        #expect(model.messages.count == 4)
+    }
+
     @Test @MainActor func `reset falls back to canonical page`() async {
         let (script, model) = self.fixture()
         defer { model.detachTransport() }
@@ -15224,7 +15268,7 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestHistoryWithReceipts: { _, _, _ in
+            requestHistoryWithReceipts: { _, _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })
