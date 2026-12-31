@@ -383,12 +383,23 @@ internal fun ChatMessageList(
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
+                        val sentMessage: @Composable () -> Unit =
+                          if (item.message.submittedContext.isEmpty()) {
+                            messageBubble
+                          } else {
+                            {
+                              Column {
+                                ChatSubmittedContextCard(item.message.submittedContext)
+                                messageBubble()
+                              }
+                            }
+                          }
                         val answer = sideAnswers[item.message.id]
                         if (answer == null) {
-                          messageBubble()
+                          sentMessage()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            messageBubble()
+                            sentMessage()
                             val label = nativeString("Side answer")
                             ChatBubbleContainer(
                               user = false,
