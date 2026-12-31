@@ -983,6 +983,70 @@ describe("history guard compaction at the request boundary", () => {
     expect(Math.min(...stepsBetween)).toBeGreaterThanOrEqual(6);
   });
 
+  it("leaves earlier photos out instead of summarizing a chat that still fits", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const photo = (turn: number) => `T${turn}E${"A".repeat(39_996)}`;
+    const cutAt: number[] = [];
+    let earlier: string[] = [];
+    for (let turn = 0; turn < 24; turn++) {
+      const history = await open(scope, limits);
+      await history.appendMessageAsync({
+        role: "user",
+        content: [
+          { type: "text", text: `Photo number ${turn}` },
+          { type: "image", data: photo(turn), mimeType: "image/jpeg" },
+        ],
+        timestamp: 10 + turn,
+      });
+      const prepare = async () => {
+        const reopened = await open(scope, limits);
+        const f = await fixture({
+          history: reopened,
+          initialHistoryGuard: true,
+          model: imageModel,
+          contextTokenBudget: 128_000,
+          settingsManager: settings(),
+        });
+        f.session.agent.state.messages = reopened.buildSessionContext().messages;
+        const outcome = await f.prepareRequest(100).then(
+          () => "sent",
+          (error: unknown) => (error instanceof Error ? error.name : String(error)),
+        );
+        const messages = f.session.agent.state.messages.map((message) => JSON.stringify(message));
+        expect(completedCompactions(f.events)).toEqual([]);
+        f.session.dispose();
+        return { outcome, messages };
+      };
+      let prepared = await prepare();
+      const cut = prepared.outcome === "RequestBoundaryCompactedSignal";
+      if (cut) {
+        cutAt.push(turn);
+        prepared = await prepare();
+      }
+      expect(prepared.outcome).toBe("sent");
+      expect(prepared.messages.join()).toContain(`T${turn}E`);
+      expect(prepared.messages.join()).toContain("Photo number 0");
+      if (!cut) {
+        expect(prepared.messages.slice(0, earlier.length)).toEqual(earlier);
+      }
+      earlier = prepared.messages;
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    expect(requests).toEqual([]);
+    expect(cutAt.length).toBeGreaterThan(1);
+    const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
+    expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
+    expect(earlier.join()).not.toContain("T0E");
+    const kept = JSON.stringify((await SessionManager.openAsync(scope)).getEntries());
+    expect(Array.from({ length: 24 }, (_, turn) => kept.includes(photo(turn)))).not.toContain(
+      false,
+    );
+  });
+
   it("sends unseen images with a later message that has images of its own", async () => {
     const limits = { maxBytes: 262_144, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
