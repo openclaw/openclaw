@@ -612,13 +612,15 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const dispatchSpans = createRpcDispatchSpans();
-      const traceRoute = sdkPreloaded ? "external" : traceRouteKey(traceUrl, headers);
-      if (previousTraceRoute !== traceRoute) {
-        for (const key of interruptedChannelTurns.keys()) {
-          interruptedChannelTurns.set(key, undefined);
+      if (tracesActive) {
+        const traceRoute = sdkPreloaded ? "external" : traceRouteKey(traceUrl, headers);
+        if (previousTraceRoute !== traceRoute) {
+          for (const key of interruptedChannelTurns.keys()) {
+            interruptedChannelTurns.set(key, undefined);
+          }
+          previousTraceRoute = traceRoute;
         }
       }
-      previousTraceRoute = traceRoute;
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
         dispatchSpans,
         interruptedChannelTurns,

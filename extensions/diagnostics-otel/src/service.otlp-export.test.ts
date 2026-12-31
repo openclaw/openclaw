@@ -1212,11 +1212,12 @@ test.each(["before", "after"] as const)(
     });
     const next = createOtelContext(endpoint, { traces: true, flushIntervalMs: 2000 });
     next.config.diagnostics!.otel!.headers = { "X-Two": "b", "x-one": "a" };
+    const metricsOnly = createOtelContext(endpoint, { metrics: true });
     await sendOtelChannelReply("telegram", "late", {
       when,
       run: async () => {
         await service.stop?.(ctx);
-        await service.start(ctx);
+        await service.start(metricsOnly);
         process.env.OTEL_EXPORTER_OTLP_HEADERS = "x-four=d,x-three=c,x-one=ignored";
         await service.start(next);
       },
@@ -1257,12 +1258,19 @@ test.each(["endpoint", "header"] as const)(
         ctx.config.diagnostics!.otel!.headers = { "x-one": "a" };
       },
     });
-    await sendOtelChannelReply("telegram", "late", {
-      when: "after",
-      run: () => service.start(next),
-    });
+    const remote = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`);
+    await runWithDiagnosticTraceContext(remote, () =>
+      sendOtelChannelReply("telegram", "late", {
+        when: "after",
+        run: () => service.start(next),
+      }),
+    );
     await service.stop?.(next);
-    expect(first.capturedSpans[0]?.name).toBe("openclaw.message.processed");
+    expect(first.capturedSpans[0]).toMatchObject({
+      name: "openclaw.message.processed",
+      traceId: TRACE_ID,
+      parentSpanId: SPAN_ID,
+    });
     expect(
       second.capturedSpans.filter((span) => span.name === "openclaw.message.delivery"),
     ).toMatchObject([

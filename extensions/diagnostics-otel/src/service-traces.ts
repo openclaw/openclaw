@@ -209,6 +209,14 @@ export function createDiagnosticsTraceRuntime(
     if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.parentKind) {
       return undefined;
     }
+    if (
+      traceContext.spanId &&
+      interruptedChannelTurns.has(
+        retainedTrustedSpanContextKey(traceContext.traceId, traceContext.spanId),
+      )
+    ) {
+      return undefined;
+    }
     return contextForTraceContext({
       ...traceContext,
       spanId: traceContext.parentSpanId,
