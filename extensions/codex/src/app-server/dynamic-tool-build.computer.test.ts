@@ -109,75 +109,85 @@ const computerUse = {
   features: { recording: false, agentCursor: false, multiDisplay: false },
 };
 
-it.each(["paired", "gateway", "v1", "missing", "denied", "scoped", "text", "excluded"])(
-  "publishes the initial computer action enum through the Codex host: %s",
-  async (kind) => {
-    if (kind === "gateway") {
-      gateway = { configured: true, available: false, computerUse };
-    } else if (kind !== "missing") {
-      nodes.push({
-        nodeId: "synthetic-desktop",
-        connected: true,
-        commands: ["computer.act", "screen.snapshot"],
-        ...(kind === "v1" ? {} : { computerUse }),
-      });
-    }
-    params.model = createCodexTestModel("codex", kind === "text" ? ["text"] : ["text", "image"]);
-    if (kind === "scoped") {
-      params.toolsAllow = ["message"];
-    }
-    params.config = {
-      gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
-      tools: {
-        codeMode: false,
-        toolSearch: false,
-        ...(kind === "denied" ? { deny: ["computer"] } : {}),
-      },
-    };
-    await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
-    const options = {
-      sandbox: null,
-      pluginConfig: kind === "excluded" ? { codexDynamicToolsExclude: ["computer"] } : {},
-    };
-    const tools = await buildDynamicToolsForTest(params, workspaceDir, options);
-    const registeredTools = await buildDynamicToolsForTest(params, workspaceDir, {
-      ...options,
-      ignoreDisableMessageTool: true,
-      ignoreRuntimePlan: true,
+it.each([
+  "paired",
+  "gateway",
+  "v1",
+  "missing",
+  "denied",
+  "scoped",
+  "text",
+  "excluded",
+  "no-actions",
+])("publishes the initial computer action enum through the Codex host: %s", async (kind) => {
+  if (kind === "gateway") {
+    gateway = { configured: true, available: false, computerUse };
+  } else if (kind !== "missing") {
+    nodes.push({
+      nodeId: "synthetic-desktop",
+      connected: true,
+      commands: ["computer.act", "screen.snapshot"],
+      ...(kind === "v1" ? {} : { computerUse }),
     });
-    const { specs } = createBridge(tools, { registeredTools, loading: "direct" });
-    const registered = flattenCodexDynamicToolFunctions(specs).find(
-      (tool) => tool.name === "computer",
-    );
-    const runtime = tools.find((tool) => tool.name === "computer");
-    if (["denied", "scoped", "text", "excluded"].includes(kind)) {
-      expect(runtime).toBeUndefined();
-      expect(registered).toBeUndefined();
-      expect(discovery).toEqual([]);
-      return;
-    }
-    const expected = [
-      "screenshot",
-      "left_click",
-      "right_click",
-      "middle_click",
-      "double_click",
-      "triple_click",
-      "mouse_move",
-      "left_click_drag",
-      "left_mouse_down",
-      "left_mouse_up",
-      "scroll",
-      "type",
-      "key",
-      "hold_key",
-      "wait",
-      ...(kind === "paired" || kind === "gateway" ? v2Actions : []),
-      "take_control",
-    ];
-    for (const schema of [runtime?.parameters, registered?.inputSchema]) {
-      expect(schema).toHaveProperty("properties.action.enum", expected);
-    }
-    expect(discovery.toSorted()).toEqual(["computer.status", "node.list"]);
-  },
-);
+  }
+  params.model = createCodexTestModel("codex", kind === "text" ? ["text"] : ["text", "image"]);
+  if (kind === "scoped") {
+    params.toolsAllow = ["message"];
+  }
+  params.config = {
+    gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
+    tools: {
+      codeMode: false,
+      toolSearch: false,
+      ...(kind === "denied" ? { deny: ["computer"] } : {}),
+      ...(kind === "no-actions"
+        ? { gatewayPolicy: { allow: ["computer"], actions: { computer: [] } } }
+        : {}),
+    },
+  };
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const options = {
+    sandbox: null,
+    pluginConfig: kind === "excluded" ? { codexDynamicToolsExclude: ["computer"] } : {},
+  };
+  const tools = await buildDynamicToolsForTest(params, workspaceDir, options);
+  const registeredTools = await buildDynamicToolsForTest(params, workspaceDir, {
+    ...options,
+    ignoreDisableMessageTool: true,
+    ignoreRuntimePlan: true,
+  });
+  const { specs } = createBridge(tools, { registeredTools, loading: "direct" });
+  const registered = flattenCodexDynamicToolFunctions(specs).find(
+    (tool) => tool.name === "computer",
+  );
+  const runtime = tools.find((tool) => tool.name === "computer");
+  if (["denied", "scoped", "text", "excluded", "no-actions"].includes(kind)) {
+    expect(runtime).toBeUndefined();
+    expect(registered).toBeUndefined();
+    expect(discovery).toEqual([]);
+    return;
+  }
+  const expected = [
+    "screenshot",
+    "left_click",
+    "right_click",
+    "middle_click",
+    "double_click",
+    "triple_click",
+    "mouse_move",
+    "left_click_drag",
+    "left_mouse_down",
+    "left_mouse_up",
+    "scroll",
+    "type",
+    "key",
+    "hold_key",
+    "wait",
+    ...(kind === "paired" || kind === "gateway" ? v2Actions : []),
+    "take_control",
+  ];
+  for (const schema of [runtime?.parameters, registered?.inputSchema]) {
+    expect(schema).toHaveProperty("properties.action.enum", expected);
+  }
+  expect(discovery.toSorted()).toEqual(["computer.status", "node.list"]);
+});

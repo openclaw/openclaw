@@ -82,7 +82,7 @@ function narrowActions(
   };
 }
 
-export function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
+function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
   return policy.allow.some((entry) => normalizeToolPolicyName(entry) === name);
 }
 
@@ -94,6 +94,15 @@ export function isGatewayToolAllowedWithoutAction(
   const policy = config?.tools?.gatewayPolicy;
   const name = normalizeToolPolicyName(toolName);
   return !policy || (toolAllowed(policy, name) && policyActions(policy, name) === undefined);
+}
+
+export function isGatewayToolAllowedWithActions(
+  toolName: string,
+  config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
+): boolean {
+  const policy = config?.tools?.gatewayPolicy;
+  const name = normalizeToolPolicyName(toolName);
+  return !policy || (toolAllowed(policy, name) && Boolean(policyActions(policy, name)?.length));
 }
 
 function gatewayPolicyDenial(reason: string): ToolAuthorizationError {
