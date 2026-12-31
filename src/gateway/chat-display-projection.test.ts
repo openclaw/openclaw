@@ -14,7 +14,10 @@ import {
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
-import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
+import {
+  augmentChatHistoryWithCanvasBlocks,
+  withoutWebSourcePreview,
+} from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessage,
   projectChatDisplayMessages,
@@ -1279,4 +1282,67 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(JSON.stringify(projected)).not.toContain("PRIVATE_");
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
+});
+
+describe("web source previews in chat history", () => {
+  const fetchStamp = { untrusted: true, source: "web_fetch", wrapped: true, provider: "local" };
+  const fetchDetails = {
+    status: 200,
+    url: "https://example.com/guide",
+    finalUrl: "https://example.com/guide",
+    title: "Guide",
+    text: "Route details",
+    extractor: "readability",
+    externalContent: fetchStamp,
+  };
+
+  it("keeps the fields released apps read for web_fetch and web_search", () => {
+    const searchStamp = { untrusted: true, source: "web_search", wrapped: true };
+    const [fetched, searched] = sanitizeChatHistoryMessages([
+      {
+        role: "toolResult",
+        toolCallId: "fetch-1",
+        toolName: "web_fetch",
+        content: [text("Guide")],
+        details: fetchDetails,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "search-1",
+        toolName: "web_search",
+        content: [text("results")],
+        details: {
+          kind: "results",
+          provider: "brave",
+          results: [{ url: "https://example.com/a", title: "A", snippet: "First" }],
+          externalContent: searchStamp,
+        },
+      },
+    ]);
+    expect(fetched).toMatchObject({
+      details: {
+        externalContent: fetchStamp,
+        status: 200,
+        url: fetchDetails.url,
+        finalUrl: fetchDetails.finalUrl,
+        title: "Guide",
+        text: "Route details",
+      },
+    });
+    expect(searched).toMatchObject({
+      details: {
+        externalContent: searchStamp,
+        kind: "results",
+        results: [{ url: "https://example.com/a", title: "A", snippet: "First" }],
+      },
+    });
+  });
+
+  it("drops the preview fields for model-facing history readers", () => {
+    expect(withoutWebSourcePreview({ ...fetchDetails, exitCode: 0 })).toEqual({
+      extractor: "readability",
+      exitCode: 0,
+    });
+    expect(withoutWebSourcePreview({ status: 200 })).toEqual({ status: 200 });
+  });
 });

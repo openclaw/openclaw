@@ -39,6 +39,112 @@ export function isToolResultHistoryBlockType(type: unknown): boolean {
   return typeof type === "string" && isToolResultContentType(type.trim());
 }
 
+function readPreviewUrl(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 2_048 ? value : undefined;
+}
+
+function readPreviewText(value: unknown, maxChars: number): string | undefined {
+  return typeof value === "string" ? truncateUtf16Safe(value, maxChars) : undefined;
+}
+
+const WEB_SOURCE_PREVIEW_KEYS = [
+  "externalContent",
+  "spill",
+  "kind",
+  "results",
+  "citations",
+  "status",
+  "url",
+  "finalUrl",
+  "title",
+  "text",
+] as const;
+
+export function withoutWebSourcePreview(details: unknown): unknown {
+  const record = readRecord(details);
+  if (!record || !readRecord(record.externalContent)) {
+    return details;
+  }
+  const rest = { ...record };
+  for (const key of WEB_SOURCE_PREVIEW_KEYS) {
+    delete rest[key];
+  }
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+function projectWebSourcePreview(
+  record: Record<string, unknown>,
+  maxChars: number,
+): { fields: Record<string, unknown>; truncated: boolean } | undefined {
+  const stamp = readRecord(record.externalContent);
+  const source = stamp?.source;
+  if (
+    stamp?.untrusted !== true ||
+    stamp.wrapped !== true ||
+    (source !== "web_fetch" && source !== "web_search")
+  ) {
+    return undefined;
+  }
+  const fields: Record<string, unknown> = {
+    externalContent: {
+      untrusted: true,
+      source,
+      wrapped: true,
+      ...(typeof stamp.provider === "string" && stamp.provider.length <= 64
+        ? { provider: stamp.provider }
+        : {}),
+    },
+  };
+  if (record.spill !== undefined) {
+    fields.spill = true;
+  }
+  if (source === "web_search") {
+    if (record.kind !== "results" && record.kind !== "answer") {
+      return { fields, truncated: false };
+    }
+    fields.kind = record.kind;
+    const rows = Array.isArray(record.results) ? record.results : [];
+    const citations = Array.isArray(record.citations) ? record.citations : [];
+    if (record.kind === "results") {
+      fields.results = rows.slice(0, 20).flatMap((value) => {
+        const row = readRecord(value);
+        const url = readPreviewUrl(row?.url);
+        return url
+          ? [
+              {
+                url,
+                ...(typeof row?.title === "string" ? { title: truncateUtf16Safe(row.title, 512) } : {}),
+                ...(typeof row?.snippet === "string"
+                  ? { snippet: truncateUtf16Safe(row.snippet, 1_024) }
+                  : {}),
+              },
+            ]
+          : [];
+      });
+    } else {
+      fields.citations = citations.slice(0, 20).flatMap((value) => {
+        const url = readPreviewUrl(readRecord(value)?.url ?? value);
+        return url ? [{ url }] : [];
+      });
+    }
+    return { fields, truncated: false };
+  }
+  const url = readPreviewUrl(record.url);
+  const finalUrl = readPreviewUrl(record.finalUrl);
+  if (typeof record.status !== "number" || !url || !finalUrl) {
+    return { fields, truncated: false };
+  }
+  const text = typeof record.text === "string" ? truncateChatHistoryText(record.text, maxChars) : undefined;
+  Object.assign(fields, {
+    status: record.status,
+    url,
+    finalUrl,
+    ...(typeof record.title === "string" ? { title: readPreviewText(record.title, 512) } : {}),
+    ...(text ? { text: text.text } : {}),
+  });
+  return { fields, truncated: text?.truncated ?? false };
+}
+
 export function projectToolResultDetails(
   details: unknown,
   maxChars: number,
@@ -98,6 +204,11 @@ export function projectToolResultDetails(
     };
   }
   let truncated = false;
+  const webPreview = projectWebSourcePreview(record, maxChars);
+  if (webPreview) {
+    Object.assign(projected, webPreview.fields);
+    truncated ||= webPreview.truncated;
+  }
   for (const key of ["exitCode", "durationMs"] as const) {
     const value = record[key];
     if (typeof value === "number" && Number.isFinite(value)) {
