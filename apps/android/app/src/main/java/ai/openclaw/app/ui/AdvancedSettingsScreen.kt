@@ -20,17 +20,22 @@ internal fun AdvancedSettingsScreen(
   onOpenTab: (Tab) -> Unit,
 ) {
   val desktopAvailable by viewModel.desktopObserveAvailable.collectAsState()
+  val connected by viewModel.isConnected.collectAsState()
+  val channels by viewModel.channelsState.collectAsState()
+  val channelIssues = channels.summary?.takeIf { summary -> connected && summary.channels.any { it.error != null } }
+  SettingsRefreshOnConnect(connected, viewModel::refreshChannels)
 
   @Composable
   fun Page(
     route: SettingsRoute,
     @DrawableRes icon: Int,
-  ) = SettingsRow(route.title.resolveNativeTextResource(), icon = ImageVector.vectorResource(icon), onClick = { onOpenRoute(route) })
+    value: String? = null,
+  ) = SettingsRow(route.title.resolveNativeTextResource(), icon = ImageVector.vectorResource(icon), value = value, onClick = { onOpenRoute(route) })
 
   SettingsPage(title = SettingsRoute.Advanced.title.resolveNativeTextResource(), onBack = onBack, maxWidth = 940.dp) {
     SettingsColumns {
       SettingsGroup(settingsGatewayName(viewModel)) {
-        Page(SettingsRoute.Channels, R.drawable.ic_symbol_forum)
+        Page(SettingsRoute.Channels, R.drawable.ic_symbol_forum, value = channelIssues?.let(::channelsSummaryText))
         Page(SettingsRoute.Health, R.drawable.ic_symbol_monitor_heart)
         SettingsRow(nativeString("Dashboard"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard), onClick = { onOpenTab(Tab.Dashboard) })
       }
