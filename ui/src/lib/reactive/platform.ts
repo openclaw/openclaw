@@ -4,11 +4,32 @@ import { createSharedObserver, listen } from "./listener.ts";
 type BooleanListener = (value: boolean) => void;
 type MediaSubscription = { media: MediaQueryList; readers: number };
 const mediaQueries = new WeakMap<Document, Map<string, MediaSubscription>>();
-const observeMedia = createSharedObserver<MediaQueryList, [boolean]>((media, deliver) =>
-  listen(media, "change", () => deliver(media.matches)),
+
+function createBooleanObserver<T extends EventTarget>(type: string, read: (target: T) => boolean) {
+  const subscribe = createSharedObserver<T, [boolean]>((target, deliver) =>
+    listen(target, type, () => deliver(read(target))),
+  );
+  return {
+    subscribe,
+    signal(target: T, initial: boolean | "current" = "current") {
+      const [value, setValue] = createSignal(initial === "current" ? read(target) : initial);
+      onSettled(() => {
+        const stop = subscribe(target, setValue);
+        setValue(read(target));
+        return stop;
+      });
+      return value;
+    },
+  };
+}
+
+const mediaChanges = createBooleanObserver("change", (media: MediaQueryList) => media.matches);
+const visibility = createBooleanObserver(
+  "visibilitychange",
+  (doc: Document) => doc.visibilityState !== "hidden",
 );
 
-export function createMediaQuerySource(query: string) {
+function retainMediaQuery(query: string) {
   const ownerDocument = document;
   const queries = mediaQueries.get(ownerDocument) ?? new Map<string, MediaSubscription>();
   let subscription = queries.get(query);
@@ -19,12 +40,7 @@ export function createMediaQuerySource(query: string) {
   }
   const current = subscription;
   current.readers += 1;
-  const stops = new Set<() => void>();
   onCleanup(() => {
-    for (const stop of stops) {
-      stop();
-    }
-    stops.clear();
     current.readers -= 1;
     if (current.readers === 0) {
       queries.delete(query);
@@ -33,10 +49,22 @@ export function createMediaQuerySource(query: string) {
       }
     }
   });
+  return current.media;
+}
+
+export function createMediaQuerySource(query: string) {
+  const media = retainMediaQuery(query);
+  const stops = new Set<() => void>();
+  onCleanup(() => {
+    for (const stop of stops) {
+      stop();
+    }
+    stops.clear();
+  });
   return {
-    read: () => current.media.matches,
+    read: () => media.matches,
     subscribe(listener: BooleanListener) {
-      const stop = observeMedia(current.media, listener);
+      const stop = mediaChanges.subscribe(media, listener);
       stops.add(stop);
       return () => {
         if (stops.delete(stop)) {
@@ -48,30 +76,11 @@ export function createMediaQuerySource(query: string) {
 }
 
 export function createMediaQuery(query: string, initial: boolean | "current" = false) {
-  const source = createMediaQuerySource(query);
-  const [matches, setMatches] = createSignal(initial === "current" ? source.read() : initial);
-  onSettled(() => {
-    const stop = source.subscribe(setMatches);
-    setMatches(source.read());
-    return stop;
-  });
-  return matches;
+  return mediaChanges.signal(retainMediaQuery(query), initial);
 }
 
-export const subscribeDocumentVisibility = createSharedObserver<Document, [boolean]>(
-  (ownerDocument, deliver) =>
-    listen(ownerDocument, "visibilitychange", () =>
-      deliver(ownerDocument.visibilityState !== "hidden"),
-    ),
-);
+export const subscribeDocumentVisibility = visibility.subscribe;
 
 export function createDocumentVisibility() {
-  const ownerDocument = document;
-  const [visible, setVisible] = createSignal(ownerDocument.visibilityState !== "hidden");
-  onSettled(() => {
-    const stop = subscribeDocumentVisibility(ownerDocument, setVisible);
-    setVisible(ownerDocument.visibilityState !== "hidden");
-    return stop;
-  });
-  return visible;
+  return visibility.signal(document);
 }

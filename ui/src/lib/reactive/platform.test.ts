@@ -70,6 +70,24 @@ it("can read the shared query immediately and catch a change before settlement",
   expect(matchMedia).toHaveBeenCalledOnce();
 });
 
+it("releases a current query disposed before its first subscription", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  const subscribe = vi.spyOn(media, "addEventListener");
+  const query = "(prefers-reduced-motion: reduce)";
+  const first = owned(() => createMediaQuery(query, "current"));
+  expect(first.value()).toBe(true);
+  first.dispose();
+  flush();
+  expect(subscribe).not.toHaveBeenCalled();
+  const next = owned(() => createMediaQuery(query, "current"));
+  flush();
+  expect(next.value()).toBe(true);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
+  expect(subscribe).toHaveBeenCalledOnce();
+});
+
 it("shares synchronous visibility events with reactive readers and independent registrations", () => {
   let state: DocumentVisibilityState = "hidden";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
