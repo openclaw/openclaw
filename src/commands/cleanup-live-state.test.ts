@@ -601,6 +601,60 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "finishes an enclosing workspace after removing the update installation",
+  async () => {
+    const { workspace } = await makeSelectedWorkspace();
+    const stateDir = path.join(workspace, "nested", ".openclaw");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const release = path.join(stateDir, "git-install");
+    await fs.mkdir(release, { recursive: true });
+    await fs.writeFile(configPath, JSON.stringify({ agents: { defaults: { workspace } } }));
+    await fs.writeFile(path.join(workspace, "notes.txt"), "selected");
+    await withEnvAsync(
+      { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath },
+      async () => {
+        const options = { all: true, yes: true, nonInteractive: true };
+        await uninstallCommand(quietRuntime(), { ...options, dryRun: true });
+        await fs.access(release);
+        await fs.access(configPath);
+        await uninstallCommand(quietRuntime(), options);
+      },
+    );
+    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "continues after an inaccessible workspace during update installation cleanup",
+  async () => {
+    const { state, workspace } = await makeSelectedWorkspace();
+    const parent = state.path("private");
+    const inaccessible = path.join(parent, "first");
+    await fs.mkdir(inaccessible, { recursive: true });
+    await writeWorkspacePair(state, inaccessible, workspace);
+    await state.writeText("git-install/installed", "release");
+    const runtime = quietRuntime();
+    await fs.chmod(parent, 0);
+    try {
+      await expect(runCleanup(true, runtime, true)).rejects.toMatchObject({
+        name: "ExitError",
+        code: 1,
+      });
+      await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(`Workspace cleanup incomplete: ${inaccessible}`),
+      );
+      await expect(fs.stat(state.statePath("git-install"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await fs.chmod(parent, 0o700);
+    }
+    await fs.access(inaccessible);
+  },
+);
+
 it("keeps the updated CLI available until external workspace cleanup finishes", async () => {
   const { state, workspace } = await makeSelectedWorkspace();
   await state.writeConfig({ agents: { defaults: { workspace } } });

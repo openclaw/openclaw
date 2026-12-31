@@ -182,7 +182,7 @@ async function uninstallSelected(
   }
 
   if (scopes.has("state") && cleanupPlan) {
-    const { workspaceDirs, env } = cleanupPlan;
+    const { workspaceDirs } = cleanupPlan;
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
@@ -194,12 +194,12 @@ async function uninstallSelected(
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),
         removeCompletionHooks: true,
-        beforeReleaseRemoval: scopes.has("workspace")
-          ? async (protectedPaths) => {
-              workspaceFailures = await removeWorkspaceDirs(workspaceDirs, runtime, {
-                env,
-                protectedPaths,
-              });
+        workspaceCleanup: scopes.has("workspace")
+          ? {
+              dirs: workspaceDirs,
+              complete: (failures) => {
+                workspaceFailures = failures;
+              },
             }
           : undefined,
       }),
