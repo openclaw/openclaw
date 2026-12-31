@@ -79,6 +79,14 @@ export function createCreatorModelScope(
       }
     },
     refresh: load,
+    resume() {
+      if (
+        !request.pending &&
+        (!report || !matchesFilters(report.query) || report.query.query !== currentQuery().query)
+      ) {
+        load();
+      }
+    },
     read() {
       if (!model) {
         return null;

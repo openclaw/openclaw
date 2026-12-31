@@ -333,6 +333,31 @@ it("clears old rows and lets the active scope settle once across picker, creator
   expect(usageCalls(request)).toHaveLength(beforeClear);
 });
 
+it("resumes a canceled comparison when clearing a search restores the previous report", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof report>>();
+  let comparisons = 0;
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    if (params?.query || (params?.creatorModel && ++comparisons === 1)) {
+      return pending.promise;
+    }
+    return report(params);
+  });
+  await pick(page.element, "shared, first");
+  const { filters } = page.read().callbacks;
+  filters.onQueryDraftChange("model:shared");
+  filters.onApplyQuery();
+  await page.updateComplete;
+  filters.onClearQuery();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  expect(comparisons).toBe(2);
+  pending.resolve(report());
+  await page.updateComplete;
+  expect(cells(page.element)).toEqual(["81"]);
+});
+
 it("reports a failed breakdown locally and recovers on the regular refresh", async () => {
   let outcome: "failed" | "partial" | "complete" | "denied" = "failed";
   let overviewRows = rows;
