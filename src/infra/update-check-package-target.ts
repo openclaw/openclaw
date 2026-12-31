@@ -92,12 +92,35 @@ function withFreshNpmMetadata(runCommand: NpmMetadataCommandRunner): NpmMetadata
     ) {
       return runCommand(argv, options);
     }
-    return withInstallWorkspace("openclaw-update-check-", (cache) =>
-      runCommand(argv, {
+    return withInstallWorkspace("openclaw-update-check-", async (cache) => {
+      const env: NodeJS.ProcessEnv = {
+        ...options.env,
+        npm_config_cache: cache,
+        NPM_CONFIG_CACHE: cache,
+      };
+      const startedAt = performance.now();
+      if (
+        argv[1] === "view" &&
+        !options.env?.npm_config_logs_dir &&
+        !options.env?.NPM_CONFIG_LOGS_DIR
+      ) {
+        const config = await runCommand(
+          [argv[0], "config", "get", "cache", "logs-dir", "--global"],
+          { ...options, timeoutMs: Math.min(5000, Math.ceil(options.timeoutMs / 2)) },
+        ).catch(() => undefined);
+        const settings = config?.code === 0 ? config.stdout : "";
+        const original = /^cache=(.+)$/mu.exec(settings)?.[1];
+        if (original && path.isAbsolute(original) && /^logs-dir=null$/mu.test(settings)) {
+          env.npm_config_logs_dir = path.join(original, "_logs");
+          env.NPM_CONFIG_LOGS_DIR = env.npm_config_logs_dir;
+        }
+      }
+      return runCommand(argv, {
         ...options,
-        env: { ...options.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
-      }),
-    );
+        timeoutMs: Math.max(1, options.timeoutMs - (performance.now() - startedAt)),
+        env,
+      });
+    });
   };
 }
 

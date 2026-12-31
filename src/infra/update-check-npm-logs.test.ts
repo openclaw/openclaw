@@ -17,34 +17,41 @@ vi.mock("./tmp-openclaw-dir.js", async (importOriginal) => {
   };
 });
 
-it("keeps existing logs and writes the failed update lookup to the configured npm log folder", async () => {
-  await withTestDir({ prefix: "openclaw-npm-logs-" }, async (dir) => {
-    const seeded = [1, 2, 3].map((day) => `2026-12-0${day}T00_00_00_000Z-debug-0.log`);
-    await Promise.all(seeded.map((name) => fs.writeFile(path.join(dir, name), "kept")));
-    await withEnvAsync(
-      {
-        npm_config_cache: path.join(dir, "cache"),
-        npm_config_fetch_retries: "0",
-        npm_config_logs_dir: dir,
-        npm_config_logs_max: "10",
-        npm_config_registry: "http://127.0.0.1:9",
-        npm_config_userconfig: path.join(dir, "npmrc"),
-      },
-      async () => {
-        const run = createNpmMetadataCommandRunner(resolveNodeNpm(process.execPath, process.env));
-        const result = await run?.(["npm", "view", "openclaw@latest"], { timeoutMs: 60_000 });
-        expect(result?.stderr).toContain("ECONNREFUSED");
-      },
-    );
-    const files = await fs.readdir(dir);
-    expect(files).toEqual(expect.arrayContaining(seeded));
-    const logs = files.filter((name) => name.endsWith(".log") && !seeded.includes(name));
-    const contents = await Promise.all(
-      logs.map((name) => fs.readFile(path.join(dir, name), "utf8")),
-    );
-    expect(contents.join("\n")).toContain("openclaw@latest");
-  });
-});
+it.each(["default", "configured"])(
+  "keeps the failed update lookup in the %s npm log folder",
+  async (mode) => {
+    await withTestDir({ prefix: "openclaw-npm-logs-" }, async (dir) => {
+      const cache = path.join(dir, "cache");
+      const logDir = mode === "default" ? path.join(cache, "_logs") : dir;
+      await fs.mkdir(logDir, { recursive: true });
+      const seeded = [1, 2, 3].map((day) => `2026-12-0${day}T00_00_00_000Z-debug-0.log`);
+      await Promise.all(seeded.map((name) => fs.writeFile(path.join(logDir, name), "kept")));
+      await withEnvAsync(
+        {
+          npm_config_cache: cache,
+          npm_config_fetch_retries: "0",
+          npm_config_logs_dir: mode === "default" ? undefined : dir,
+          NPM_CONFIG_LOGS_DIR: undefined,
+          npm_config_logs_max: "10",
+          npm_config_registry: "http://127.0.0.1:9",
+          npm_config_userconfig: path.join(dir, "npmrc"),
+        },
+        async () => {
+          const run = createNpmMetadataCommandRunner(resolveNodeNpm(process.execPath, process.env));
+          const result = await run?.(["npm", "view", "openclaw@latest"], { timeoutMs: 60_000 });
+          expect(result?.stderr).toContain("ECONNREFUSED");
+        },
+      );
+      const files = await fs.readdir(logDir);
+      expect(files).toEqual(expect.arrayContaining(seeded));
+      const logs = files.filter((name) => name.endsWith(".log") && !seeded.includes(name));
+      const contents = await Promise.all(
+        logs.map((name) => fs.readFile(path.join(logDir, name), "utf8")),
+      );
+      expect(contents.join("\n")).toContain("openclaw@latest");
+    });
+  },
+);
 
 it("keeps status checks out of a full custom npm log folder", async () => {
   await withTestDir({ prefix: "openclaw-npm-status-logs-" }, async (dir) => {
