@@ -248,7 +248,7 @@ it("prepares external auth from the published inventory after an index write wit
   }
 });
 
-it("reuses the synchronous discovery reader and sees in-process writes between passes", async () => {
+it("reuses the owned discovery reader and sees in-process writes between synchronous passes", async () => {
   const env = environment();
   const databasePath = await seed(env, index());
   const moduleUrl = (name: string) => new URL(name, import.meta.url).href;
@@ -257,17 +257,32 @@ it("reuses the synchronous discovery reader and sees in-process writes between p
     import { parentPort, workerData } from "node:worker_threads";
     import { openNodeSqliteDatabase } from ${JSON.stringify(moduleUrl("../infra/node-sqlite.ts"))};
     import { readSqliteReaderDiagnosticsForPath } from ${JSON.stringify(moduleUrl("../infra/sqlite-reader-lifecycle.ts"))};
-    import { closeRetainedOpenClawStateReadConnections } from ${JSON.stringify(moduleUrl("../state/openclaw-state-db-read-connection.ts"))};
+    import { closeRetainedOpenClawStateReadConnections, withOpenClawStateReadOnlyLocation } from ${JSON.stringify(moduleUrl("../state/openclaw-state-db-read-connection.ts"))};
     import { readPluginMetadataStateRowsSync } from ${JSON.stringify(moduleUrl("./installed-plugin-index-row.ts"))};
+    import { pluginMetadataReadOperations } from ${JSON.stringify(moduleUrl("./plugin-metadata-state.read.worker.ts"))};
     const pathname = workerData.databasePath;
-    const read = () => readPluginMetadataStateRowsSync(["plugins.bundledDiscovery"], { path: pathname })
+    const stateKeys = ["plugins.bundledDiscovery"];
+    const readSync = () => readPluginMetadataStateRowsSync(stateKeys, { path: pathname })
       .map((row) => ({ ...row }));
+    // Only the owned state reader joins shutdown. Compare every pass with the
+    // unpooled synchronous path; neither may miss a committed write.
+    const read = () => {
+      const rows = readSync();
+      const owned = withOpenClawStateReadOnlyLocation(
+        ({ db }) => pluginMetadataReadOperations["plugins.metadata.read"]({ stateKeys }, db).rows,
+        pathname, pathname, undefined, undefined, undefined, true,
+      );
+      assert.deepEqual(owned.map((row) => ({ ...row })), rows);
+      return rows;
+    };
     const connection = () => {
       const readers = readSqliteReaderDiagnosticsForPath(pathname).connections;
       assert.equal(readers.length, 1);
       return readers[0].connectionId;
     };
     try {
+      assert.deepEqual(readSync(), []);
+      assert.equal(readSqliteReaderDiagnosticsForPath(pathname).connectionCount, 0);
       assert.deepEqual(read(), []);
       const first = connection();
       assert.deepEqual(read(), []);
