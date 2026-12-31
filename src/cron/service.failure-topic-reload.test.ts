@@ -416,6 +416,20 @@ const cases: TopicCase[] = [
     destination: { to: "telegram:-1003333333333", accountId: "chat-account" },
   },
   {
+    name: "preserve an explicit topic clear when the mode switch removes the webhook URL",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { ...nestedWebhook.failureDestination, threadId: undefined },
+      },
+    },
+    config: { failureAlert: { channel: "telegram", to: b, threadId: 55 } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: b },
+    destination: { mode: "announce", threadId: undefined },
+    marker: true,
+  },
+  {
     name: "preserve a saved nested account clear when explicitly leaving webhook mode",
     initial: {
       delivery: {
@@ -460,7 +474,7 @@ const cases: TopicCase[] = [
     },
     config: failureRoutes,
     patch: { agentId: "next", failureAlert: { accountId: "chat-account" } },
-    expected: { to: b, threadId: 55, accountId: "chat-account" },
+    expected: { to: b, accountId: "chat-account" },
   },
   {
     name: "inherit the failure chat when an agent move changes the job alert transport",

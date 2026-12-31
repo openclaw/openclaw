@@ -209,7 +209,10 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
-        } else if (nextFd.to !== existingFd?.to) {
+        } else if (
+          nextFd.to !== existingFd?.to &&
+          (nextFd.threadId !== undefined || "to" in patchFd)
+        ) {
           delete nextFd.threadId;
         }
       }
