@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHttpServer, listenLoopback } from "../test/helpers/gateway-integration-fixtures.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture.js";
 import type { OpenClawConfig } from "./config/types.openclaw.js";
-import { acquireGatewayLock, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { readGatewayLockProcessNamespace } from "./infra/gateway-lock-payload.js";
+import { readGatewayLockProcessStartTime } from "./infra/gateway-lock-process.js";
+import { resolveGatewayLockPaths, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 
 vi.mock("./infra/gateway-lock.js", async (importOriginal) => ({
@@ -31,6 +33,7 @@ describe("Docker healthcheck", () => {
     });
     ({ probeDockerGatewayHealth } = await import("./docker-healthcheck.js"));
     vi.stubGlobal("fetch", fetch);
+    vi.stubEnv("NODE_OPTIONS", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
     vi.mocked(readActiveGatewayLockPort).mockResolvedValue(undefined);
     fetch.mockResolvedValue(new Response());
@@ -120,29 +123,80 @@ describe("Docker healthcheck", () => {
       selectHome(home, "work");
       vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19555");
       const stateDir = path.join(home, ".openclaw-rescue");
-      const lock = await acquireGatewayLock({
-        env: {
-          ...process.env,
-          OPENCLAW_PROFILE: "rescue",
-          OPENCLAW_STATE_DIR: stateDir,
-          OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-        },
-        allowInTests: true,
-        port: 19444,
-      });
-      try {
-        expect(lock).not.toBeNull();
-        vi.spyOn(fs, "readlink").mockResolvedValue("mnt:[1]");
-        fetch.mockImplementation(
-          async (url) =>
-            new Response(null, { status: url === "http://127.0.0.1:19444/healthz" ? 200 : 503 }),
-        );
-        await expect(probeDockerGatewayHealth()).resolves.toBe(false);
-        expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19555/healthz");
-      } finally {
-        await lock?.release();
-      }
+      const rescueEnv = {
+        ...process.env,
+        OPENCLAW_PROFILE: "rescue",
+        OPENCLAW_STATE_DIR: stateDir,
+      };
+      const { stateLockPath, configPath } = resolveGatewayLockPaths(rescueEnv);
+      await mkdir(path.dirname(stateLockPath), { recursive: true });
+      await writeFile(
+        stateLockPath,
+        JSON.stringify({
+          pid: process.pid,
+          createdAt: new Date().toISOString(),
+          configPath,
+          port: 19444,
+          startTime: readGatewayLockProcessStartTime(process.pid, process.platform, 1000),
+          processNamespace: readGatewayLockProcessNamespace(),
+        }),
+      );
+      const actual =
+        await vi.importActual<typeof import("./infra/gateway-lock.js")>("./infra/gateway-lock.js");
+      vi.mocked(readActiveGatewayLockPort).mockImplementation(actual.readActiveGatewayLockPort);
+      await expect(readActiveGatewayLockPort({ env: rescueEnv })).resolves.toBe(19444);
+      mockLaunch(["sh", "-c", "wait"]);
+      fetch.mockImplementation(
+        async (url) =>
+          new Response(null, { status: url === "http://127.0.0.1:19444/healthz" ? 200 : 503 }),
+      );
+      await expect(probeDockerGatewayHealth()).resolves.toBe(false);
+      expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19555/healthz");
     });
+  });
+
+  it.each([
+    { source: "env file", flags: ["--env-file=/app/launch.env"], options: undefined },
+    { source: "NODE_OPTIONS", flags: [], options: "--require=/app/preload.cjs" },
+  ])("prefers the original live lock for a launch with $source", async ({ flags, options }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("NODE_OPTIONS", options);
+    mockLaunch([
+      "node",
+      ...flags,
+      "openclaw.mjs",
+      "gateway",
+      "--profile",
+      "work",
+      "--port",
+      "19444",
+    ]);
+    vi.mocked(readActiveGatewayLockPort).mockImplementation(async (opts) =>
+      opts?.env?.OPENCLAW_PROFILE === "work" ? 41984 : 19444,
+    );
+    await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19444/healthz");
+  });
+
+  it("retains a trailing empty option value in the launch command", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mockLaunch([
+      "node",
+      "openclaw.mjs",
+      "gateway",
+      "--profile",
+      "work",
+      "--allow-unconfigured",
+      "--token",
+      "",
+    ]);
+    vi.mocked(readActiveGatewayLockPort).mockImplementation(async (options) =>
+      options?.env?.OPENCLAW_PROFILE === "work" ? 41984 : undefined,
+    );
+    await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:41984/healthz");
   });
 
   it("lets an explicit default command override an inherited profile", async () => {

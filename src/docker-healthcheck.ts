@@ -4,34 +4,52 @@ import { isGatewayRunInvocationArgv } from "./cli/gateway-run-argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { parseGatewayPortEnvValue, resolveGatewayPort } from "./config/paths.js";
 import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
-import { classifyOpenClawArgv, parseProcCmdline } from "./infra/gateway-process-argv.js";
+import { classifyOpenClawArgv } from "./infra/gateway-process-argv.js";
 import { isMainModule } from "./infra/is-main.js";
 import { pinConfigDir } from "./utils.js";
 
-async function applyContainerGatewayProfile() {
-  const init = parseProcCmdline((await fs.readFile("/proc/1/cmdline")).toString());
+async function readContainerGatewayPort(): Promise<number | undefined> {
+  const init = (await fs.readFile("/proc/1/cmdline")).toString().split("\0");
+  if (init.at(-1) === "") {
+    init.pop();
+  }
   const entry = init.indexOf("/app/docker-entrypoint.mjs");
   if (
     entry < 0 ||
     (await fs.readlink("/proc/1/ns/mnt")) !== (await fs.readlink("/proc/self/ns/mnt"))
   ) {
-    return;
+    return undefined;
   }
   const command = init.slice(entry + 1);
   const launch = classifyOpenClawArgv(command, { cwd: process.cwd() });
   if (launch.kind !== "openclaw" || launch.entryIndex === undefined) {
-    return;
+    return undefined;
   }
   const parsed = parseCliProfileArgs(["node", ...command.slice(launch.entryIndex)]);
-  if (parsed.ok && parsed.profile && isGatewayRunInvocationArgv(parsed.argv)) {
+  if (!parsed.ok || !parsed.profile || !isGatewayRunInvocationArgv(parsed.argv)) {
+    return undefined;
+  }
+  if (launch.entryIndex > 1 || process.env.NODE_OPTIONS) {
+    const originalPort = await readActiveGatewayLockPort({ env: process.env });
+    if (originalPort !== undefined) {
+      return originalPort;
+    }
+  }
+  const env = { ...process.env };
+  applyCliProfileEnv({ env, profile: parsed.profile });
+  const port = await readActiveGatewayLockPort({ env });
+  if (port !== undefined) {
     applyCliProfileEnv({ profile: parsed.profile });
     pinConfigDir();
   }
+  return port;
 }
 
 async function readLiveOrEnvPort(): Promise<number | null> {
   try {
-    const activePort = await readActiveGatewayLockPort({ env: process.env });
+    const activePort =
+      (await readContainerGatewayPort().catch(() => undefined)) ??
+      (await readActiveGatewayLockPort({ env: process.env }));
     if (activePort !== undefined) {
       return activePort;
     }
@@ -47,7 +65,6 @@ async function probeHttp(port: number): Promise<boolean> {
 
 export async function probeDockerGatewayHealth(): Promise<boolean> {
   try {
-    await applyContainerGatewayProfile().catch(() => undefined);
     const knownPort = await readLiveOrEnvPort();
     if (knownPort !== null) {
       try {
