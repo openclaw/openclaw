@@ -11072,6 +11072,8 @@ private fun parseToolActivityContent(
         nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,
         reviews = parseChatCommandReviews(obj["details"].asObjectOrNull()),
         createdAutomationId = if (resultBlock && !isChatToolError(obj)) parseCreatedAutomationId(name, obj["details"]) else null,
+        askedQuestions = if (isAskUserTool(displayCall.name)) parseAskedQuestions(displayCall.args) else emptyList(),
+        questionOutcome = if (resultBlock && (name.isEmpty() || isAskUserTool(name))) parseQuestionOutcome(obj["content"] ?: obj["result"] ?: obj["text"]) else null,
       ),
   )
 }

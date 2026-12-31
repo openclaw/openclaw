@@ -18,6 +18,7 @@ import ai.openclaw.app.chat.ChatSubagentCompletion
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -311,7 +312,7 @@ internal fun PreparedChatHistory.buildTimeline(
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             val work = span.workRowIndexes.map { rows[it] }
             val summary = if (work.all { it is ChatTimelineItem.ToolActivity }) toolGroupSummary(work.flatMap { (it as ChatTimelineItem.ToolActivity).tools }.map { it.activity }) else null
-            addAll(work.asReversed().flatMap { it.stoppedReviews() })
+            addAll(work.asReversed().flatMap { it.decisions(questions) })
             add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, summary, work))
           }
           rowIndex = span.start - 1
@@ -337,9 +338,9 @@ internal fun PreparedChatHistory.buildTimeline(
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
   val activity =
     projectToolActivity(sourceItems, pendingToolCalls)
+      .flatMap { it.decisions(questions) + it }
       .withDisplayOptions(display)
       .withLiveActivity()
-      .withAutomaticReviews()
       .withIncomingGroups()
       .withCatalogLimits()
   val items = listOfNotNull(permissionNotice) + activity
@@ -417,8 +418,27 @@ private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
     if (message?.catalogTruncated == true) listOf(ChatTimelineItem.CatalogLimit(message.id), item) else listOf(item)
   }
 
-/** A command stopped by its reviewer keeps that decision under the work it belongs to. */
-private fun List<ChatTimelineItem>.withAutomaticReviews(): List<ChatTimelineItem> = flatMap { it.stoppedReviews() + it }
+/** Stopped commands and finished questions stay under the work they belong to, even when it is folded. */
+private fun ChatTimelineItem.decisions(questions: List<ChatQuestionPrompt>): List<ChatTimelineItem> = finishedQuestions(questions) + stoppedReviews()
+
+/** The transcript keeps a finished question after the Gateway or the app forgets the live one. */
+private fun ChatTimelineItem.finishedQuestions(live: List<ChatQuestionPrompt>): List<ChatTimelineItem.QuestionPrompt> =
+  (this as? ChatTimelineItem.ToolActivity)
+    ?.tools
+    .orEmpty()
+    .mapNotNull { tool ->
+      val asked = tool.activity.askedQuestions.ifEmpty { return@mapNotNull null }
+      val outcome = tool.activity.questionOutcome ?: return@mapNotNull null
+      val runId = tool.key.removeSuffix(":${tool.activity.toolCallId}")
+      val shown =
+        live.any { prompt ->
+          (runId.isEmpty() || prompt.record.runId == null || prompt.record.runId == runId) &&
+            prompt.record.questions.map { it.questionId to it.question } == asked.map { it.questionId to it.question }
+        }
+      if (shown) return@mapNotNull null
+      val record = QuestionRecord(id = tool.key, questions = asked, createdAtMs = 0, expiresAtMs = 0, status = outcome.status, answers = outcome.answers)
+      ChatTimelineItem.QuestionPrompt(ChatQuestionPrompt(record, answeredLocally = true), inHistory = true)
+    }.asReversed()
 
 private fun ChatTimelineItem.stoppedReviews(): List<ChatTimelineItem.CommandReceipt> =
   (this as? ChatTimelineItem.ToolActivity)
@@ -938,6 +958,8 @@ private fun mergeToolActivity(
     durationMs = next.durationMs ?: previous.durationMs,
     catalogTruncated = next.catalogTruncated || previous.catalogTruncated,
     reviews = next.reviews.ifEmpty { previous.reviews },
+    askedQuestions = previous.askedQuestions.ifEmpty { next.askedQuestions },
+    questionOutcome = next.questionOutcome ?: previous.questionOutcome,
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )
