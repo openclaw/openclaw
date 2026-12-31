@@ -126,6 +126,23 @@ describe("fenced block streaming", () => {
     expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n" + left + right + "\nAfter");
   });
 
+  it("keeps a literal first command in an ordinary signed code example", async () => {
+    const { emit, subscription, chunks } = fenceHarness();
+    const parts = ["~~~", "pwd\nls [ab]*\n~~~"];
+    const message = {
+      ...textAssistant(""),
+      content: parts.map((text) => ({
+        type: "text" as const,
+        text,
+        textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: "same" }),
+      })),
+    };
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(parts.join("\n"));
+  });
+
   it.each(
     [false, true].flatMap((split) =>
       [
@@ -159,6 +176,7 @@ describe("fenced block streaming", () => {
     ["```", "ts", "const n = 1;"],
     ["~~~", "ts", "const n = 1;"],
     ["~~~", "xml", "<tool_call>{}</tool_call>"],
+    ["~~~", "sql", "SELECT 1;"],
     ["~~~", "text", "[Tool Result for ID example]\nliteral output"],
   ])(
     "keeps the language on a split %s opener with recovery off: %s",

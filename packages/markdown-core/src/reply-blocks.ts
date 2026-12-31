@@ -15,6 +15,7 @@ import { findFinalTagMatches } from "./final-tags.js";
 import { createInlineReplyTagReader, matchDeliveryAudioDirectiveEnd } from "./inline-reply-tags.js";
 import { findMarkdownCodeRegions } from "./markdown-code-regions.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
+import { isSilentReplyText } from "./reply-tokens.js";
 import { parseToolCallTagAt, TOOL_CALL_QUICK_RE } from "./tool-call-xml-transform.js";
 import { parseXmlTagAt } from "./xml-tag-at.js";
 
@@ -89,8 +90,7 @@ type ReplyBlockState = {
   fence?: FenceScanState;
 };
 
-const SPLIT_FENCE_LABEL =
-  /^(?:cpp|c\+\+|css|javascript|js|json|markdown|md|rust|rs|typescript|ts|xml|html|yaml|yml|text|txt|python|bash|sh)$/i;
+const SPLIT_FENCE_LABEL = /^[a-z][a-z0-9+#._-]*$/i;
 
 export function replyBlockSeparator(
   state: ReplyBlockState,
@@ -438,10 +438,16 @@ export function joinSelectedReplyBlocks<T>(
   const groups: string[] = [];
   let parts: string[] = [];
   let index = 0;
-  const joinGroup = () =>
-    joinReplyBlocks(parts, undefined, (at) =>
-      startsReplyItem(selected, index - parts.length + at, itemId),
-    );
+  const joinGroup = () => {
+    const startsItem = (at: number) => startsReplyItem(selected, index - parts.length + at, itemId);
+    if (parts.length > 1 && !parts.some((_, at) => at > 0 && startsItem(at))) {
+      const joined = parts.join("");
+      if (isSilentReplyText(joined)) {
+        return joined;
+      }
+    }
+    return joinReplyBlocks(parts, undefined, startsItem);
+  };
   const flush = () => {
     const group = joinGroup();
     groups.push(

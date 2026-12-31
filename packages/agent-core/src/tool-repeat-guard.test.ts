@@ -373,39 +373,117 @@ describe("agent loop repeat guard", () => {
     },
   );
 
-  it("keeps only genuine terminal IDs beside a repeat denial", async () => {
-    const terminal = {
-      ...makeTool("finish"),
-      execute: async () => ({ content: [], details: {}, terminate: true }),
-    };
-    const { agent, requests } = captureAgent([makeTool("read"), terminal], {}, [
-      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
-      [makeCall("read", "blocked"), makeCall("finish", "finished")],
-    ]);
-    const saved: AgentMessage[] = [];
-    agent.subscribe((event) => {
-      if (event.type === "message_end") {
-        saved.push(structuredClone(event.message));
-      }
-    });
-    const ids: string[] = [];
-    setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
-      ids.push(...terminalToolCallIds);
-      return false;
+  it.each([false, true])(
+    "keeps only genuine terminal IDs beside a repeat denial (hook=$0)",
+    async (hook) => {
+      const terminal = {
+        ...makeTool("finish"),
+        execute: async () => ({ content: [], details: {}, terminate: !hook }),
+      };
+      const { agent, requests } = captureAgent([makeTool("read"), terminal], {}, [
+        Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+        [makeCall("read", "blocked"), makeCall("finish", "finished")],
+      ]);
+      const saved: AgentMessage[] = [];
+      agent.subscribe((event) => {
+        if (event.type === "message_end") {
+          saved.push(structuredClone(event.message));
+        }
+      });
+      const ids: string[] = [];
+      setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
+        ids.push(...terminalToolCallIds);
+        return hook && requests.length === 2;
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      await agent.prompt("start");
+      expect(ids).toEqual(hook ? [] : ["finished"]);
+      expect(requests).toHaveLength(2);
+      expect(agent.state.messages.at(-1)).toMatchObject({ toolCallId: "finished", isError: false });
+      expect(saved).toEqual(agent.state.messages);
+      const restored = captureAgent([], {}, [answer]);
+      restored.agent.state.messages = saved;
+      await restored.agent.prompt(customPrompt);
+      expect(restored.requests).toHaveLength(1);
+      expect(restored.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: answer,
+      });
+    },
+  );
+
+  it("keeps recovery pending when a streamed terminal call precedes an independent result", async () => {
+    const executed: string[] = [];
+    const tools = [
+      makeTool("read", executed),
+      makeTool("inspect", executed),
+      {
+        ...makeTool("finish"),
+        execute: async () => ({ content: [], details: {}, terminate: true }),
+      },
+    ];
+    const calls = ["finish", "inspect"].map((name) =>
+      Object.assign(makeCall(name), { async: true as const }),
+    );
+    const stream = createAssistantMessageEventStream();
+    let index = 0;
+    const { agent } = captureAgent(tools, {
+      streamFn: () => {
+        if (++index === 1) {
+          return reply(
+            makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", String(i)))),
+          );
+        }
+        if (index === 2) {
+          return reply(makeAssistantMessage([makeCall("read", "denied")]));
+        }
+        startToolCalls(stream, calls);
+        finishMessageStream(stream, makeAssistantMessage(calls));
+        return stream;
+      },
+      prepareNextTurnWithContext: ({ toolResults }) =>
+        toolResults.some((row) => row.toolCallId === "inspect") ? { stop: true } : undefined,
     });
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
-    await agent.prompt("start");
-    expect(ids).toEqual(["finished"]);
-    expect(requests).toHaveLength(2);
-    expect(agent.state.messages.at(-1)).toMatchObject({ toolCallId: "finished", isError: false });
-    expect(saved).toEqual(agent.state.messages);
-    const restored = captureAgent([], {}, [answer]);
-    restored.agent.state.messages = saved;
-    await restored.agent.prompt(customPrompt);
-    expect(restored.requests).toHaveLength(1);
-    expect(restored.agent.state.messages.at(-1)).toMatchObject({
+    await agent.prompt("read");
+    expect(executed).toEqual([...Array<string>(19).fill("read"), "inspect"]);
+    const saved = agent.state.messages;
+    expect(saved.at(-2)).toMatchObject({ role: "toolResult" });
+    expect(saved.at(-1)).toMatchObject({
       role: "assistant",
-      content: answer,
+      openclawSplitAnswer: true,
+      endTurn: false,
+    });
+    for (const role of ["toolResult", "assistant"] as const) {
+      const copy = captureAgent(tools, {}, [[makeCall("read", "retry")], answer]);
+      copy.agent.state.messages = structuredClone(
+        role === "toolResult" ? saved.slice(0, -1) : saved,
+      );
+      await expect(copy.agent.continue()).rejects.toMatchObject({
+        role,
+        code: "openclaw_transcript_not_continuable",
+      });
+      expect(copy.requests).toHaveLength(0);
+      expect(executed.filter((name) => name === "read")).toHaveLength(19);
+    }
+  });
+
+  it("publishes adjacent fragments of one silent answer as hidden", async () => {
+    const signature = JSON.stringify({ v: 1, phase: "final_answer", id: "answer" });
+    const parts = ["NO_", "REPLY"].map((text) => ({
+      type: "text" as const,
+      text,
+      textSignature: signature,
+    }));
+    const { agent, events, requests } = captureAgent([makeTool("read")], {}, [
+      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+      [makeCall("read", "denied"), ...parts],
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("read");
+    expect(requests).toHaveLength(2);
+    expect(events.findLast((event) => event.type === "message_end")).toMatchObject({
+      message: { role: "assistant", display: false, content: parts },
     });
   });
 

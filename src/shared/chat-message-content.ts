@@ -422,18 +422,7 @@ function isSilentAssistantFromFacts(
       (block.phase ?? (explicit ? undefined : phase)) === "final_answer",
   );
   const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
-  const first = selected[0];
-  if (split && first && selected.length > 1) {
-    const start = blocks.indexOf(first);
-    if (
-      selected.every(
-        (block, index) =>
-          block.text != null && block.itemId === first.itemId && blocks[start + index] === block,
-      ) &&
-      isSilentReplyText(selected.map((block) => block.text).join(""))
-    ) {
-      return true;
-    }
+  if (split && selected.length > 1) {
     const assembled = joinSelectedReplyBlocks(
       blocks,
       selected,

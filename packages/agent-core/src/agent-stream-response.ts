@@ -143,7 +143,7 @@ export async function emitToolResultMessage(
     isError: boolean;
     resultContentSource?: ObservedToolResultContentSource;
   },
-  emit: AgentEventSink,
+  emit: AgentEventSink | undefined,
   recoveryPending?: boolean,
 ): Promise<ToolResultMessage> {
   const message = copyInternalToolResultState(
@@ -162,6 +162,10 @@ export async function emitToolResultMessage(
       finalized.resultContentSource,
     ),
   );
+  return emit ? publishToolResultMessage(message, emit) : message;
+}
+
+export async function publishToolResultMessage(message: ToolResultMessage, emit: AgentEventSink) {
   await emit({ type: "message_start", message });
   const event = { type: "message_end" as const, message };
   await emit(event);

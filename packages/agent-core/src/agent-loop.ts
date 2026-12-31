@@ -22,6 +22,7 @@ import {
 } from "./agent-loop-tool-execution.js";
 import {
   emitToolResultMessage,
+  publishToolResultMessage,
   emitToolExecutionStart,
   emitToolExecutionEnd,
   settleFailedAnswer,
@@ -407,9 +408,28 @@ async function runLoop(
       const batches = [...streamed.batches, ...(terminalToolBatch ? [terminalToolBatch] : [])];
       let executedToolBatch: ExecutedToolCallBatch | undefined;
       try {
-        executedToolBatch = batches.length
-          ? combineExecutedToolBatches(config, message, batches)
-          : undefined;
+        const deferred = toolRepeatState.recovery && terminalToolBatch?.messages.at(-1);
+        try {
+          executedToolBatch = batches.length
+            ? combineExecutedToolBatches(config, message, batches)
+            : undefined;
+        } finally {
+          if (deferred && terminalToolBatch) {
+            if (
+              executedToolBatch?.terminate &&
+              !executedToolBatch.fatal &&
+              !streamed.continuationRequired &&
+              !signal?.aborted
+            ) {
+              deferred.openclawRecoveryPending = false;
+            }
+            const published = await publishToolResultMessage(deferred, emit);
+            terminalToolBatch.messages[terminalToolBatch.messages.length - 1] = published;
+            if (executedToolBatch) {
+              executedToolBatch.messages[executedToolBatch.messages.length - 1] = published;
+            }
+          }
+        }
         if (streamed.commitAnswer && executedToolBatch?.fatal) {
           throw executedToolBatch.fatal.error;
         }
@@ -656,24 +676,15 @@ async function executeToolCallGroups(
 ): Promise<ExecutedToolCallBatch> {
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
-  let termination: ReturnType<typeof resolveToolBatchTermination> | undefined;
   const publish = async (finalized: FinalizedToolCallOutcome) => {
     const recovery = batch.config.toolRepeatState?.recovery;
     const denied = recovery && batch.repeatBlocks?.has(finalized.toolCall);
     if (!denied) {
       finalizedCalls.push(finalized);
     }
-    if (messages.length + 1 === toolCalls.length) {
-      termination = resolveToolBatchTermination(finalizedCalls);
-    }
-    const settled =
-      recovery &&
-      termination?.terminate &&
-      !batch.hasUnobservedAsyncToolResults &&
-      !fatal &&
-      !batch.signal?.aborted;
+    const defer = recovery && !batch.waitForPrevious && messages.length + 1 === toolCalls.length;
     messages.push(
-      await emitToolResultMessage(finalized, batch.emit, settled ? false : denied || undefined),
+      await emitToolResultMessage(finalized, defer ? undefined : batch.emit, denied || undefined),
     );
   };
   let steeringMessages: AgentMessage[] = [];
@@ -832,7 +843,7 @@ async function executeToolCallGroups(
   return {
     messages,
     steeringMessages,
-    ...(termination ?? resolveToolBatchTermination(finalizedCalls)),
+    ...resolveToolBatchTermination(finalizedCalls),
     ...(fatal ? { fatal } : {}),
   };
 }

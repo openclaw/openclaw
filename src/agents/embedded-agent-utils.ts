@@ -243,6 +243,7 @@ function prepareEmbeddedAssistantTextForPhase(
         sources = prepareBlocks(
           group.map((item) => item.text),
           (at) => startsItem(start + at),
+          !splitBlocks && part.phase === "final_answer",
         );
       }
       part.text = prepareText(
@@ -298,6 +299,7 @@ export function prepareAssistantVisibleText(
   prepareBlocks?: (
     blocks: readonly string[],
     startsItem: (index: number) => boolean,
+    ordinaryFinal: boolean,
   ) => readonly string[],
 ): () => string {
   return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText, prepareBlocks);

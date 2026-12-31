@@ -82,11 +82,15 @@ function prepareDeliveryText(source: string): string {
 export function prepareDeliveryBlocks(
   blocks: readonly string[],
   startsItem?: (index: number) => boolean,
+  ordinaryFinal = false,
 ): readonly string[] {
   const markup = blocks.some((block) => block.includes("<") || block.includes("["));
-  const assembled = markup
-    ? assembleReplyBlocks(blocks, undefined, startsItem)
-    : assembleReplyFences(blocks, startsItem);
+  const assembled =
+    ordinaryFinal && blocks.some((block) => /[`~]$/.test(block))
+      ? assembleReplyFences(blocks, startsItem, "history")
+      : markup
+        ? assembleReplyBlocks(blocks, undefined, startsItem)
+        : assembleReplyFences(blocks, startsItem);
   if (!markup && assembled === blocks) {
     return blocks;
   }
