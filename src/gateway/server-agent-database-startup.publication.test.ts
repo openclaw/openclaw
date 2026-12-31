@@ -723,7 +723,7 @@ it.for(["before", "after"] as const)(
   },
 );
 
-it.for(["waiting", "restored", "ready"] as const)(
+it.for(["waiting", "rejected", "restored", "ready"] as const)(
   "settles %s chat metadata when startup loses admission after grace",
   async (state, { signal }) => {
     await withInheritedProjection(
@@ -738,9 +738,8 @@ it.for(["waiting", "restored", "ready"] as const)(
         snapshot,
       }) => {
         await releaseStartup();
-        const profileFailure = profile("first", state === "waiting").catch(
-          (error: unknown) => error,
-        );
+        const waiting = state === "waiting" || state === "rejected";
+        const profileFailure = profile("first", waiting).catch((error: unknown) => error);
         if (state === "restored") {
           await profile("observer");
           await nextEventLoopTurn();
@@ -766,7 +765,7 @@ it.for(["waiting", "restored", "ready"] as const)(
           } else {
             await nextEventLoopTurn();
           }
-          if (state === "waiting") {
+          if (waiting) {
             expect(result).toBeUndefined();
           } else {
             expect(snapshot("observer")).toBeDefined();
@@ -774,12 +773,14 @@ it.for(["waiting", "restored", "ready"] as const)(
             expect(result).toBe("published");
             await reading;
           }
-          beginShutdown();
+          if (state !== "rejected") {
+            beginShutdown();
+          }
           await releaseProjection();
           const failure = await profileFailure;
           expect(failure).toBeInstanceOf(Error);
           await nextEventLoopTurn();
-          if (state === "waiting") {
+          if (waiting) {
             expect(result).toBe(failure);
             await reading;
             expect(phases).toEqual(["failed"]);
