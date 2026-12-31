@@ -104,7 +104,7 @@ const notices = resolveGlobalSingleton(
                           ...notice,
                           visibleGatewayOwners: selected.flatMap((item) =>
                             item.changedSessionKey === notice.targetSessionKey
-                              ? [...item.owners]
+                              ? Array.from(item.owners)
                               : [],
                           ),
                         }),
