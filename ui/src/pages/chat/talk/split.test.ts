@@ -1038,3 +1038,32 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   expect(tracks).toHaveLength(2);
   expect(h.called("chat.send")).toBe(false);
 });
+
+it.each(["Let me check:", "**Checking.**", "Checking now! 🔍"])(
+  "keeps streaming the answer after clearing %s",
+  async (progress) => {
+    const h = harness();
+    await startStream(h, progress);
+    streamDelta(h, "");
+    streamDelta(h, "Step one. Step two. Step three.");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audios[0]?.played.length).toBeGreaterThan(0);
+    const audio = await finishPlayback(2);
+    expect(audio.played).toContain("Step one.");
+    h.answer("Step one. Step two. Step three.");
+    await finishPlayback();
+    await h.nextCapture.promise;
+  },
+);
+
+it("keeps two matching openings and withdraws just the third", async () => {
+  const h = harness();
+  await startStream(h, "Try again.\n\nTry again.\n\nTry again. Done. Tail");
+  await speechStarted.promise;
+  const audio = await finishPlayback(1);
+  expect(audio.played).toEqual(["Try again.", "Try again."]);
+  h.answer("Try again. Try again. Done. Tail.");
+  await finishPlayback(5);
+  expect(audio.played).toEqual(["Try again.", "Try again.", "Done.", "Tail."]);
+  await h.nextCapture.promise;
+});

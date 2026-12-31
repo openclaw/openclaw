@@ -183,7 +183,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
             break;
           }
         }
-        for (const item of queued.splice(Math.min(leading, start), start)) {
+        for (const item of queued.splice(leading, start)) {
           item.withdraw.abort();
         }
         for (const item of queued.splice(kept)) {
@@ -213,7 +213,12 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         committed = streamed;
         return;
       }
-      if (committed && !/[\p{Sentence_Terminal}…]["'”’)]*$/u.test(committed)) {
+      if (
+        committed &&
+        !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\uFE0F]*$/u.test(
+          committed,
+        )
+      ) {
         return;
       }
       streamed = committed ? `${committed}\n\n${text}` : text;
