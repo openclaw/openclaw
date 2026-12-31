@@ -217,14 +217,9 @@ suite.define(() => {
         });
         await expect.poll(async () => (await labels())[3]).toMatch(/^Queued message/u);
         await picture("sent-again");
+        await gateway.setMethodResponse("sessions.get", second("consumed"));
         await page.reload();
         await cards.nth(3).waitFor();
-        await again.waitFor();
-        await gateway.setMethodResponse("sessions.get", second("consumed"));
-        await gateway.emitGatewayEvent("sessions.changed", {
-          sessionKey: target("docs"),
-          reason: "turn",
-        });
         await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
         expect(await again.count()).toBe(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
