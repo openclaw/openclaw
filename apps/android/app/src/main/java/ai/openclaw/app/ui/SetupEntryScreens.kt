@@ -242,7 +242,7 @@ internal fun SetupCodeScreen(
     },
   ) {
     ConnectField(label = nativeString("Text below the QR code"), value = code, onValueChange = onCodeChange, secret = true, modifier = Modifier.testTag("setup-code"))
-    ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
+    Row { ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste)) }
     rejection?.let { ConnectError((it.text ?: setupCodeNotAccepted).resolveNativeText()) }
   }
 }
