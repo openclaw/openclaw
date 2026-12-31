@@ -133,25 +133,27 @@ private fun ColumnScope.StepList(
   LaunchedEffect(list) {
     snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, hasMore) -> if (scrolling) following = !hasMore }
   }
-  LaunchedEffect(steps.size, live) { if (live && following) list.scrollToItem(steps.size) }
+  LaunchedEffect(steps.size, live) { if (live && following) list.scrollToItem(steps.lastIndex + if (steps.any { it is ChatActivityStep.Tool }) 1 else 0) }
   LazyColumn(
     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
     state = list,
     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
   ) {
-    item(key = "count") {
-      val count = steps.count { it is ChatActivityStep.Tool }
-      Text(
-        if (count == 1) nativeString("1 step") else nativeString("\$count steps", count),
-        Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
-        color = ClawTheme.colors.textMuted,
-      )
+    val count = steps.count { it is ChatActivityStep.Tool }
+    if (count > 0) {
+      item(key = "count") {
+        Text(
+          if (count == 1) nativeString("1 step") else nativeString("\$count steps", count),
+          Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+          style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
+          color = ClawTheme.colors.textMuted,
+        )
+      }
     }
     itemsIndexed(steps, key = { index, step -> "$index:${step.key}" }) { index, step ->
       when (step) {
         is ChatActivityStep.Tool -> StepRow(step, connected = index < steps.lastIndex) { onOpen(step.key) }
-        is ChatActivityStep.Note -> Text(step.text, Modifier.padding(start = 56.dp, top = 10.dp, end = 16.dp, bottom = 12.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted)
+        is ChatActivityStep.Note -> SelectionContainer { Text(step.text, Modifier.padding(start = 56.dp, top = 10.dp, end = 16.dp, bottom = 12.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted) }
       }
     }
   }
