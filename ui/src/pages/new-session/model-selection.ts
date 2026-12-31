@@ -107,7 +107,7 @@ export abstract class NewSessionModelSelection {
 
   private selectionOrigin: "none" | "restored" | "explicit" = "none";
   protected fastModeSelected = false;
-  protected thinkingDraftOnly = false;
+  protected modelChosen = false;
   protected selectionGeneration = 0;
   protected restoringPreference = false;
   protected pendingDraftSelection: DurableDraftModelSelection | undefined;
@@ -143,10 +143,9 @@ export abstract class NewSessionModelSelection {
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
-    this.thinkingDraftOnly ||= this.holdsSavedModel();
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    if (!this.thinkingDraftOnly) {
+    if (!this.holdsSavedModel()) {
       this.persistSelection();
     }
     this.onDraftSelectionChange?.();
@@ -185,7 +184,7 @@ export abstract class NewSessionModelSelection {
     this.cyberAccessProgram = undefined;
     this.selectionOrigin = "none";
     this.fastModeSelected = false;
-    this.thinkingDraftOnly = false;
+    this.modelChosen = false;
   }
 
   protected applyModelSelection(selection: ReturnType<typeof reconcileDraftModelSelection>) {
@@ -271,6 +270,10 @@ export abstract class NewSessionModelSelection {
     return { ...selection, fastMode: this.fastMode };
   }
 
+  protected get hasExplicitSelection() {
+    return this.selectionOrigin === "explicit";
+  }
+
   protected markExplicitSelection() {
     this.selectionOrigin = "explicit";
   }
@@ -284,7 +287,7 @@ export abstract class NewSessionModelSelection {
       this.fastModeSelected = false;
     }
     this.pendingDraftSelection = undefined;
-    this.thinkingDraftOnly = false;
+    this.modelChosen = false;
     this.selected = "";
     this.agentRuntime = undefined;
     this.thinkingLevel = "";
@@ -374,7 +377,6 @@ export abstract class NewSessionModelSelection {
       }
     }
     this.applyModelSelection(selection);
-    this.thinkingDraftOnly = false;
     this.markExplicitSelection();
     this.contextWindow = "";
     return { target, runtimeChanged };

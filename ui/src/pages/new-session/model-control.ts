@@ -74,6 +74,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
+  private savedModel: string | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -390,6 +391,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       initialModel: this.initialModel,
       initialModelPending: this.initialModelPending,
     });
+    this.savedModel =
+      this.modelDefaultsPolicy === "configured" ? undefined : options.preference?.model;
     this.pendingAgent = options.agent;
     this.pendingSelectionGeneration = selectionGeneration;
     this.applyPendingDraftSelection();
@@ -550,10 +553,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      settles,
+      settles && (this.modelChosen || !this.hasExplicitSelection),
     );
     if (settles) {
-      this.pendingPreference = { ...this.pendingPreference, model: this.selected };
+      this.pendingPreference = {
+        ...this.pendingPreference,
+        model: this.selected,
+        agentRuntime: this.agentRuntime,
+        thinkingLevel: this.thinkingLevel,
+      };
     }
     if (changed) {
       this.notify();
@@ -561,15 +569,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private hiddenSavedModel(): string | undefined {
-    return this.selected ? undefined : this.pendingPreference?.model;
+    return this.selected ? undefined : this.savedModel;
   }
 
   protected override holdsSavedModel(): boolean {
-    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
-      return !this.selected;
+    if (this.modelChosen) {
+      return false;
     }
-    const saved = this.pendingPreference?.model;
-    if (!saved || saved === this.selected) {
+    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
+      return true;
+    }
+    if (!this.savedModel || this.savedModel === this.selected) {
       return false;
     }
     return (
@@ -656,11 +666,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    const clearsHiddenModel =
-      !value && (this.thinkingDraftOnly || Boolean(this.hiddenSavedModel()));
-    this.pendingPreference = { ...this.pendingPreference, model: value };
+    const clearsHiddenModel = !value && Boolean(this.hiddenSavedModel());
+    this.modelChosen = true;
     if (!value) {
-      this.thinkingDraftOnly = false;
+      this.savedModel = undefined;
+      this.pendingPreference = { ...this.pendingPreference, model: "" };
     }
     if (change === false) {
       if (clearsHiddenModel) {
@@ -742,7 +752,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: this.thinkingDraftOnly || Boolean(this.hiddenSavedModel()),
+      defaultResetsHiddenModel: Boolean(this.hiddenSavedModel()),
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,

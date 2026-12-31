@@ -1315,8 +1315,10 @@ it("keeps the saved choice when Effort changes while the saved model is loading"
   const held = heldModel();
   await held.start();
   held.pick("low");
+  expect(held.control.thinkingLevel).toBe("low");
   held.load();
   held.pick("xhigh");
+  expect(held.control.thinkingLevel).toBe("xhigh");
   expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
 });
 
