@@ -427,6 +427,10 @@ async function reportControlUiHttpFailure(event) {
   } catch {}
 }
 
+// Remember only this build's missing bundles while this worker is running.
+// Reload must leave healthy files in the browser's HTTP cache available offline.
+const missingBundles = new Set();
+
 async function isRecoveryWindow(clientId) {
   try {
     const client = await self.clients.get(clientId);
@@ -439,14 +443,14 @@ async function isRecoveryWindow(clientId) {
   return false;
 }
 
-async function fetchControlUiRequest(event, cacheable) {
+async function fetchControlUiRequest(event, cacheable, pathname) {
   const { request, clientId } = event;
   try {
     // A recovery navigation can still hit an HTTP-cached 404 after the file is back.
     const refresh =
       cacheable &&
       request.cache === "default" &&
-      /\.(?:js|css)$/u.test(request.url) &&
+      missingBundles.has(pathname) &&
       clientId &&
       (await isRecoveryWindow(clientId));
     const response = refresh
@@ -456,6 +460,20 @@ async function fetchControlUiRequest(event, cacheable) {
           referrerPolicy: request.referrerPolicy,
         })
       : await fetch(request);
+    if (
+      cacheable &&
+      response.status === 404 &&
+      !response.redirected &&
+      /\.(?:js|css)$/u.test(pathname)
+    ) {
+      const path = pathname.slice(1);
+      const matches = (asset) => asset.path === path;
+      if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
+        missingBundles.add(pathname);
+      }
+    } else if (cacheable && response.ok) {
+      missingBundles.delete(pathname);
+    }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
     }
@@ -636,7 +654,7 @@ self.addEventListener("fetch", (event) => {
       permitsCache && event.request.cache !== "reload"
         ? await matchControlUiAsset(event.request, cacheable)
         : undefined;
-    return cached || fetchControlUiRequest(event, cacheable);
+    return cached || fetchControlUiRequest(event, cacheable, pathname);
   });
 });
 

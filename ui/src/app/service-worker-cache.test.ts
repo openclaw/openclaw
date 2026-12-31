@@ -230,6 +230,7 @@ describe("Control UI service worker HTTP recovery", () => {
   it.each([
     ["https://control.example/", "assets/app-AbCd1234.js"],
     ["https://control.example/openclaw/", "assets/chat-AbCd1234.css"],
+    ["https://control.example/", "assets/session-actions-AbCd1234.js"],
   ])("gets a fresh copy of %s%s for a recovery window only", async (scope, path) => {
     const worker = createFetchServiceWorker(scope, {
       clientUrl: scope + "logs?openclaw_mount_recovery=1",
@@ -245,8 +246,10 @@ describe("Control UI service worker HTTP recovery", () => {
           }),
     );
 
-    expect((await worker.dispatch({ ...request, clientId: "another-window" }))?.status).toBe(404);
-    expect(worker.fetch).toHaveBeenCalledOnce();
+    const ordinary = { ...request, clientId: "another-window" };
+    expect((await worker.dispatch(ordinary))?.status).toBe(404);
+    expect((await worker.dispatch(ordinary))?.status).toBe(404);
+    expect(worker.fetch).toHaveBeenCalledTimes(2);
     expect(worker.cachePut).not.toHaveBeenCalled();
     expect(await (await worker.dispatch(request))?.text()).toBe("recovered");
     expect(worker.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url }), {
@@ -255,8 +258,33 @@ describe("Control UI service worker HTTP recovery", () => {
       referrerPolicy: "no-referrer",
     });
     expect(await (await worker.dispatch(request))?.text()).toBe("recovered");
-    expect(worker.fetch).toHaveBeenCalledTimes(2);
+    expect(worker.fetch).toHaveBeenCalledTimes(3);
     expect(worker.cachePut).toHaveBeenCalledOnce();
+  });
+
+  it("leaves usable HTTP cache entries alone before a miss and after recovery", async () => {
+    const worker = createFetchServiceWorker("https://control.example/", {
+      clientUrl: "https://control.example/debug?openclaw_mount_recovery=2",
+    });
+    const request = { url: worker.scope + "assets/app-AbCd1234.js" };
+    const cached = () => new Response("available", { headers: { "Cache-Control": "private" } });
+    worker.fetch
+      .mockResolvedValueOnce(cached())
+      .mockResolvedValueOnce(new Response("missing", { status: 404 }))
+      .mockResolvedValueOnce(cached())
+      .mockImplementation(async (_, options) => (options ? Response.error() : cached()));
+
+    expect(await (await worker.dispatch(request))?.text()).toBe("available");
+    expect((await worker.dispatch(request))?.status).toBe(404);
+    expect(await (await worker.dispatch(request))?.text()).toBe("available");
+    expect(await (await worker.dispatch(request))?.text()).toBe("available");
+    expect(worker.fetch.mock.calls.map(([, options]) => options?.cache)).toEqual([
+      undefined,
+      undefined,
+      "reload",
+      undefined,
+    ]);
+    expect(worker.cachePut).not.toHaveBeenCalled();
   });
 
   it("respects explicit cache modes and skips private and unrelated reads during recovery", async () => {
@@ -273,12 +301,15 @@ describe("Control UI service worker HTTP recovery", () => {
       { url: url + "?version=next" },
       { url: worker.scope + "assets/app.js" },
       { url: worker.scope + "assets/logo-AbCd1234.png" },
+      { url: worker.scope + "assets/unknown-AbCd1234.js" },
     ];
     worker.fetch.mockImplementation(async () => new Response("missing", { status: 404 }));
     for (const request of requests) {
-      expect((await worker.dispatch(request))?.status).toBe(404);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await worker.dispatch(request))?.status).toBe(404);
+      }
     }
-    expect(worker.fetch).toHaveBeenCalledTimes(requests.length);
+    expect(worker.fetch).toHaveBeenCalledTimes(2 * requests.length);
     expect(worker.fetch.mock.calls.every((call) => call.length === 1)).toBe(true);
     expect(worker.getClient).not.toHaveBeenCalled();
   });
@@ -286,11 +317,14 @@ describe("Control UI service worker HTTP recovery", () => {
   it("keeps the original request when the window closes during recovery", async () => {
     const worker = createFetchServiceWorker();
     const url = worker.scope + "assets/chat-AbCd1234.css";
+    worker.fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
+    await worker.dispatch({ url });
     worker.getClient.mockRejectedValueOnce(new Error("Window closed"));
     worker.fetch.mockResolvedValueOnce(new Response("available"));
 
     expect(await (await worker.dispatch({ url }))?.text()).toBe("available");
-    expect(worker.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url }));
+    expect(worker.getClient).toHaveBeenCalledOnce();
+    expect(worker.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url }));
   });
 
   it.each(["assets/app-AbCd1234.js", "fonts/custom.woff2?v=public-fixture"])(
