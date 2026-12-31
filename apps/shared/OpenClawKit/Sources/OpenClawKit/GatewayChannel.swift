@@ -102,6 +102,11 @@ public actor GatewayChannelActor {
     private var connectOptions: GatewayConnectOptions?
     private var helloFeatures: [String: ProtoAnyCodable]?
     private var disableFeatureCatalog = false
+    private var negotiatesFeatureCatalog: Bool {
+        self.connectOptions?.role == "operator" && self.connectOptions?.clientId == "openclaw-ios" &&
+            !self.disableFeatureCatalog
+    }
+
     private let disconnectHandler: (@Sendable (String, UInt64) async -> Void)?
     private let reconnectTLSFailureHandler: (@Sendable (GatewayTLSValidationError) async -> Void)?
 
@@ -664,7 +669,7 @@ public actor GatewayChannelActor {
         if role == "operator" {
             caps += ["presence-deltas", "health-summary", "question-form-message"]
         }
-        if options.clientId == "openclaw-ios", !self.disableFeatureCatalog {
+        if self.negotiatesFeatureCatalog {
             let capability = "hello-feature-catalog-v1"
             caps.append(capability)
             if let revision = self.helloFeatures?["catalogRevision"]?.stringValue {
@@ -1078,7 +1083,7 @@ extension GatewayChannelActor {
         }
         let payloadData = try self.encoder.encode(payload)
         let ok = try decoder.decode(HelloOk.self, from: payloadData)
-        if options.clientId == "openclaw-ios", !self.disableFeatureCatalog {
+        if self.negotiatesFeatureCatalog {
             self.helloFeatures = ok.features["catalogRevision"]?.stringValue?.isEmpty == false ? ok.features : nil
         }
         if let tick = ok.policy["tickIntervalMs"]?.doubleValue {
