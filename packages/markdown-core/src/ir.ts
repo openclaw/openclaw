@@ -1008,9 +1008,12 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         break;
       case "blockquote_close": {
         const blockquote = state.blockquoteStack.pop();
+        const start = blockquote?.start ?? 0;
+        const lastQuotedBlock = state.blocks.findLast((block) => block.start >= start);
         const end = Math.max(
-          blockquote?.start ?? 0,
+          start,
           state.text.endsWith("\n\n") ? state.text.length - 2 : state.text.length,
+          lastQuotedBlock?.end ?? 0,
           (state.collectedTables.at(-1)?.placeholderOffset ?? -1) + 1,
         );
         closeStyle(state, "blockquote", end);

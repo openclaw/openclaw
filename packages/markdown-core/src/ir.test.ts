@@ -125,6 +125,20 @@ it("records setext headings and thematic breaks without changing rendered bytes"
   ]);
 });
 
+it.each([
+  ["> Run:\n>\n> ```\n> npm i\n> ```\n\nafter", "Run:\n\nnpm i\n"],
+  ["> ```\n> npm i\n> ```", "npm i\n"],
+  ["> - Run:\n>\n>   ```\n>   npm i\n>   ```\n\nafter", "• Run:\n\nnpm i\n"],
+])("ends a quote with the code block it contains: %s", (source, quoted) => {
+  const { text, styles, blocks } = markdownToIR(source);
+  const quotes = [
+    ...styles.filter((span) => span.style === "blockquote"),
+    ...(blocks ?? []).filter((block) => block.kind === "blockquote"),
+  ];
+
+  expect(quotes.map(({ start, end }) => text.slice(start, end))).toEqual([quoted, quoted]);
+});
+
 it("retains zero-length blockquote ownership", () => {
   const ir = markdownToIR("> ***", { horizontalRuleText: "" });
 

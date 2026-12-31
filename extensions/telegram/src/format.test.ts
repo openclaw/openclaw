@@ -94,6 +94,14 @@ describe("Telegram formatting", () => {
     ],
     ['```bash\necho "hello"\n```', '<pre><code class="language-bash">echo "hello"\n</code></pre>'],
     [
+      "> Run:\n>\n> ```\n> npm i\n> ```\n\nRestart",
+      "<blockquote>Run:\n\n<pre><code>npm i\n</code></pre></blockquote>\nRestart",
+    ],
+    [
+      "> ```sh\n> npm i\n> ```",
+      '<blockquote><pre><code class="language-sh">npm i\n</code></pre></blockquote>',
+    ],
+    [
       "**start https://example.com** end",
       '<b>start <a href="https://example.com">https://example.com</a></b> end',
     ],
