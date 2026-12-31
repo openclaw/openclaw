@@ -2473,20 +2473,27 @@ fn register_handler(
                 && stock
                 && association
                 && was_quoted
-                && (command == registered
-                    || (registered.is_none()
-                        && types == mime
-                        && entry.keys("Desktop Entry")?.len() == 6
-                        && command
-                            .as_deref()
-                            .and_then(desktop_path)
-                            .is_some_and(|path| {
-                                product_image(&path, product)
-                                    || release_filename(&path, product).is_some()
-                            })))
                 && !custom_launch(&entry)?
             {
-                follow_router(true)?;
+                // A renamed image has the same quoting problem. Only its
+                // cache order can change here, never its path or command.
+                let legacy = registered.is_none()
+                    && types == mime
+                    && entry.keys("Desktop Entry")?.len() == 6
+                    && entry
+                        .value("Desktop Entry", "Terminal")
+                        .is_ok_and(|s| s.as_str() == "false")
+                    && command
+                        .as_deref()
+                        .and_then(desktop_path)
+                        .is_some_and(|path| {
+                            path.extension() == Some(OsStr::new("AppImage"))
+                                || path.file_name() == Some(name)
+                                || product_image(&path, product)
+                        });
+                if command == registered || legacy {
+                    follow_router(true)?;
+                }
             }
             return finish();
         };
