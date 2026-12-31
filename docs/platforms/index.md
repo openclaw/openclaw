@@ -37,7 +37,7 @@ WSL2 for the most Linux-compatible Gateway runtime.
 - Fly.io: [Fly.io](/install/fly)
 - GCP (Compute Engine): [GCP](/install/gcp)
 - Hetzner (Docker): [Hetzner](/install/hetzner)
-- Microsandbox (local and cloud microVMs): [Microsandbox](/install/microsandbox)
+- Microsandbox (microVM sandbox): [Microsandbox](/install/microsandbox)
 
 ## Common links
 
