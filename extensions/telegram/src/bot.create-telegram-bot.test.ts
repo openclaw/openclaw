@@ -1146,6 +1146,58 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it.each([
+    [0, 0],
+    [0, 1],
+    [1, 0],
+    [1, 1],
+  ])("album audio origin forward=%i caption=%i", async (forward, caption) => {
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockImplementation(async ({ ctx }) => ({
+        ...writeSavedPhoto(),
+        fileUniqueId: requireValue(ctx.message?.audio?.file_unique_id, "album audio ID"),
+        kind: "audio",
+        contentType: "audio/ogg",
+      }));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const handler = getMessageHandler();
+      for (const n of [0, 1]) {
+        await dispatchPrivateText(handler, {
+          updateId: 471 + n,
+          messageId: 471 + n,
+          text: "",
+          message: {
+            text: undefined,
+            media_group_id: "album",
+            caption: n === caption ? "listen" : undefined,
+            audio: {
+              file_id: `file-${n}`,
+              file_unique_id: `u-${n}`,
+              duration: 1,
+              mime_type: "audio/ogg",
+            },
+            ...(n === forward
+              ? { forward_origin: { type: "hidden_user", sender_user_name: "Origin", date: 501 } }
+              : {}),
+          },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(10000);
+      await vi.waitFor(() => expect(replySpy.mock.calls).toHaveLength(1), { timeout: 10000 });
+      const facts = replySpy.mock.calls[0]?.[0].media;
+      const labels = facts?.map((f) => (f.directUpload ? "direct" : f.source));
+      expect(resolveMedia).toHaveBeenCalledTimes(2);
+      expect(labels).toEqual(forward === 0 ? ["quote", "direct"] : ["direct", "quote"]);
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
   it("stop keeps an album together when it arrives between its photos", async () => {
     configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
     const resolveMedia = vi

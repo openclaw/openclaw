@@ -453,7 +453,10 @@ export async function buildTelegramInboundContextPayload(
   const currentMediaFacts = allMedia.map((media, index) => {
     const fact = toInboundMedia(media, index);
     if (media.kind === "audio" || media.contentType?.startsWith("audio/")) {
-      return media.forwardedMedia || (!hasMultiMessageBatch && msg.forward_origin)
+      // An album's caption can come from a different message than this attachment.
+      const fromPrimary =
+        !media.sourceMessageId || media.sourceMessageId === String(msg.message_id);
+      return media.forwardedMedia || (fromPrimary && !hasMultiMessageBatch && msg.forward_origin)
         ? { ...fact, source: "quote" as const, forwardedMedia: true as const }
         : { ...fact, directUpload: true as const };
     }
