@@ -126,6 +126,7 @@ class CronDeletionIdentityTest {
           models = emptyList(),
           connected = true,
           canEdit = true,
+          gatewayName = null,
           onSave = {},
           onReconnect = {},
           onDelete = { deleted.add(job.id) },
