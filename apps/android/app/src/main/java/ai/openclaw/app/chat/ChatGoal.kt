@@ -75,6 +75,15 @@ sealed interface ChatGoalAction {
   data object Resume : ChatGoalAction
 
   data object Delete : ChatGoalAction
+
+  /** Whether the saved goal already shows this change. */
+  fun isSavedIn(goal: ChatGoal?): Boolean =
+    when (this) {
+      is Edit -> goal?.objective == objective
+      Pause -> goal?.status == ChatGoalStatus.Paused
+      Resume -> goal?.status == ChatGoalStatus.Active
+      Delete -> goal == null
+    }
 }
 
 enum class ChatGoalChangeState { Sending, Checking, Unconfirmed, NotSaved, Rejected }
@@ -150,14 +159,7 @@ internal class ChatGoalChanges(
         val goal = readGoal(target)
         publish(target, goal, change.goalId)
         val current = goal?.takeIf { it.id == change.goalId }
-        val saved =
-          when (val action = change.action) {
-            is ChatGoalAction.Edit -> current?.objective == action.objective
-            ChatGoalAction.Pause -> current?.status == ChatGoalStatus.Paused
-            ChatGoalAction.Resume -> current?.status == ChatGoalStatus.Active
-            ChatGoalAction.Delete -> current == null
-          }
-        finish(target, checking, if (saved || current == null) null else ChatGoalChangeState.NotSaved)
+        finish(target, checking, if (current == null || change.action.isSavedIn(current)) null else ChatGoalChangeState.NotSaved)
       } catch (err: CancellationException) {
         finish(target, checking, ChatGoalChangeState.Unconfirmed)
         throw err
