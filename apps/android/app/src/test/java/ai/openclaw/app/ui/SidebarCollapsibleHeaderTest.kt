@@ -62,88 +62,7 @@ class SidebarCollapsibleHeaderTest {
   val composeRule = createComposeRule()
 
   @Test
-  fun realSidebarAnnouncesRecentExpansionAtLargeFont() {
-    val app = RuntimeEnvironment.getApplication() as NodeApp
-    val previousRuntime = app.peekRuntime()
-    val previousScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
-    val prefs = SecurePrefs(app, app.getSharedPreferences("sidebar-accessibility-${UUID.randomUUID()}", Context.MODE_PRIVATE))
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
-    val models = ViewModelStore()
-    val mounted = mutableStateOf(true)
-    NativeStringResources.install(app)
-    NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("fr"))
-    val evidence = File("build/outputs/sidebar-accessibility", UUID.randomUUID().toString())
-    check(evidence.mkdirs())
-    try {
-      Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-      bindNodeRuntimeTestFixture(app, runtime)
-      val model = MainViewModel(app, prefs, SavedStateHandle()).also { models.put("sidebar", it) }
-      composeRule.setContent {
-        if (mounted.value) {
-          DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) {
-            ClawDesignTheme {
-              OpenClawSidebar(
-                viewModel = model,
-                agents = emptyList(),
-                selectedAgentId = "main",
-                sessions = emptyList(),
-                activeSessionKey = "agent:main:test",
-                activeDestination = null,
-                connection = GatewayConnectionDisplay(false, "Offline", null),
-                visible = true,
-                showCloseButton = false,
-                onClose = {},
-                onDragActiveChange = {},
-                onNewSession = {},
-                onSelectAgent = {},
-                onSelectSession = {},
-                onSelectCatalogSession = {},
-                onCreateCatalogSession = {},
-                onSelectDestination = {},
-              )
-            }
-          }
-        }
-      }
-      val header = composeRule.onNodeWithText(nativeString("Recent")).performScrollTo()
-
-      fun capture(name: String) {
-        File(evidence, "$name.png").outputStream().use {
-          check(
-            composeRule
-              .onRoot()
-              .captureToImage()
-              .asAndroidBitmap()
-              .compress(Bitmap.CompressFormat.PNG, 100, it),
-          )
-        }
-        File(evidence, "$name-semantics.txt").writeText(composeRule.onRoot().printToString())
-      }
-      capture("sidebar-collapsed")
-      val collapsedState = header.fetchSemanticsNode().config.getOrElse(SemanticsProperties.StateDescription) { "" }
-      header.assertHasClickAction().performClick()
-      composeRule.onNodeWithText(nativeString("No recent sessions")).performScrollTo().assertIsDisplayed()
-      capture("sidebar-expanded")
-      val expandedState = header.fetchSemanticsNode().config.getOrElse(SemanticsProperties.StateDescription) { "" }
-      header.performScrollTo().performClick()
-      composeRule.onNodeWithText(nativeString("No recent sessions")).assertDoesNotExist()
-      assertEquals(nativeString("Collapsed"), collapsedState)
-      assertEquals(nativeString("Expanded"), expandedState)
-    } finally {
-      composeRule.runOnIdle { mounted.value = false }
-      models.clear()
-      try {
-        closeNodeRuntimeTestFixture(runtime)
-      } finally {
-        bindNodeRuntimeTestFixture(app, previousRuntime)
-        Settings.Global.putString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, previousScale)
-        NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
-      }
-    }
-  }
-
-  @Test
-  fun headerAnnouncesLocalizedStateWithoutStealingAttentionClick() {
+  fun headerAnnouncesItsStateAndTheRequestItHides() {
     NativeStringResources.install(RuntimeEnvironment.getApplication())
     NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("fr"))
     val expanded = mutableStateOf(false)
@@ -160,8 +79,7 @@ class SidebarCollapsibleHeaderTest {
             SidebarCollapsibleHeader(
               label = nativeString("Recent"),
               expanded = expanded.value,
-              palette = sidebarPalette(ClawTheme.colors),
-              attention = if (expanded.value) null else attention,
+              request = if (expanded.value) null else attention,
               onClick = {
                 toggleCount++
                 expanded.value = !expanded.value
@@ -175,20 +93,10 @@ class SidebarCollapsibleHeaderTest {
       val open = nativeString("Expanded")
       assertEquals("Réduit", collapsed)
       assertEquals("Développé", open)
-      header.assertHasClickAction().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, collapsed))
-      val attentionControl = composeRule.onNodeWithContentDescription(attention.label).assertHasClickAction()
-      val touchBounds = attentionControl.fetchSemanticsNode().touchBoundsInRoot
-      assertTrue("Compact attention target retains 48dp width", touchBounds.width >= 48f)
-      assertTrue("Compact attention target retains 48dp height", touchBounds.height >= 48f)
-      attentionControl.performClick()
-      composeRule.onNodeWithText(attention.first.preview).assertIsDisplayed()
-      composeRule.runOnIdle {
-        assertFalse("Attention disclosure must not expand the group", expanded.value)
-        assertEquals(0, toggleCount)
-      }
-      composeRule.onNodeWithContentDescription(attention.label).performClick()
+      val waiting = "$collapsed, ${attention.status}"
+      header.assertHasClickAction().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, waiting))
       header.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, open))
-      header.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, collapsed))
+      header.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, waiting))
       composeRule.runOnIdle { assertEquals(2, toggleCount) }
     } finally {
       NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())

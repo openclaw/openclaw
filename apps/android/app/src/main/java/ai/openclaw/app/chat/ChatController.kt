@@ -9165,6 +9165,7 @@ class ChatController internal constructor(
           ?.let { runCatching { json.decodeFromJsonElement<SessionObserverDigest>(it) }.getOrNull() },
       hasObserverDigestMetadata = "observerDigest" in obj,
       lastActivityAt = obj["lastActivityAt"].asLongOrNull(),
+      lastMessagePreview = obj.nonBlankString("lastMessagePreview"),
       inputTokens = obj["inputTokens"].asLongOrNull(),
       totalTokens = obj["totalTokens"].asLongOrNull(),
       hasTotalTokensMetadata = "totalTokens" in obj,
@@ -9759,6 +9760,7 @@ private fun sessionListParams(
   buildJsonObject {
     put("includeGlobal", JsonPrimitive(true))
     put("includeUnknown", JsonPrimitive(false))
+    put("includeLastMessage", JsonPrimitive(true))
     put("agentId", JsonPrimitive(ownerAgentId))
     if (limit != null) put("limit", JsonPrimitive(limit))
     if (offset != null) put("offset", JsonPrimitive(offset))
@@ -10626,6 +10628,10 @@ internal fun mergeChatSessionEntry(
     observerDigest = observerDigest,
     hasObserverDigestMetadata = existing.hasObserverDigestMetadata || next.hasObserverDigestMetadata,
     lastActivityAt = next.lastActivityAt ?: existing.lastActivityAt,
+    // A reset keeps the key but starts another conversation, so its old preview must not survive.
+    lastMessagePreview =
+      next.lastMessagePreview
+        ?: existing.lastMessagePreview.takeIf { next.sessionId == null || next.sessionId == existing.sessionId },
     inputTokens = if (replaceSessionUsage) next.inputTokens else existing.inputTokens,
     totalTokens =
       when {

@@ -26,6 +26,7 @@ import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawColorsForTheme
 import android.Manifest
 import android.annotation.SuppressLint
@@ -38,6 +39,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +59,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -531,7 +534,7 @@ class SidebarGatewayPickerTest {
           }
           composeRule.waitForIdle()
           val systemDark = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-          val palette = sidebarPalette(clawColorsForTheme(dark = mode.isDark(systemDark), family = family, accentArgb = accent))
+          val colors = clawColorsForTheme(dark = mode.isDark(systemDark), family = family, accentArgb = accent)
           val sheet = composeRule.onNodeWithTag("gateway-picker-sheet").captureToImage().toPixelMap()
           val row = gatewayItem(alpha).captureToImage().toPixelMap()
           val navigation =
@@ -540,12 +543,10 @@ class SidebarGatewayPickerTest {
               .assertIsSelected()
               .captureToImage()
               .toPixelMap()
-          val sidebar = composeRule.onNodeWithTag("gateway-proof").captureToImage().toPixelMap()
           if (family == AppearanceThemeFamily.Crt || family == AppearanceThemeFamily.Claw) {
             capture("palette-$family-$mode-${accent != null}", popup = true)
           }
-          assertEquals("Sheet background must match sidebar: $family/$mode/$accent", palette.background.toArgb(), sheet[0, 0].toArgb())
-          assertEquals("Sidebar background remains canonical: $family/$mode/$accent", palette.background.toArgb(), sidebar[0, sidebar.height / 2].toArgb())
+          assertEquals("The sheet is raised: $family/$mode/$accent", colors.surfaceRaised.toArgb(), sheet[0, 0].toArgb())
           // Compare actual rasterized owners, not float compositing against 8-bit pixels.
           assertEquals("Selected gateway must match sidebar selection: $family/$mode/$accent", navigation[navigation.width / 2, 4].toArgb(), row[row.width / 2, 4].toArgb())
           gatewayItem(alpha).assertIsSelected()
@@ -604,7 +605,7 @@ class SidebarGatewayPickerTest {
       .forEach { prefs.gatewayRegistry.remove(it.stableId) }
     showSidebarAndComposer()
     capture("empty-registry")
-    composeRule.onNodeWithText("Add Gateway").assertIsDisplayed().performClick()
+    composeRule.onNodeWithContentDescription("Add Gateway").assertIsDisplayed().performClick()
     composeRule.runOnIdle {
       assertNull(model.requestedSettingsRoute.value)
       assertTrue(model.gatewayAdditionRequest.value != null)
@@ -886,7 +887,7 @@ class SidebarGatewayPickerTest {
     gatewayItem(alpha).assertIsSelected()
     gatewayItem(beta).assertIsNotSelected()
     composeRule.runOnIdle { prefs.gatewayRegistry.remove(alpha.stableId) }
-    composeRule.onNodeWithText("Gateways").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar-gateway-control").assertContentDescriptionContains("Gateways", substring = true)
     // Removing the focused registration must not select the remaining saved entry.
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
@@ -1121,7 +1122,7 @@ class SidebarGatewayPickerTest {
                 Box(Modifier.fillMaxSize().testTag("gateway-proof")) { ShellScreen(viewModel = model) }
                 return@ClawDesignTheme
               }
-              Row(Modifier.fillMaxSize().testTag("gateway-proof")) {
+              Row(Modifier.fillMaxSize().background(ClawTheme.colors.surfaceRaised).testTag("gateway-proof")) {
                 Box(Modifier.width(300.dp)) {
                   OpenClawSidebar(
                     viewModel = model,
@@ -1132,10 +1133,11 @@ class SidebarGatewayPickerTest {
                     activeDestination = SidebarDestination.Home,
                     connection = connection,
                     visible = true,
-                    showCloseButton = false,
+                    modal = false,
                     onClose = {},
                     onDragActiveChange = {},
                     onNewSession = {},
+                    onOpenSearch = {},
                     onSelectAgent = {},
                     onSelectSession = {},
                     onSelectCatalogSession = {},

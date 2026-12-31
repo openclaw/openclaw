@@ -12,6 +12,7 @@ import ai.openclaw.app.ui.design.AgentAvatarSource
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawIconBadge
+import ai.openclaw.app.ui.design.ClawIcons
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
@@ -613,7 +614,7 @@ internal fun overviewMetricCardSpecs(
       title = nativeString("Threads"),
       value = sessionCount.toString(),
       subtitle = if (sessionCount == 0) nativeString("No recent threads") else nativeString("Recent conversations"),
-      icon = SidebarDestination.Threads.icon,
+      icon = ClawIcons.Chat,
       status = if (sessionCount > 0) ClawStatus.Success else ClawStatus.Neutral,
       tab = Tab.Sessions,
     ),

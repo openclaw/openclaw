@@ -38,6 +38,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -98,7 +99,7 @@ class CommandPaletteLogicTest {
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
 
-      composeRule.onNodeWithContentDescription(nativeString("Search")).performClick()
+      composeRule.onNode(hasContentDescription(nativeString("Search")) and outsideDrawer).performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement(page)
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       composeRule
@@ -338,8 +339,8 @@ class CommandPaletteLogicTest {
         query.performTextReplacement(blank)
         actions.assertIsDisplayed()
         composeRule.onNodeWithText(nativeString("Open Chat")).assertIsDisplayed()
-        composeRule.onNodeWithText("Activity recall").assertDoesNotExist()
-        composeRule.onNodeWithText("Activity sixth").assertDoesNotExist()
+        composeRule.onNode(hasText("Activity recall") and outsideDrawer).assertDoesNotExist()
+        composeRule.onNode(hasText("Activity sixth") and outsideDrawer).assertDoesNotExist()
         assertEquals(
           suggestions,
           composeRule
@@ -354,7 +355,7 @@ class CommandPaletteLogicTest {
       query.assertIsFocused().assertTextEquals("Activity")
       emptyActions.assertDoesNotExist()
       actions.assertDoesNotExist()
-      composeRule.onNodeWithText("Activity idle").assertIsDisplayed()
+      composeRule.onNode(hasText("Activity idle") and outsideDrawer).assertIsDisplayed()
       assertEquals("agent:main:selected-elsewhere", model.chatSessionKey.value)
     }
 
@@ -484,7 +485,7 @@ class CommandPaletteLogicTest {
         }
         if (sidebar) {
           composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-          composeRule.onNodeWithText(nativeString("Recent")).performScrollTo().performClick()
+          composeRule.onNodeWithText(nativeString("Recent")).performScrollTo()
           for ((title, state) in listOf("Activity active" to "Queued", "Activity queued" to "Queued", "Activity idle" to null, "Activity finished" to null)) {
             val row =
               composeRule
@@ -493,7 +494,7 @@ class CommandPaletteLogicTest {
                 .assertIsDisplayed()
             assertEquals("$title must describe current activity", state?.let { nativeString(it) }, row.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
           }
-          composeRule.onNodeWithTag("sidebar-close").performClick()
+          composeRule.onNodeWithContentDescription("Close navigation menu").performClick()
           return@withShell
         }
         composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
@@ -542,6 +543,8 @@ class CommandPaletteLogicTest {
     }
   }
 
+  private val outsideDrawer = hasAnyAncestor(hasTestTag("sidebar-drawer")).not()
+
   private fun verifyAppearanceSearch(origin: HomeDestination) {
     val fromSettings = origin == HomeDestination.Settings
     val originTag = if (fromSettings) "sidebar-open-settings" else "sidebar-open-overview"
@@ -556,7 +559,7 @@ class CommandPaletteLogicTest {
       }
 
       fun searchAppearance() {
-        composeRule.onNodeWithContentDescription(searchDescription).performClick()
+        composeRule.onNode(hasContentDescription(searchDescription) and outsideDrawer).performClick()
         composeRule.onNode(hasSetTextAction()).performTextReplacement(appearance)
         assertRuntimeUnchanged()
       }

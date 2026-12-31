@@ -197,13 +197,14 @@ fun ShellScreen(
               visible =
                 !commandOpen && pendingTrust == null &&
                   (permanentSidebar || sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open),
-              showCloseButton = !permanentSidebar,
+              modal = !permanentSidebar,
               onClose = closeSidebar,
               onDragActiveChange = { sidebarRowDragging = it },
               onNewSession = {
                 viewModel.startNewChat(worktree = false)
                 openChat()
               },
+              onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->
                 viewModel.selectChatAgent(agentId)
                 openChat()
