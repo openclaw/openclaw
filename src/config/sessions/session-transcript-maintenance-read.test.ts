@@ -277,12 +277,12 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
 
       update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
       update({
-        ...prepare({ ...first, data: { ...first.data, set: "invalid" } }),
+        ...prepare({ ...first, data: { ...first.data, delete: [""] } }),
         seq: 1,
       });
       reads.counts.bodies = 0;
       reads.rowCounts.bodies = 0;
-      expect(replay).toThrow("invalid transcript entry");
+      expect(replay).toThrow("Code Mode store key must be a non-empty string");
       expect(reads.counts.bodies).toBe(1);
       expect(reads.rowCounts.bodies).toBe(1);
 
@@ -719,7 +719,7 @@ it("defers decoding hintless compressed custom entries until ordered replay", ()
         database.db,
         JSON.stringify({
           ...first,
-          data: { ...first.data, set: "invalid" },
+          data: { ...first.data, delete: [""] },
         }),
       ),
       seq: 1,
@@ -738,7 +738,7 @@ it("defers decoding hintless compressed custom entries until ordered replay", ()
           operation: "code-mode-store",
           leafEntryId: leaf.id,
         }),
-      ).toThrow("invalid transcript entry");
+      ).toThrow("Code Mode store key must be a non-empty string");
       expect(reads.counts.bodies).toBe(1);
       expect(reads.rowCounts.bodies).toBe(1);
 
