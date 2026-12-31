@@ -306,6 +306,12 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     (published.containerPrefix !== prefixes.containerPrefix ||
       published.browserPrefix !== prefixes.browserPrefix);
   const engines = new Set<"docker" | "podman">();
+  const configured =
+    requested === undefined &&
+    !differentPrefixes &&
+    resolveSandboxSelection(cfg?.agents?.defaults?.sandbox).mode !== "off"
+      ? new Set<string>()
+      : undefined;
   if (requested === "docker" || requested === "podman") {
     engines.add(requested);
   }
@@ -318,17 +324,18 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     const select = (sandbox?: AgentSandboxConfig) => {
       const selection = resolveSandboxSelection(defaults, sandbox);
       const shared = selection.mode !== "off" && selection.scope === "shared";
-      if (shared || matchRequested) {
+      if (shared || matchRequested || configured) {
         const backend = resolveSandboxBackendId({
           agentBackend: sandbox?.backend,
           globalBackend: defaults?.backend,
         });
+        configured?.add(backend);
         if ((backend === "docker" || backend === "podman") && (shared || backend === requested)) {
           selected.add(backend);
         }
       }
     };
-    if (defaults?.backend || (defaults?.mode && defaults.mode !== "off")) {
+    if (configured || defaults?.backend || (defaults?.mode && defaults.mode !== "off")) {
       select();
     }
     withAgentRosterFactsBatch(config, () => {
@@ -346,6 +353,12 @@ export function resolveSandboxWorkspaceAdmissionConfig(
   const publishedEngines = differentPrefixes ? new Set<"docker" | "podman">() : engines;
   if (current && current !== cfg) {
     collect(current, publishedEngines, Boolean(differentPrefixes));
+  }
+  if (configured?.size === 1) {
+    const [backend] = configured;
+    if (backend === "docker" || backend === "podman") {
+      engines.add(backend);
+    }
   }
   return {
     engines: [...engines],
@@ -383,10 +396,14 @@ function resolveSandboxWorkspaceMountConfig(
 export function resolveSandboxWorkspaceMountConfigForAgent(
   cfg: OpenClawConfig | undefined,
   agentId: string,
+  options?: { includeBrowser?: boolean },
 ): SandboxWorkspaceMountConfig & { browserDocker?: SandboxDockerConfig } {
   const agent = cfg?.agents?.defaults?.sandbox;
-  const agentSandbox = cfg ? resolveAgentConfig(cfg, agentId)?.sandbox : undefined;
+  const agentSandbox = cfg ? readAgentConfigEntry(cfg, agentId)?.sandbox : undefined;
   const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
+  if (options?.includeBrowser === false) {
+    return mounts;
+  }
   const browser = resolveSandboxBrowserConfig(
     agent?.browser,
     mounts.scope === "shared" ? undefined : agentSandbox?.browser,

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  resolveSandboxConfigForAgent,
   resolveSandboxWorkspaceAdmissionConfig,
+  resolveSandboxWorkspaceMountConfigForAgent,
 } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
 import {
@@ -47,7 +47,7 @@ export async function prepareSessionFileWorkspace(
       sessionKey,
       preparedSessionEntry: current,
     }),
-    sandbox: resolveSandboxConfigForAgent(config, agentId),
+    sandbox: resolveSandboxWorkspaceMountConfigForAgent(config, agentId, { includeBrowser: false }),
     librarySelections: current.skillsSnapshot?.librarySelections ?? [],
     worktreeId: current.worktree?.id,
   });

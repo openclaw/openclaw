@@ -697,6 +697,8 @@ it("keeps an unavailable private-only engine out of another sandbox's admission"
     }
     return original(engine, args, options);
   });
+  await prune.runSandboxPrune(() => {}, {});
+  expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
   await expect(prepare()).resolves.toBeDefined();
   expect(vi.mocked(execContainer).mock.calls.some(([engine]) => engine.id === "podman")).toBe(
     false,
@@ -706,6 +708,45 @@ it("keeps an unavailable private-only engine out of another sandbox's admission"
   setRuntimeConfigSnapshot(config);
   await expectSandboxWorkspaceRecovery(prepare(), /Podman unavailable/u);
 });
+
+it.each(["docker", "podman"] as const)(
+  "checks the sole configured %s engine once during Gateway maintenance",
+  async (backend) => {
+    listed = false;
+    config.agents!.defaults!.sandbox!.backend = backend;
+    setRuntimeConfigSnapshot(config);
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "podman" && args[0] === "info") {
+        return result("false\tfalse\t\t5.0.0");
+      }
+      return original(engine, args, options);
+    });
+    const maintenance = vi.spyOn(prune, "runSandboxPrune");
+    const gateway = prepareSandboxRegistryClose();
+    try {
+      await vi.waitFor(() => expect(maintenance).toHaveBeenCalledOnce());
+      await maintenance.mock.results[0]?.value;
+      const calls = () =>
+        vi
+          .mocked(execContainer)
+          .mock.calls.filter(
+            ([engine, args]) =>
+              engine.id === backend &&
+              (args[0] === "info" || args.includes("label=openclaw.sessionKey=shared")),
+          )
+          .map(([, args]) => args[0]);
+      const startup = calls();
+      expect(backend === "docker" ? [["info", "ps"]] : [["ps"], ["info", "ps"]]).toContainEqual(
+        startup,
+      );
+      await expect(prepare()).resolves.toBeDefined();
+      expect(calls()).toEqual(startup);
+    } finally {
+      await gateway.drain();
+    }
+  },
+);
 
 it.each([
   { previous: false, failure: "engine" },

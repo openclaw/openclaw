@@ -661,9 +661,9 @@ export async function retireLegacySharedSandboxes(
       retainFailure(recovery(runtime, error));
     }
   }
-  const readInventory = async (selected: Engine) => {
+  const readInventory = async (selected: Engine, verifyTarget = true) => {
     try {
-      if (selected.engine.id === "docker") {
+      if (verifyTarget && selected.engine.id === "docker") {
         await validateEngine(selected, signal);
       }
       return await listSandboxScope(selected, signal);
@@ -694,7 +694,10 @@ export async function retireLegacySharedSandboxes(
     );
     let listed: Awaited<ReturnType<typeof readInventory>>;
     try {
-      listed = await readInventory(selected);
+      listed = await readInventory(
+        selected,
+        selected !== docker || selectedEngines.length !== 1 || selected.owners.size > 0,
+      );
     } catch (error) {
       if (recorded) {
         throw error;

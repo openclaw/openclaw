@@ -55,9 +55,11 @@ prepare the directory before upgrading, including any custom permissions needed 
 
 The Gateway checks the engine serving the request, Docker and Podman engines configured for shared
 sandboxes, and the recorded original engines of previous shared sandboxes. Shared sandbox defaults
-also apply to the built-in system agent, even when every listed agent overrides them. The first
-sandboxed reply can wait, even without tools. **Files** and **Changes** also wait when opening a
-Gateway-local workspace, including with remote sandbox backends. Files in a node-backed agent workspace
+also apply to the built-in system agent, even when every listed agent overrides them. When sandboxing
+is enabled by default and all agents use the same native engine, Gateway maintenance starts that
+engine's check during startup so the first request can reuse it. The first sandboxed reply may still
+wait, even without tools. **Files** and **Changes** also wait when opening a Gateway-local workspace,
+including with remote sandbox backends. Files in a node-backed agent workspace
 remain available. Changes still waits when Git runs on the Gateway. The Gateway waits for active work in
 previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.

@@ -4,10 +4,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
-import {
-  resolveSandboxConfigForAgent,
-  resolveSandboxWorkspaceAdmissionConfig,
-} from "../../agents/sandbox/config.js";
+import * as sandboxConfigModule from "../../agents/sandbox/config.js";
 import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
@@ -115,7 +112,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             sessionKey: key,
             preparedSessionEntry: selected,
           });
-        const sandbox = resolveSandboxConfigForAgent(cfg, "main");
+        const sandbox = sandboxConfigModule.resolveSandboxConfigForAgent(cfg, "main");
         return resolveSandboxWorkspaceLayoutPaths({
           cfg: runtime?.sandboxRequired
             ? { ...sandbox, scope: "agent", workspaceAccess: runtime.workspaceAccess }
@@ -549,7 +546,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             defaults.sandbox.workspaceAccess = "none";
             defaults.sandbox.workspaceRoot = state.path("adapter-sandbox-root");
             const managed = resolveSandboxWorkspaceLayoutPaths({
-              cfg: resolveSandboxConfigForAgent(cfg, "main"),
+              cfg: sandboxConfigModule.resolveSandboxConfigForAgent(cfg, "main"),
               rawSessionKey: adminKey,
               agentId: "main",
               workspaceDir: state.workspaceDir,
@@ -590,7 +587,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             { ...adminEntry, sessionId: "other-admin-files", sessionRoot: otherWorkspace },
           );
           const shared = resolveSandboxWorkspaceLayoutPaths({
-            cfg: resolveSandboxConfigForAgent(cfg, "main"),
+            cfg: sandboxConfigModule.resolveSandboxConfigForAgent(cfg, "main"),
             rawSessionKey: adminKey,
             agentId: "main",
             workspaceDir: state.workspaceDir,
@@ -659,7 +656,10 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 "the new Files request did not cancel the previous inventory",
               );
               const whileDraining = prepareSandboxWorkspaceAdmission(
-                resolveSandboxWorkspaceAdmissionConfig(originalConfig, "docker"),
+                sandboxConfigModule.resolveSandboxWorkspaceAdmissionConfig(
+                  originalConfig,
+                  "docker",
+                ),
                 () => {},
               ).catch((failure: unknown) => failure);
               requests.push(whileDraining);
@@ -785,10 +785,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             using layoutRead = vi.spyOn(fs, "lstat");
             using parentRead = vi.spyOn(fs, "stat");
             using resolvedPaths = vi.spyOn(safeFs, "resolveAbsolutePathForRead");
+            using completeSandboxConfig = vi.spyOn(
+              sandboxConfigModule,
+              "resolveSandboxConfigForAgent",
+            );
             layoutRead.mockClear();
             openedRoots.mockClear();
             await ok("list", { sessionKey: adminKey }, admin);
+            completeSandboxConfig.mockClear();
             await expectContent("library.txt", "library session work");
+            expect(completeSandboxConfig).toHaveBeenCalledTimes(1);
             defaults.sandbox.workspaceAccess = "ro";
             await expectContent("host-only.txt", "host private bytes", admin, adminKey);
             defaults.sandbox.workspaceAccess = "none";

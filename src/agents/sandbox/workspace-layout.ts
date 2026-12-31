@@ -199,6 +199,14 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           configuredRoots,
         ])
       : "";
+    const sandbox = params.shared?.sandbox;
+    const implicitAccount =
+      params.create !== false &&
+      sandbox &&
+      (sandbox.backend === "docker" || sandbox.backend === "podman") &&
+      !sandbox.docker.user?.trim()
+        ? sandbox.backend
+        : undefined;
     const assertAccount = async (
       cached: SandboxWorkspaceOwnership | undefined,
       identity: DirectoryIdentity | undefined,
@@ -206,13 +214,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       pinned?: Root,
     ) => {
       let ownership = cached;
-      const sandbox = params.shared?.sandbox;
-      if (
-        params.create !== false &&
-        sandbox &&
-        (sandbox.backend === "docker" || sandbox.backend === "podman") &&
-        !sandbox.docker.user?.trim()
-      ) {
+      if (implicitAccount) {
         if (!ownership) {
           const workspace =
             existing ??
@@ -240,8 +242,8 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           };
         }
         if (
-          sandboxDockerUserForWorkspaceOwner(sandbox.backend, ownership.workspace) !==
-          sandboxDockerUserForWorkspaceOwner(sandbox.backend, ownership.root)
+          sandboxDockerUserForWorkspaceOwner(implicitAccount, ownership.workspace) !==
+          sandboxDockerUserForWorkspaceOwner(implicitAccount, ownership.root)
         ) {
           directories?.delete(params.workspaceDir);
           throw new Error(
@@ -261,6 +263,9 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     }
     if (params.fileAccess === "read" && prepared?.geometry === geometry) {
       let root = prepared.fileRoot;
+      if (root && !implicitAccount) {
+        return { root, identity: prepared.identity };
+      }
       let observed: Awaited<ReturnType<Root["stat"]>> | undefined;
       if (!root) {
         const opened = await openSandboxWorkspaceFileRoot(params.workspaceDir, prepared.identity);
