@@ -5,9 +5,9 @@ import { decodeSseFrames } from "@openclaw/ai/transports";
 import type {
   Response as ResponsesResponse,
   ResponseCreateParamsStreaming,
-  ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 import { describe, expect, it } from "vitest";
+import { adaptResponsesStreamEvent } from "../../packages/ai/src/transports/openai-responses-stream-observer-internal.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
@@ -92,29 +92,23 @@ function observeTerminalResponse(
       trace.done = true;
       return;
     }
-    const event = JSON.parse(payload) as ResponseStreamEvent;
+    const raw: unknown = JSON.parse(payload);
     if (eventName.startsWith("thread.")) {
       trace.lastEvent = "other";
       return;
     }
-    if (
-      eventName === "error" ||
-      (event && typeof event === "object" && "error" in event && event.error)
-    ) {
+    if (eventName === "error" || (raw && typeof raw === "object" && "error" in raw && raw.error)) {
       trace.lastEvent = "error";
       return;
     }
-    trace.lastEvent = observedEvents.find((type) => type === event?.type) ?? "other";
+    const event = adaptResponsesStreamEvent(raw);
+    trace.lastEvent = observedEvents.find((type) => type === event.type) ?? "other";
     if (
-      event?.type === "response.completed" ||
-      event?.type === "response.incomplete" ||
-      event?.type === "response.failed"
+      event.type === "response.completed" ||
+      event.type === "response.incomplete" ||
+      event.type === "response.failed"
     ) {
-      if (!event.response || typeof event.response !== "object") {
-        trace.lastEvent = "invalid";
-        return;
-      }
-      trace.outputLimited ||= event.response?.incomplete_details?.reason === "max_output_tokens";
+      trace.outputLimited ||= event.response.incomplete_details?.reason === "max_output_tokens";
       const tokens = event.response.usage?.output_tokens;
       trace.usage =
         typeof tokens !== "number"
@@ -172,8 +166,8 @@ function observeTerminalResponse(
         if (eventName || data.length) {
           try {
             observeRecord(eventName, data.join("\n"));
-          } catch {
-            if (terminated || index + 1 < lines.length) {
+          } catch (error) {
+            if (!(error instanceof SyntaxError) || terminated || index + 1 < lines.length) {
               trace.lastEvent = "invalid";
             } else {
               trace.stream = "partial-frame";
