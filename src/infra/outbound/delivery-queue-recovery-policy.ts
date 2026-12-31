@@ -1,6 +1,8 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelMessageUnknownSendReconciliationResult } from "../../channels/message/types.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import { isRetryableDeliveryNotSentError } from "../delivery-recovery.shared.js";
+import { formatErrorMessage } from "../errors.js";
 import {
   FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
   hasActiveDeliveryOwner,
@@ -138,6 +140,10 @@ export function describeRetryExhaustion(entry: QueuedDelivery, now: number): str
     : `exceeded max retries (${attempts})`;
 }
 
-export function isPermanentDeliveryError(error: string): boolean {
-  return PERMANENT_ERROR_PATTERNS.some((re) => re.test(error));
+export function isPermanentDeliveryError(error: unknown): boolean {
+  if (isRetryableDeliveryNotSentError(error)) {
+    return false;
+  }
+  const message = formatErrorMessage(error);
+  return PERMANENT_ERROR_PATTERNS.some((re) => re.test(message));
 }

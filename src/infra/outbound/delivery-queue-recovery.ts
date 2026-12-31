@@ -1020,7 +1020,9 @@ async function drainQueuedEntry(
     const permanentPlatformRejection = findTerminalBatchRejection(failureErrors);
     if (
       permanentPlatformRejection ||
-      failureErrors.every((error) => isPermanentDeliveryError(formatErrorMessage(error)))
+      failureErrors.every((error) =>
+        isPermanentDeliveryError(replay === "blind" ? formatErrorMessage(error) : error),
+      )
     ) {
       if (replay === "blind") {
         return await settleUnconfirmedFinal(errMsg);
@@ -1243,15 +1245,11 @@ async function processQueuedRecovery(
         if (context.kind === "startup") {
           context.summary.failed += 1;
         }
-        if (isPermanentDeliveryError(error)) {
-          log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
-        } else {
-          log.warn(
-            context.kind === "startup"
-              ? `Retry failed for delivery ${failed.id}: ${error}`
-              : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
-          );
-        }
+        log.warn(
+          context.kind === "startup"
+            ? `Retry failed for delivery ${failed.id}: ${error}`
+            : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
+        );
       },
     },
     stateContext,

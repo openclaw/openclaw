@@ -834,12 +834,35 @@ describe("dispatchCronDelivery", () => {
 
   it("does not retry a permanent recipient error", async () => {
     vi.stubEnv("OPENCLAW_TEST_FAST", "1");
-    send.mockRejectedValue(new Error("chat not found"));
+    send.mockRejectedValue(
+      new PlatformMessageNotDispatchedError("chat not found", {
+        cause: undefined,
+        retryable: false,
+      }),
+    );
     const state = await dispatchCronDelivery(
       makeBaseParams({ synthesizedText: "Do not duplicate me" }),
     );
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expect(state.deliveryState).toMatchObject({ status: "not-delivered", error: "chat not found" });
+    expect(state.deliveryState).toMatchObject({
+      status: "not-delivered",
+      error: "chat not found | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+    });
+  });
+
+  it("retries a proven pre-connect failure even when its prose resembles a recipient rejection", async () => {
+    vi.stubEnv("OPENCLAW_TEST_FAST", "1");
+    send.mockRejectedValueOnce(
+      Object.assign(new Error("chat not found"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+      }),
+    );
+    const state = await dispatchCronDelivery(
+      makeBaseParams({ synthesizedText: "Retry the unsent report" }),
+    );
+    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(2);
+    expect(state.delivered).toBe(true);
   });
 
   it("does not retry after an earlier payload returned no identity", async () => {

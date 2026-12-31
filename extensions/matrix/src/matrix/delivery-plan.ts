@@ -225,6 +225,10 @@ export function resolveMatrixDurableDeliveryIdentity(params: {
   };
 }
 
+export async function hasMatrixDeliveryPlan(identity: MatrixDeliveryIdentity): Promise<boolean> {
+  return Boolean(await createDeliveryPlanStore().lookup(planKey(identity)));
+}
+
 export async function loadMatrixDeliveryPlan(
   params: MatrixDeliveryTarget,
 ): Promise<MatrixDeliveryPlan | null> {

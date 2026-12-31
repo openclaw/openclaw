@@ -84,18 +84,6 @@ function normalizeDeliveryTarget(channel: string, to: string): string {
   return normalizeTargetForProvider(channel, toTrimmed) ?? toTrimmed;
 }
 
-const PERMANENT_DIRECT_CRON_DELIVERY_ERROR_PATTERNS: readonly RegExp[] = [
-  /unsupported channel/i,
-  /unknown channel/i,
-  /chat not found/i,
-  /user not found/i,
-  /bot.*not.*member/i,
-  /bot was blocked by the user/i,
-  /forbidden: bot was kicked/i,
-  /recipient is not a valid/i,
-  /outbound not configured for channel/i,
-];
-
 const STALE_CRON_DELIVERY_MAX_START_DELAY_MS = 3 * 60 * 60_000;
 
 const deliveryLoggerRuntimeLoader = createLazyImportLoader(() => import("../../logger.js"));
@@ -314,20 +302,6 @@ function summarizeDirectCronDeliveryError(error: unknown): string {
   }
 }
 
-function isTransientDirectCronDeliveryError(error: unknown): boolean {
-  const typedRetryability = deliveryRecovery.resolveDeliveryNotSentRetryability(error);
-  if (typedRetryability !== undefined) {
-    return typedRetryability;
-  }
-  const message = summarizeDirectCronDeliveryError(error);
-  if (!message) {
-    return false;
-  }
-  if (PERMANENT_DIRECT_CRON_DELIVERY_ERROR_PATTERNS.some((re) => re.test(message))) {
-    return false;
-  }
-  return deliveryRecovery.isProvenDeliveryNotSentError(error);
-}
 export async function retryTransientDirectCronDelivery<T>(params: {
   jobId: string;
   label?: string;
@@ -360,7 +334,7 @@ export async function retryTransientDirectCronDelivery<T>(params: {
     shouldRetry: (err) =>
       params.signal?.aborted !== true &&
       (params.deadlineAtMs === undefined || Date.now() < params.deadlineAtMs) &&
-      isTransientDirectCronDeliveryError(err) &&
+      deliveryRecovery.isRetryableDeliveryNotSentError(err) &&
       (params.shouldRetryError?.(err) ?? true),
     onRetry: async ({ attempt, maxAttempts, delayMs, err }) => {
       await logCronDeliveryWarn(

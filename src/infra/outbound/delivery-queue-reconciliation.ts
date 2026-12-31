@@ -105,6 +105,6 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
-    return { status: "unresolved", error: message, retryable: !isPermanentDeliveryError(message) };
+    return { status: "unresolved", error: message, retryable: !isPermanentDeliveryError(error) };
   }
 }

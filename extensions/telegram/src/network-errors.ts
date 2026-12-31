@@ -48,7 +48,10 @@ export function rethrowTelegramSendError(err: unknown): never {
     (err.description === "Bad Request: chat not found" ||
       err.description === "Bad Request: message thread not found")
   ) {
-    throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });
+    throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), {
+      cause: err,
+      retryable: !(err instanceof GrammyError && err.description === "Bad Request: chat not found"),
+    });
   }
   if (isRecord(err) && err.error_code === 429) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });

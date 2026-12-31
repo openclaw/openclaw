@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { MatrixError, MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -214,6 +214,41 @@ function chunksFor(text: string, limit: number) {
   chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
   return chunkMatrixText(text, { cfg: {}, tableMode: "block" }).chunks;
 }
+
+it.each([403, 503])(
+  "classifies Matrix room preparation refusal %s before message dispatch",
+  async (status) => {
+    const refusal = new MatrixError(
+      { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+      status,
+    );
+    vi.spyOn(client, "prepareRoomForMessageSend").mockRejectedValueOnce(refusal);
+    const failure = await send("first").catch((error: unknown) => error);
+    if (status === 403) {
+      expect(failure).toMatchObject({
+        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+        retryable: false,
+        cause: refusal,
+        message:
+          "Matrix homeserver refused the send. Check the bot's room membership and send permissions.",
+      });
+    } else {
+      expect(failure).toBe(refusal);
+    }
+    expect(sendMessage).not.toHaveBeenCalled();
+    await send("later");
+    expect(sendMessage).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not label a Matrix message creation refusal as a preparation rejection", async () => {
+  const refusal = new MatrixError(
+    { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+    403,
+  );
+  sendMessage.mockRejectedValueOnce(refusal);
+  await expect(send("first")).rejects.toBe(refusal);
+});
 
 describe("Matrix formatted chunk boundaries", () => {
   it("closes and reopens spoilers without exposing chunked secret text", () => {
@@ -447,6 +482,18 @@ describe("sendMessageMatrix durable delivery", () => {
         await run(client),
     );
 
+    const refusal = new MatrixError({ errcode: "M_FORBIDDEN", error: "denied" }, 403);
+    vi.spyOn(client, "prepareRoomForMessageSend").mockRejectedValueOnce(refusal);
+    await expect(
+      send(payload.text, {
+        accountId: "default",
+        mediaUrl: payload.mediaUrl,
+        deliveryQueueId: "queue-media",
+        deliveryPartIndex: 0,
+        deliveryPartCount: 1,
+      }),
+    ).rejects.toBe(refusal);
+
     const recovered = await reconcileMatrixUnknownSend({
       cfg: {},
       queueId: "queue-media",
@@ -623,6 +670,42 @@ describe("sendMessageMatrix media", () => {
     const info = requireRecord(sentContent().info, "image info");
     expect(info["org.matrix.msc4230.is_animated"]).toBe(expected);
   });
+
+  it.each([403, 503])(
+    "classifies media upload preparation refusal %s before upload or message",
+    async (status) => {
+      const refusal = new MatrixError(
+        { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
+        status,
+      );
+      vi.spyOn(client, "prepareRoomForMessageSend")
+        .mockResolvedValueOnce("m.room.message")
+        .mockRejectedValueOnce(refusal);
+      loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+        buffer: Buffer.from("media"),
+        contentType: "image/png",
+        kind: "image",
+      });
+      const failure = await send("caption", { mediaUrl: "file:///tmp/photo.png" }).catch(
+        (error: unknown) => error,
+      );
+      if (status === 403) {
+        expect(failure).toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryable: false,
+          cause: refusal,
+          message:
+            "Matrix homeserver refused the send. Check the bot's room membership and send permissions.",
+        });
+      } else {
+        expect(failure).toBe(refusal);
+      }
+      expect(uploadContent).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      await send("later");
+      expect(sendMessage).toHaveBeenCalledOnce();
+    },
+  );
 
   it("rejects mixed attachments when a room becomes encrypted while an image is resized", async () => {
     const preparation = vi.spyOn(client, "prepareRoomForMessageSend");

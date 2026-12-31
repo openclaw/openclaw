@@ -674,6 +674,12 @@ describe("delivery-queue recovery", () => {
     syscall: "read",
   });
   it.each([
+    [
+      "misleading diagnostic",
+      [new PlatformMessageNotDispatchedError("chat not found", { cause: undefined })],
+      undefined,
+      undefined,
+    ],
     ["pre-connect failure", [preConnectFailure], undefined, undefined],
     ["not dispatched after suppression", [notDispatched], "adapter_returned_no_send", undefined],
     ["unmarked failure", [new Error("network down")], undefined, "unmarked"],
@@ -1009,13 +1015,18 @@ describe("delivery-queue recovery", () => {
   });
 
   it.each([
-    ["permanent", "chat not found", undefined],
-    ["transient", "provider lookup timed out", 1],
+    [
+      "retryable marker",
+      new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
+      1,
+    ],
+    ["permanent", new Error("chat not found"), undefined],
+    ["transient", new Error("provider lookup timed out"), 1],
   ] as const)(
     "classifies a thrown %s unknown-send reconciliation with the delivery error policy",
     async (_kind, error, retryCount) => {
       const id = await enqueueUnknown({ text: "unknown" });
-      const reconcileUnknownSend = vi.fn().mockRejectedValue(new Error(error));
+      const reconcileUnknownSend = vi.fn().mockRejectedValue(error);
       installReconciler(reconcileUnknownSend);
       const { result } = await recover({ deliver });
       expect(reconcileUnknownSend).toHaveBeenCalledOnce();
@@ -1029,7 +1040,7 @@ describe("delivery-queue recovery", () => {
     },
   );
 
-  it.each(["recovered", "exhausted", "untyped"] as const)(
+  it.each(["recovered", "unresolved lookup", "retryable lookup", "exhausted", "untyped"] as const)(
     "preserves bounded final-text recovery across storage restart: %s",
     async (outcome) => {
       const id = await enqueue({
@@ -1055,6 +1066,29 @@ describe("delivery-queue recovery", () => {
         lastAttemptAt: Date.now() - 60_000,
       });
       await closeStateDatabaseForTest();
+      if (outcome === "unresolved lookup" || outcome === "retryable lookup") {
+        const reconcile = reconcileAs({
+          status: "unresolved",
+          retryable: outcome === "retryable lookup",
+        });
+        reconcile.mockRejectedValueOnce(
+          new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
+        );
+        await recover({ deliver });
+        expect(deliver).not.toHaveBeenCalled();
+        await closeStateDatabaseForTest();
+        await expectPending({ id, retryCount: 2, recoveryState: "unknown_after_send" });
+        const now = Date.now();
+        using clock = vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
+        expect((await recover({ deliver })).result.deferredBackoff).toBe(1);
+        expect(reconcile).toHaveBeenCalledOnce();
+        clock.mockReturnValue(now + 60_000);
+        await recover({ deliver });
+        expect(reconcile).toHaveBeenCalledTimes(2);
+        expect(deliver).not.toHaveBeenCalled();
+        await expectRemoved(id);
+        return;
+      }
       const transportError = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
       deliver = vi.fn<DeliverFn>(async (params) => {
         await startSend(id, params, true);
