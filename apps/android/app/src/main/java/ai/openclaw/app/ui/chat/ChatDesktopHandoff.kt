@@ -5,12 +5,12 @@ import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.desktopSourceID
-import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDialog
 import ai.openclaw.app.ui.ControlUiScreenFrame
 import ai.openclaw.app.ui.DesktopViewer
 import ai.openclaw.app.ui.LocalHostedPageExits
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.desktopTitle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
@@ -41,6 +45,7 @@ internal fun ChatDesktopHandoff(
 ) {
   val question = prompt.desktopHandoffQuestion() ?: return
   val sourceID = question.desktopSourceID() ?: return
+  var documentTitle by remember(page, sourceID) { mutableStateOf<String?>(null) }
   AppDialog(
     onDismissRequest = onDismiss,
     properties =
@@ -53,14 +58,14 @@ internal fun ChatDesktopHandoff(
     BoxWithConstraints(
       Modifier
         .fillMaxSize()
-        .background(ClawTheme.colors.surface)
+        .background(ClawTheme.colors.canvas)
         .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
       // A header, touch toolbar, small image and one question action need about 240dp.
       // Below that, use the width rather than collapsing the desktop above the IME.
       val compact = maxHeight < 240.dp
       ControlUiScreenFrame(
-        title = nativeString("Desktop"),
+        title = desktopTitle(documentTitle.takeIf { connected }),
         onBack = onDismiss,
         modifier = Modifier.imePadding(),
         compact = compact,
@@ -78,6 +83,7 @@ internal fun ChatDesktopHandoff(
                   isConnected = connected,
                   source = sourceID,
                   interactive = foreground,
+                  onDocumentTitle = { documentTitle = it },
                   onBack = onDismiss,
                 )
               }
@@ -122,22 +128,23 @@ internal fun ChatDesktopCommand(
   foreground: Boolean,
   onDismiss: () -> Unit,
 ) {
+  var documentTitle by remember(page, sourceID) { mutableStateOf<String?>(null) }
   AppDialog(
     onDismissRequest = onDismiss,
     properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false),
   ) {
     BoxWithConstraints(
-      Modifier.fillMaxSize().background(ClawTheme.colors.surface).windowInsetsPadding(WindowInsets.safeDrawing),
+      Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
       ControlUiScreenFrame(
-        title = nativeString("Desktop"),
+        title = desktopTitle(documentTitle.takeIf { connected }),
         onBack = onDismiss,
         modifier = Modifier.imePadding(),
         compact = maxHeight < 240.dp,
         fullWidthContent = true,
       ) {
         CompositionLocalProvider(LocalHostedPageExits provides null) {
-          DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onBack = onDismiss)
+          DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onDocumentTitle = { documentTitle = it }, onBack = onDismiss)
         }
       }
     }
