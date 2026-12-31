@@ -9,7 +9,7 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
-  extractAlbumId,
+  extractMediaLink,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
@@ -60,6 +60,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   cfg?: OpenClawConfig;
   msg: WAMessage;
   revoke?: boolean;
+  skipMedia?: (parentId: string | undefined, kind: "image" | "video") => Promise<boolean>;
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
@@ -70,8 +71,15 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
-  const albumId = extractAlbumId(msg.message ?? undefined, messageProjection);
+
   let mediaKind = extractMediaKind(messageProjection);
+  const link = extractMediaLink(msg.message ?? undefined, messageProjection, mediaKind);
+  if (
+    (mediaKind === "image" || mediaKind === "video") &&
+    (await params.skipMedia?.(link?.hdParent?.id, mediaKind))
+  ) {
+    return null;
+  }
   let body = extractText(messageProjection);
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
@@ -162,7 +170,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaFileName,
     mediaKind,
     nativeMedia,
-    album: albumId ? { id: albumId } : undefined,
+    album: link?.album,
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }
