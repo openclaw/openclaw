@@ -177,4 +177,37 @@ describe("registerNodesCli plugin registration", () => {
       process.exitCode = previousExitCode;
     }
   });
+
+  it.each(["", "help"])("prints help for nodes location %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    const argv = ["node", "openclaw", "nodes", "location", ...(subcommand ? [subcommand] : [])];
+    await registerNodesCli(program, argv);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["nodes", "location", subcommand] : ["nodes", "location"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw nodes location [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
 });
