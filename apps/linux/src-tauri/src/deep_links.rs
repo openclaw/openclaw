@@ -2244,47 +2244,53 @@ fn register_handler(
             || (package_removed && id == launcher)
             || local_opt_out(id)
     };
-    // A desktop-specific default can mask the GIO choice on another
-    // desktop. Consult the shared row before moving a generic-only command
-    // ahead of an app that receives the URI.
+    // A desktop-only default can hide the shared GIO choice. Look up
+    // each ID in GIO too. The generic openers may run a nested user file
+    // while GIO resolves the same ID to a different system command.
+    let handlers = std::cell::LazyCell::new(|| AppInfo::all_for_type(&mime));
+    let accepts_uri = |id: &str| {
+        handlers
+            .iter()
+            .find(|app| app.id().as_deref() == Some(id))
+            .map(AppInfoExt::supports_uris)
+    };
     let gio_position = std::cell::LazyCell::new(|| {
-        let handlers = AppInfo::all_for_type(&mime);
-        prior_order.iter().position(|id| {
-            !excluded(id, removed)
-                && handlers
-                    .iter()
-                    .any(|app| app.id().as_deref() == Some(id.as_str()) && app.supports_uris())
-        })
+        prior_order
+            .iter()
+            .position(|id| !excluded(id, removed) && accepts_uri(id) == Some(true))
     });
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool| {
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
-        for i in skip..=prior_order.len() {
-            let Some(id) = prior_order.get(i).or_else(|| lower.as_ref()) else {
-                break;
-            };
+        for (i, id) in prior_order.iter().enumerate().skip(skip) {
             if excluded(id, exclude_generated) {
                 continue;
             }
-            if let Ok(support) = generic_route(id) {
-                if i < prior_order.len()
-                    && support < UriDelivery::Explicit
-                    && gio_position.is_some_and(|position| position < i)
-                {
-                    continue;
-                }
-                if support > best {
-                    leader = Some(i);
-                    best = support;
-                    if best == UriDelivery::Explicit {
-                        break;
-                    }
-                }
+            let Ok(support) = generic_route(id) else {
+                continue;
+            };
+            let generic = support.min(UriDelivery::BothOpeners);
+            match accepts_uri(id) {
+                Some(false) if gio_position.is_some_and(|position| position < i) => continue,
+                Some(true) if generic == UriDelivery::BothOpeners => return Some(i),
+                _ => {}
+            }
+            if generic > best {
+                leader = Some(i);
+                best = generic;
             }
         }
-        leader
+        // Hiding the shared row changes every menu. A working route in
+        // this menu's lower index cannot replace a usable local choice.
+        leader.or_else(|| {
+            lower
+                .as_ref()
+                .filter(|id| !excluded(id, exclude_generated))
+                .filter(|id| generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly))
+                .map(|_| prior_order.len())
+        })
     };
     // A shared selection reaches the quoted launcher through the saved
     // list. Other sessions still need its slot when GIO is the only route.
@@ -2326,8 +2332,24 @@ fn register_handler(
                 .as_ref()
                 .is_none_or(|id| id.is_empty() || excluded(id, omit));
             let retained =
-                gio_position.filter(|&i| expose && i >= skip && !(omit && gio == generated));
+                gio_position.filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
             if let Some(i) = route(skip, omit).or(retained) {
+                // A partial replacement would break a working opener
+                // on another menu. Preserve visibility in that case.
+                let serves = |id: &str| {
+                    !excluded(id, omit)
+                        && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+                };
+                let roots = || application_directories().skip(1);
+                let expose = expose
+                    && prior_order.get(i).is_some_and(|id| {
+                        generic_route(id).is_ok_and(|s| s >= UriDelivery::BothOpeners)
+                            || (!roots()
+                                .find_map(|dir| menu_leader(&dir, "", &mime))
+                                .as_deref()
+                                .is_some_and(serves)
+                                && !menu_conflict(roots(), &mime, serves).unwrap_or(true))
+                    });
                 return arrange(skip, i, expose);
             }
         }

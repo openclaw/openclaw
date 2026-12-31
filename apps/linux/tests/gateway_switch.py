@@ -796,9 +796,13 @@ class GatewaySwitchFixture(GatewayFixture):
         # trade a working GIO route for an application that drops its URI.
         target.write_text(remaining.read_text().replace("/usr/bin/echo router", f'"{receiver}"'))
         generated.symlink_to(target)
-        for session in ("", "XFCE"):
+        # GIO sees the bare system bridge, but xdg-open finds the
+        # nested user file with the same basename and a URI field.
+        bridge.write_bytes(remaining.read_bytes())
+        system_bridge.write_bytes(bare.read_bytes())
+        for session, fallback in (("", bare), ("XFCE", bare), ("", bridge)):
             # A desktop-only choice can mask the shared row at startup.
-            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};{bare.name};\n")
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};{fallback.name};\n")
             if session:
                 desktop.write_text(f"[Default Applications]\n{mime}={remaining.name};\n")
                 os.environ["XDG_CURRENT_DESKTOP"] = session
@@ -813,6 +817,28 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Package cleanup dropped the URI from a working GIO handler")
         generated.unlink()
+        # A menu-specific router must not displace a shared command
+        # that already passes links in desktops without that menu.
+        original_index = system_index.read_bytes()
+        menu = system_index.with_name("xfce-mimeinfo.cache")
+        quoted = launcher.with_name("quoted-router.desktop")
+        quoted.write_bytes(target.read_bytes())
+        system_index.write_text(f"[MIME Cache]\n{mime}={quoted.name};\n")
+        menu.write_text(f"[MIME Cache]\n{mime}={remaining.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}={bare.name};{launcher.name};\n")
+        old_prefix = os.environ.get("XDG_MENU_PREFIX")
+        os.environ["XDG_MENU_PREFIX"] = "xfce-"
+        app = restart_for_registration()
+        os.environ["XDG_MENU_PREFIX"] = ""
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "bare openclaw://dashboard":
+            raise RuntimeError("Registration stranded a working handler outside the active menu")
+        if old_prefix is None:
+            del os.environ["XDG_MENU_PREFIX"]
+        else:
+            os.environ["XDG_MENU_PREFIX"] = old_prefix
+        system_index.write_bytes(original_index)
+        menu.unlink()
+        quoted.unlink()
         target.unlink()
         # Since xdg-utils 1.2.1 a missing executable allows the same
         # ID in the next data root to take the URI. A file field can't.
