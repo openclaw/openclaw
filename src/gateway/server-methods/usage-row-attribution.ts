@@ -3,13 +3,17 @@ import { groupSessionModelUsage } from "../../shared/usage-aggregates.js";
 import type { SessionUsageEntry } from "../../shared/usage-types.js";
 
 export function withUsageRowAttribution(source: SessionUsageEntry): SessionUsageEntry {
-  const usage = source.usage;
+  const row = withMeasuredAttribution(source);
+  const usage = row.usage;
   const modelUsage = usage?.modelUsage && groupSessionModelUsage(usage.modelUsage, "first");
-  let row = source;
   if (usage && (usage.confirmedUnknownNames || modelUsage !== usage.modelUsage)) {
     const { confirmedUnknownNames: _internal, ...visible } = usage;
-    row = { ...source, usage: { ...visible, modelUsage } };
+    return { ...row, usage: { ...visible, modelUsage } };
   }
+  return row;
+}
+
+function withMeasuredAttribution(row: SessionUsageEntry): SessionUsageEntry {
   if (row.modelProvider != null && row.model != null) {
     return row;
   }

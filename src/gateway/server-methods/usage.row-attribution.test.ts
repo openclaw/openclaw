@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { buildSessionsCsv } from "../../../ui/src/pages/usage/query.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as overviewBatch from "../../infra/session-cost-usage-overview-batch.js";
@@ -118,6 +119,38 @@ function mockPackedOverview(
     };
   });
 }
+
+it("resolves measured attribution before grouping the Usage row and export", async () => {
+  const key = "agent:main:attribution";
+  projectionFixture = createUsageSessionStoreFixture(
+    { [key]: { sessionId: "attribution", updatedAt: 100, model: "unknown" } },
+    [[key, "main"]],
+  );
+  discovery.mockResolvedValue([
+    { sessionId: "attribution", sessionFile: "/fixture/attribution.jsonl", mtime: 100 },
+  ]);
+  const usage = {
+    ...usageTotals(100),
+    modelUsage: [
+      { provider: "cloud", count: 1, totals: usageTotals(20) },
+      { provider: "cloud", model: "unknown", count: 1, totals: usageTotals(80) },
+    ],
+  };
+  mockPackedOverview(() => usage);
+  summaryLoader.mockResolvedValueOnce(freshUsageBatch([usage]));
+
+  const overview = await readSessionsUsage({ agentId: "main", projection: "overview" });
+  const exported = await readSessionsUsage({ agentId: "main", includeContextWeight: true });
+  expect.soft(overview.sessions[0]).toMatchObject({ modelProvider: "cloud", model: "unknown" });
+  expect.soft(exported.sessions[0]).toMatchObject({ modelProvider: "cloud", model: "unknown" });
+  expect.soft(JSON.stringify({ sessions: exported.sessions })).toContain('"modelProvider":"cloud"');
+  const [header, values] = buildSessionsCsv(exported.sessions).split("\n");
+  expect.soft(values?.split(",")[header!.split(",").indexOf("provider")]).toBe("cloud");
+  expect(exported.sessions[0]?.usage?.modelUsage).toMatchObject([
+    { provider: "cloud", count: 2, totals: { totalTokens: 100 } },
+  ]);
+  expect(exported.sessions[0]?.usage?.modelUsage?.[0]?.model).toBeUndefined();
+});
 
 it("searches partial packed usage in the report worker without decoding it on the Gateway", async () => {
   const store = Object.fromEntries(
