@@ -297,6 +297,11 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
   if (name === "echo" || name === "printf") {
     return true;
   }
+  if (name === "date") {
+    return args.every(
+      (arg) => arg === "-u" || arg === "--utc" || arg === "--universal" || arg.startsWith("+"),
+    );
+  }
   if (name === "cat") {
     return hasOnlyAbsoluteCatInputs(args);
   }

@@ -1048,6 +1048,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       requireApprovalPlan(
         await prepareCwd(["/bin/sh", "-c", "/usr/bin/env /bin/cat note.txt"], cwd),
       );
+      requireApprovalPlan(await prepareCwd(["/bin/sh", "-c", "env date -u +%Y"], cwd));
+      for (const option of ["-r note.txt", "--reference=note.txt"]) {
+        expect(await prepareCwd(["/bin/sh", "-c", `env date ${option}`], cwd)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("approved directory"),
+        });
+      }
       const siblings = ["/bin/sh", "-c", "env /usr/bin/printf OK && /bin/cat note.txt"];
       const separate = await runLocal({ command: siblings, cwd, security: "allowlist" });
       expect(runArgv(separate.runCommand)).toEqual(siblings);
