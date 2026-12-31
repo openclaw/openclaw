@@ -73,7 +73,7 @@ async function resolveTarget(rawAgent: string | undefined, rpcOptions: { url?: s
 }
 
 function listHint(agent?: string): string {
-  const agentFlag = agent ? ` --agent ${agent}` : "";
+  const agentFlag = agent ? ` --agent ${agent}` : " --all-agents";
   return formatCliCommand(`openclaw sessions list${agentFlag} --json`);
 }
 
