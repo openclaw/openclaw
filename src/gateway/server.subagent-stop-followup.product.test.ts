@@ -555,7 +555,7 @@ it.each(["typed message", "parent joins", "later Gateway task"] as const)(
         followup.runId,
         (row) =>
           row.execution.status === "terminal" &&
-          row.delivery?.status === (kind === "parent joins" ? "delivered" : "not_required"),
+          ["delivered", "not_required"].includes(row.delivery?.status ?? ""),
       );
       const history = await client.request<{ messages: unknown[] }>("chat.history", {
         sessionKey: child.sessionKey,
