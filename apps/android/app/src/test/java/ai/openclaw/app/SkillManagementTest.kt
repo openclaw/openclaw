@@ -46,10 +46,39 @@ class SkillManagementTest {
     assertFalse(skill.blockedByAllowlist)
     assertTrue(skill.blockedByAgentFilter)
     assertFalse(skill.bundled)
-    assertEquals(3, skill.missingCount)
-    assertEquals(2, skill.installCount)
+    assertEquals(GatewaySkillRequirements(programs = listOf("tool")), skill.missing)
     assertTrue(isClawHubSkillInstalled(skills, "@publisher/registry-skill", "1.2.3"))
     assertTrue(isClawHubSkillInstalledByReference(skills, "skills-sh:example/skill"))
+  }
+
+  @Test
+  fun availabilityNamesTheRestrictionBeforeMissingSetup() {
+    val base = """"name":"Skill","eligible":false,"disabled":true,"missing":{"bins":["gh"],"anyBins":["rg","grep"],"env":["TOKEN"],"config":["tools.web"],"os":["darwin"]}"""
+
+    fun skill(fields: String) = parseSkillSummaries(json.parseToJsonElement("[{$fields}]").jsonArray).single()
+
+    assertEquals(GatewaySkillAvailability.GatewayRestricted, skill("$base,\"blockedByAllowlist\":true,\"blockedByAgentFilter\":true").availability)
+    assertEquals(GatewaySkillAvailability.AgentRestricted, skill("$base,\"blockedByAgentFilter\":true").availability)
+    assertEquals(GatewaySkillAvailability.WrongPlatform, skill(base).availability)
+    assertEquals(GatewaySkillAvailability.Off, skill(base.replace("\"darwin\"", "")).availability)
+    assertEquals(
+      GatewaySkillAvailability.NeedsSetup,
+      skill(base.replace("\"darwin\"", "").replace("\"disabled\":true", "\"disabled\":false")).availability,
+    )
+    assertEquals(GatewaySkillAvailability.Ready, skill(""""name":"Skill","eligible":true""").availability)
+    assertEquals(
+      GatewaySkillRequirements(listOf("gh"), listOf("rg", "grep"), listOf("TOKEN"), listOf("tools.web"), listOf("darwin")),
+      skill(base).missing,
+    )
+  }
+
+  @Test
+  fun hostPlatformComesOnlyFromTheGatewayItself() {
+    val phone = """{"mode":"ui","reason":"connect","platform":"android 16"}"""
+    val gateway = """{"mode":"gateway","reason":"self","platform":"macos 27.2"}"""
+
+    assertEquals("macOS", parseGatewayHostPlatform(json.parseToJsonElement("[$phone,$gateway]").jsonArray))
+    assertNull(parseGatewayHostPlatform(json.parseToJsonElement("[$phone]").jsonArray))
   }
 
   @Test
@@ -137,8 +166,6 @@ class SkillManagementTest {
           blockedByAllowlist = false,
           blockedByAgentFilter = false,
           bundled = false,
-          missingCount = 0,
-          installCount = 0,
           clawHubSlug = "pdf",
           clawHubValid = true,
           clawHubRequestedReference = "skills-sh:openai/skills/pdf",
@@ -288,8 +315,6 @@ class SkillManagementTest {
         blockedByAllowlist = false,
         blockedByAgentFilter = false,
         bundled = false,
-        missingCount = 0,
-        installCount = 0,
         clawHubSlug = "registry-slug",
         clawHubValid = true,
         clawHubOwnerHandle = "registry-owner",

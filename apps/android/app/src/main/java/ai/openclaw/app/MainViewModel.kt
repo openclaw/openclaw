@@ -614,6 +614,8 @@ class MainViewModel internal constructor(
   val pendingCronRunJobIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.pendingCronRunJobIds }
   internal val usageState = runtimeState(initial = GatewaySummaryState<GatewayUsageSummary>()) { it.usageState }
   internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
+  val skillsAgentId: StateFlow<String?> = runtimeState(initial = null) { it.skillsAgentId }
+  val gatewayHostPlatform: StateFlow<String?> = runtimeState(initial = null) { it.gatewayHostPlatform }
   val clawHubSkillMethodsAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.clawHubSkillMethodsAvailable }
   val skillMutationKeys: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.skillMutationKeys }

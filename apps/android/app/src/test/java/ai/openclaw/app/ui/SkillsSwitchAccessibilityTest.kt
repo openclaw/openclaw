@@ -18,8 +18,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -135,29 +136,23 @@ class SkillsSwitchAccessibilityTest {
   }
 
   @Test
-  fun installedSwitchesNameTheirTargetsAndOnlyToggleTheChosenSkill() {
-    val alpha = skillSwitch("Alpha skill")
-    alpha.assertExists()
-    alpha.performScrollTo()
-    alpha.assertIsOn()
-    alpha.assertIsEnabled()
-    skillSwitch("Beta skill").assertIsOff()
-    alpha.performClick()
-    composeRule.waitForIdle()
+  fun switchLivesInTheDetailAndTheListKeepsItsFilterOnReturn() {
+    gatewaySwitch().assertDoesNotExist()
+    composeRule.onNodeWithText("Ready 1").performClick()
+    composeRule.onNodeWithText("Beta skill").assertDoesNotExist()
+    composeRule.onNodeWithText("Alpha skill").performScrollTo().performClick()
+
+    gatewaySwitch().assertIsOn()
+    gatewaySwitch().performClick()
     awaitSkills(alpha = false, beta = false)
-    alpha.assertIsOff()
-    skillSwitch("Beta skill").assertIsOff()
-    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertDoesNotExist()
+    gatewaySwitch().assertIsOff()
     assertEquals(listOf("alpha" to false), updates.toList())
 
-    val beta = skillSwitch("Beta skill")
-    beta.performScrollTo()
-    beta.performClick()
-    composeRule.waitForIdle()
-    awaitSkills(alpha = false, beta = true)
-    beta.assertIsOn()
-    alpha.assertIsOff()
-    assertEquals(listOf("alpha" to false, "beta" to true), updates.toList())
+    composeRule.onNodeWithContentDescription("Back").performClick()
+    composeRule.onNodeWithText("No skills in this filter").assertExists()
+    composeRule.onNodeWithText("Show all").performClick()
+    composeRule.onNodeWithText("Alpha skill").assertExists()
+    composeRule.onNodeWithText("Beta skill").assertExists()
   }
 
   @Test
@@ -166,7 +161,7 @@ class SkillsSwitchAccessibilityTest {
     row.performScrollTo()
     row.performClick()
     composeRule.waitForIdle()
-    val beta = skillSwitch("Beta skill")
+    val beta = gatewaySwitch()
     beta.assertExists()
     beta.performScrollTo()
     beta.assertIsOff()
@@ -181,7 +176,7 @@ class SkillsSwitchAccessibilityTest {
     viewModel.refreshSkills()
     awaitSkills(alpha = true, beta = true)
     awaitAdmin(false)
-    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertExists()
+    composeRule.onNodeWithText("Only admins can change skills", substring = true).assertExists()
     beta.assertIsOn()
     beta.assertIsNotEnabled()
     assertEquals(listOf("beta" to true), updates.toList())
@@ -190,7 +185,7 @@ class SkillsSwitchAccessibilityTest {
     viewModel.refreshSkills()
     awaitSkills(alpha = true, beta = true)
     awaitAdmin(true)
-    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertExists()
+    composeRule.onNodeWithText("Only admins can change skills", substring = true).assertDoesNotExist()
     beta.assertIsEnabled()
     beta.performClick()
     composeRule.waitForIdle()
@@ -199,9 +194,9 @@ class SkillsSwitchAccessibilityTest {
     assertEquals(listOf("beta" to true, "beta" to false), updates.toList())
   }
 
-  private fun skillSwitch(name: String) =
+  private fun gatewaySwitch() =
     composeRule.onNode(
-      hasContentDescription(name) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
+      hasText("Enable on", substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
     )
 
   private fun awaitSkills(

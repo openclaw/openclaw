@@ -4,52 +4,59 @@ import ai.openclaw.app.CLAWHUB_SKILL_GATEWAY_UNAVAILABLE
 import ai.openclaw.app.GatewayClawHubInstallReview
 import ai.openclaw.app.GatewayClawHubSkillSearchState
 import ai.openclaw.app.GatewayClawHubSkillSummary
+import ai.openclaw.app.GatewayConnectionDisplay
+import ai.openclaw.app.GatewaySkillAvailability
+import ai.openclaw.app.GatewaySkillRequirements
 import ai.openclaw.app.GatewaySkillSummary
+import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.i18n.NativeText
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.isClawHubSkillInstalled
 import ai.openclaw.app.isClawHubSkillOperationActive
+import ai.openclaw.app.skillPlatformName
+import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawIconButton
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPill
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawSegmentedControl
 import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusPill
 import ai.openclaw.app.ui.design.ClawTextBadge
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import ai.openclaw.app.ui.design.badgeInitials
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,9 +64,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 private enum class SkillsTab {
@@ -70,99 +79,140 @@ private enum class SkillsTab {
 private enum class InstalledSkillFilter {
   All,
   Ready,
-  Setup,
+  Unavailable,
   Off,
+  ;
+
+  fun matches(skill: GatewaySkillSummary): Boolean =
+    when (this) {
+      All -> true
+      Ready -> skill.availability == GatewaySkillAvailability.Ready
+      Off -> skill.availability == GatewaySkillAvailability.Off
+      Unavailable -> skill.availability != GatewaySkillAvailability.Ready && skill.availability != GatewaySkillAvailability.Off
+    }
 }
 
-/** Settings screen for gateway skills and their readiness state. */
+/** Skills on the connected Gateway, as the current chat's agent sees them. */
 @Composable
 internal fun SkillsSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  navigation: ClawTopBarNavigation? = ClawTopBarNavigation.Back,
+  onNavigate: () -> Unit = onBack,
+  onOpenRoute: (SettingsRoute) -> Unit = {},
 ) {
   val skillsState by viewModel.skillsState.collectAsState()
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val skillMutationKeys by viewModel.skillMutationKeys.collectAsState()
   val clawHubState by viewModel.clawHubSkillSearchState.collectAsState()
   val clawHubMethodsAvailable by viewModel.clawHubSkillMethodsAvailable.collectAsState()
-  val isConnected by viewModel.isConnected.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val operatorAdminScopeAvailable by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val chatSessionKey by viewModel.chatSessionKey.collectAsState()
+  val chatOwnerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val agentId by viewModel.skillsAgentId.collectAsState()
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val hostPlatform by viewModel.gatewayHostPlatform.collectAsState()
+  val gatewayName = settingsGatewayName(viewModel)
+  val agentName = agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: agentId ?: nativeString("this agent")
+  val isConnected = connection.isConnected
   val canManageSkills = isConnected && operatorAdminScopeAvailable
   val skills = skillsState.summary.orEmpty()
-  var selectedSkillKey by remember(activeGatewayStableId) { mutableStateOf<String?>(null) }
+  var selectedSkillKey by rememberSaveable(activeGatewayStableId) { mutableStateOf<String?>(null) }
   var selectedTabName by rememberSaveable { mutableStateOf(SkillsTab.Installed.name) }
   var installedSearch by rememberSaveable { mutableStateOf("") }
   var installedFilterName by rememberSaveable { mutableStateOf(InstalledSkillFilter.All.name) }
   var clawHubQuery by rememberSaveable { mutableStateOf("") }
-  val selectedTab = SkillsTab.entries.firstOrNull { it.name == selectedTabName } ?: SkillsTab.Installed
-  val installedFilter =
-    InstalledSkillFilter.entries.firstOrNull { it.name == installedFilterName }
-      ?: InstalledSkillFilter.All
-  val visibleSkills =
-    remember(skills, installedSearch, installedFilter) {
-      filterInstalledSkills(skills, installedSearch, installedFilter)
-    }
+  val selectedTab = SkillsTab.valueOf(selectedTabName)
+  val installedFilter = InstalledSkillFilter.valueOf(installedFilterName)
+  val listScroll = rememberScrollState()
 
-  SettingsRefreshOnConnect(isConnected) { viewModel.refreshSkills() }
+  LaunchedEffect(isConnected, chatSessionKey, chatOwnerAgentId) {
+    if (isConnected) viewModel.refreshSkills()
+  }
 
   selectedSkillKey?.let { skillKey ->
-    val selectedSkill = skills.firstOrNull { it.skillKey == skillKey }
-    SkillDetailSettingsScreen(
-      skill = selectedSkill,
+    SkillDetailScreen(
+      skill = skills.firstOrNull { it.skillKey == skillKey },
       skillKey = skillKey,
-      isConnected = isConnected,
+      state = skillsState,
+      connection = connection,
+      gatewayName = gatewayName,
+      agentName = agentName,
+      hostPlatform = hostPlatform,
       canManageSkills = canManageSkills,
       isMutating = skillKey in skillMutationKeys,
-      errorText = skillsState.errorText,
       onSkillEnabledChange = viewModel::setSkillEnabled,
+      onRefresh = viewModel::refreshSkills,
+      onReconnect = viewModel::refreshGatewayConnection,
+      onOpenRoute = onOpenRoute,
       onBack = { selectedSkillKey = null },
     )
     return
   }
 
-  SettingsDetailFrame(
-    subtitle = nativeString("Manage installed skills and add trusted releases from ClawHub."),
-    route = SettingsRoute.Skills,
-    onBack = onBack,
+  CatalogPage(
+    title = nativeString("Skills"),
+    navigation = navigation,
+    onNavigate = onNavigate,
+    scrollState = listScroll,
+    actions = {
+      if (isConnected) {
+        ClawPlainIconButton(
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
+          contentDescription = nativeString("Refresh skills"),
+          onClick = viewModel::refreshSkills,
+          enabled = !skillsState.refreshing,
+        )
+      }
+    },
   ) {
-    SettingsRefreshControls(isConnected, skillsState.refreshing, skillsState.errorText, viewModel::refreshSkills)
-    val installedTabLabel = nativeString("Installed")
-    val browseTabLabel = nativeString("Browse")
-    ClawSegmentedControl(
-      options = listOf(installedTabLabel, browseTabLabel),
-      selected = if (selectedTab == SkillsTab.Installed) installedTabLabel else browseTabLabel,
-      onSelect = { selected ->
-        selectedTabName =
-          if (selected == installedTabLabel) SkillsTab.Installed.name else SkillsTab.Browse.name
-      },
-      modifier = Modifier.fillMaxWidth(),
-    )
-    if (isConnected && !operatorAdminScopeAvailable) {
-      SettingsMessagePanel(
-        text = nativeString("Skill changes require operator.admin. Reconnect with an admin-capable gateway token."),
-        color = ClawTheme.colors.warning,
+    if (!isConnected) {
+      CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, { onOpenRoute(SettingsRoute.Gateway) })
+      return@CatalogPage
+    }
+    val tabs: @Composable () -> Unit = {
+      CatalogTabs(
+        options = listOf(nativeString("Installed"), nativeString("Browse")),
+        selectedIndex = selectedTab.ordinal,
+        onSelect = { selectedTabName = SkillsTab.entries[it].name },
       )
     }
     when (selectedTab) {
       SkillsTab.Installed -> {
-        SettingsSummaryContent(skillsState, isConnected, nativeString("Connect the gateway to load skills.")) { summary ->
-          SkillsOverviewPanel(summary)
-          InstalledSkillsPane(
-            skills = skills,
-            visibleSkills = visibleSkills,
-            query = installedSearch,
-            filter = installedFilter,
-            canManageSkills = canManageSkills,
-            mutatingSkillKeys = skillMutationKeys,
-            onQueryChange = { installedSearch = it },
-            onFilterChange = { installedFilterName = it.name },
-            onSkillClick = { selectedSkillKey = it.skillKey },
-            onSkillEnabledChange = viewModel::setSkillEnabled,
-          )
+        when {
+          skillsState.summary == null && skillsState.errorText != null -> {
+            CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load skills"), nativeString("Try again"), onAction = viewModel::refreshSkills)
+          }
+
+          skillsState.summary == null -> {
+            CatalogBlank(icon = null, title = nativeString("Loading skills"))
+          }
+
+          skills.isEmpty() -> {
+            CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No installed skills"), nativeString("Browse ClawHub"), onAction = { selectedTabName = SkillsTab.Browse.name })
+          }
+
+          else -> {
+            tabs()
+            InstalledSkills(
+              skills = skills,
+              query = installedSearch,
+              filter = installedFilter,
+              gatewayName = gatewayName,
+              agentName = agentName,
+              refreshFailed = skillsState.errorText != null,
+              onRefresh = viewModel::refreshSkills,
+              onQueryChange = { installedSearch = it },
+              onFilterChange = { installedFilterName = it.name },
+              onSkillClick = { selectedSkillKey = it.skillKey },
+            )
+          }
         }
       }
 
       SkillsTab.Browse -> {
+        tabs()
         ClawHubSkillSearchPanel(
           state = clawHubState,
           installedSkills = skills,
@@ -192,232 +242,198 @@ internal fun SkillsSettingsScreen(
 }
 
 @Composable
-private fun SkillDetailSettingsScreen(
-  skill: GatewaySkillSummary?,
-  skillKey: String,
-  isConnected: Boolean,
-  canManageSkills: Boolean,
-  isMutating: Boolean,
-  errorText: NativeText?,
-  onSkillEnabledChange: (String, Boolean) -> Unit,
-  onBack: () -> Unit,
-) {
-  BackHandler(onBack = onBack)
-
-  SettingsDetailFrame(
-    title = skill?.name ?: skillKey,
-    subtitle = nativeString("Inspect and manage installed skill state."),
-    route = SettingsRoute.Skills,
-    onBack = onBack,
-  ) {
-    errorText?.let { error ->
-      SettingsMessagePanel(text = error.resolveNativeTextResource(), color = ClawTheme.colors.warning)
-    }
-    skill?.let { summary ->
-      SettingsMetricPanel(
-        rows =
-          listOf(
-            SettingsMetric(nativeString("Status"), skillStatusText(summary)),
-            SettingsMetric(nativeString("Source"), skillSourceLabel(summary)),
-            SettingsMetric(nativeString("Missing"), summary.missingCount.toString()),
-          ),
-      )
-      SkillSwitchPanel(
-        skill = summary,
-        canManageSkills = canManageSkills,
-        isMutating = isMutating,
-        onSkillEnabledChange = onSkillEnabledChange,
-      )
-      SettingsMessagePanel(title = nativeString("Setup"), text = skillConfigurationText(summary), spacing = 6.dp)
-    }
-    SkillDetailPanel(skill = skill, isConnected = isConnected)
-  }
-}
-
-private data class SkillReadinessSegment(
-  val label: String,
-  val count: Int,
-  val color: Color,
-)
-
-@Composable
-private fun SkillsOverviewPanel(skills: List<GatewaySkillSummary>) {
-  val segments =
-    listOf(
-      SkillReadinessSegment(nativeString("Ready"), skills.count(::skillReady), ClawTheme.colors.success),
-      SkillReadinessSegment(nativeString("Needs Setup"), skills.count(::skillNeedsSetup), ClawTheme.colors.warning),
-      SkillReadinessSegment(nativeString("Off"), skills.count { it.disabled }, ClawTheme.colors.textSubtle),
-    )
-  ClawPanel(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-      Text(text = skills.size.toString(), style = ClawTheme.type.display, color = ClawTheme.colors.text)
-      Text(text = nativeString("Installed"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-    }
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .height(6.dp)
-          .clip(RoundedCornerShape(ClawTheme.radii.pill))
-          .background(ClawTheme.colors.surfacePressed),
-    ) {
-      segments.forEach { segment ->
-        if (segment.count > 0) {
-          Box(modifier = Modifier.weight(segment.count.toFloat()).fillMaxHeight().background(segment.color))
-        }
-      }
-    }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      segments.forEach { segment ->
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(segment.color))
-            Text(text = segment.label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1)
-          }
-          Text(text = segment.count.toString(), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun InstalledSkillsPane(
+private fun InstalledSkills(
   skills: List<GatewaySkillSummary>,
-  visibleSkills: List<GatewaySkillSummary>,
   query: String,
   filter: InstalledSkillFilter,
-  canManageSkills: Boolean,
-  mutatingSkillKeys: Set<String>,
+  gatewayName: String,
+  agentName: String,
+  refreshFailed: Boolean,
+  onRefresh: () -> Unit,
   onQueryChange: (String) -> Unit,
   onFilterChange: (InstalledSkillFilter) -> Unit,
   onSkillClick: (GatewaySkillSummary) -> Unit,
-  onSkillEnabledChange: (String, Boolean) -> Unit,
 ) {
-  ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    ClawTextField(value = query, onValueChange = onQueryChange, placeholder = nativeString("Search installed skills"))
-    Row(
-      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      InstalledSkillFilter.entries.forEach { option ->
-        ClawPill(
-          text = installedSkillFilterLabel(option),
-          selected = option == filter,
-          onClick = { onFilterChange(option) },
-        )
-      }
-    }
-  }
-  when {
-    skills.isEmpty() -> {
-      SettingsMessagePanel(
-        title = nativeString("No skills installed."),
-        text = nativeString("Skills installed on the gateway will appear here."),
+  CatalogFilters {
+    InstalledSkillFilter.entries.forEach { option ->
+      ClawPill(
+        text = installedSkillFilterLabel(option, skills.count(option::matches)),
+        selected = option == filter,
+        onClick = { onFilterChange(option) },
       )
     }
-
-    visibleSkills.isEmpty() -> {
-      SettingsMessagePanel(text = nativeString("No installed skills match this search."))
-    }
-
-    else -> {
-      ClawListPanel(items = visibleSkills) { skill ->
-        SkillListRow(
-          skill = skill,
-          canManageSkills = canManageSkills,
-          isMutating = skill.skillKey in mutatingSkillKeys,
-          onClick = { onSkillClick(skill) },
-          onSkillEnabledChange = onSkillEnabledChange,
-        )
-      }
-    }
   }
-}
-
-@Composable
-private fun SkillSwitchPanel(
-  skill: GatewaySkillSummary,
-  canManageSkills: Boolean,
-  isMutating: Boolean,
-  onSkillEnabledChange: (String, Boolean) -> Unit,
-) {
-  ClawPanel {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text = nativeString("Gateway switch"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        Text(
-          text = if (skill.disabled) nativeString("Disabled for all agents.") else nativeString("Enabled for eligible agents."),
-          style = ClawTheme.type.body,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-      Switch(
-        checked = !skill.disabled,
-        onCheckedChange = { onSkillEnabledChange(skill.skillKey, it) },
-        enabled = canManageSkills && !isMutating,
-        modifier = Modifier.semantics { contentDescription = skill.name },
+  val filtered = remember(skills, filter) { skills.filter(filter::matches) }
+  if (filtered.isEmpty()) {
+    CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_filter_alt_off), nativeString("No skills in this filter"), nativeString("Show all"), onAction = { onFilterChange(InstalledSkillFilter.All) })
+    return
+  }
+  CatalogSearchField(value = query, onValueChange = onQueryChange, placeholder = nativeString("Search installed skills"))
+  if (refreshFailed) {
+    CatalogStatus(
+      text = nativeString("Couldn’t refresh skills"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_sync_problem),
+      status = ClawStatus.Danger,
+      actionLabel = nativeString("Retry"),
+      onAction = onRefresh,
+    )
+  }
+  val visible = filtered.filter { it.matchesSearch(query) }
+  if (visible.isEmpty()) {
+    ClawEmptyState(
+      title = nativeString("No skills found"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off),
+      action = { ClawSecondaryButton(nativeString("Clear search"), onClick = { onQueryChange("") }) },
+    )
+  }
+  visible.forEach { skill ->
+    key(skill.skillKey) {
+      ClawRow(
+        title = skill.name,
+        detail = skillRowDetail(skill, gatewayName, agentName),
+        emphasized = true,
+        detailSpacing = 2.dp,
+        leading = { SkillIcon(skill) },
+        onClick = { onSkillClick(skill) },
       )
     }
   }
 }
 
+/** The Gateway knows a skill's emoji, not a symbol for it, so skills without one share the Skills icon. */
 @Composable
-private fun SkillDetailPanel(
+private fun SkillIcon(skill: GatewaySkillSummary) {
+  val emoji = skill.emoji
+  if (emoji == null) {
+    ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt))
+  } else {
+    SkillEmoji(emoji, width = 24.dp, size = 18.dp)
+  }
+}
+
+@Composable
+private fun SkillEmoji(
+  emoji: String,
+  width: Dp,
+  size: Dp,
+) {
+  val fontSize = with(LocalDensity.current) { size.toSp() }
+  Box(modifier = Modifier.width(width).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Text(text = emoji, style = ClawTheme.type.body.copy(fontSize = fontSize, lineHeight = fontSize * 1.2f), maxLines = 1, softWrap = false)
+  }
+}
+
+@Composable
+private fun SkillDetailScreen(
   skill: GatewaySkillSummary?,
-  isConnected: Boolean,
-) {
-  if (!isConnected) {
-    SettingsMessagePanel(text = nativeString("Connect the gateway to load skill details."))
-    return
-  }
-  if (skill == null) {
-    SettingsMessagePanel(text = nativeString("Skill detail is not available in the current skills status."))
-    return
-  }
-  SettingsMetricPanel(
-    rows =
-      listOf(
-        SettingsMetric(nativeString("Skill Key"), skill.skillKey),
-        SettingsMetric(nativeString("Display"), skill.name),
-        SettingsMetric(nativeString("Source"), skillSourceLabel(skill)),
-        SettingsMetric(nativeString("Install Options"), skill.installCount.toString()),
-      ),
-  )
-  skill.description?.let { description ->
-    SettingsMessagePanel(title = nativeString("Description"), text = description, spacing = 6.dp)
-  }
-}
-
-@Composable
-private fun SkillListRow(
-  skill: GatewaySkillSummary,
+  skillKey: String,
+  state: GatewaySummaryState<List<GatewaySkillSummary>>,
+  connection: GatewayConnectionDisplay,
+  gatewayName: String,
+  agentName: String,
+  hostPlatform: String?,
   canManageSkills: Boolean,
   isMutating: Boolean,
-  onClick: () -> Unit,
   onSkillEnabledChange: (String, Boolean) -> Unit,
+  onRefresh: () -> Unit,
+  onReconnect: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
+  onBack: () -> Unit,
 ) {
-  ClawListItem(
-    title = skill.name,
-    subtitle = skillSubtitle(skill),
-    modifier = Modifier.clickable(onClickLabel = nativeString("Open skill detail"), onClick = onClick),
-    leading = { ClawTextBadge(text = skill.emoji ?: badgeInitials(skill.name, fallback = "S")) },
-    trailing = {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ClawStatusPill(text = skillStatusText(skill), status = skillStatus(skill))
-        Switch(
-          checked = !skill.disabled,
-          onCheckedChange = { onSkillEnabledChange(skill.skillKey, it) },
-          enabled = canManageSkills && !isMutating,
-          modifier = Modifier.semantics { contentDescription = skill.name },
-        )
+  BackHandler(onBack = onBack)
+  var expanded by rememberSaveable(skillKey) { mutableStateOf(false) }
+
+  CatalogPage(title = skill?.name ?: skillKey, onNavigate = onBack) {
+    when {
+      !connection.isConnected -> {
+        CatalogDisconnected(gatewayName, connection, onReconnect, { onOpenRoute(SettingsRoute.Gateway) })
       }
-    },
-  )
+
+      skill != null -> {
+        val availability = skill.availability
+        val source = skillSourceLabel(skill)
+        val (title, detail) = skillAvailabilityReason(skill, gatewayName, agentName, hostPlatform)
+        CatalogIntro(
+          title = title,
+          detail = detail ?: source,
+          leading = {
+            when (val emoji = skill.emoji) {
+              null -> Icon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt), contentDescription = null, modifier = Modifier.size(32.dp), tint = ClawTheme.colors.accent)
+              else -> SkillEmoji(emoji, width = 32.dp, size = 26.dp)
+            }
+          },
+        )
+        skill.description?.let { CatalogProse(it) }
+        state.errorText?.let { error ->
+          CatalogStatus(
+            text = error.resolveNativeTextResource(),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+            status = ClawStatus.Danger,
+          )
+        }
+        when (availability) {
+          GatewaySkillAvailability.Ready, GatewaySkillAvailability.Off -> {
+            CatalogPanel {
+              CatalogSwitchRow(
+                title = nativeString("Enable on \$gateway", gatewayName),
+                detail = nativeString("Applies to all agents"),
+                checked = availability == GatewaySkillAvailability.Ready,
+                enabled = canManageSkills && !isMutating,
+                onCheckedChange = { onSkillEnabledChange(skill.skillKey, it) },
+              )
+            }
+            if (!canManageSkills) CatalogWarning(nativeString("Only admins can change skills on \$gateway.", gatewayName))
+          }
+
+          GatewaySkillAvailability.NeedsSetup -> {
+            val requirements = skillRequirementFacts(skill.missing)
+            if (requirements.isNotEmpty()) {
+              CatalogSectionLabel(nativeString("Set up on the \$gateway host", gatewayName))
+              CatalogFacts(requirements)
+            }
+            ClawTextButton(nativeString("Check again"), onRefresh, enabled = !state.refreshing, icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh))
+          }
+
+          GatewaySkillAvailability.AgentRestricted -> {
+            ClawRow(
+              title = nativeString("View agents"),
+              detail = nativeString("Skill lists vary by agent"),
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy),
+              emphasized = true,
+              detailSpacing = 2.dp,
+              onClick = { onOpenRoute(SettingsRoute.Agents) },
+            )
+          }
+
+          GatewaySkillAvailability.WrongPlatform, GatewaySkillAvailability.GatewayRestricted -> {}
+        }
+        CatalogDivider()
+        CatalogDisclosureRow(nativeString("Skill details"), ImageVector.vectorResource(R.drawable.ic_symbol_info), expanded, onToggle = { expanded = !expanded })
+        if (expanded) {
+          CatalogFacts(
+            listOfNotNull(
+              nativeString("Skill key") to skill.skillKey,
+              nativeString("Agent") to agentName,
+              // The header already names the source unless it had to explain a restriction.
+              (nativeString("Source") to source).takeIf { detail != null },
+            ),
+          )
+        }
+      }
+
+      state.summary == null && state.errorText != null -> {
+        CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load skill details"), nativeString("Try again"), onAction = onRefresh)
+      }
+
+      state.summary == null -> {
+        CatalogBlank(icon = null, title = nativeString("Loading skill details"))
+      }
+
+      else -> {
+        CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("Skill unavailable"), nativeString("Installed skills"), onAction = onBack)
+      }
+    }
+  }
 }
 
 @Composable
@@ -628,103 +644,98 @@ private fun ReviewLine(
   }
 }
 
-private fun filterInstalledSkills(
-  skills: List<GatewaySkillSummary>,
-  query: String,
-  filter: InstalledSkillFilter,
-): List<GatewaySkillSummary> {
-  val normalizedQuery = query.trim()
-  return skills.filter { skill ->
-    val matchesQuery =
-      normalizedQuery.isEmpty() ||
-        skill.name.contains(normalizedQuery, ignoreCase = true) ||
-        skill.skillKey.contains(normalizedQuery, ignoreCase = true) ||
-        skill.description?.contains(normalizedQuery, ignoreCase = true) == true
-    val matchesFilter =
-      when (filter) {
-        InstalledSkillFilter.All -> true
-        InstalledSkillFilter.Ready -> skillReady(skill)
-        InstalledSkillFilter.Setup -> skillNeedsSetup(skill)
-        InstalledSkillFilter.Off -> skill.disabled
-      }
-    matchesQuery && matchesFilter
-  }
+private fun GatewaySkillSummary.matchesSearch(query: String): Boolean {
+  val term = query.trim()
+  return listOfNotNull(name, skillKey, description, source, skillSourceLabel(this)).any { it.contains(term, ignoreCase = true) }
 }
 
-private fun installedSkillFilterLabel(filter: InstalledSkillFilter): String =
+private fun installedSkillFilterLabel(
+  filter: InstalledSkillFilter,
+  count: Int,
+): String =
   when (filter) {
     InstalledSkillFilter.All -> nativeString("All")
-    InstalledSkillFilter.Ready -> nativeString("Ready")
-    InstalledSkillFilter.Setup -> nativeString("Needs Setup")
-    InstalledSkillFilter.Off -> nativeString("Off")
+    InstalledSkillFilter.Ready -> nativeString("Ready \$count", count)
+    InstalledSkillFilter.Unavailable -> nativeString("Unavailable \$count", count)
+    InstalledSkillFilter.Off -> nativeString("Off \$count", count)
   }
 
-internal fun skillReady(skill: GatewaySkillSummary): Boolean =
-  !skill.disabled &&
-    skill.eligible &&
-    !skill.blockedByAllowlist &&
-    !skill.blockedByAgentFilter &&
-    skill.missingCount == 0
-
-private fun skillNeedsSetup(skill: GatewaySkillSummary): Boolean =
-  !skill.disabled &&
-    (skill.blockedByAllowlist || skill.blockedByAgentFilter || !skill.eligible || skill.missingCount > 0)
-
-private fun skillStatusText(skill: GatewaySkillSummary): String =
-  when {
-    skill.disabled -> nativeString("Off")
-    skillNeedsSetup(skill) -> nativeString("Setup")
-    else -> nativeString("Ready")
+private fun skillRowDetail(
+  skill: GatewaySkillSummary,
+  gatewayName: String,
+  agentName: String,
+): String =
+  when (skill.availability) {
+    GatewaySkillAvailability.Ready -> nativeString("\$source · Ready", skillSourceLabel(skill))
+    GatewaySkillAvailability.Off -> nativeString("Off")
+    GatewaySkillAvailability.NeedsSetup -> nativeString("Needs setup")
+    GatewaySkillAvailability.WrongPlatform -> skillPlatformRequirement(skill)
+    GatewaySkillAvailability.AgentRestricted -> nativeString("Not available to \$agent", agentName)
+    GatewaySkillAvailability.GatewayRestricted -> nativeString("Blocked by \$gateway", gatewayName)
   }
 
-private fun skillStatus(skill: GatewaySkillSummary): ClawStatus =
-  when {
-    skill.disabled -> ClawStatus.Neutral
-    skillNeedsSetup(skill) -> ClawStatus.Warning
-    else -> ClawStatus.Success
-  }
-
-private fun skillSubtitle(skill: GatewaySkillSummary): String {
-  val issue =
-    when {
-      skill.disabled -> nativeString("Disabled")
-      skill.blockedByAllowlist -> nativeString("Blocked")
-      skill.blockedByAgentFilter -> nativeString("Not available to this agent")
-      skill.missingCount > 0 -> skillMissingItemsText(skill.missingCount)
-      !skill.eligible -> nativeString("Needs setup")
-      else -> null
+/** The state, and why, when the source alone does not explain it. */
+private fun skillAvailabilityReason(
+  skill: GatewaySkillSummary,
+  gatewayName: String,
+  agentName: String,
+  hostPlatform: String?,
+): Pair<String, String?> =
+  when (skill.availability) {
+    GatewaySkillAvailability.Ready -> {
+      nativeString("Ready") to null
     }
-  return listOfNotNull(skill.description, skillSourceLabel(skill), issue).joinToString(" · ")
+
+    GatewaySkillAvailability.Off -> {
+      nativeString("Off") to null
+    }
+
+    GatewaySkillAvailability.NeedsSetup -> {
+      nativeString("Needs setup") to null
+    }
+
+    GatewaySkillAvailability.WrongPlatform -> {
+      skillPlatformRequirement(skill) to hostPlatform?.let { nativeString("\$gateway runs \$platform", gatewayName, it) }
+    }
+
+    GatewaySkillAvailability.AgentRestricted -> {
+      nativeString("Unavailable to \$agent", agentName) to nativeString("\$skill isn’t on \$agent’s skill list", skill.name, agentName)
+    }
+
+    GatewaySkillAvailability.GatewayRestricted -> {
+      nativeString("Blocked by \$gateway", gatewayName) to
+        nativeString("\$gateway only allows approved skills. \$skill isn’t on that list.", gatewayName, skill.name)
+    }
+  }
+
+private fun skillPlatformRequirement(skill: GatewaySkillSummary): String {
+  val platforms = skill.missing.platforms.map(::skillPlatformName)
+  return if (platforms.size == 1) {
+    nativeString("Requires \$platform", platforms.single())
+  } else {
+    nativeString("Requires \$platforms or \$lastPlatform", platforms.dropLast(1).joinToString(", "), platforms.last())
+  }
 }
 
-private fun skillConfigurationText(skill: GatewaySkillSummary): String =
-  when {
-    skill.disabled -> nativeString("This skill is disabled on the gateway. Enable it here when the current connection has operator.admin.")
-    skill.blockedByAllowlist -> nativeString("This skill is blocked by the gateway allowlist. Allowlist changes stay on desktop or CLI.")
-    skill.blockedByAgentFilter -> nativeString("This skill is installed but not available to the current agent. Agent filters stay on desktop or CLI.")
-    skill.missingCount > 0 -> skillMissingConfigurationText(skill.missingCount)
-    !skill.eligible -> nativeString("This skill is installed but not currently eligible to run. Use desktop or CLI for configuration changes.")
-    else -> nativeString("Ready on this gateway. Android can enable or disable it globally; setup and configuration stay on desktop or CLI.")
-  }
+private fun skillRequirementFacts(missing: GatewaySkillRequirements): List<Pair<String, String>> =
+  listOf(
+    nativeString("Program") to missing.programs,
+    nativeString("Any of these programs") to missing.anyPrograms,
+    nativeString("Environment variable") to missing.environment,
+    nativeString("Setting") to missing.settings,
+  ).filter { it.second.isNotEmpty() }
+    .map { (label, names) -> label to names.joinToString("\n") }
 
-internal fun skillMissingItemsText(count: Int): String =
-  when (count) {
-    0 -> nativeString("No missing items")
-    1 -> nativeString("1 missing item")
-    else -> nativeString("\$count missing items", count)
+private fun skillSourceLabel(skill: GatewaySkillSummary): String {
+  if (skill.clawHubValid) {
+    return listOfNotNull("ClawHub", skill.clawHubOwnerHandle?.let { "@" + it.removePrefix("@") }, skill.clawHubInstalledVersion).joinToString(" · ")
   }
-
-internal fun skillMissingConfigurationText(count: Int): String =
-  when (count) {
-    1 -> nativeString("This skill needs 1 setup item. Android shows what is installed; setup/config changes stay on desktop or CLI.")
-    else -> nativeString("This skill needs \$count setup items. Android shows what is installed; setup/config changes stay on desktop or CLI.", count)
-  }
-
-private fun skillSourceLabel(skill: GatewaySkillSummary): String =
-  when (skill.source) {
-    "openclaw-bundled" -> if (skill.bundled) nativeString("Built-in") else nativeString("Bundled")
-    "openclaw-managed" -> nativeString("Installed")
-    "openclaw-workspace" -> nativeString("Workspace")
-    "openclaw-extra" -> nativeString("Extra")
+  return when (skill.source) {
+    "openclaw-bundled", "openclaw-custodian" -> nativeString("Built-in")
+    "openclaw-workspace", "agents-skills-project" -> nativeString("Agent workspace")
+    "openclaw-managed", "agents-skills-personal", "openclaw-library" -> nativeString("Skill library")
+    "openclaw-workshop" -> nativeString("Skill Workshop")
+    "openclaw-extra" -> nativeString("Extra folder")
     else -> nativeString("Skill")
   }
+}

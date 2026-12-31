@@ -1293,6 +1293,12 @@ class NodeRuntime internal constructor(
   private var usageIncompleteRetryJob: Job? = null
   private val skillsSummary = GatewaySummaryOwner<List<GatewaySkillSummary>>()
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
+  private val _skillsAgentId = MutableStateFlow<String?>(null)
+
+  /** The agent whose skill list is loaded. Availability differs per agent; the on/off switch does not. */
+  val skillsAgentId: StateFlow<String?> = _skillsAgentId.asStateFlow()
+  private val _gatewayHostPlatform = MutableStateFlow<String?>(null)
+  val gatewayHostPlatform: StateFlow<String?> = _gatewayHostPlatform.asStateFlow()
   private val _sessionCatalogAvailable = MutableStateFlow(false)
   val sessionCatalogAvailable: StateFlow<Boolean> = _sessionCatalogAvailable.asStateFlow()
 
@@ -1888,6 +1894,8 @@ class NodeRuntime internal constructor(
       usageSummary.reset()
     }
     skillsSummary.reset()
+    _skillsAgentId.value = null
+    _gatewayHostPlatform.value = null
     synchronized(gatewayDataScopeLock) {
       chatSelectionSeq.incrementAndGet()
       sessionCatalogRefreshSeq.incrementAndGet()
@@ -8053,14 +8061,37 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? =
-    refreshGatewaySummary(
+  private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? {
+    val agentId = resolveAgentIdFromMainSessionKey(chat.sessionKey.value) ?: chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
+    synchronized(gatewayDataScopeLock) {
+      // Another agent's list must not stay on screen under this agent's name.
+      if (_skillsAgentId.value != agentId) skillsSummary.reset()
+      _skillsAgentId.value = agentId
+    }
+    return refreshGatewaySummary(
       summary = skillsSummary,
       failureText = nativeText("Could not load skills."),
     ) { gatewayScope ->
-      val root = requestGatewayObject(gatewayScope, "skills.status", "{}")
-      parseSkillSummaries(root?.get("skills") as? JsonArray)
+      val root = requestGatewayObject(gatewayScope, "skills.status", skillsStatusParams(agentId))
+      parseSkillSummaries(root?.get("skills") as? JsonArray).also { skills ->
+        if (skills.any { it.availability == GatewaySkillAvailability.WrongPlatform }) scope.launch { refreshGatewayHostPlatform(gatewayScope) }
+      }
     }
+  }
+
+  /** The host system only explains a mismatch, so a Gateway that withholds it still lists every skill. */
+  private suspend fun refreshGatewayHostPlatform(gatewayScope: GatewayDataScope) {
+    if (_gatewayHostPlatform.value != null) return
+    val platform =
+      try {
+        parseGatewayHostPlatform(json.parseToJsonElement(requestGatewayData(gatewayScope, "system-presence", "{}")).asArrayOrNull())
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
+      }
+    publishGatewayData(gatewayScope) { _gatewayHostPlatform.value = platform }
+  }
 
   private suspend fun setSkillEnabledOnGateway(
     skillKey: String,
