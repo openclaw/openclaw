@@ -267,11 +267,14 @@ suite.define(() => {
   it("keeps a file that is still being prepared when you look at another side chat", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await page.addInitScript(() => {
-        FileReader.prototype.readAsDataURL = new Proxy(FileReader.prototype.readAsDataURL, {
-          apply: (read, reader, args) => {
-            Object.assign(window, { finishRead: () => Reflect.apply(read, reader, args) });
+        FileReader.prototype.readAsDataURL = new Proxy(
+          Reflect.get(FileReader.prototype, "readAsDataURL"),
+          {
+            apply: (read, reader, args) => {
+              Object.assign(window, { finishRead: () => Reflect.apply(read, reader, args) });
+            },
           },
-        });
+        );
       });
       const gateway = await installMockGateway(page, { sessionKey: parentKey, sessions });
       await page.goto(`${suite.server.baseUrl}chat`);
