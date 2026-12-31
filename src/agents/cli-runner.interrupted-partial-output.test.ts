@@ -159,6 +159,11 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           claudeMessageStart(),
           ...(prefixRecord
             ? [
+                claudeTextDelta("Checking."),
+                claudeBlockStart({ type: "tool_use", id: "inspect", name: "Read", input: {} }, 1),
+                claudeBlockStop(1),
+                claudeMessageStop(),
+                claudeMessageStart(),
                 claudeTextDelta("Prefix."),
                 {
                   type: "assistant",
