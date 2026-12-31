@@ -266,12 +266,20 @@ describe("gateway server agent", () => {
     {
       name: "helper started as its own chat, written to by its parent",
       spawned: true,
+      dashboard: true,
       inputProvenance: {
         kind: "inter_session",
         sourceTool: "sessions_send",
         sourceSessionKey: "agent:main:main",
+        sourceRelation: "parent",
       },
-      visible: true,
+      alert: "agent-finished",
+    },
+    {
+      name: "helper's chat answering a person's approved command",
+      spawned: true,
+      inputProvenance: { kind: "inter_session", sourceTool: "exec_approval_followup" },
+      wakesItself: true,
       alert: "agent-finished",
     },
     {
@@ -294,10 +302,10 @@ describe("gateway server agent", () => {
     },
   ])(
     "completion alert for a continued $name: $alert",
-    async ({ name, spawned, inputProvenance, wakesItself, visible, alert }) => {
+    async ({ name, spawned, dashboard, inputProvenance, wakesItself, alert }) => {
       await prepareGatewayReplyRuntimeForTest();
       const runId = `idem-continued-${name.replace(/[^a-z]+/g, "-")}`;
-      const sessionKey = `agent:main:subagent:${runId}`;
+      const sessionKey = `agent:main:${dashboard ? "dashboard" : "subagent"}:${runId}`;
       await setTestSessionStore({
         [sessionKey]: {
           ...sessionEntry(`sess-${runId}`),
@@ -306,6 +314,7 @@ describe("gateway server agent", () => {
                 spawnedBy: "agent:main:main",
                 completionOwnerSessionKey: "agent:main:main",
                 spawnDepth: 1,
+                ...(dashboard ? { createdVia: "spawn" as const } : {}),
               }
             : {}),
         },
@@ -338,7 +347,6 @@ describe("gateway server agent", () => {
             message: "next step",
             idempotencyKey: runId,
             deliver: false,
-            ...(visible ? { sessionEffects: "visible" as const } : {}),
             ...(inputProvenance
               ? {
                   inputProvenance: {

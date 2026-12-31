@@ -93,16 +93,36 @@ const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }
 
 describe("helper turns an agent drives", () => {
   it.each([
-    { name: "its parent's queued continuation", kind: "inter_session", hidden: true },
-    { name: "a Gateway wake", kind: "internal_system", hidden: true },
-    { name: "a person's message", kind: "external_user", hidden: undefined },
-  ] as const)("marks $name as hidden: $hidden", async ({ kind, hidden }) => {
+    {
+      name: "its parent's queued continuation",
+      kind: "inter_session",
+      sourceTool: "sessions_send",
+      hidden: true,
+    },
+    {
+      name: "a wake when its own helpers settle",
+      kind: "inter_session",
+      sourceTool: "subagent_settle",
+      hidden: true,
+    },
+    {
+      name: "a plugin install card's continuation",
+      kind: "internal_system",
+      sourceTool: "plugins.install",
+      hidden: undefined,
+    },
+    {
+      name: "an MCP sign-in card's continuation",
+      kind: "internal_system",
+      sourceTool: "mcp.authLogin",
+      hidden: undefined,
+    },
+    { name: "a person's message", kind: "external_user", sourceTool: undefined, hidden: undefined },
+  ] as const)("marks $name as hidden: $hidden", async ({ kind, sourceTool, hidden }) => {
     const registry = await import("../../infra/agent-run-registry.js");
     const registration = vi.mocked(registry.registerAgentRunContext);
-    const runId = `helper-turn-${kind}`;
-    const followupRun = createFollowupRun({
-      inputProvenance: { kind, sourceTool: kind === "external_user" ? undefined : "sessions_send" },
-    });
+    const runId = `helper-turn-${kind}-${sourceTool ?? "none"}`;
+    const followupRun = createFollowupRun({ inputProvenance: { kind, sourceTool } });
     state.runEmbeddedAgentMock.mockResolvedValueOnce({
       payloads: [{ text: "Next step done." }],
       meta: {},
