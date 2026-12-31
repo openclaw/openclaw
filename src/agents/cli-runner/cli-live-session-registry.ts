@@ -152,6 +152,21 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
+function cliSlotLimitError(context: PreparedCliRunContext) {
+  return createCapacityError(
+    context,
+    "Too many CLI live sessions are active.",
+    CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  );
+}
+
+function assertCliSlotDeadline(context: PreparedCliRunContext): void {
+  const deadline = context.params.cliSlotDeadlineMs;
+  if (deadline !== undefined && Date.now() >= deadline) {
+    throw cliSlotLimitError(context);
+  }
+}
+
 function findCliLiveSessionsToEvict(context: PreparedCliRunContext): CliBackendLiveSessionHandle[] {
   const limit =
     context.params.config?.agents?.defaults?.cliLiveSessionMax ?? DEFAULT_MAX_LIVE_SESSIONS;
@@ -167,15 +182,15 @@ function findCliLiveSessionsToEvict(context: PreparedCliRunContext): CliBackendL
       }
     }
   }
-  throw createCapacityError(
-    context,
-    "Too many CLI live sessions are active.",
-    CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-  );
+  throw cliSlotLimitError(context);
 }
 
 export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
-  if (acceptsCliLiveSession(context) && !liveSessions.has(buildCliLiveSessionKey(context))) {
+  if (!acceptsCliLiveSession(context)) {
+    return;
+  }
+  assertCliSlotDeadline(context);
+  if (!liveSessions.has(buildCliLiveSessionKey(context))) {
     findCliLiveSessionsToEvict(context);
   }
 }
@@ -406,6 +421,7 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
+      assertCliSlotDeadline(context);
       for (const idle of findCliLiveSessionsToEvict(context)) {
         idle.close("idle");
       }

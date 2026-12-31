@@ -1749,12 +1749,46 @@ describe("runCliAgent reliability", () => {
     ).rejects.toMatchObject({ code: "cli_live_session_limit" });
     expect(runBeforeAgentRun).not.toHaveBeenCalled();
 
+    const oneShot = await runPreparedCliAgentCore(
+      withParams(context, {
+        trigger: "user",
+        config: { agents: { defaults: { cliLiveSessionWait: true } } },
+        onSuccessfulAuthBinding: () => {},
+      }),
+    );
+    expect(oneShot.meta.livenessState).toBe("blocked");
+
     const blocked = await runPreparedCliAgentCore(
       withParams(context, { inputProvenance: { kind: "internal_system", sourceTool: "exec" } }),
     );
     expect(blocked.meta.livenessState).toBe("blocked");
-    expect(runBeforeAgentRun).toHaveBeenCalledOnce();
+    expect(runBeforeAgentRun).toHaveBeenCalledTimes(2);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses an expired slot retry before prompt hooks even when capacity is free", async ({
+    onTestFinished,
+  }) => {
+    const runBeforeAgentRun = blockBeforeAgentRun();
+    setHookRunnerForTest({
+      hasHooks: (name: string) => name === "before_agent_run",
+      runBeforeAgentRun,
+    });
+    const { admission, context } = await usePluginLiveBackend(
+      makeClaudePreparedContext(),
+      vi.fn<CliBackendExecuteV2>(),
+    );
+    onTestFinished(admission.close);
+    await expect(
+      runPreparedCliAgentCore(
+        withParams(context, {
+          trigger: "user",
+          config: { agents: { defaults: { cliLiveSessionWait: true } } },
+          cliSlotDeadlineMs: Date.now() - 1,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "cli_live_session_limit" });
+    expect(runBeforeAgentRun).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -71,6 +71,7 @@ import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.
 export async function runCliFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     cliExecutionProvider: string;
+    cliSlotDeadlineMs?: number;
     lifecycleGeneration: string;
     onCompactionAccounting: (fact: CompactionAccountingFact) => void;
   },
@@ -482,6 +483,9 @@ export async function runCliFallbackCandidate(
               : undefined,
             beforePrompt: scheduledNoticePrompt(params.runId),
             execCompletion: turn.followupRun.run.internalEventExecution?.execCompletion,
+            ...(params.cliSlotDeadlineMs !== undefined && {
+              cliSlotDeadlineMs: params.cliSlotDeadlineMs,
+            }),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:

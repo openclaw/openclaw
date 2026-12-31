@@ -82,6 +82,7 @@ export type AgentFallbackCycleState = {
   attemptedRuntimeModel: string;
   bootstrapPromptWarningSignaturesSeen: string[];
   userCliSlotWaitMs?: number;
+  cliSlotDeadlineMs?: number;
   cliSlotSuspension?: SessionSuspensionParams;
   pendingLifecycleTerminal?: {
     provider: string;

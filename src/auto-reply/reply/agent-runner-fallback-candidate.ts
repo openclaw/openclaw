@@ -479,6 +479,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             result = await runCliFallbackCandidate({
               ...common,
               cliExecutionProvider: runOptions.route.backend,
+              cliSlotDeadlineMs: params.state.cliSlotDeadlineMs,
               lifecycleGeneration: params.state.lifecycleGeneration,
               onCompactionAccounting: (fact) => {
                 if (fact.kind === "durable") {

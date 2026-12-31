@@ -99,15 +99,15 @@ export function isNativeWorkExecutionPhase(phase: EmbeddedAgentExecutionPhase): 
 function resolveThreadBusyRetryDelayMs(
   state: ThreadBusyRetryState,
   nowMs: number,
-  slotWaitMs?: number,
+  slotDeadlineMs?: number,
 ) {
   const firstRefusedAtMs = (state.firstRefusedAtMs ??= nowMs);
   const delayMs = Math.min(
     THREAD_BUSY_RETRY_BASE_DELAY_MS * 2 ** state.attempts,
     THREAD_BUSY_RETRY_MAX_DELAY_MS,
   );
-  if (slotWaitMs !== undefined) {
-    const remaining = firstRefusedAtMs + slotWaitMs - nowMs;
+  if (slotDeadlineMs !== undefined) {
+    const remaining = slotDeadlineMs - nowMs;
     return remaining > 0 ? Math.min(remaining, delayMs) : undefined;
   }
   return nowMs + delayMs - firstRefusedAtMs <= THREAD_BUSY_RETRY_BUDGET_MS ? delayMs : undefined;
@@ -355,7 +355,12 @@ export async function handleAgentExecutionError(params: {
         ? (renderFailoverCodeUserCopy(CLI_LIVE_SESSION_LIMIT_ERROR_CODE) ??
           THREAD_BUSY_EXHAUSTED_TEXT)
         : THREAD_BUSY_EXHAUSTED_TEXT;
-    const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now(), slotWaitMs);
+    const nowMs = Date.now();
+    const slotDeadlineMs =
+      slotWaitMs === undefined
+        ? undefined
+        : (params.state.cliSlotDeadlineMs ??= nowMs + slotWaitMs);
+    const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, nowMs, slotDeadlineMs);
     if (delayMs === undefined) {
       defaultRuntime.error(
         `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
@@ -373,10 +378,7 @@ export async function handleAgentExecutionError(params: {
         resolveReplyOperationAbortAction(abortError) ?? (await settleFailure({ text: exhausted }))
       );
     }
-    if (
-      slotWaitMs !== undefined &&
-      Date.now() >= params.threadBusyRetry.firstRefusedAtMs! + slotWaitMs
-    ) {
+    if (slotDeadlineMs !== undefined && Date.now() >= slotDeadlineMs) {
       return await settleFailure({ text: exhausted });
     }
     params.state.pendingLifecycleTerminal = undefined;

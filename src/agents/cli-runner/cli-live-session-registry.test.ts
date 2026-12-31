@@ -673,6 +673,14 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("does not evict an idle session if a retry expires during preparation", async () => {
+    const idle = await registeredOwner({ idle: true });
+    const waiting = await createOwner({ cliLiveSessionMax: 1 });
+    waiting.context.params.cliSlotDeadlineMs = Date.now() - 1;
+    expect(() => waiting.register()).toThrow("Too many CLI live sessions are active.");
+    expect(idle.close).not.toHaveBeenCalled();
+  });
+
   it("honors a lower cap without evicting active sessions", async () => {
     const active = await registeredOwner();
     const idle = await registeredOwner({ idle: true });
