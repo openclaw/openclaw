@@ -123,7 +123,5 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
     turns.push(closeMarkdownTurn([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]));
   }
-  return turns.length > 0
-    ? `${[closeMarkdownTurn([`# Chat with ${assistantName}`]), ...turns].join("\n\n")}\n`
-    : null;
+  return turns.length > 0 ? `# Chat with ${assistantName}\n\n${turns.join("\n\n")}\n` : null;
 }
