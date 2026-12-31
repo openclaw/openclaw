@@ -49,7 +49,7 @@ describe("native Claude login history on preparation", () => {
     writeJson(".claude.json", { oauthAccount: { accountUuid: `uuid:account-${account}` } });
     writeJson(".credentials.json", {
       claudeAiOauth: {
-        accessToken: `synthetic-token-for-uuid:account-${account}-${expiresAt}-${fixture.session.sessionTarget.sessionId}`,
+        accessToken: `synthetic-token-for-uuid:account-${account}-${expiresAt}-${path.basename(fixture.session.dir)}`,
         expiresAt,
       },
     });
