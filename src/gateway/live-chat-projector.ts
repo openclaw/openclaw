@@ -437,7 +437,9 @@ function findAtRiskRemovedMediaLineStart(
     if (isInsideCode(lineStart, ownership.regions)) {
       continue;
     }
-    if (codeSpans.isInside(lineOffset)) {
+    // A standalone backtick-wrapped directive opens its own span at the line start;
+    // only a span opened before the media line can restore it as literal code.
+    if (lineOffset > 0 && codeSpans.isInside(lineOffset - 1) && codeSpans.isInside(lineOffset)) {
       atRisk = lineStart;
     }
   }

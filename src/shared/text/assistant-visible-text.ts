@@ -137,13 +137,15 @@ function trailingPartialToken(
   text: string,
   tokens: readonly string[],
 ): TextProjectionEvictionPrefix | undefined {
-  const lower = text.toLowerCase();
+  const maxTokenLength = Math.max(...tokens.map((token) => token.length));
+  const tailLength = Math.min(maxTokenLength - 1, text.length);
+  const tail = text.slice(-tailLength).toLowerCase();
   let best: TextProjectionEvictionPrefix | undefined;
   for (const token of tokens) {
     const lowerToken = token.toLowerCase();
-    const maxLength = Math.min(lowerToken.length - 1, lower.length);
+    const maxLength = Math.min(lowerToken.length - 1, tail.length);
     for (let length = maxLength; length > 0; length -= 1) {
-      if (!lower.endsWith(lowerToken.slice(0, length))) {
+      if (!tail.endsWith(lowerToken.slice(0, length))) {
         continue;
       }
       if (!best || length > best.prefix.length) {

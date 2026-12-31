@@ -65,8 +65,8 @@ const PROOF_INTERVAL_MS = 15;
 const BENCH_PROFILE_WINDOW_MS = 5_000;
 const BENCH_PROFILE_MAX_WINDOWS = 30;
 const BENCH_PROFILE_HEAD_START_MS = 1_000;
-const BENCH_PROFILE_TAIL_MARGIN_MS = 6_000;
-const BENCH_PROFILE_SAFETY_FACTOR = 1.1;
+const BENCH_PROFILE_TAIL_MARGIN_MS = 4_500;
+const BENCH_PROFILE_SAFETY_FACTOR = 1.05;
 const BENCH_PROFILE_RPC_SLACK_MS = 15_000;
 const BENCH_PROFILE_DURATION_TOLERANCE_MS = 100;
 const BENCH_INTERVAL_MS = 5;
@@ -320,7 +320,11 @@ function hiddenMemoryOrTool(sentinel: string): string {
   ].join("\n");
 }
 
-function buildLaneSource(lane: LaneId, audioPath?: string): LaneSource {
+function buildLaneSource(
+  lane: LaneId,
+  audioPath?: string,
+  options?: { benchmark?: boolean },
+): LaneSource {
   const sentinel = PRIVATE_SENTINEL;
   const endMarker = `STREAMING_PROOF_END_${lane.toUpperCase().replaceAll("-", "_")}`;
   const startMarker = `STREAMING_PROOF_START_${lane.toUpperCase().replaceAll("-", "_")}`;
@@ -360,56 +364,67 @@ function buildLaneSource(lane: LaneId, audioPath?: string): LaneSource {
   } else if (lane === "tts-managed-media") {
     assert(audioPath, "TTS proof lane requires a generated audio path");
     const mediaLine = `MEDIA:${audioPath}`;
-    const openLine = `\`${MARKDOWN_CODE_MEDIA_OPEN_MARKER} inline code spans the managed media line`;
-    const closeLine = `${MARKDOWN_CODE_MEDIA_CLOSE_MARKER}\``;
-    const standaloneLine = `\` ${mediaLine} \``;
-    const baseParts = [
-      startMarker,
-      mediaLine,
-      openLine,
-      mediaLine,
-      closeLine,
-      standaloneLine,
-      endMarker,
-    ];
-    // The final source adds the code prose and remaining prose as two extra parts.
-    const baseLength =
-      baseParts.reduce((total, part) => total + part.length, 0) + (baseParts.length + 1);
-    const proseChars = TTS_CONTINUATION_CHARS - baseLength;
-    assert(
-      proseChars > MARKDOWN_CODE_MEDIA_PROSE_CHARS + 1,
-      "tts-managed-media proof fixture is too small for the Markdown ownership change",
-    );
-    const restChars = proseChars - MARKDOWN_CODE_MEDIA_PROSE_CHARS;
-    const codeProse = makeProse(MARKDOWN_CODE_MEDIA_PROSE_CHARS).slice(
-      0,
-      MARKDOWN_CODE_MEDIA_PROSE_CHARS,
-    );
-    const restProse = makeProse(restChars).slice(0, restChars);
-    source = [
-      startMarker,
-      mediaLine,
-      openLine,
-      mediaLine,
-      codeProse,
-      closeLine,
-      restProse,
-      standaloneLine,
-      endMarker,
-    ].join("\n");
-    const spanStart = source.indexOf(openLine);
-    const spanEnd = source.indexOf(closeLine) + closeLine.length;
-    assert(
-      spanStart >= 0 && spanEnd > spanStart,
-      "tts-managed-media proof fixture did not place the inline code span",
-    );
-    markdownCodeMedia = {
-      span: source.slice(spanStart, spanEnd),
-      openMarker: MARKDOWN_CODE_MEDIA_OPEN_MARKER,
-      closeMarker: MARKDOWN_CODE_MEDIA_CLOSE_MARKER,
-      mediaLine,
-    };
-    forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
+    if (options?.benchmark) {
+      source = [
+        startMarker,
+        mediaLine,
+        makeProse(TTS_CONTINUATION_CHARS),
+        `\` ${mediaLine} \``,
+        endMarker,
+      ].join("\n");
+      forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
+    } else {
+      const openLine = `\`${MARKDOWN_CODE_MEDIA_OPEN_MARKER} inline code spans the managed media line`;
+      const closeLine = `${MARKDOWN_CODE_MEDIA_CLOSE_MARKER}\``;
+      const standaloneLine = `\` ${mediaLine} \``;
+      const baseParts = [
+        startMarker,
+        mediaLine,
+        openLine,
+        mediaLine,
+        closeLine,
+        standaloneLine,
+        endMarker,
+      ];
+      // The final source adds the code prose and remaining prose as two extra parts.
+      const baseLength =
+        baseParts.reduce((total, part) => total + part.length, 0) + (baseParts.length + 1);
+      const proseChars = TTS_CONTINUATION_CHARS - baseLength;
+      assert(
+        proseChars > MARKDOWN_CODE_MEDIA_PROSE_CHARS + 1,
+        "tts-managed-media proof fixture is too small for the Markdown ownership change",
+      );
+      const restChars = proseChars - MARKDOWN_CODE_MEDIA_PROSE_CHARS;
+      const codeProse = makeProse(MARKDOWN_CODE_MEDIA_PROSE_CHARS).slice(
+        0,
+        MARKDOWN_CODE_MEDIA_PROSE_CHARS,
+      );
+      const restProse = makeProse(restChars).slice(0, restChars);
+      source = [
+        startMarker,
+        mediaLine,
+        openLine,
+        mediaLine,
+        codeProse,
+        closeLine,
+        restProse,
+        standaloneLine,
+        endMarker,
+      ].join("\n");
+      const spanStart = source.indexOf(openLine);
+      const spanEnd = source.indexOf(closeLine) + closeLine.length;
+      assert(
+        spanStart >= 0 && spanEnd > spanStart,
+        "tts-managed-media proof fixture did not place the inline code span",
+      );
+      markdownCodeMedia = {
+        span: source.slice(spanStart, spanEnd),
+        openMarker: MARKDOWN_CODE_MEDIA_OPEN_MARKER,
+        closeMarker: MARKDOWN_CODE_MEDIA_CLOSE_MARKER,
+        mediaLine,
+      };
+      forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
+    }
   } else if (lane === "inbound-metadata") {
     const head = `${startMarker}\nContext:\n`;
     const hidden = hiddenInbound(sentinel);
@@ -800,6 +815,7 @@ async function createModelServer(params: {
   chunkChars: number;
   intervalMs: number;
   mediaDir: string;
+  benchmark?: boolean;
 }): Promise<ModelServerState & { failures: string[]; port: number }> {
   const pending = new Set<Promise<void>>();
   const state = {
@@ -869,7 +885,7 @@ async function createModelServer(params: {
             (state.toolCalls > 0 ? await findGeneratedAudioFile(params.mediaDir) : undefined);
           if (audioPath) {
             state.audioPaths.add(audioPath);
-            const source = buildLaneSource(lane, audioPath).source;
+            const source = buildLaneSource(lane, audioPath, { benchmark: params.benchmark }).source;
             if (
               await streamTextResponse({
                 response,
@@ -883,7 +899,7 @@ async function createModelServer(params: {
             return;
           }
         } else if (requestCount > 1) {
-          const source = buildLaneSource(lane).source;
+          const source = buildLaneSource(lane, undefined, { benchmark: params.benchmark }).source;
           if (
             await streamTextResponse({
               response,
@@ -907,7 +923,7 @@ async function createModelServer(params: {
         });
         return;
       }
-      const source = buildLaneSource(lane).source;
+      const source = buildLaneSource(lane, undefined, { benchmark: params.benchmark }).source;
       if (
         await streamTextResponse({
           response,
@@ -1196,6 +1212,7 @@ async function startGatewayHarness(params: {
   outputDir: string;
   chunkChars: number;
   intervalMs: number;
+  benchmark?: boolean;
 }): Promise<GatewayHarness> {
   const runtimeRoot = path.resolve(params.repoDir);
   await fs.access(path.join(runtimeRoot, "dist", "index.js"));
@@ -1223,6 +1240,7 @@ async function startGatewayHarness(params: {
     chunkChars: params.chunkChars,
     intervalMs: params.intervalMs,
     mediaDir: state.statePath("media", "tool-speech-synthesis"),
+    benchmark: params.benchmark,
   });
   const token = `streaming-proof-${randomUUID()}`;
   const modelBaseUrl = `http://127.0.0.1:${modelPort}/v1`;
@@ -1406,6 +1424,7 @@ async function runSingleLane(params: {
   harness: GatewayHarness;
   lane: LaneId;
   skipHistory?: boolean;
+  benchmark?: boolean;
 }): Promise<LaneRun & { latencyMs: number }> {
   const sessionKey = `agent:main:streaming-proof-${params.lane}-${randomUUID().slice(0, 8)}`;
   const subscriptionId = `streaming-proof-${params.lane}-${randomUUID().slice(0, 8)}`;
@@ -1445,6 +1464,7 @@ async function runSingleLane(params: {
   const source = buildLaneSource(
     params.lane,
     params.lane === "tts-managed-media" ? [...params.harness.model.audioPaths][0] : undefined,
+    { benchmark: params.benchmark },
   );
   const forbidden = source.forbiddenTokens;
   let liveText = "";
@@ -2167,9 +2187,15 @@ async function runBenchmarkCalibration(params: {
     outputDir: params.outputDir,
     chunkChars: params.chunkChars,
     intervalMs: BENCH_INTERVAL_MS,
+    benchmark: true,
   });
   try {
-    const run = await runSingleLane({ harness, lane: params.lane, skipHistory: true });
+    const run = await runSingleLane({
+      harness,
+      lane: params.lane,
+      skipHistory: true,
+      benchmark: true,
+    });
     assert.equal(harness.model.failures.length, 0, harness.model.failures.join("\n"));
     return { lane: params.lane, latencyMs: run.latencyMs };
   } finally {
@@ -2193,6 +2219,7 @@ async function runBenchmarkTrial(params: {
     outputDir: params.outputDir,
     chunkChars: params.chunkChars,
     intervalMs: BENCH_INTERVAL_MS,
+    benchmark: true,
   });
   try {
     let receiptError: unknown;
@@ -2213,7 +2240,12 @@ async function runBenchmarkTrial(params: {
         return undefined;
       });
     await delay(params.plan.headStartMs);
-    const run = await runSingleLane({ harness, lane: params.lane, skipHistory: true });
+    const run = await runSingleLane({
+      harness,
+      lane: params.lane,
+      skipHistory: true,
+      benchmark: true,
+    });
     const receipt = await receiptPromise;
     if (receiptError instanceof Error) {
       throw receiptError;
