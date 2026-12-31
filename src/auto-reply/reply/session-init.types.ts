@@ -5,7 +5,6 @@ import type {
   SessionScope,
 } from "../../config/sessions/types.js";
 import type { SessionMemoryTranscript } from "../../hooks/bundled/session-memory/capture.js";
-import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
 import type { FinalizedTemplateContext } from "../templating.js";
 import type { ReplySessionEntryHandle } from "./session-entry-handle.js";
 
@@ -38,7 +37,6 @@ export type InitSessionLifecycleMutation = {
   sessionId: string;
   sessionKey: string;
   lifecycleRevision?: string;
-  deliveryRoute?: ChannelRouteRef;
   resetTriggered: boolean;
   endReason: NonNullable<import("../../agents/harness/types.js").AgentHarnessResetParams["reason"]>;
 };

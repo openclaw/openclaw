@@ -11,8 +11,6 @@ import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/registry.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import { getChannelPlugin } from "../../channels/plugins/registry.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { conversationIdentityFromSessionEntry } from "../../config/sessions/conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "../../config/sessions/conversation-route-context.js";
@@ -62,12 +60,6 @@ import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  type ChannelRouteRef,
-  channelRoutesMatchExact,
-  normalizeChannelRouteRef,
-  stringifyRouteThreadId,
-} from "../../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import {
@@ -160,68 +152,6 @@ const log = createSubsystemLogger("session-init");
 
 export { resolveReplySessionPreprocessingState } from "./session-initialization-admission.js";
 
-type ExplicitRolloverRoute = {
-  stored?: ChannelRouteRef;
-  requested?: ChannelRouteRef;
-  matchesStored: boolean;
-};
-
-async function resolveExplicitRolloverRoute(
-  { cfg, ctx }: Pick<InitSessionStateParams, "cfg" | "ctx">,
-  agentId: string,
-  stored?: ChannelRouteRef,
-): Promise<ExplicitRolloverRoute | undefined> {
-  const channel = normalizeOptionalLowercaseString(ctx.OriginatingChannel);
-  if (
-    !channel ||
-    !ctx.OriginatingTo ||
-    isInternalMessageChannel(channel) ||
-    !isInternalMessageChannel(ctx.Provider)
-  ) {
-    return undefined;
-  }
-  const plugin = getChannelPlugin(channel);
-  const defaultAccountId = plugin
-    ? resolveChannelDefaultAccountId({ plugin, cfg })
-    : resolveSessionDefaultAccountId({ cfg, channelRaw: channel });
-  const resolveOutbound = plugin?.messaging?.resolveOutboundSessionRoute;
-  const resolveRoute = async (to: string, account?: string, threadId?: string | number) => {
-    const accountId = normalizeOptionalString(account) ?? defaultAccountId;
-    if (!resolveOutbound) {
-      return normalizeChannelRouteRef({ channel, to, accountId, threadId });
-    }
-    try {
-      const route = await resolveOutbound({ cfg, agentId, accountId, target: to, threadId });
-      return route
-        ? normalizeChannelRouteRef({
-            channel,
-            to: route.to,
-            accountId,
-            threadId: route.threadId,
-            threadSource: "explicit",
-          })
-        : undefined;
-    } catch (error) {
-      log.debug(`could not resolve ${channel} rollover route: ${String(error)}`);
-      return undefined;
-    }
-  };
-  const requested = await resolveRoute(
-    ctx.OriginatingTo,
-    ctx.AccountId,
-    ctx.MessageThreadId ?? ctx.TransportThreadId,
-  );
-  const current =
-    stored?.channel === channel && stored.target?.to
-      ? await resolveRoute(stored.target.to, stored.accountId, stored.thread?.id)
-      : undefined;
-  return {
-    stored,
-    requested: resolveOutbound ? requested : undefined,
-    matchesStored: channelRoutesMatchExact({ left: current, right: requested }),
-  };
-}
-
 export async function initSessionState(params: InitSessionStateParams): Promise<SessionInitResult> {
   prepareChannelParticipantObservation(params.ctx);
   return await runWithSessionInitConflictRetry(async () => await initSessionStateAttempt(params), {
@@ -251,19 +181,13 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   const runLockedAttempt = (
     lifecycleMutationIdentity?: InitSessionLifecycleMutation,
     writerIdentity?: string,
-    explicitRoute?: ExplicitRolloverRoute,
   ) =>
     measureDiagnosticsTimelineSpan("reply.session.writer", () =>
       runExclusiveSessionStoreWrite(
         attemptContext.storePath,
         async () =>
           await measureDiagnosticsTimelineSpan("reply.session.initialize", () =>
-            initSessionStateAttemptLocked(
-              params,
-              attemptContext,
-              lifecycleMutationIdentity,
-              explicitRoute,
-            ),
+            initSessionStateAttemptLocked(params, attemptContext, lifecycleMutationIdentity),
           ),
         { identities: writerIdentity ? [writerIdentity] : undefined, signal: params.signal },
       ),
@@ -271,12 +195,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
   while (rollover.kind !== "complete") {
     const candidate = rollover;
-    const explicitRoute = await resolveExplicitRolloverRoute(
-      params,
-      attemptContext.agentId,
-      candidate.deliveryRoute,
-    );
-    params.signal?.throwIfAborted();
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
     let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
@@ -382,7 +300,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
             reason: current.endReason,
           });
           cleanup.assertCurrent();
-          return await runLockedAttempt(current, undefined, explicitRoute);
+          return await runLockedAttempt(current);
         } finally {
           cleanup.release();
         }
@@ -396,7 +314,6 @@ async function initSessionStateAttemptLocked(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
   lifecycleMutationIdentity: InitSessionLifecycleMutation | undefined,
-  explicitRoute?: ExplicitRolloverRoute,
 ): Promise<InitSessionStateAttemptOutcome> {
   const { ctx, cfg, commandAuthorized } = params;
   const {
@@ -618,7 +535,6 @@ async function initSessionStateAttemptLocked(
       resetTriggered,
       endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
-      deliveryRoute: sessionDeliveryRoute(previousSessionEntry),
     };
   }
   const recoveredTerminalEntry =
@@ -660,35 +576,18 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const storedRoute = isNewSession && !isSystemEvent ? sessionDeliveryRoute(entry) : undefined;
-  const requestsStoredRoute =
-    storedRoute &&
-    explicitRoute?.matchesStored &&
-    channelRoutesMatchExact({ left: explicitRoute.stored, right: storedRoute });
-  const retainedExternalEntry =
-    storedRoute?.target?.to &&
-    storedRoute.target.to !== sessionKey &&
-    (isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider) || requestsStoredRoute)
-      ? entry
+  const storedTarget =
+    isNewSession &&
+    !isSystemEvent &&
+    isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
+      ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
       : undefined;
+  const retainedExternalEntry = storedTarget && storedTarget !== sessionKey ? entry : undefined;
   const preserveRoute = pinnedMainDmRoute || Boolean(retainedExternalEntry);
   const keepDeliveryRoute = isSystemEvent || preserveRoute;
   const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
-  let baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
-  let deliveryRoute = keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined;
-  const internalThread =
-    retainedExternalEntry && isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
-      ? (ctx.MessageThreadId ?? ctx.TransportThreadId)
-      : undefined;
-  if (
-    deliveryRoute &&
-    internalThread != null &&
-    stringifyRouteThreadId(internalThread) !== stringifyRouteThreadId(deliveryRoute.thread?.id)
-  ) {
-    deliveryRoute = { ...deliveryRoute, thread: { id: internalThread, source: "explicit" } };
-    baseDeliveryOrigin = { ...baseDeliveryOrigin, threadId: internalThread };
-  }
+  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
@@ -714,22 +613,12 @@ async function initSessionStateAttemptLocked(
         ctx.TransportThreadId ??
         (preservePersistedThread ? deliveryContext?.threadId : undefined),
     };
-    if (ctx.ExplicitDeliverRoute && explicitRoute?.requested?.thread) {
-      deliveryRoute = explicitRoute.requested;
-    }
-  } else if (
-    ctx.ExplicitDeliverRoute &&
-    requestsStoredRoute &&
-    deliveryRoute?.thread &&
-    !deliveryRoute.thread.source
-  ) {
-    deliveryRoute = { ...deliveryRoute, thread: { ...deliveryRoute.thread, source: "explicit" } };
   }
   const delivery =
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: deliveryRoute,
+          route: keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });
