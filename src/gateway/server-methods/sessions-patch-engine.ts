@@ -228,16 +228,18 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     prepared: activePrepared,
   } = preparation;
 
-  const catalogWait = createSessionModelCatalogWait(
-    [
-      params.signal,
-      client?.connectionSignal,
-      operatorAuthority?.signal,
-      client?.internal?.operatorRunAuthority?.signal,
-      client?.internal?.operatorAccessAuthority?.signal,
-    ],
-    "The session was not changed",
-  );
+  const newWait = () =>
+    createSessionModelCatalogWait(
+      [
+        params.signal,
+        client?.connectionSignal,
+        operatorAuthority?.signal,
+        client?.internal?.operatorRunAuthority?.signal,
+        client?.internal?.operatorAccessAuthority?.signal,
+      ],
+      "The session was not changed",
+    );
+  const catalogWait = newWait();
   const catalogs = createSessionPatchCatalogPreparation(
     (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
     params.diagnostics,
@@ -492,6 +494,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
+                          hydrateThinkingCatalog: false,
+                          waitForRuntimeChoice:
+                            params.targets.length > 1 ? newWait().run : catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });

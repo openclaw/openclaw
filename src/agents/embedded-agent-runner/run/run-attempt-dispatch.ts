@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import * as sourceTurn from "../../../auto-reply/reply/source-turn-id.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -776,6 +777,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionKey: string;
     agentHarnessId: string;
   };
+  const modelChangedFromRequest =
+    normalizeProviderId(provider) !== normalizeProviderId(runInput.provider) ||
+    modelId !== runInput.modelId ||
+    modelId !== requestedModelId;
+  const harnessRequestedThinkLevel = params.requestedThinkLevel ?? params.thinkLevel;
   const attemptParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     agentId: string;
     sessionKey: string;
@@ -794,9 +800,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           thinkLevel: runtime.thinking.level,
           ...(!runtime.pluginHarnessOwnsTransport ? { preparedThinking } : {}),
           ...(runtime.pluginHarnessOwnsTransport &&
-          params.thinkLevel !== undefined &&
+          harnessRequestedThinkLevel !== undefined &&
           params.thinkingExplicit !== false
-            ? { requestedThinkLevel: params.thinkLevel }
+            ? {
+                requestedThinkLevel: harnessRequestedThinkLevel,
+                ...(fallbackActive ||
+                modelChangedFromRequest ||
+                params.thinkingTurnExplicit !== true
+                  ? { allowThinkLevelClamp: true }
+                  : {}),
+              }
             : {}),
           ...(nativeSessionRuntime
             ? {

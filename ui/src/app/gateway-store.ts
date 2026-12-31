@@ -430,10 +430,11 @@ export function createApplicationGateway(
     );
     canvasSurface.stop();
 
-    const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
+    const scheduleReload = (buildId: string, refusal?: "required-update" | "refused-handshake") => {
       void scheduleStaleChunkReload({
         buildId,
-        reloadOnce,
+        reloadOnce: refusal !== undefined,
+        reason: refusal ?? "required-update",
         ...createGatewayControlUiReloadOptions(
           gateway,
           () => isCurrentClient(nextClient) && isSameOriginGateway(nextConnection.gatewayUrl),
@@ -599,7 +600,10 @@ export function createApplicationGateway(
           const serverBuildId = normalizeNullableString(
             asOptionalRecord(error?.details)?.gatewayBuildId,
           );
-          scheduleReload(mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId, true);
+          scheduleReload(
+            mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId,
+            buildMismatch ? "required-update" : "refused-handshake",
+          );
         }
         const startupPending =
           !buildMismatch &&
