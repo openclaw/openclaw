@@ -18,7 +18,9 @@ function readImageFactIndexes(message: AgentMessage): number[] | undefined {
 }
 
 export function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  return omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) });
+  return countImageBytes(message) > 0
+    ? omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) })
+    : message;
 }
 
 function imageDataLength(block: unknown): number {
@@ -58,6 +60,7 @@ export function planImageOmissions(
   entries: readonly SessionEntry[],
   omitted: ReadonlySet<string>,
   excessBytes: number,
+  measureAttachedImages: (message: AgentMessage) => number = () => 0,
 ): ImageOmission[] | undefined {
   const seenEnd = entries.findLastIndex(
     (entry) =>
@@ -75,7 +78,9 @@ export function planImageOmissions(
     }
     const savedBytes =
       entry.type === "message" && !omitted.has(entry.id) ? countImageBytes(entry.message) : 0;
-    if (entry.type !== "message" || savedBytes === 0) {
+    const attachedBytes =
+      entry.type === "message" && !omitted.has(entry.id) ? measureAttachedImages(entry.message) : 0;
+    if (entry.type !== "message" || savedBytes + attachedBytes === 0) {
       continue;
     }
     const mediaFactIndexes = readImageFactIndexes(entry.message);
@@ -84,7 +89,7 @@ export function planImageOmissions(
       savedBytes,
       ...(mediaFactIndexes ? { mediaFactIndexes } : {}),
     });
-    remaining -= savedBytes;
+    remaining -= savedBytes + attachedBytes;
   }
   return remaining <= 0 && omissions.length > 0 ? omissions : undefined;
 }
