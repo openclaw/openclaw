@@ -368,7 +368,6 @@ function createFalEditProvider(params?: {
   omitMaxInputImages?: boolean;
   models?: string[];
   supportsAspectRatio?: boolean;
-  supportsInferredResolutionWithAspectRatio?: boolean;
   aspectRatios?: string[];
   resolutionsByModel?: Record<string, ("1K" | "2K" | "4K")[]>;
 }) {
@@ -395,8 +394,6 @@ function createFalEditProvider(params?: {
         supportsSize: true,
         supportsAspectRatio: params?.supportsAspectRatio ?? false,
         supportsResolution: true,
-        supportsInferredResolutionWithAspectRatio:
-          params?.supportsInferredResolutionWithAspectRatio,
       },
       ...(params?.aspectRatios || params?.resolutionsByModel
         ? {
@@ -1574,34 +1571,37 @@ describe("createImageGenerateTool", () => {
     { fallback: false, supportsInference: false, same: false },
     { fallback: true, supportsInference: undefined, same: true },
     { fallback: true, supportsInference: false, same: false },
+    {
+      fallback: false,
+      supportsInference: false,
+      same: false,
+      model: "openai/gpt-image-2/edit",
+      primaryRef: "FAL/openai/gpt-image-2/edit",
+    },
   ])(
-    "keys edits by effective resolution (fallback=$fallback, inference=$supportsInference)",
-    async ({ fallback, supportsInference, same }) => {
-      const model = "openai/gpt-image-2";
+    "keys edit resolution (fallback=$fallback, inference=$supportsInference, ref=$primaryRef)",
+    async ({ fallback, supportsInference, same, model = "openai/gpt-image-2", primaryRef }) => {
       const primary = fallback ? "fal-ai/nano-banana-2" : model;
       const provider: ImageGenerationProvider = createFalEditProvider({
         defaultModel: primary,
-        models: [primary, model],
+        models: fallback ? [primary, model] : [model],
         supportsAspectRatio: true,
-        supportsInferredResolutionWithAspectRatio: fallback ? undefined : supportsInference,
       });
-      if (fallback) {
-        provider.capabilitiesByModel = {
-          [model]: {
-            ...provider.capabilities,
-            edit: {
-              ...provider.capabilities.edit,
-              supportsInferredResolutionWithAspectRatio: supportsInference,
-            },
+      provider.capabilitiesByModel = {
+        [model]: {
+          ...provider.capabilities,
+          edit: {
+            ...provider.capabilities.edit,
+            supportsInferredResolutionWithAspectRatio: supportsInference,
           },
-        };
-      }
+        },
+      };
       vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
         provider,
       ]);
       vi.stubEnv("FAL_KEY", "fal-test");
       mockReferenceImage("reference", "image/png", { width: 1920, height: 1080 });
-      const tool = createToolWithPrimaryImageModel(`fal/${primary}`, {
+      const tool = createToolWithPrimaryImageModel(primaryRef ?? `fal/${primary}`, {
         workspaceDir: process.cwd(),
         agentSessionKey: "agent:main:main",
         ...(fallback ? { fallbacks: [`fal/${model}`] } : {}),

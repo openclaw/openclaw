@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { extensionForMime } from "@openclaw/media-core/mime";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { Type } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
@@ -441,15 +442,19 @@ export function createImageGenerateTool(
             const primaryModelRef = parseImageGenerationModelRef(
               imageGenerationModelConfig.primary,
             );
-            const selectedProviderId = selectedProvider?.id;
+            const selectedProviderId = selectedProvider
+              ? normalizeProviderId(selectedProvider.id)
+              : undefined;
             const selectedModelId =
               model !== undefined
-                ? explicitModelRef && explicitModelRef.provider === selectedProviderId
+                ? explicitModelRef &&
+                  normalizeProviderId(explicitModelRef.provider) === selectedProviderId
                   ? explicitModelRef.model
                   : selectedProvider?.models?.includes(model)
                     ? model
                     : (explicitModelRef?.model ?? model)
-                : primaryModelRef && primaryModelRef.provider === selectedProviderId
+                : primaryModelRef &&
+                    normalizeProviderId(primaryModelRef.provider) === selectedProviderId
                   ? primaryModelRef.model
                   : (imageGenerationModelConfig.primary ?? selectedProvider?.defaultModel);
             if (readSnakeCaseParamRaw(params, "count") === null) {
