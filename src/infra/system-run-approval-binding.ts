@@ -292,7 +292,6 @@ export async function prepareLoginOperation(params: {
       command: payload,
       cwd,
       env,
-      liveLogin: true,
     });
     if (!command.ok) {
       return command;
@@ -820,7 +819,6 @@ async function prepareMutableFileBindingsForArgv(params: {
 
 async function prepareMutableFileBindingsForSegments(params: {
   segments: ExecCommandSegment[];
-  liveLogin?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand?: boolean;
@@ -913,11 +911,7 @@ async function prepareMutableFileBindingsForSegments(params: {
       if (payload.argvIndex !== null) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-    } else if (
-      !params.liveLogin ||
-      !hasPosixLoginStartup(effectiveArgv) ||
-      extractShellWrapperInlineCommand(effectiveArgv) === null
-    ) {
+    } else {
       ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
     }
   }
@@ -1056,7 +1050,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 
 export async function prepareSystemRunMutableFileBinding(params: {
   command: SystemRunMutableFileBindingCommand;
-  liveLogin?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -1073,7 +1066,6 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (params.command.kind === "segments") {
     return await prepareMutableFileBindingsForSegments({
       segments: params.command.segments,
-      liveLogin: params.liveLogin,
       cwd: params.cwd,
       env: params.env,
       shellCommand: params.command.shellCommand,
@@ -1138,7 +1130,6 @@ export async function prepareSystemRunMutableFileBinding(params: {
   );
   return await prepareMutableFileBindingsForSegments({
     segments,
-    liveLogin: params.liveLogin,
     cwd: params.cwd,
     env: params.env,
   });

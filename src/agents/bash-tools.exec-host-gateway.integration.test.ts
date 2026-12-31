@@ -96,6 +96,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     [
       { command: "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'" },
       { command: "/bin/bash -l ./direct.sh" },
+      { command: "/bin/bash -lc ./direct.sh" },
       { command: "node -p 17 && command /bin/bash -l ./direct.sh", strict: true },
       { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
     ].flatMap(({ command, strict = false }) =>
@@ -113,7 +114,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         });
       }
       const script = path.join(root, "direct.sh");
-      fs.writeFileSync(script, "echo original");
+      fs.writeFileSync(script, "#!/bin/sh\necho original\n", { mode: 0o755 });
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "mixed-login" };

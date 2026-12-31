@@ -1392,7 +1392,7 @@ describe("processGatewayAllowlist", () => {
           expectNoCalls(commitAuthorizationMock, runExecProcessMock);
         }));
 
-      it("runs the original live inline command after informed one-time review", () =>
+      it("refuses an inline login script changed during one-time review", () =>
         withLoginShellScript(async (workdir, script) => {
           durableApprovalMock.mockReturnValue(false);
           requiresApprovalMock.mockReturnValue(true);
@@ -1413,8 +1413,10 @@ describe("processGatewayAllowlist", () => {
             }),
           );
           await waitForFollowup();
-          expect(requireSentFollowupText()).toContain("approved");
-          expect(runExecProcessMock).toHaveBeenCalledOnce();
+          expect(requireSentFollowupText()).toContain(
+            "approval script operand changed before execution",
+          );
+          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
         }));
     },
   );
