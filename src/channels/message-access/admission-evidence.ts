@@ -416,11 +416,13 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         });
       })
     : [];
+  const owner = params.owner;
+  const gatewayResolver = valid ? owner?.resolveGatewayContext : undefined;
   return {
     preparation: new PreparedChannelAdmissionEvidence(
       valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
-      valid ? params.owner?.resolveGatewayContext : undefined,
-      params.owner,
+      gatewayResolver,
+      owner,
     ),
     admitted:
       valid && final?.scope && final.contextBinding
