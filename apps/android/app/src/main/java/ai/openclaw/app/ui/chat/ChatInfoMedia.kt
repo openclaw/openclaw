@@ -139,8 +139,9 @@ internal fun ChatInfoRecentFiles(
   onOpen: (ChatArtifact) -> Unit,
   onSeeAll: () -> Unit,
   onRetry: () -> Unit,
+  connected: Boolean = true,
 ) {
-  if (files == ChatInfoFiles.Unsupported) return
+  if (files == ChatInfoFiles.Unsupported || (files == ChatInfoFiles.Loading && !connected)) return
   val items = (files as? ChatInfoFiles.Loaded)?.items.orEmpty()
   Row(
     Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 4.dp).heightIn(min = 48.dp),

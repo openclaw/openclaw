@@ -225,6 +225,7 @@ internal fun ChatInfoScreen(
         onOpen = { openArtifact = it },
         onSeeAll = { filesOpen = true },
         onRetry = { filesAttempt++ },
+        connected = connection.isConnected,
       )
     },
     automations = { ChatInfoAutomations(viewModel, owner, connection.isConnected, onOpenAutomation) },
