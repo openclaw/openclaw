@@ -12,6 +12,7 @@ import { readSessionMaintenanceAgeQueries } from "./session-accessor.sqlite-main
 import { hasCanonicalSessionValidationProjection } from "./session-canonical-key.js";
 import { getSessionMaintenanceActivityAt } from "./store-maintenance-activity.js";
 import {
+  isCronBaseSessionKey,
   shouldPreserveMaintenanceEntry,
   shouldRunSessionEntryMaintenance,
   type ResolvedSessionMaintenanceConfig,
@@ -308,7 +309,7 @@ function nextEntryAgeAt(
   const activityAt = getSessionMaintenanceActivityAt(entry);
   let next = Infinity;
   for (const [timestamp, age] of [
-    [entry?.updatedAt ?? 0, maintenance.pruneAfterMs],
+    [isCronBaseSessionKey(key) ? activityAt : (entry?.updatedAt ?? 0), maintenance.pruneAfterMs],
     [activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null],
     [activityAt, maintenance.preserveRecentMs],
   ]) {
@@ -363,11 +364,20 @@ export function recordSessionEntryMaintenanceAgeFact(
     recheckAt: plannedAt + SESSION_ENTRY_MAINTENANCE_INTERVAL_MS,
   };
   const queries = readSessionMaintenanceAgeQueries(database.db);
-  if (maintenance.pruneAfterMs > 0) {
-    for (const row of queries.after(plannedAt - maintenance.pruneAfterMs - 1)) {
-      if (!shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })) {
-        next.at = row.updated_at + maintenance.pruneAfterMs + 1;
+  const pruneAge = maintenance.pruneAfterMs;
+  if (pruneAge > 0) {
+    for (const row of queries.after(plannedAt - pruneAge - 1)) {
+      if (
+        !isCronBaseSessionKey(row.session_key) &&
+        !shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })
+      ) {
+        next.at = row.updated_at + pruneAge + 1;
         break;
+      }
+    }
+    for (const row of queries.crons(hasCanonicalSessionValidationProjection(database))) {
+      if (isCronBaseSessionKey(row.session_key)) {
+        next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), pruneAge, plannedAt));
       }
     }
   }

@@ -7,6 +7,8 @@ import { parseDurationMs } from "../../cli/parse-duration.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import {
+  isCronRunSessionKey,
+  isCronSessionKey,
   parseAgentSessionKey,
   parseThreadSessionSuffix,
 } from "../../sessions/session-key-utils.js";
@@ -202,6 +204,10 @@ export function shouldRunModelRunPrune(params: {
   });
 }
 
+export function isCronBaseSessionKey(key: string): boolean {
+  return isCronSessionKey(key) && !isCronRunSessionKey(key);
+}
+
 export function pruneStaleEntries(
   store: Record<string, SessionEntry>,
   overrideMaxAgeMs?: number,
@@ -223,10 +229,13 @@ export function pruneStaleEntries(
   const cutoffMs = now - maxAgeMs;
   let pruned = 0;
   for (const [key, entry] of Object.entries(store)) {
-    if (shouldPreserveMaintenanceEntry({ key, entry, ...opts })) {
+    if (entry?.updatedAt == null || shouldPreserveMaintenanceEntry({ key, entry, ...opts })) {
       continue;
     }
-    if (entry?.updatedAt != null && entry.updatedAt < cutoffMs) {
+    const activityAt = isCronBaseSessionKey(key)
+      ? getSessionMaintenanceActivityAt(entry)
+      : entry.updatedAt;
+    if (activityAt < cutoffMs) {
       if (isSyntheticSessionMaintenanceKey(key)) {
         opts.onPruned?.({ key, entry });
         delete store[key];

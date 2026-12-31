@@ -52,8 +52,16 @@ const tempDirs = useAgentDatabaseDirectories(() => {
   vi.restoreAllMocks();
 });
 
-function createStore(entryCount: number, updatedAt = Date.now()) {
+function createStore(
+  entryCount: number,
+  updatedAt = Date.now(),
+  encoding: "UTF-8" | "UTF-16le" | "UTF-16be" = "UTF-8",
+) {
   const storePath = path.join(tempDirs.make("session-maintenance-cadence-"), "agent.sqlite");
+  if (encoding !== "UTF-8") {
+    using seed = new DatabaseSync(storePath);
+    seed.exec(`PRAGMA encoding = '${encoding}'; CREATE TABLE seed (id INTEGER); DROP TABLE seed;`);
+  }
   const options = { agentId: "main", path: storePath };
   const database = openOpenClawAgentDatabase(options);
   runOpenClawAgentWriteTransaction((owner) => {
@@ -168,6 +176,48 @@ it("pins age eligibility across pages and immediately revisits the next due boun
   expect(loadSessionEntry({ storePath, sessionKey: key(64) })?.archiveReason).toBe("age-retention");
 });
 
+it.each([
+  ["agent:main:cron:daily", "UTF-8"],
+  ["agent:main: cron:daily", "UTF-8"],
+  ["agent:main:\t\u3000cron:daily", "UTF-8"],
+  ["agent:main:\u3000cron:daily", "UTF-8"],
+  ["agent:main:\u3000cron:daily", "UTF-16le"],
+  ["agent:main:\u3000cron:daily", "UTF-16be"],
+  ["agent:main:cron:daily:other:run:child", "UTF-8"],
+] as const)("prunes %s in %s after inactivity", async (sessionKey, encoding) => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const { database, options, storePath } = createStore(0, now, encoding);
+  expect(requireNativeSqliteDatabase(database.db).prepare("PRAGMA encoding").get()?.encoding).toBe(
+    encoding,
+  );
+  const operation = await createPlanningOperation(options, { forceMaintenance: true });
+  const { maintenance } = operation.input;
+  const entry = {
+    sessionId: "daily",
+    updatedAt: now - 31 * DAY_MS,
+    sessionStartedAt: now - 30 * DAY_MS - 1,
+    lastActivityAt: now - 30 * DAY_MS,
+  };
+  ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+  writeSessionEntry(database, sessionKey, entry);
+  expect(ageFacts.readSessionEntryMaintenanceNextAgeAt(database, maintenance)).toBe(now + 1);
+  expect(ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now).next.at).toBe(
+    now + 1,
+  );
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { entryRemovals: [] },
+    nextAt: now + 1,
+  });
+  expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(entry);
+
+  vi.setSystemTime(now + 1);
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { entryRemovals: [{ sessionKey, maintenanceReason: "pruned" }] },
+  });
+});
+
 async function createPlanningOperation(
   options: ReturnType<typeof createStore>["options"],
   input: Partial<SessionEntryMaintenanceInput> = {},
@@ -251,12 +301,16 @@ it.each(["participant", "owner"] as const)(
     const { database, storePath } = createStore(24);
     writeMetadata(storePath, kind, 0);
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
+    let cutoffQuery = "";
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["after", "dashboards", "pending", "unexpected"],
+      ["after", "crons", "dashboards", "pending", "unexpected"],
       (sql) => {
         if (!sql.includes('"session_started_at"') || !sql.includes('from "session_nodes"')) {
           return null;
+        }
+        if (sql.includes('"cron_rows"')) {
+          return "crons";
         }
         if (sql.includes('"age_namespaces"')) {
           return "dashboards";
@@ -264,11 +318,15 @@ it.each(["participant", "owner"] as const)(
         if (sql.includes('"session_canonical_validation_pending"')) {
           return "pending";
         }
-        return sql.includes('"updated_at" > ?') ? "after" : "unexpected";
+        if (sql.includes('"updated_at" > ?')) {
+          cutoffQuery = sql;
+          return "after";
+        }
+        return "unexpected";
       },
     );
-    const expectedProbes = { after: 1, dashboards: 1, pending: 0, unexpected: 0 };
-    const expectedRows = { after: 1, dashboards: 0, pending: 0, unexpected: 0 };
+    const expectedProbes = { after: 1, crons: 1, dashboards: 1, pending: 0, unexpected: 0 };
+    const expectedRows = { after: 1, crons: 0, dashboards: 0, pending: 0, unexpected: 0 };
     try {
       await renameEntry(storePath, 0, "warm age facts");
       expect(factReads).toHaveBeenCalledTimes(1);
@@ -305,6 +363,14 @@ it.each(["participant", "owner"] as const)(
     } finally {
       queries.restore();
     }
+    const plan = requireNativeSqliteDatabase(database.db)
+      .prepare(`EXPLAIN QUERY PLAN ${cutoffQuery}`)
+      .all(0);
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("idx_agent_session_nodes_updated_at (updated_at>?)"),
+      }),
+    );
   },
 );
 
@@ -563,6 +629,7 @@ it("reconsiders a session unarchived without changing its timestamp", async () =
 it.each([
   "shared dashboards",
   "pending dashboard alias",
+  "pending cron alias with wide stored start times",
   "pending namespace prefixes",
   "recent activity",
   "expired recent activity",
@@ -599,6 +666,24 @@ it.each([
         database,
         "AGENT:MAIN:DASHBOARD:ALIAS",
         { sessionId: "pending-dashboard", updatedAt: now - 8 * DAY_MS, lastActivityAt: now },
+        { allowStoredAliases: true, canonicalPreviousEntry: null },
+      );
+    } else if (scenario === "pending cron alias with wide stored start times") {
+      for (const sessionKey of [key(0), "agent:main:cron:wide"]) {
+        writeSessionEntry(database, sessionKey, {
+          sessionId: sessionKey,
+          updatedAt: now - 29 * DAY_MS,
+          sessionStartedAt: Number.MAX_SAFE_INTEGER + 1,
+        });
+      }
+      writeSessionEntry(
+        database,
+        "AGENT:MAIN:CRON:ALIAS",
+        {
+          sessionId: "pending-cron",
+          updatedAt: now - 31 * DAY_MS,
+          lastInteractionAt: now - 30 * DAY_MS,
+        },
         { allowStoredAliases: true, canonicalPreviousEntry: null },
       );
     } else if (scenario === "pending namespace prefixes") {
@@ -652,6 +737,7 @@ it.each([
   const expected = {
     "shared dashboards": now + 6 * DAY_MS + 1,
     "pending dashboard alias": now + 7 * DAY_MS + 1,
+    "pending cron alias with wide stored start times": now + 1,
     "pending namespace prefixes": now + 7 * DAY_MS + 1,
     "recent activity": now + 4 * DAY_MS + 1,
     "expired recent activity": now + 22 * DAY_MS + 1,
