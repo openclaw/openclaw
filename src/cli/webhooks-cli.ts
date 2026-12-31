@@ -19,6 +19,7 @@ import { formatCliCommand } from "./command-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 function addGmailDeliveryOptions(command: Command, defaults = false): Command {
   return command
@@ -74,6 +75,7 @@ export function registerWebhooksCli(program: Command) {
     .command("webhooks")
     .description("Webhook helpers and integrations")
     .addHelpText("after", () => formatDocsHelp("/cli/webhooks"));
+  applyParentDefaultHelpAction(webhooks.helpCommand(true));
 
   const gmail = webhooks.command("gmail").description("Gmail Pub/Sub hooks (via gogcli)");
 

@@ -479,13 +479,18 @@ it("continues keyboard focus into revealed pull requests and keeps the active pu
       const [pullRequests, setPullRequests] = createSignal(open);
       update = setPullRequests;
       return (
-        <ChatPullRequests
-          compact
-          previewLimit={5}
-          pullRequests={pullRequests()}
-          status="ready"
-          onDismiss={() => {}}
-        />
+        <>
+          <style>{baseStyles + componentsStyles + layoutStyles + detailsStyles}</style>
+          <section class="chat-details" style={{ position: "relative", width: "360px" }}>
+            <ChatPullRequests
+              compact
+              previewLimit={5}
+              pullRequests={pullRequests()}
+              status="ready"
+              onDismiss={() => {}}
+            />
+          </section>
+        </>
       );
     },
     { container },

@@ -610,7 +610,10 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let narration = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
         XCTAssertEqual(
             transcript.replyLines[narration.presentationID],
-            ChatReplyLine(name: "Alex", targetID: transcript.rows.first?.workMessage?.presentationID))
+            ChatReplyLine(
+                name: "Alex",
+                targetID: transcript.rows.first?.workMessage?.presentationID,
+                preview: "Check the trail map."))
         let question = try XCTUnwrap(transcript.rows.last?.workMessage)
         let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
         XCTAssertEqual(
@@ -619,6 +622,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
             return XCTFail("Expected one activity group after the narration")
         }
         XCTAssertTrue(work.isActivityRun)
+        XCTAssertEqual(
+            try ChatReplyAttribution.displayedRow(for: XCTUnwrap(work.messages.last?.id), in: transcript.rows), work.id)
         XCTAssertEqual(
             transcript.toolItems(in: work.messages, live: []).map(\.id),
             ["stop", "wait", "view", "send"])
@@ -817,7 +822,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let projected = self.checked(self.inputs(model))
         XCTAssertEqual(projected.rows.map(\.id), [prefix[0].id, prefix[1].id, prefix[3].id, reply.id])
         XCTAssertNil(previous)
-        let line = ChatReplyLine(name: "Blair", targetID: prefix[3].presentationID)
+        let line = ChatReplyLine(name: "Blair", targetID: prefix[3].presentationID, preview: "Question")
         XCTAssertEqual(projected.replyLines[reply.presentationID], line)
         let expanded = self.checked(self.inputs(model, collapse: false))
         XCTAssertTrue(expanded.replyLines.isTriviallyIdentical(to: projected.replyLines))

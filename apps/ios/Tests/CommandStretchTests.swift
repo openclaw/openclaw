@@ -31,7 +31,12 @@ struct CommandStretchTests {
             if case let .completedWork(work) = row { return work }
             return nil
         }
-        var items = groups.flatMap { transcript.toolItems(in: $0.messages, live: []) }
+        let commands = groups.map { transcript.toolItems(in: $0.messages, live: []) }
+        #expect(groups.indices.allSatisfy {
+            if case .completedWork = transcript.rows[$0 * 2 + 1] { return true }
+            return false
+        })
+        var items = commands.flatMap(\.self)
         if finished {
             #expect(groups.count == (shape == .resumed ? 4 : 1))
             #expect(transcript.rows.count == groups.count * 2 + 1)
@@ -64,6 +69,7 @@ struct CommandStretchTests {
         case .resumed:
             ids = (0..<4).flatMap { ["call_sample_\($0)|fc_\($0)", "tool_call:sample-\($0):exec:1"] }
             failed = ids[5]
+            #expect(commands.map { $0.map(\.id) } == groups.indices.map { Array(ids[$0 * 2..<$0 * 2 + 2]) })
         }
         #expect(items.map(\.id) == ids)
         #expect(items.filter(\.isError).map(\.id) == [failed])

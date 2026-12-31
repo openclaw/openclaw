@@ -620,6 +620,17 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.cancelTransport()
+    }
+  }
+
   internal fun checkConnectionOnForeground() {
     currentConnection?.probeReadyConnection(onForeground = true)
   }
@@ -1652,6 +1663,10 @@ class GatewaySession(
         if (socket == null && !socketCreationPending) closedDeferred.complete(Unit)
         socket
       }
+
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
 
     fun closeQuietly() {
       cancelSocket(retire())
