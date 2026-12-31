@@ -299,6 +299,34 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
+  it("shows the loading footer while the first history read is held and keeps submission gated", async () => {
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
+    try {
+      ctrl.backend.onConnected?.();
+      ctrl.resolveAgents();
+      await vi.waitFor(() => expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(term.renderedText()).toContain("loading session history"));
+      term.emitInput("draft during first history read");
+      term.emitInput("\r");
+      await vi.waitFor(() =>
+        expect(term.renderedText()).toContain("queued — will send once connected"),
+      );
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      ctrl.resolveMainHistory();
+      await vi.waitFor(() =>
+        expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            sessionKey: "agent:main:main",
+            message: "draft during first history read",
+          }),
+        ),
+      );
+    } finally {
+      term.emitInput("\u0004");
+      await runPromise;
+    }
+  });
+
   it("keeps the launch retry notice until the withheld message is sent, then retires it", async () => {
     const snapshot = createDeferredCore<unknown>();
     const loadHistory = vi
@@ -359,9 +387,6 @@ describe("runTui progressive non-blocking startup", () => {
           expect.objectContaining({ sessionKey: session, message: "withheld at launch" }),
         ),
       );
-      // The started acknowledgement clears the visible instruction row right
-      // away, with no history rebuild in between. A width change forces a
-      // full repaint, so the whole live transcript is in this output.
       const beforeAck = term.writes.length;
       sendGate.resolve({ runId: "run-1", status: "started" });
       await vi.waitFor(() => expect(term.writes.length).toBeGreaterThan(beforeAck));
@@ -467,6 +492,79 @@ describe("runTui progressive non-blocking startup", () => {
         expect(output).not.toContain("initial message not sent");
       });
       expect(loadHistory).toHaveBeenCalledTimes(3);
+    } finally {
+      term.emitInput("\u0003");
+      term.emitInput("\u0003");
+      await run;
+    }
+  });
+
+  it("retires the launch retry notice when the recovered chat is reset under the same key", async () => {
+    const snapshot = createDeferredCore<unknown>();
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockRejectedValueOnce(
+        new GatewayClientRequestTimeoutError({
+          method: "chat.history",
+          timeoutMs: 30_000,
+          requestSent: true,
+        }),
+      )
+      .mockImplementationOnce(() => snapshot.promise)
+      .mockImplementation(async ({ sessionKey }) => ({
+        sessionId: "replacement",
+        sessionInfo: { key: sessionKey, sessionId: "replacement" },
+        messages: [{ role: "assistant", content: `history for ${sessionKey}` }],
+      }));
+    const session = "agent:main:main";
+    const resetSession = vi.fn(async () => ({
+      ok: true,
+      key: session,
+      entry: { sessionId: "replacement", updatedAt: 2 },
+    }));
+    const ctrl = createControlledBackend({ loadHistory, resetSession });
+    connectGateway.mockResolvedValueOnce(ctrl.backend);
+    const run = runTui({ config: {}, session, message: "withheld at launch" });
+    await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+    const term = terminalRef.current!;
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("initial message not sent");
+        expect(term.renderedText()).toContain("session history unavailable");
+      });
+      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      const beforeRecovery = term.writes.length;
+      snapshot.resolve({
+        sessionId: "recovered",
+        sessionInfo: { key: session, sessionId: "recovered" },
+        messages: [{ role: "assistant", content: "history recovered" }],
+      });
+      await vi.waitFor(() => {
+        const output = stripVTControlCharacters(term.writes.slice(beforeRecovery).join(""));
+        expect(output).toContain("history recovered");
+        expect(output).toContain("initial message not sent");
+      });
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      const beforeReset = term.writes.length;
+      term.emitInput("/reset");
+      term.emitInput("\r");
+      await vi.waitFor(() => {
+        const output = stripVTControlCharacters(term.writes.slice(beforeReset).join(""));
+        expect(output).toContain(`session ${session}`);
+        expect(resetSession).toHaveBeenCalledOnce();
+      });
+      expect(resetSession).toHaveBeenCalledExactlyOnceWith(session, "reset", undefined);
+      const beforeResize = term.writes.length;
+      term.emitResize(119);
+      await vi.waitFor(() => {
+        const output = stripVTControlCharacters(term.writes.slice(beforeResize).join(""));
+        expect(output).toContain(`session ${session}`);
+        expect(output).not.toContain("initial message not sent");
+        expect(output).not.toContain("history recovered");
+      });
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
     } finally {
       term.emitInput("\u0003");
       term.emitInput("\u0003");

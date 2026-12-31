@@ -772,7 +772,13 @@ async function runConfiguredTui(
     chatLog.addSystem(text, { coalesceConsecutive: true });
   };
   let launchRetryNotice:
-    | { text: string; message: string; sessionKey: string; agentId: string }
+    | {
+        text: string;
+        message: string;
+        sessionKey: string;
+        agentId: string;
+        sessionGeneration: number;
+      }
     | undefined;
   const launchRetryNoticeId = "tui:launch-retry-notice";
   const addLaunchRetryNotice = (
@@ -780,7 +786,12 @@ async function runConfiguredTui(
     message: string,
     selection: { sessionKey: string; agentId: string },
   ) => {
-    launchRetryNotice = { text, message: message.trim(), ...selection };
+    launchRetryNotice = {
+      text,
+      message: message.trim(),
+      ...selection,
+      sessionGeneration: state.sessionGeneration ?? 0,
+    };
     if (
       selection.sessionKey === state.currentSessionKey &&
       selection.agentId === state.currentAgentId
@@ -812,7 +823,12 @@ async function runConfiguredTui(
       launchRetryNotice.sessionKey === state.currentSessionKey &&
       launchRetryNotice.agentId === state.currentAgentId
     ) {
-      chatLog.addPendingSystem(launchRetryNoticeId, launchRetryNotice.text);
+      if (launchRetryNotice.sessionGeneration === (state.sessionGeneration ?? 0)) {
+        chatLog.addPendingSystem(launchRetryNoticeId, launchRetryNotice.text);
+      } else {
+        launchRetryNotice = undefined;
+        chatLog.dismissPendingSystem(launchRetryNoticeId);
+      }
     }
   };
   const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
@@ -1565,8 +1581,10 @@ async function runConfiguredTui(
           unavailable: "session history unavailable",
         }[phase];
       }
-      if (state.isConnected && (wasBlocked || historyStatus)) {
-        setConnectionStatus(historyStatus ?? readyStatus);
+      if (historyStatus) {
+        setConnectionStatus(historyStatus);
+      } else if (state.isConnected && wasBlocked) {
+        setConnectionStatus(readyStatus);
       }
     },
   });
