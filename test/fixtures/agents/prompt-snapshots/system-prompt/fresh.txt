@@ -32,7 +32,7 @@ Tools allowed by policy. Call each by its exact name.
 - process: Control background exec
 - message: Message/channel actions
 - openclaw: Gateway restart/system setup/config
-- sessions_yield: End turn; await subagent events
+- sessions_yield: End turn; await child/exec wake
 - dispatch_action
 - progress_card
 - session_project

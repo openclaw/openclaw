@@ -2628,7 +2628,7 @@
     "string-width": "8.3.0",
     "stylelint": "18.2.0",
     "stylelint-config-recommended": "19.1.0",
-    "tar": "8.0.5",
+    "tar": "8.1.12",
     "tinyglobby": "0.2.17",
     "tree-sitter-bash": "0.25.1",
     "tsdown": "0.23.4",

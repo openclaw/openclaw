@@ -199,7 +199,7 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
 
 ## Share extension
 
