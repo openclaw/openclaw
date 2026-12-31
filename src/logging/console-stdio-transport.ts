@@ -150,11 +150,6 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     for (const item of remaining) {
       queue.push(item);
     }
-    if (remaining.length === 0) {
-      droppedCount = 0;
-      failedBatches = 0;
-      lastWriteErrorCode = undefined;
-    }
   };
 
   const shiftQueued = () => {
@@ -283,8 +278,11 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
             if (buffer[offset - 1] !== 0x0a) {
               needsLineBreak = true;
             }
-          } else if (failedMeta?.includesLineBreak) {
-            needsLineBreak = true;
+          } else if (failedMeta) {
+            if (failedMeta.includesLineBreak) {
+              needsLineBreak = true;
+            }
+            droppedCount += failedMeta.includesDropped;
           }
           if (err.code === "EBADF" || err.code === "EPIPE" || err.code === "EIO") {
             dropQueuedForFd(target.fd);
@@ -297,7 +295,6 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
             return;
           }
           if (offset === 0 && failedMeta) {
-            droppedCount += failedMeta.includesDropped;
             failedBatches += failedMeta.includesFailed;
           }
           failedBatches += 1;
@@ -419,7 +416,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         clearImmediate(scheduled);
         scheduled = null;
       }
-      if (!writing && (queuedLength() > 0 || droppedCount > 0)) {
+      if (!writing && (queuedLength() > 0 || (droppedCount > 0 && failedBatches === 0))) {
         startWrite();
       }
       if (!writing && scheduled === null) {
@@ -591,7 +588,12 @@ function installProcessHooks(): void {
   }
   transportState.hooksInstalled = true;
   process.on("beforeExit", () => {
-    void flushConsoleStdioTransport();
+    const hasPending = Array.from(transportState.writers.values()).some((writer) =>
+      writer.hasPending(),
+    );
+    if (hasPending) {
+      void flushConsoleStdioTransport();
+    }
   });
   registerProcessExitCleanup(() => {
     transportState.exiting = true;

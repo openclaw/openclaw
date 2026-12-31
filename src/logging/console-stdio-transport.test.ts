@@ -82,7 +82,9 @@ describe("console-stdio-transport", () => {
     });
     failingWriter.enqueue(`${"z".repeat(20)}\n`);
     await failingWriter.flush();
+    await failingWriter.flush();
     expect(failedCalls).toBe(1);
+    expect(failingWriter.hasPending()).toBe(false);
   });
 
   it("drains queued writes synchronously on exit and blocks late exit writes while a write is in flight", () => {
