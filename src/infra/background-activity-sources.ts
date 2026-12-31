@@ -20,17 +20,73 @@
  *   `state.nextRunAtMs` is imminent, resolved to session keys via
  *   `resolveCronJobSessionBindings` (src/cron/job-session-bindings.ts).
  */
+import { isDeepStrictEqual } from "node:util";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
+import { isSubagentCompletionCancelled } from "../agents/subagents/registry/subagent-control-kill-intent.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { canAnchorRequesterWaitTyping } from "../agents/subagents/registry/subagent-registry-typing-owner.js";
 import { isSubagentRunLive } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { getLoadedChannelPluginById } from "../channels/plugins/registry-loaded.js";
 import { extractDeliveryInfo } from "../config/sessions/delivery-info.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { captureSessionEntrySourceAssertion } from "../config/sessions/session-entry-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
 import type { CronJob } from "../cron/types.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import type { BackgroundActivityRoute } from "./background-activity-indicator.js";
+
+/** As with requester-wait typing, bind the exact session and delivery before
+ * starting a loop. Re-check synchronously after any waits inside the adapter. */
+export async function prepareBackgroundActivityRoute(
+  sessionKey: string,
+  route: BackgroundActivityRoute,
+  getConfig: () => OpenClawConfig,
+) {
+  const cfg = getConfig();
+  const { agentId, canonicalKey } = resolveSessionStoreIdentity({ cfg, sessionKey });
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+  const scope = { agentId, sessionKey: canonicalKey, storePath };
+  const refuse = (): never => {
+    throw new Error("Background typing route retired");
+  };
+  const assertHostCurrent = () => {
+    const current = getConfig();
+    const identity = resolveSessionStoreIdentity({ cfg: current, sessionKey });
+    if (
+      identity.agentId !== agentId ||
+      identity.canonicalKey !== canonicalKey ||
+      resolveSessionStorePathCore(current.session?.store, { agentId }) !== storePath ||
+      getLoadedChannelPluginById(route.channel) !== route.plugin ||
+      !isDeepStrictEqual(current.channels?.[route.channel], cfg.channels?.[route.channel])
+    ) {
+      refuse();
+    }
+  };
+  const entry = await readSessionEntryReadOnlyInWorker(scope, assertHostCurrent);
+  const delivery = deliveryContextFromSession(entry);
+  if (
+    !entry ||
+    !delivery ||
+    delivery.channel !== route.channel ||
+    delivery.to !== route.to ||
+    delivery.accountId !== route.accountId ||
+    delivery.threadId !== route.threadId
+  ) {
+    return refuse();
+  }
+  return captureSessionEntrySourceAssertion({
+    scope,
+    expected: entry,
+    fields: ["sessionId", "lifecycleRevision", "delivery"],
+    assertCurrent: assertHostCurrent,
+    assertHostCurrent,
+    refuse,
+  }).prepareSessionSource();
+}
 
 /** A job whose next fire slipped into the very recent past still counts as
  * "armed": the scheduler tick that advances `nextRunAtMs` past the fire it
@@ -50,13 +106,14 @@ export function listArmedSubagentWaitSessionKeys(): string[] {
     const requesterSessionKey = entry.requesterSessionKey?.trim();
     if (
       !requesterSessionKey ||
+      entry.collect === true ||
       entry.expectsCompletionMessage !== true ||
+      isSubagentCompletionCancelled(entry) ||
       !isSubagentRunLive(entry)
     ) {
       continue;
     }
     if (
-      !entry.collect &&
       canAnchorRequesterWaitTyping(entry) &&
       entry.requesterOrigin?.channel &&
       getLoadedChannelPluginById(entry.requesterOrigin.channel)?.heartbeat?.sendTypingGuarded

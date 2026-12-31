@@ -25,7 +25,7 @@ const DEFAULT_BACKGROUND_ACTIVITY_TYPING_INTERVAL_SECONDS = 6;
 
 type BackgroundActivityChannelPlugin = Pick<ChannelPlugin, "heartbeat">;
 
-type BackgroundActivityRoute = {
+export type BackgroundActivityRoute = {
   channel: string;
   to: string;
   accountId?: string | null;
@@ -71,6 +71,14 @@ type BackgroundActivityChannelTarget = {
     | BackgroundActivityChannelPlugin
     | undefined
     | Promise<BackgroundActivityChannelPlugin | undefined>;
+  /** Retain the original delivery owner across asynchronous platform waits. */
+  prepareRoute?: (
+    sessionKey: string,
+    route: BackgroundActivityRoute,
+  ) => Promise<{
+    assertCurrent: () => void;
+    release?: () => void | Promise<void>;
+  }>;
   /** Per-session/agent typing gate (e.g. `typingMode: "never"`); default true when omitted. */
   isTypingEnabled?: (sessionKey: string) => boolean;
   /** Per-session keepalive cadence override; channel default applies when omitted/undefined. */
@@ -95,7 +103,11 @@ type BackgroundActivityIndicator = {
   isActiveForSession: (sessionKey: string) => boolean;
 };
 
-type ActiveSession = { controller: AbortController; callbacks?: TypingCallbacks };
+type ActiveSession = {
+  controller: AbortController;
+  callbacks?: TypingCallbacks;
+  authority?: Awaited<ReturnType<NonNullable<BackgroundActivityChannelTarget["prepareRoute"]>>>;
+};
 
 async function resolveList(
   value: readonly string[] | Promise<readonly string[]>,
@@ -109,6 +121,7 @@ export function createBackgroundActivityIndicator(
 ): BackgroundActivityIndicator {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_BACKGROUND_ACTIVITY_POLL_MS;
   const active = new Map<string, ActiveSession>();
+  const claimedUntilDisarmed = new Set<string>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let tickInFlight: Promise<void> | undefined;
   // Bumped by stop(). A pass that began under an older generation must not
@@ -126,6 +139,19 @@ export function createBackgroundActivityIndicator(
       session.callbacks?.onCleanup?.();
     } catch (error) {
       options.onError?.(error, { sessionKey });
+    } finally {
+      void Promise.resolve(session.authority?.release?.()).catch((error: unknown) =>
+        options.onError?.(error, { sessionKey }),
+      );
+    }
+  };
+
+  const routeIsCurrent = (session: ActiveSession) => {
+    try {
+      session.authority?.assertCurrent();
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -154,7 +180,7 @@ export function createBackgroundActivityIndicator(
   };
 
   const startSession = async (sessionKey: string, isCurrentPass: () => boolean): Promise<void> => {
-    if (active.has(sessionKey)) {
+    if (active.has(sessionKey) || claimedUntilDisarmed.has(sessionKey)) {
       return;
     }
     const route = await resolveRoute(sessionKey);
@@ -164,13 +190,25 @@ export function createBackgroundActivityIndicator(
       return;
     }
     const session: ActiveSession = { controller: new AbortController() };
+    if (options.target.prepareRoute) {
+      if (!route.plugin.heartbeat?.sendTypingGuarded) {
+        return;
+      }
+      claimedUntilDisarmed.add(sessionKey);
+      session.authority = await options.target.prepareRoute(sessionKey, route);
+      if (!isCurrentPass() || active.has(sessionKey) || !routeIsCurrent(session)) {
+        await session.authority.release?.();
+        return;
+      }
+    }
     // Everything that can be checked without waiting: this exact activation is
     // still the registered one, the instance still serves, typing is still on.
     const isSessionCurrent = () =>
       active.get(sessionKey) === session &&
       !session.controller.signal.aborted &&
       options.isAvailable() &&
-      isTypingEnabled(sessionKey);
+      isTypingEnabled(sessionKey) &&
+      routeIsCurrent(session);
     const retire = () => {
       if (active.get(sessionKey) === session) {
         stopSession(sessionKey);
@@ -194,7 +232,6 @@ export function createBackgroundActivityIndicator(
         }
         const current = await resolveRoute(sessionKey);
         if (!isSessionCurrent() || !current || !isSameRoute(current, route)) {
-          // The next poll re-activates against the new route, if there is one.
           retire();
           return;
         }
@@ -215,7 +252,7 @@ export function createBackgroundActivityIndicator(
         }
         await heartbeat?.sendTyping?.(target(options.target.getConfig()));
       },
-      ...(route.plugin.heartbeat?.clearTyping
+      ...(!session.authority && route.plugin.heartbeat?.clearTyping
         ? {
             stop: async () =>
               route.plugin.heartbeat?.clearTyping?.(target(options.target.getConfig())),
@@ -269,6 +306,11 @@ export function createBackgroundActivityIndicator(
         armed.add(sessionKey.trim());
       }
     }
+    for (const sessionKey of claimedUntilDisarmed) {
+      if (!armed.has(sessionKey)) {
+        claimedUntilDisarmed.delete(sessionKey);
+      }
+    }
     for (const sessionKey of active.keys()) {
       if (!armed.has(sessionKey)) {
         stopSession(sessionKey);
@@ -309,6 +351,7 @@ export function createBackgroundActivityIndicator(
 
   const stop = () => {
     generation += 1;
+    claimedUntilDisarmed.clear();
     if (timer) {
       clearInterval(timer);
       timer = undefined;

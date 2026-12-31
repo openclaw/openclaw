@@ -282,6 +282,56 @@ describe("createBackgroundActivityIndicator", () => {
     expect(indicator.isActiveForSession("agent:main:s9")).toBe(false);
   });
 
+  it("rejects a retired route at the platform boundary and releases its lease", async () => {
+    const { sources, setSubagent } = createMutableSources();
+    setSubagent(["agent:main:retired"]);
+    const release = vi.fn();
+    let retired = false;
+    const sent = vi.fn();
+    const heartbeat: ChannelHeartbeatAdapter = {
+      sendTypingGuarded: async ({ assertPlatformSendAuthorized }) => {
+        retired = true;
+        assertPlatformSendAuthorized();
+        sent();
+      },
+    };
+    const plugin = { heartbeat };
+    const indicator = createBackgroundActivityIndicator({
+      isAvailable: () => true,
+      sources,
+      target: {
+        getConfig: () => ({}),
+        resolveDelivery: () => ({ channel: "telegram", to: "-1009" }),
+        resolveChannelPlugin: () => plugin,
+        prepareRoute: async () => {
+          const original = !retired;
+          return {
+            assertCurrent: () => {
+              if (original && retired) {
+                throw new Error("reassigned");
+              }
+            },
+            release,
+          };
+        },
+      },
+    });
+    await indicator.tick();
+    expect(retired).toBe(true);
+    expect(sent).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(indicator.isActiveForSession("agent:main:retired")).toBe(false);
+    await indicator.tick();
+    expect(sent).not.toHaveBeenCalled();
+    setSubagent([]);
+    await indicator.tick();
+    setSubagent(["agent:main:retired"]);
+    await indicator.tick();
+    expect(sent).toHaveBeenCalledTimes(1);
+    indicator.stop();
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["sources", "delivery", "plugin"] as const)(
     "registers nothing when stopped while a pass is still awaiting its %s",
     async (stage) => {

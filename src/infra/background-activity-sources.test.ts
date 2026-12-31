@@ -90,6 +90,17 @@ describe("listArmedSubagentWaitSessionKeys", () => {
     expect(listArmedSubagentWaitSessionKeys()).not.toContain("agent:main:quiet-requester");
   });
 
+  it.each([{ suppressCompletionDelivery: true }, { collect: true }])(
+    "does not signal a live child without a pending follow-up: %o",
+    (flags) => {
+      const entry = fakeRun(flags);
+      subagentRuns.set(entry.runId, entry);
+      claimAgentRunContext(entry.runId, {}, { trackOwner: true });
+
+      expect(listArmedSubagentWaitSessionKeys()).toEqual([]);
+    },
+  );
+
   it("leaves the whole requester to wait typing when one child anchors its signal", () => {
     setActivePluginRegistry(
       createTestRegistry([

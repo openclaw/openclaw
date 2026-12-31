@@ -19,6 +19,7 @@ import {
   isBackgroundActivityTypingEnabled,
   listArmedCronWakeSessionKeys,
   listArmedSubagentWaitSessionKeys,
+  prepareBackgroundActivityRoute,
   resolveBackgroundActivitySessionDelivery,
   resolveBackgroundActivityTypingIntervalSeconds,
 } from "../infra/background-activity-sources.js";
@@ -101,6 +102,10 @@ export function createGatewayInstanceRuntime(
     },
     target: {
       getConfig: () => options.getContext().getRuntimeConfig(),
+      prepareRoute: (sessionKey, route) =>
+        prepareBackgroundActivityRoute(sessionKey, route, () =>
+          options.getContext().getRuntimeConfig(),
+        ),
       resolveDelivery: (sessionKey) =>
         resolveBackgroundActivitySessionDelivery(
           sessionKey,
