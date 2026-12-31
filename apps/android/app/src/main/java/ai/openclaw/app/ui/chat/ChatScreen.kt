@@ -4411,7 +4411,26 @@ private fun ChatModelPickerContent(
   val defaultModel = models.firstOrNull { it.providerQualifiedRef() == defaultModelRef }
 
   val search = remember(models) { ChatModelSearch(models) }
-  val matchingModels = remember(search, query) { search.search(query) }
+  var typedResults by remember(search) { mutableStateOf(models) }
+  LaunchedEffect(search) {
+    withContext(Dispatchers.Default) { search.prewarmIndex() }
+  }
+  LaunchedEffect(search, query) {
+    if (query.isNotBlank()) {
+      typedResults = withContext(Dispatchers.Default) { search.search(query) }
+    }
+  }
+  val matchingModels = if (query.isBlank()) models else typedResults
+  val providerGroups =
+    remember(matchingModels, query.isBlank(), defaultModel?.provider, defaultModelRef) {
+      matchingModels
+        .groupBy { it.provider }
+        .entries
+        .sortedBy { if (query.isBlank() && it.key == defaultModel?.provider) 0 else 1 }
+        .map { (provider, entries) ->
+          provider to entries.sortedBy { if (query.isBlank() && it.providerQualifiedRef() == defaultModelRef) 0 else 1 }
+        }
+    }
   LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
     item {
       if (modelSelectionLocked) {
@@ -4448,7 +4467,7 @@ private fun ChatModelPickerContent(
     }
     if (modelSelectionLocked) return@LazyColumn
 
-    matchingModels.groupBy { it.provider }.entries.sortedBy { if (query.isBlank() && it.key == defaultModel?.provider) 0 else 1 }.forEach { (provider, entries) ->
+    providerGroups.forEach { (provider, entries) ->
       val expanded = query.isNotBlank() || provider in expandedProviders
       item(key = "provider-$provider") {
         Surface(
@@ -4471,7 +4490,7 @@ private fun ChatModelPickerContent(
         }
       }
       if (expanded) {
-        itemsIndexed(entries.sortedBy { if (query.isBlank() && it.providerQualifiedRef() == defaultModelRef) 0 else 1 }, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
+        itemsIndexed(entries, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
           val ref = model.providerQualifiedRef()
           val isDefault = ref == defaultModelRef
           ChatModelPickerRow(

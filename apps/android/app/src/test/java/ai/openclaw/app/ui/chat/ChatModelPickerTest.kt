@@ -69,6 +69,30 @@ class ChatModelPickerTest {
   }
 
   @Test
+  fun prewarmedIndexIsReusedAcrossSearchInstancesForSameCatalog() {
+    val catalog =
+      listOf(
+        model(id = "atlas", provider = "synthetic").copy(name = "Atlas Chat"),
+        model(id = "atals", provider = "synthetic").copy(name = "Atals Chat"),
+      )
+    var traversed = 0
+    val counting =
+      object : AbstractList<GatewayModelSummary>() {
+        override val size: Int
+          get() = catalog.size
+
+        override fun get(index: Int): GatewayModelSummary {
+          traversed++
+          return catalog[index]
+        }
+      }
+    ChatModelSearch(counting).prewarmIndex()
+    assertEquals(catalog.size, traversed)
+    assertEquals(listOf(catalog[0], catalog[1]), ChatModelSearch(counting).search("atlas"))
+    assertEquals(catalog.size, traversed)
+  }
+
+  @Test
   fun searchToleratesOneWordEditButRequiresEveryTermAndLiteralVersions() {
     val atlas = model(id = "atlas-chat-4.5", provider = "synthetic").copy(name = "Atlas Chat")
     val search = ChatModelSearch(listOf(atlas))

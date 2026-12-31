@@ -25,7 +25,23 @@ internal class ChatModelSearch(
     val cost: Int,
   )
 
-  private val entries by lazy { models.map(::Entry) }
+  private val entries by lazy {
+    synchronized(indexCacheLock) {
+      cachedIndex?.takeIf { it.first === models }?.second
+        ?: models.map(::Entry).also { cachedIndex = models to it }
+    }
+  }
+
+  fun prewarmIndex() {
+    entries
+  }
+
+  private companion object {
+    val indexCacheLock = Any()
+
+    @Volatile
+    var cachedIndex: Pair<List<GatewayModelSummary>, List<Entry>>? = null
+  }
 
   fun search(query: String): List<GatewayModelSummary> {
     if (query.isBlank()) return models
