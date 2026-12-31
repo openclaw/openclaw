@@ -120,8 +120,6 @@ export async function settleEmbeddedAttemptStream(input: {
     timedOutDuringCompaction: boolean;
   };
   markTimedOutDuringCompaction: () => void;
-  getRunAbortDeadlineAtMs: () => number | undefined;
-  onRunAbortDeadlineChanged: (listener: () => void) => () => void;
   runAbortSignal: AbortSignal;
   isProbeSession: boolean;
   onBlockReplyFlush?: (payload: {
@@ -617,6 +615,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        inputTransforms: providerTextTransforms?.input,
+        preserveAudioHistory: attempt.thinkLevel === "persistent",
+        readAudioOwner:
+          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
+            ? input.abortSignal
+            : undefined,
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
@@ -839,13 +843,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
   session.agent.transport = effectiveAgentTransport;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  const serverToolClearingEnabled =
+  const skipsClientPruning =
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverToolClearingEnabled) {
+  if (skipsClientPruning && contextPruning.anthropicToolClearing) {
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
-      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
+      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning.tools } };
       return baseStreamFn(model, context, requestOptions);
     };
   }
@@ -858,7 +862,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   return {
     supportsNativeAudio,
-    serverToolClearingEnabled,
+    skipsClientPruning,
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

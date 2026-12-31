@@ -20,7 +20,7 @@ export function writeUnreadableNewerStateSchema(databasePath: string) {
       ) STRICT;
       CREATE INDEX idx_skill_workshop_collection_reviews_workspace_time
         ON skill_workshop_collection_reviews(review_id, create_time DESC);
-      PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
+      PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};
     `);
     database.enableDefensive?.(false);
     database.exec("PRAGMA writable_schema = ON");

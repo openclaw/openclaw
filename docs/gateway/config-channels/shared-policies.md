@@ -13,12 +13,14 @@ Settings that work the same way on every channel: who can message the agent, whi
 
 All channels support DM policies and group policies:
 
-| DM policy           | Behavior                                                        |
-| ------------------- | --------------------------------------------------------------- |
-| `pairing` (default) | Unknown senders get a one-time pairing code; owner must approve |
-| `allowlist`         | Only senders in `allowFrom` (or paired allow store)             |
-| `open`              | Allow all inbound DMs (requires `allowFrom: ["*"]`)             |
-| `disabled`          | Ignore all inbound DMs                                          |
+| DM policy           | Behavior                                                                         |
+| ------------------- | -------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a one-time pairing code; owner must approve                  |
+| `allowlist`         | Only senders in `allowFrom` (or paired allow store)                              |
+| `open`              | Allow all inbound DMs if `allowFrom` includes `"*"`; otherwise that list decides |
+| `disabled`          | Ignore all inbound DMs                                                           |
+
+QQBot is an exception: its `allowFrom` list can also limit only approvals. See [QQBot](/channels/qqbot). For how entries and `"*"` match, see [Pairing](/channels/pairing).
 
 | Group policy          | Behavior                                               |
 | --------------------- | ------------------------------------------------------ |
@@ -139,6 +141,7 @@ Every channel that supports accounts shares these keys:
 | `channels.<channel>.defaultAccount`        | string  | `default` | Account used when a command, route, or outbound send omits `accountId`. Channel root only. |
 
 - Set `defaultAccount` or name one account `default` when you have two or more. Otherwise the first account ID is used and `openclaw doctor` warns.
+- QQBot doesn't use `defaultAccount` or `accounts.default`. Its default account is the one set directly under `channels.qqbot`, or else the first named account.
 - Token environment variables apply only to the default account.
 - Channel settings apply to every account unless the account overrides them. This includes `dmPolicy` and `groupPolicy` on Discord, Google Chat, iMessage, Microsoft Teams, Signal, Slack, Telegram, and WhatsApp.
 - WhatsApp accounts read `accounts.default` before the channel's own settings. Google Chat reads it after them.

@@ -107,6 +107,7 @@ const PUBLIC_CODES = new Set<string>([
   "update-campaign-applying",
   "not-openclaw-root",
   "restart-disabled",
+  "launcher-node-unavailable",
   "restart-unavailable",
   ...UPDATE_ENVIRONMENT_FAILURE_REASONS,
   "swap-failed",

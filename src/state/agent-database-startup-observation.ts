@@ -23,8 +23,10 @@ export function createAgentDatabaseStartupObservation(
   lifetime: AbortSignal,
 ): AgentDatabasePreparation {
   const inputs = new Map<string, AgentInputRecoveryAdmission>();
+  const completed = new WeakSet<AgentInputRecoveryAdmission>();
   const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
     const retire = async () => {
+      completed.add(recovery);
       const deferred = recovery.deferred;
       if (deferred?.pending?.size) {
         await Promise.allSettled(deferred.pending);
@@ -44,8 +46,17 @@ export function createAgentDatabaseStartupObservation(
       inputs.set(key, recovery);
       retireWhenComplete(key, recovery);
     },
-    isAgentInputRecoveryPending(agentId) {
-      return inputs.has(normalizeAgentId(agentId));
+    isAgentInputRecoveryPending(agentId, sessionKey) {
+      const key = normalizeAgentId(agentId);
+      const recovery = inputs.get(key);
+      if (sessionKey === undefined) {
+        return recovery !== undefined;
+      }
+      return (
+        pendingAgents.has(key) ||
+        (recovery !== undefined &&
+          (!completed.has(recovery) || recovery.deferred?.get(sessionKey)?.settled !== undefined))
+      );
     },
     waitForAgentPreparation(agentId, options = {}) {
       const key = normalizeAgentId(agentId);

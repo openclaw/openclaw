@@ -15,10 +15,12 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
+import { createToolTurnHandoff } from "./agent-tools.abort.js";
 import { createSubscribedCodeModeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
+  pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
 } from "./code-mode.test-support.js";
@@ -34,6 +36,7 @@ import {
   createToolSearchTools,
   registerHeadlessToolSearchCatalog,
 } from "./tool-search.js";
+import { jsonResult } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "./tools/github-publish-tool.js";
 import * as gateway from "./tools/in-process-gateway.js";
@@ -46,6 +49,60 @@ afterEach(async () => {
   resetGlobalHookRunner();
   setEmbeddedPluginApprovalBroker(null);
   setEmbeddedMode(false);
+});
+
+it("records the accepted nested publication without treating it as a cancelled sibling", async () => {
+  const harness = createSubscribedCodeModeHarness({ name: "github-handoff", executor: "quickjs" });
+  onTestFinished(harness.dispose);
+  const siblingStarted = createTestCheckpoint();
+  const receipt = {
+    status: "started",
+    async: true,
+    yielded: true,
+    message: "Synthetic publication accepted",
+  } as const;
+  const pending = pluginToolWithExecute(
+    "pending_sibling",
+    "Pending sibling",
+    async (_id, _args, signal) => {
+      siblingStarted.resolve();
+      const cancelled = expectDefined(signal, "nested tool signal");
+      if (!cancelled.aborted) {
+        await new Promise<void>((resolve) => {
+          cancelled.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return jsonResult({ status: "completed" });
+    },
+  );
+  const publish = pluginToolWithExecute("github_publish", "Publish a draft", async (toolCallId) => {
+    await siblingStarted.promise;
+    harness.runAbortController.abort(createToolTurnHandoff(toolCallId, receipt));
+    return jsonResult(receipt);
+  });
+  const surface = applyCodeModeCatalog({ ...harness, tools: [...harness.tools, pending, publish] });
+  const exec = expectDefined(
+    surface.tools.find((tool) => tool.name === "exec"),
+    "exec",
+  );
+  const result = await exec.execute("publish-cell", {
+    code: "return await Promise.all([pending_sibling({}), github_publish({})]);",
+    awaitResults: true,
+  });
+  expect(resultDetails(result)).toMatchObject({ status: "completed", value: receipt });
+  const readActivity = async () =>
+    (await harness.readNestedActivities()).map(({ details }) => details);
+  await vi.waitFor(async () => expect(await readActivity()).toHaveLength(2));
+  expect(await readActivity()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        toolName: "github_publish",
+        isError: false,
+        result: jsonResult(receipt),
+      }),
+      expect.objectContaining({ toolName: "pending_sibling", isError: true }),
+    ]),
+  );
 });
 
 it.each(["node", "quickjs"] as const)(
@@ -73,7 +130,6 @@ it.each(["node", "quickjs"] as const)(
       surface.tools.find((tool) => tool.name === "exec"),
       "exec",
     );
-    let result: unknown;
     const execution = withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: harness.sessionKey },
       () =>
@@ -81,9 +137,7 @@ it.each(["node", "quickjs"] as const)(
           code: "try { return await github_publish({}); } catch (error) { return error.message; }",
           awaitResults: true,
         }),
-    ).then((value) => {
-      result = resultDetails(value);
-    });
+    );
     try {
       await gate.entered;
       await vi.waitFor(() =>
@@ -94,10 +148,7 @@ it.each(["node", "quickjs"] as const)(
         ).toHaveLength(1),
       );
       await vi.advanceTimersByTimeAsync(600_001);
-      await vi.waitFor(() =>
-        expect(result, JSON.stringify(result)).toMatchObject({ status: "completed" }),
-      );
-      expect(result).toMatchObject({
+      expect(resultDetails(await execution)).toMatchObject({
         status: "completed",
         value: expect.stringContaining("gateway request timeout for sessions.github.publish"),
       });

@@ -15,6 +15,7 @@ export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
   | "title"
+  | "mcpTask"
   | "scopeKey"
   | "cwd"
   | "startedAt"
@@ -22,10 +23,13 @@ export type DurableProcessRecord = Pick<
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
+  | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
+  | "replyOnExit"
   | "cancellationRequested"
   | "operatorSource"
+  | "sourcePolicy"
 > & {
   kind?: "ordinary";
   sandboxed?: true;
@@ -34,6 +38,8 @@ export type DurableProcessRecord = Pick<
   unitName: string;
   command: string;
   logPath: string;
+  readOffset?: number;
+  readFlushed?: true;
   result?: Pick<RunExit, "reason" | "exitCode" | "exitSignal" | "durationMs">;
   endedAt?: number;
   notificationSettled?: boolean;

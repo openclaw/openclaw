@@ -344,7 +344,7 @@
   max-width: min(320px, calc(100vw - 48px));
 }
 
-.oc-menu:has(> .usage-value-picker__search) {
+.oc-menu:has(> * > .usage-value-picker__search) {
   --oc-overlay-max-width: min(320px, calc(100dvw - 16px));
 
   width: min(300px, calc(100dvw - 16px));

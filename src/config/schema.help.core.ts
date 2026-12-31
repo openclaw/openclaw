@@ -7,6 +7,10 @@ import { STORAGE_FIELD_HELP } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_HELP } from "./zod-schema.telemetry.js";
 
 export const CORE_FIELD_HELP: Record<string, string> = {
+  timeouts:
+    "Default time limits by operation in milliseconds. Omit an operation to keep its built-in limit. Explicit request and feature settings take precedence.",
+  "timeouts.*":
+    "Positive whole milliseconds for the named operation, up to 2147000000. For example, session-title controls automatic chat naming.",
   repositoryBranchPrefix:
     "Prefix for new remote repository session branches. Defaults to openclaw; branches use <prefix>/<workspace GUID>. Existing branches are unchanged.",
   worktreeRoot:
@@ -414,6 +418,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Per-agent override for max characters of each workspace bootstrap file injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapMaxChars.",
   "agents.entries.*.bootstrapTotalMaxChars":
     "Per-agent override for max total characters across all workspace bootstrap files injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapTotalMaxChars.",
+  "agents.entries.*.sharedAgentsDir":
+    "Directory holding an AGENTS.md to load along with this agent's workspace AGENTS.md, for example ~/.agents. It reaches the same sessions as the workspace AGENTS.md, including group chats and subagents. Omit to load only the workspace AGENTS.md.",
   "agents.entries.*.sharedUserDir":
     "Directory holding a USER.md that several agents share. When set, this agent loads that USER.md in place of its workspace's own; personal USER.md overlays still apply. The directory stays outside the workspace path guard, so workspace file tools neither read nor edit it. Omit to keep the workspace USER.md.",
   "agents.entries.*.experimental":

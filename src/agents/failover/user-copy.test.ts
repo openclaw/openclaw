@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
-import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { renderAssistantFormatFailureCopy } from "./assistant-request-failure-copy.js";
+import { classifyFailoverSignal } from "./classify.js";
 import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -173,6 +174,20 @@ describe("failover user copy", () => {
     );
   });
 
+  it("renders Google's depleted prepayment 402 as billing, not a rate limit", () => {
+    const error =
+      'Google Interactions API error HTTP 402: {"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.","status":"RESOURCE_EXHAUSTED"}}';
+    expect(classifyFailoverSignal({ provider: "google", status: 402, message: error })).toEqual({
+      kind: "reason",
+      reason: "billing",
+    });
+    const copy = billingCopy({
+      attempts: [{ provider: "google", model: "gemini-3.8-flash", reason: "billing", error }],
+    });
+    expect(copy).toMatch(/billing/i);
+    expect(copy).not.toContain("short break");
+  });
+
   it("keeps already rendered billing copy classified as billing", () => {
     for (const authMode of [undefined, "oauth"] as const) {
       const stored = `${billingCopy({ provider: "openrouter", model: "moonshotai/kimi-k3", authMode })} | 402`;
@@ -230,7 +245,8 @@ describe("failover user copy", () => {
 
   it("bounds provider diagnostics without dropping the cause", () => {
     const raw = `Invalid parameter: ${"x".repeat(1000)}`;
-    const copy = renderFormatErrorCopy(raw);
+    const copy = renderAssistantFormatFailureCopy({ errorMessage: raw }, "format");
+    assert(copy);
     expect(copy).toContain("LLM request rejected: Invalid parameter");
     expect(copy).toHaveLength(624);
     expect(copy.endsWith("…")).toBe(true);
@@ -239,12 +255,16 @@ describe("failover user copy", () => {
   it("redacts credentials and renders provider markup as literal text", () => {
     const raw =
       "Invalid argument api_key=synthetic_secret_value; ![image](https://example.test/pixel)";
-    const copy = renderFormatErrorCopy(
-      JSON.stringify({
-        error: { type: "invalid_request_error", message: raw },
-        request: { input: "PRIVATE_PROMPT" },
-      }),
+    const copy = renderAssistantFormatFailureCopy(
+      {
+        errorMessage: JSON.stringify({
+          error: { type: "invalid_request_error", message: raw },
+          request: { input: "PRIVATE_PROMPT" },
+        }),
+      },
+      "format",
     );
+    assert(copy);
     expect(copy).toContain("Invalid argument");
     expect(copy).not.toMatch(/synthetic_secret_value|PRIVATE_PROMPT|!\[image\]\(/);
   });

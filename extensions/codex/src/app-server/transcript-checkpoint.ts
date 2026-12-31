@@ -88,6 +88,7 @@ export class CodexTranscriptCheckpoint {
             messages.push(
               projectAgentHarnessTranscriptMessageForDisplay({
                 hidden: this.params.privateCompletion === true || this.params.trigger === "memory",
+                privateCompletion: this.params.privateCompletion,
                 inputProvenance: this.params.inputProvenance,
                 message,
               }),

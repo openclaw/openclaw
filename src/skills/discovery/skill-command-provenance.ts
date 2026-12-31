@@ -17,6 +17,22 @@ export function recordSkillCommandFileHost(
   );
 }
 
+const namedBundleCommands = new WeakSet<SkillCommandSpec>();
+
+export function recordNamedBundleCommand(command: SkillCommandSpec): SkillCommandSpec {
+  namedBundleCommands.add(command);
+  return command;
+}
+
+export function skillCommandCatalogKey(command: SkillCommandSpec): string {
+  if (!command.sourceFilePath) {
+    return normalizeOptionalLowercaseString(command.skillName) ?? command.name;
+  }
+  return namedBundleCommands.has(command)
+    ? `${command.sourceFilePath}\0${command.skillName}`
+    : command.sourceFilePath;
+}
+
 export function resolveSkillCommandFileHost(command: SkillCommandSpec): SkillFileHost | undefined {
   return fileHosts.get(command)?.host;
 }

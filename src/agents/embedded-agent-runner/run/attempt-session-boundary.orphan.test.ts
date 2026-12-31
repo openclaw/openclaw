@@ -14,6 +14,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../../config/sessions/session-transcript-index.js";
 import {
   startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,
@@ -27,6 +28,7 @@ import {
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../../gateway/worker-workspace-conflict-transcript.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { runOpenClawAgentWriteTransaction } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -362,6 +364,62 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
+  it("does not report missing turns when a reload finds nothing to repair", async () => {
+    const history = Array.from({ length: 14 }, (_, turn) => [
+      { role: "user" as const, content: `request ${turn}`, timestamp: turn },
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: `answer ${turn}` }],
+        timestamp: turn,
+      }),
+    ]).flat();
+    await withPersistedOrphanBoundary(
+      { parent: false, metadata: false, history },
+      async ({ input, manager }) => {
+        input.activeSession.agent.state.messages = (
+          await manager[sessionManagerReadInitialContext]({ historyGuard: true })
+        ).messages;
+        const boundary = await prepareEmbeddedAttemptSessionBoundary({
+          ...input,
+          historyGuard: true,
+        });
+        expect(boundary.orphanRepair).toBeUndefined();
+        expect(JSON.stringify(input.activeSession.agent.state.messages)).toContain('"request 0"');
+        expect(manager.getHistoryGuardPressure({ maxBytes: 4096, maxEvents: 20 })).toEqual({
+          shouldCompact: true,
+          historyDropped: false,
+        });
+      },
+    );
+  });
+
+  it.each([true, false])(
+    "restores the turns a size-limited reload leaves out when it repairs a turn (guard: %s)",
+    async (historyGuard) => {
+      const history = Array.from({ length: 14 }, (_, turn) => [
+        { role: "user" as const, content: `request ${turn}`, timestamp: turn },
+        makeAssistantMessageFixture({
+          content: [{ type: "text", text: `answer ${turn}` }],
+          timestamp: turn,
+        }),
+      ]).flat();
+      await withPersistedOrphanBoundary(
+        {
+          parent: false,
+          metadata: false,
+          history,
+          orphanProvenance: { kind: "internal_system" },
+        },
+        async ({ input }) => {
+          const boundary = await prepareEmbeddedAttemptSessionBoundary({ ...input, historyGuard });
+          expect(boundary.orphanRepair).toBeDefined();
+          const sent = JSON.stringify(input.activeSession.agent.state.messages);
+          expect(sent.includes('"request 0"')).toBe(historyGuard);
+          expect(sent).toContain('"request 13"');
+        },
+      );
+    },
+  );
+
   it.each([
     { parent: false, metadata: false, prompt: "orphan wake" },
     { parent: true, metadata: true, prompt: "new consult" },
@@ -551,7 +609,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
   it("cancels its projection wait before publishing repaired prompt state", async () => {
     await withPersistedOrphanBoundary(
       { parent: true, metadata: true, detachLeaf: true },
-      async ({ input, target }) => {
+      async ({ input, manager, target }) => {
         const claimed = createDeferred();
         const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptScope(target));
         let releaseWorker: (() => void) | undefined;
@@ -572,6 +630,16 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           };
         };
         startSessionTranscriptIndexReconcile(databaseOptions);
+        const appendLeafControl = manager.appendLeafControlAsync.bind(manager);
+        vi.spyOn(manager, "appendLeafControlAsync").mockImplementationOnce(async (...args) => {
+          const appended = await appendLeafControl(...args);
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+            databaseOptions,
+          );
+          startSessionTranscriptIndexReconcile(databaseOptions);
+          return appended;
+        });
         const controller = new AbortController();
         input.abortSignal = controller.signal;
         const messages = input.activeSession.agent.state.messages;

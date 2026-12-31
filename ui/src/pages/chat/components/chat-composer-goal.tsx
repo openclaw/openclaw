@@ -14,8 +14,8 @@ import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { formatGoalRunStateLabel } from "../chat-goals.ts";
+import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
+import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -28,13 +28,15 @@ const goalStatusIcons = {
 } as const;
 
 function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
-  const now = () => (props.goal.status === "active" ? readVisibleTime(1_000) : 0);
+  const readTime = usePresentedTime();
+  const now = () => (props.goal.status === "active" ? readTime(1_000) : 0);
   return <span class={props.class}>{formatGoalElapsed(goalElapsedMs(props.goal, now()))}</span>;
 }
 
 type ChatGoalProps = {
   goal?: SessionGoal;
   goalRunState?: GatewaySessionRow["goalRunState"];
+  goalContext?: Parameters<typeof formatGoalRunStateLabel>[1];
   sessionId?: string;
   expanded: boolean;
   canAct: boolean;
@@ -248,7 +250,7 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
     props.resuming
       ? t("chat.goals.resuming")
       : props.goal.status === "active"
-        ? formatGoalRunStateLabel(props.goalRunState)
+        ? formatGoalRunStateLabel(props.goalRunState, props.goalContext)
         : formatGoalStatusLabel(props.goal.status);
   return (
     <div
@@ -335,6 +337,7 @@ export function ChatGoal(props: ChatGoalProps) {
       <GoalCard
         goal={props.goal!}
         goalRunState={props.goalRunState}
+        goalContext={props.goalContext}
         sessionId={props.sessionId}
         expanded={props.expanded}
         canAct={props.canAct}

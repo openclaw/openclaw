@@ -89,7 +89,8 @@ function expectProxyRequest(url: string) {
 }
 
 beforeAll(() => {
-  vi.doMock("@larksuiteoapi/node-sdk", () => ({
+  vi.doMock("@larksuiteoapi/node-sdk", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@larksuiteoapi/node-sdk")>()),
     AppType: { SelfBuild: "self" },
     Domain: { Feishu: 0, Lark: 1 },
     LoggerLevel: { info: "info" },

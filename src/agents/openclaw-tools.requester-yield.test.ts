@@ -1157,7 +1157,7 @@ describe("requester yield ownership", () => {
       const result = await turn2.execute("yield-turn-2", { waitFor });
       expect(result.details).toMatchObject({
         status: "already_pending",
-        message: expect.stringContaining("already yielded for 1 child session"),
+        message: expect.stringContaining("(wake registered)"),
         pendingChildren: [
           {
             runId: child.runId,
