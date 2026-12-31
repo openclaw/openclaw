@@ -177,6 +177,14 @@ it("preserves stored Docker config but rejects command overrides before dispatch
   expect(mocks.spawnInputs).toHaveLength(1);
 });
 
+it("rejects a requested rsync shell override before Gateway dispatch", async () => {
+  await expect(
+    runGateway({ command: "echo ok", env: { RSYNC_RSH: "/request/shell" } }),
+  ).rejects.toThrow("RSYNC_RSH");
+  expect(mocks.gatewayParams).toHaveLength(0);
+  expect(mocks.spawnInputs).toHaveLength(0);
+});
+
 it("strips malformed XML arg-value suffixes from exec command and routing options", async () => {
   const workdir = tempDirs.make("openclaw-exec-xml-");
   const tool = createExecTool({ host: "gateway", security: "full", ask: "off" });
