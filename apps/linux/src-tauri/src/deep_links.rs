@@ -2382,6 +2382,13 @@ fn register_handler(
         if !prior_order[..skip].contains(&generated) {
             return Ok(false);
         }
+        // A quoted user command can still lead 1.2.1 to a working
+        // copy of the selected ID in a later data directory.
+        if prior_order.first() == Some(&generated)
+            && generic_route(&generated).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+        {
+            return Ok(false);
+        }
         let keep = i < prior_order.len() || advertises && !shared_selection;
         update(&generated, keep.then_some(1), Some(arrange(skip, i, false))).map(|()| true)
     };

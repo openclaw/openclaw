@@ -1385,6 +1385,24 @@ class GatewaySwitchFixture(GatewayFixture):
             # through the system index or through its cacheless scan.
             spaced_image = outer.rename(outer.with_name("Selected image.AppImage"))
             os.environ["APPIMAGE"] = str(spaced_image)
+            # GIO uses the quoted image. Generic 1.2.1 can still pass
+            # the link to a lower copy of that ID, unlike a file fallback.
+            saved = f"[Default Applications]\n{mime} ={generated.name};\n"
+            preferences.write_text(saved)
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            direct = system_router.read_text()
+            lower_copy = alternate / generated.name
+            lower_copy.write_text(direct)
+            system_router.write_text(direct.replace("router %u", "file %f"))
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            app = restart_for_registration(inner)
+            expect_handler(generated.name)
+            if preferences.read_text() != saved or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("The file fallback displaced a working copy of the selected ID")
+            lower_copy.unlink()
+            system_router.write_text(direct)
+            cache.unlink()
+            generated.unlink()
             # Legacy packages without %u still receive URLs in generic
             # XDG. A quoted image must not take the package's working slot.
             preferences.unlink()
