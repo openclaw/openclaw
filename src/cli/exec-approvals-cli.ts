@@ -1222,6 +1222,7 @@ export function registerExecApprovalsCli(program: Command) {
           ],
         ])}\n${formatDocsHelp("/cli/approvals")}`,
     );
+  applyParentDefaultHelpAction(allowlist.helpCommand(true));
 
   registerAllowlistMutationCommand({
     allowlist,

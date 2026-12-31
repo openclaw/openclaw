@@ -14,7 +14,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPresenceStore as cooldownStore } from "../../../test-support/presence-store.js";
-import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
+import { discordPlugin } from "../../channel-plugin-api.js";
 import { Client } from "../internal/discord.js";
 import { DiscordPresenceGuildDeleteListener, DiscordPresenceListener } from "./listeners.js";
 import { createDiscordLivePolicyReader, type DiscordLivePolicy } from "./live-policy.js";
@@ -796,7 +796,7 @@ describe("DiscordPresenceListener", () => {
         groupChannel: options?.groupChannel,
       }).toEqual(facts);
       expect(
-        resolveDiscordGroupToolPolicy({
+        discordPlugin.groups?.resolveToolPolicy?.({
           cfg: { channels: { discord: { guilds } } },
           accountId: "molty",
           groupId: "presence-thread",
