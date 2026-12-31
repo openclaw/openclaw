@@ -157,7 +157,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "asks the container for a path below a container-only mount",
+    "refuses a path below a container-only mount inside the workspace",
     async () => {
       await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "hidden host bytes");
       bridge = createSandboxFsBridge({
