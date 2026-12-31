@@ -630,12 +630,6 @@ function readMessageTimestamp(message: unknown): number | undefined {
   return undefined;
 }
 
-// Incognito history has no revision-backed index cache, and retaining the
-// uncovered text would keep incognito reply text alive after deletion.
-// A stopped-reply lookup instead reads back only its own turn: local pages
-// from the stopped row to the run's original prompt, and the tail of the
-// native file. Anything the bounded read cannot prove falls back to the
-// full merged-history build, and nothing is retained afterwards.
 async function readBoundedIncognitoStoppedMessage(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,
@@ -701,9 +695,6 @@ async function readBoundedIncognitoStoppedMessage(
     return undefined;
   }
   const promptText = messageText(localBySeq.get(originalSeq));
-  // Every prompt in the stopped turn, steering included. If any of them
-  // also appears in another native turn inside the tail, the bounded index
-  // cannot tell which native turn belongs to this run, so it must not trim.
   const turnPromptTexts = new Set(
     [...localBySeq.entries()]
       .filter(([seq, message]) => seq >= originalSeq! && asOptionalRecord(message)?.role === "user")
@@ -747,9 +738,6 @@ async function readBoundedIncognitoStoppedMessage(
       source[2],
       nativeStartOffset,
     );
-    // A tail that starts mid-file only proves this turn when it reaches back
-    // to the original prompt. A later repeat of the same prompt is not proof
-    // that the stopped turn itself was read.
     const readWholeTurn =
       nativeStartOffset === 0 ||
       (promptTimestamp !== undefined &&
@@ -772,9 +760,6 @@ async function readBoundedIncognitoStoppedMessage(
     if (!row || !record) {
       return undefined;
     }
-    // No native text covers this reply, so the bounded read already proves
-    // the full stopped text is what shows, exactly as the full build leaves
-    // it. Falling back would rebuild the whole merged history for nothing.
     if (uncovered === undefined) {
       return missing;
     }

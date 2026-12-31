@@ -255,13 +255,6 @@ export function selectCliAggregateCoverage(params: {
       segmentsByTurn.set(row.turn, [row.import_id]);
     }
   }
-  // A steering input belongs to the run it targets, so a stopped reply after
-  // it reconciles against segments recorded under the original prompt (and
-  // any segment matched to the steering input itself), not only the steer.
-  // A stopped reply names its own run. Every prompt answered by that run
-  // (the original prompt plus each steer targeting it) owns the native
-  // segments, however many times the run was steered. Group once so each
-  // aggregate is a map lookup plus a binary-search slice, never a scan.
   const turnsByRunId = new Map<string, number[]>();
   for (const turn of userTurns) {
     const answeringRunId = turn.steerTargetRunId ?? turn.runId;

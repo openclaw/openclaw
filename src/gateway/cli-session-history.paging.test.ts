@@ -985,8 +985,6 @@ describe.each([
           readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
         ).toEqual(["Example Noo"]);
         if ("incognito" in incognito) {
-          // Expanding reads back only the stopped run's own turn, and no
-          // incognito text is retained between lookups.
           expect(localPageReads).toBeLessThanOrEqual(1);
         }
       });
@@ -1023,8 +1021,6 @@ it("expands an incognito stopped reply with no covering native text without a fu
         },
       },
     ]);
-    // The native file has the prompt but no assistant text covering the
-    // stopped reply, so the whole stopped text is what shows.
     await fs.writeFile(
       filePath,
       native("native-question", "Which customer ordered most?", 1_001, "user"),
@@ -1052,8 +1048,6 @@ it("expands an incognito stopped reply with no covering native text without a fu
       expect(
         readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
       ).toEqual(["Checking orders."]);
-      // The bounded read proves the result on its own; falling back to the
-      // full merged-history build would read more local pages.
       expect(localPageReads).toBeLessThanOrEqual(1);
     });
   });
@@ -1153,8 +1147,6 @@ it("falls back when a repeated prompt is the only proof inside the native tail",
         message: { ...later.message, __openclaw: { id: "later", idempotencyKey: "run-2:user" } },
       },
     ]);
-    // Push the stopped turn beyond the bounded native tail. Only the later
-    // repeat of the same prompt remains inside it.
     await fs.writeFile(
       filePath,
       [
