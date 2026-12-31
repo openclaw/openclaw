@@ -166,8 +166,10 @@ export async function finishCodexThreadHandoff(
   },
 ): Promise<void> {
   const { client } = lease;
+  // A same-client caller holds its outer lease until this cleanup returns.
   const wait =
-    client.getInstanceId() !== options.retainedClientId &&
+    (options.retainedClientId === undefined ||
+      client.getInstanceId() !== options.retainedClientId) &&
     !isCodexAppServerLiveThreadClaimed(client, threadId);
   if (!wait || released || !isRetiringSharedCodexSocket(client)) {
     await lease.release(wait, { subscriptionReleased: released === true });
