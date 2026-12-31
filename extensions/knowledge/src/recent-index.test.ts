@@ -603,6 +603,45 @@ it("takes a page's type from its folder when the page names none", async () => {
   expect(index).toContain("- person: Alex Rivera");
 });
 
+it.each([true, false])(
+  "keeps a later title out of a rebuilt chat when the old revision needs a deleted page (other note: %s)",
+  async (otherNote) => {
+    const f = await memoryFixture(tempDirs);
+    if (otherNote) {
+      await f.save("Healthy page");
+    }
+    const project = await f.service.save_page(
+      { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+      f.tool,
+    );
+    const page = path.join(f.root, "private", (await f.current(project.id)).path);
+    const note = path.join(f.root, "private", "notes", "schedule.md");
+    await mkdir(path.dirname(note), { recursive: true });
+    const metadata = { id: randomUUID(), type: "note" };
+    await writeFile(
+      note,
+      record({ ...metadata, title: "Old schedule", dependencies: [project.id] }),
+    );
+    await search(f);
+    const cutoff = Date.now();
+    expect(await newChat(f, cutoff)).toContain("Old schedule");
+
+    await writeFile(note, record({ ...metadata, title: "New schedule", revision: 2 }));
+    await rm(page);
+    await search(f);
+    const rebuilt = await openChat(f, cutoff);
+    expect(rebuilt).not.toContain("New schedule");
+    expect(rebuilt).not.toContain("Old schedule");
+    if (otherNote) {
+      expect(rebuilt).toContain(RECENT);
+      expect(rebuilt).toContain("Healthy page");
+    } else {
+      expect(rebuilt).toBe("");
+    }
+    expect(await openChat(f)).toContain("New schedule");
+  },
+);
+
 it("never prints an older revision that is itself excluded", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");

@@ -31,10 +31,12 @@ const MAX_JOB_BYTES = 16 * 1024 * 1024;
 const MAX_JOBS = 200;
 
 class ScanRequired extends Error {}
+class MissingObservation extends ScanRequired {}
 
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
+  omittedHistoricalLabel = false;
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
   private readonly unproven = new Set<LoadedRecord>();
   private readonly stored = new Map<
@@ -147,7 +149,10 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const row = this.read(id);
-    if (!row || !this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
+    if (!row) {
+      throw new MissingObservation();
+    }
+    if (!this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
       throw new ScanRequired();
     }
     this.present.set(id, row.record);
@@ -231,14 +236,24 @@ class RecentRecords {
       return row && { record, label: record };
     }
     const label = this.parse(row.path, row.raw);
-    return label &&
-      label.kind === record.kind &&
-      listable(label) &&
-      this.isInTime(label) &&
-      this.hasEvidence(label) &&
-      this.supported(label)
-      ? { record, label }
-      : undefined;
+    if (
+      !label ||
+      label.kind !== record.kind ||
+      !listable(label) ||
+      !this.isInTime(label) ||
+      !this.hasEvidence(label)
+    ) {
+      return undefined;
+    }
+    try {
+      return this.supported(label) ? { record, label } : undefined;
+    } catch (error) {
+      if (!(error instanceof MissingObservation)) {
+        throw error;
+      }
+      this.omittedHistoricalLabel = true;
+      return undefined;
+    }
   }
 }
 
@@ -390,6 +405,9 @@ export function readRecentIndex(
     }
   }
   if (!pages.size && !claims.size) {
+    if (records.omittedHistoricalLabel) {
+      return "";
+    }
     throw new ScanRequired();
   }
   return renderRecentIndex([...pages.values()], [...claims.values()], asOf);
