@@ -2914,6 +2914,7 @@
     "native.apple.3d91de55ac46969e": "Bloquée par la liste des compétences autorisées.",
     "native.apple.3daa9d32e2ab1652": "Connexion automatique au lancement",
     "native.apple.3dcede2497f8ebb1": "Passer à la caméra avant",
+    "native.apple.3dda6bca69adb7ac": "Impossible d’enregistrer la clé API. Réessayez.",
     "native.apple.3de95899b3297585": "Heure d’envoi du message Watch non valide.",
     "native.apple.3df72eeef2997669": "Activez TLS sur le Gateway, ou saisissez votre hôte HTTPS Tailscale Serve dans la configuration manuelle. Utilisez le mode non chiffré uniquement avec une adresse de réseau local privé de confiance.",
     "native.apple.3dfd01a0e7106a37": "Désactiver %@ ?",
