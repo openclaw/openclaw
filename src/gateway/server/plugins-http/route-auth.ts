@@ -10,8 +10,12 @@ import {
 import { findMatchingPluginHttpRoutes } from "./route-match.js";
 
 export function plainPluginRouteMatch(route: PluginHttpRouteRegistration, pathname: string) {
+  const literalMatch =
+    pathname === route.path ||
+    (route.match === "prefix" &&
+      pathname.startsWith(route.path.endsWith("/") ? route.path : `${route.path}/`));
   if (
-    (route.match === "exact" && route.path !== pathname) ||
+    !literalMatch ||
     route.legacyListeners?.length ||
     route.source === "webhook" ||
     route.source?.endsWith("-webhook") ||

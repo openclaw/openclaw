@@ -234,7 +234,9 @@ it("reports only the matched HTTP route template at response finish", async () =
     ["/v1/models/", 400, undefined],
     ["/v1/models/openclaw%2Fprivate-id", 404, "/v1/models/{id}"],
     ["/private-registration", 204, "/{pluginRoute}"],
+    ["/private-prefix", 202, "/{pluginRoute}/{path}"],
     ["/private-prefix/private-id", 202, "/{pluginRoute}/{path}"],
+    ["/private-prefix%2Fprivate-id", 202, undefined],
     ["/private-prefix/decline", 404, undefined],
     ["/unknown/private-id", 404, undefined],
   ] as const) {
@@ -284,16 +286,30 @@ it("omits the plugin template when canonical dispatch reaches a rejected path al
               return true;
             },
           },
+          {
+            pluginId: "line",
+            source: "fixture",
+            path: "/line/media/",
+            match: "prefix",
+            auth: "plugin",
+            handler: (_req, res) => {
+              res.writeHead(404).end("plugin response");
+            },
+          },
         ],
       }),
     }),
   });
-  for (const [path, status, template] of [
-    ["/a2a/v1", 401, "/{pluginRoute}"],
-    ["/a2a/v1/", 404, undefined],
-    ["/A2A/v1", 404, undefined],
+  const mediaId = "000000000000000000000000";
+  for (const [method, path, status, template] of [
+    ["POST", "/a2a/v1", 401, "/{pluginRoute}"],
+    ["POST", "/a2a/v1/", 404, undefined],
+    ["POST", "/A2A/v1", 404, undefined],
+    ["GET", `/line/media/${mediaId}`, 404, "/{pluginRoute}/{path}"],
+    ["GET", `/LINE/media/${mediaId}`, 404, undefined],
+    ["GET", "/line/media", 404, undefined],
   ] as const) {
-    const response = await fetch(origin + path + "?probe=private-query", { method: "POST" });
+    const response = await fetch(origin + path + "?probe=private-query", { method });
     expect(await response.text(), path).toBe("plugin response");
     expect(response.status, path).toBe(status);
     expect.soft(end.mock.calls, path).toEqual([[status, false, template]]);
