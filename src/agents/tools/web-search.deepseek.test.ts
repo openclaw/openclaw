@@ -58,7 +58,8 @@ async function execute(args: Record<string, unknown> = {}, config = searchConfig
     throw new Error("expected enabled web_search tool");
   }
   const result = await tool.execute("deepseek-search", { query: "test", ...args });
-  const { externalContent: _clientStamp, ...modelDetails } = result.details as Record<string, unknown>;
+  const details = result.details as Record<string, unknown>;
+  const { externalContent: _clientStamp, ...modelDetails } = details;
   expect(Value.Check(WebSearchOutputSchema, modelDetails)).toBe(true);
   expect(JSON.stringify(result)).not.toContain(API_KEY);
   return result;
