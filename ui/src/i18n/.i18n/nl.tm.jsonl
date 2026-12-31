@@ -13826,7 +13826,6 @@
 ["updates.history.errorOutput","Error output","Foutuitvoer","2026-12-04T22:56:18.178Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Teruggaan naar een eerdere versie","2026-12-07T10:21:26.017Z"]
 ["updates.history.facts.installedAs","Installed as","Geïnstalleerd als","2026-12-07T10:21:26.017Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} op {branch}","2026-12-07T10:21:26.017Z"]
 ["updates.history.facts.running","Running","Bezig","2026-09-04T10:13:44.330Z","sessionsView.statusRunning","activityFeed.running","activity.status.running","chat.handoffSessionStatus.running","chat.processesPanel.status.running","chat.subagentsPanel.nativeStatus.running"]
 ["updates.history.facts.typical","Typical update","Gebruikelijke update","2026-12-07T10:21:26.017Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Gateway ongeveer {downtime} offline","2026-12-07T14:39:32.325Z"]

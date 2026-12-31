@@ -4,9 +4,15 @@ import {
   SessionPermissionModeSchema,
   SessionToolOverridesSchema,
 } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { decodeRequesterOrigin, type RequesterOrigin } from "../agents/requester-origin.js";
+import {
+  appMessageSender,
+  decodeRequesterOrigin,
+  type RequesterOrigin,
+} from "../agents/requester-origin.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
+import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { FollowupRun } from "./session-controller.contracts.js";
 
@@ -48,6 +54,19 @@ export const captureRunSourcePolicy = ({ run, toolsAllow, disableTools }: Follow
     run.internalEventExecution?.requesterOrigin ?? run.requesterOrigin,
   );
 
+function readAppSender(authority: AdmittedRunOperatorAuthority | undefined) {
+  if (
+    !authority ||
+    authority.channelOwner ||
+    authority.channelRecoverySource ||
+    authority.profileId === GATEWAY_OWNER_PROFILE_ID
+  ) {
+    return undefined;
+  }
+  const { id, displayName } = getResidentUserProfileDisplay(authority.profileId);
+  return appMessageSender({ id, name: displayName });
+}
+
 export function restoreSourcePolicy(
   saved: unknown,
   authority: AdmittedRunOperatorAuthority | undefined,
@@ -72,6 +91,8 @@ export function restoreSourcePolicy(
         }
       : origin?.messageProvider === INTERNAL_MESSAGE_CHANNEL
         ? captured.sender
-        : undefined,
+        : saved === undefined
+          ? readAppSender(authority)
+          : undefined,
   };
 }
