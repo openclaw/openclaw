@@ -7,6 +7,7 @@ import {
   formatUncaughtError,
 } from "../infra/errors.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
+import { coerceToFailoverError } from "./failover-error.js";
 import {
   assertOkOrThrowProviderError as assertProviderOk,
   assertOkOrThrowHttpError as assertHttpOk,
@@ -240,7 +241,21 @@ it("keeps raw control metadata while redacting diagnostic output", async () => {
     errorBody: expect.stringContaining("Proxy rejected"),
   });
   expect(error.errorBody).not.toContain("sk-secret1234567890abcd");
+  const wrapped = coerceToFailoverError(new Error("wrapper", { cause: error }));
+  const enriched = coerceToFailoverError(wrapped, { authMode: "api-key" });
+  expect(wrapped).toMatchObject({ code: encoded, reason: "auth", status: 401 });
+  expect(enriched).toMatchObject({
+    code: encoded,
+    reason: "auth",
+    status: 401,
+    authMode: "api-key",
+  });
   for (const representation of [credential, encoded, credential.slice(0, 6)]) {
+    for (const failure of [wrapped, enriched]) {
+      expect(JSON.stringify(failure)).not.toContain(representation);
+      expect(inspect(failure)).not.toContain(representation);
+      expect(formatErrorMessageWithCode(failure)).not.toContain(representation);
+    }
     expect(error.message).not.toContain(representation);
     expect(error.errorBody).not.toContain(representation);
     expect(JSON.stringify(error)).not.toContain(representation);
