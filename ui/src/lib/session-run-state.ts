@@ -45,12 +45,63 @@ export type ChatRunStart = {
   source: "local" | "snapshot" | "row";
 };
 
+type RetainedRunStart = {
+  sessionKey: string;
+  runId: string;
+  startedAt: number;
+};
+
+export type ChatRunStartState = {
+  chatSnapshotStart?: ChatRunStart & { sessionKey: string };
+  chatRetainedRunStarts?: Map<string, RetainedRunStart>;
+};
+
+export function retainedRunStartKey(sessionKey: string, runId: string): string {
+  return JSON.stringify([sessionKey, runId]);
+}
+
+export function promoteRetainedRunStart(
+  state: ChatRunStartState & { sessionKey: string },
+  runId: string,
+) {
+  const retained = state.chatRetainedRunStarts;
+  if (!retained?.size) {
+    return;
+  }
+  const key = retainedRunStartKey(state.sessionKey, runId);
+  const start = retained.get(key);
+  if (start) {
+    state.chatSnapshotStart = {
+      sessionKey: state.sessionKey,
+      runId,
+      startedAt: start.startedAt,
+      source: "local",
+    };
+    retained.delete(key);
+  }
+}
+
+export function clearChatRunStarts(state: ChatRunStartState, sessionKey: string, runId?: string) {
+  const saved = state.chatSnapshotStart;
+  if (saved?.sessionKey === sessionKey && (!runId || saved.runId === runId)) {
+    delete state.chatSnapshotStart;
+  }
+  const retained = state.chatRetainedRunStarts;
+  if (!retained) {
+    return;
+  }
+  for (const [key, start] of retained) {
+    if (start.sessionKey === sessionKey && (!runId || start.runId === runId)) {
+      retained.delete(key);
+    }
+  }
+}
+
 export function gatewayRunStart(
   sessionKey: string,
   runId: string | null,
   row: GatewaySessionRow | undefined,
-  state?: {
-    chatSnapshotStart?: ChatRunStart & { sessionKey: string };
+  state?: ChatRunStartState & {
     client?: GatewayBrowserClient | null;
   },
   snapshotStartedAt?: number,
@@ -69,6 +120,10 @@ export function gatewayRunStart(
       (saved.source === "snapshot" && (exact == null || saved.gatewayStartedAt === exact)))
   ) {
     return saved;
+  }
+  const retained = state?.chatRetainedRunStarts?.get(retainedRunStartKey(sessionKey, target));
+  if (retained) {
+    return { runId: target, startedAt: retained.startedAt, source: "local" };
   }
   const startedAt = exact ?? sessionRunStartedAt(row, target);
   if (startedAt == null) {

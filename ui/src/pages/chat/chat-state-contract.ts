@@ -12,7 +12,7 @@ import type {
   ChatReplyTarget,
   ChatRunError,
 } from "../../lib/chat/chat-types.ts";
-import type { ChatRunStart } from "../../lib/session-run-state.ts";
+import type { ChatRunStartState } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
@@ -82,7 +82,6 @@ export type ChatState = StreamCausalBoundaryState & {
   pendingHistoryNotice?: ChatGuardianNotice | null;
   chatStream: string | null;
   chatStreamStartedAt: number | null;
-  chatSnapshotStart?: ChatRunStart & { sessionKey: string };
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   lastError: string | null;
@@ -112,5 +111,6 @@ export type ChatState = StreamCausalBoundaryState & {
   chatBranches?: SessionBranch[];
   transcriptLoadingChanged?: () => void;
   historyRecoveryChanged?: () => void;
-} & ToolStreamState &
+} & ChatRunStartState &
+  ToolStreamState &
   ChatDraftWithRecall;

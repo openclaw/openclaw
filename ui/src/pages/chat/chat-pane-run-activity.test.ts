@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { gatewayRunStart } from "../../lib/session-run-state.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -12,14 +13,18 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
+import { clearWorkingProgress } from "./chat-progress.ts";
 import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
+import { nativeMessage, pendingText } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -204,46 +209,99 @@ it("keeps a queued follow-up's elapsed time through acknowledgment and a later r
   await render("1m 2s");
 });
 
-it.each(["row", "snapshot", "receipt", "canonical"])(
-  "keeps a retained follow-up's wait on first render with %s",
-  async (source) => {
-    const { state, render, sessionInfo, history, clock } = workingTimer([98_000]);
-    sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
-    state.sessionsResult = sessionsResult([sessionInfo]);
-    for (const sendRunId of ["other", "live"]) {
-      clock.mockReturnValue(sendRunId === "live" ? 38_000 : 1_000);
-      const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
-      updateQueuedMessage(state, item.id, (queued) => ({
-        ...queued,
-        sendState: "waiting-reconnect",
-        sendRunId,
-        sendAttempts: 1,
-      }));
-    }
-    clock.mockReturnValue(100_000);
-    expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other", "live"]);
-    if (source === "receipt") {
-      history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
-    } else if (source === "canonical") {
-      history.messages = [
-        {
-          role: "user",
-          content: "Follow up",
-          __openclaw: { id: "input", seq: 1, idempotencyKey: "live:user" },
-        },
-      ];
-    }
-    if (source !== "row") {
-      await loadChatHistory(state);
-      if (source !== "snapshot") {
-        expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
-      }
+it.each([
+  "row",
+  "snapshot",
+  "receipt",
+  "canonical",
+  "pending",
+  "sending",
+  "queue row",
+  "steer",
+  "cancelled",
+])("times a retained follow-up on first render with %s", async (source) => {
+  const { state, render, sessionInfo, history, clock } = workingTimer([98_000]);
+  const followup = source === "pending" || source === "sending";
+  for (const sendRunId of ["other", "live"]) {
+    clock.mockReturnValue(sendRunId === "live" ? 38_000 : 1_000);
+    const retrying = source === "sending" && sendRunId === "live";
+    const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+    updateQueuedMessage(state, item.id, (queued) => ({
+      ...queued,
+      sendState: retrying ? "sending" : "waiting-reconnect",
+      sendRunId,
+      ...(source === "steer" ? { queueMode: "steer" as const } : {}),
+      ...(followup ? { queueMode: "followup" as const, waitingForInjection: true } : {}),
+      sendAttempts: retrying ? 2 : 1,
+    }));
+  }
+  expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other", "live"]);
+  if (followup || source === "queue row" || source === "steer" || source === "cancelled") {
+    clock.mockReturnValue(80_000);
+    state.sessionsResult = sessionsResult([
+      {
+        ...sessionInfo,
+        activeRunIds: ["other"],
+        activeRunStart: { runId: "other", startedAt: 1_000 },
+      },
+    ]);
+    if (source === "queue row") {
+      const input = pendingText("Follow up", 80_000, { runId: "live" });
+      reconcilePendingInputPage(state, { items: [{ ...input, queued: true }], total: 1 });
     } else {
-      expect(state.chatRunId).toBeNull();
+      reconcilePendingInputPage(
+        state,
+        undefined,
+        [{ runId: "live", state: "pending", queued: true }],
+        ["live"],
+        "other",
+      );
     }
-    await render("1m 2s");
-  },
-);
+    expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
+    expect(state.chatSnapshotStart).toBeUndefined();
+    if (source === "cancelled") {
+      reconcilePendingInputPage(state, undefined, [
+        { runId: "live", state: "pending", cancelled: true },
+      ]);
+    }
+    if (followup) {
+      reconcilePendingInputPage(state, undefined, [
+        { runId: "live", state: "consumed", consumedByEventId: "input" },
+      ]);
+      reconcileChatRunLifecycle(state, { runId: "other", outcome: "done" });
+    }
+    clearWorkingProgress(state.sessionKey);
+    expect(gatewayRunStart(state.sessionKey, "live", undefined, {}, 98_000)?.startedAt).toBe(
+      98_000,
+    );
+    expect(
+      gatewayRunStart(`${state.sessionKey}:other`, "live", undefined, state, 98_000)?.startedAt,
+    ).toBe(98_000);
+  }
+  clock.mockReturnValue(100_000);
+  sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  if (source === "receipt") {
+    history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
+  } else if (source === "canonical") {
+    history.messages = [
+      {
+        role: "user",
+        content: "Follow up",
+        __openclaw: { id: "input", seq: 1, idempotencyKey: "live:user" },
+      },
+    ];
+  }
+  if (source !== "row") {
+    await loadChatHistory(state);
+    if (source !== "snapshot") {
+      expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
+    }
+  } else {
+    expect(state.chatRunId).toBeNull();
+  }
+  await render(source === "cancelled" || source === "steer" ? "2s" : "1m 2s");
+});
 
 it.each(["row", "snapshot"])(
   "keeps %s timing when reconnect repeats the same start",
@@ -300,10 +358,13 @@ it("replaces a live delta's local estimate with the matching session start", asy
 });
 
 it("keeps an interrupt's own start while the session still lists the old run", async () => {
-  const { state, render } = workingTimer([]);
+  const { state, render, clock } = workingTimer([]);
+  const original = nativeMessage("user", "Original", 25_000, { runId: "live" });
+  state.chatMessages = [original];
   state.chatRunId = "live";
   state.chatStreamStartedAt = 25_000;
   await render("1m 15s");
+  state.chatStream = "Still replying";
   state.chatQueue = [
     {
       id: "send",
@@ -316,10 +377,17 @@ it("keeps an interrupt's own start while the session still lists the old run", a
     },
   ];
   await render("5s");
+  clock.mockReturnValue(102_000);
+  state.chatMessages = [
+    original,
+    { role: "assistant", content: "Still replying", timestamp: 90_000 },
+    nativeMessage("user", "Try again", 95_000, { runId: "new" }),
+  ];
+  state.chatStream = "";
   state.chatRunId = "new";
   state.chatStreamStartedAt = 95_000;
   state.chatQueue = [];
-  await render("5s");
+  await render("7s");
 });
 
 describe.each([false, true])("chat run activity (recovery ready: %s)", (recoveryScopeReady) => {

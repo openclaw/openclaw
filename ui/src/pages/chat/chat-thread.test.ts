@@ -765,6 +765,54 @@ describe("buildCachedChatItems working spark", () => {
     expect(readingIndicator({ sessionKey, queue: [failed] })).toBeUndefined();
   });
 
+  it("places the interrupt timer after its input while the old reply is streaming", () => {
+    const original = nativeUser("live", "Original", 25_000, { runId: "live" });
+    const reply = {
+      messages: [original],
+      runId: "live",
+      runWorking: false,
+      runFinalizing: true,
+      stream: "Still replying",
+      streamStartedAt: 25_000,
+    };
+    const before = requireItem(buildItems(reply), "stream");
+    const pending = buildItems({
+      ...reply,
+      queue: [
+        queuedSend("send", "Try again", 95_000, "sending", {
+          queueMode: "interrupt",
+          sendAttempts: 1,
+          pendingRunId: "new",
+        }),
+      ],
+    });
+    expectRoles(pending, ["user", "stream", "user", "reading-indicator"]);
+    const stream = requireItem(pending, "stream");
+    const indicator = requireItem(pending, "reading-indicator");
+    expect(stream).toMatchObject({ runId: "live", text: "Still replying", isStreaming: true });
+    expect(indicator).toMatchObject({ runId: "new", startedAt: 95_000 });
+    expect(stream.key).toBe(before.key);
+    expect(indicator.key).not.toBe(stream.key);
+
+    const acknowledged = buildItems({
+      messages: [
+        original,
+        assistant("Still replying", 90_000),
+        nativeUser("new", "Try again", 99_000, { runId: "new" }),
+      ],
+      runId: "new",
+      runWorking: true,
+      stream: "",
+      streamStartedAt: 100_000,
+    });
+    expectRoles(acknowledged, ["user", "assistant", "user", "reading-indicator"]);
+    expect(requireItem(acknowledged, "reading-indicator")).toMatchObject({
+      key: indicator.key,
+      runId: "new",
+      startedAt: 95_000,
+    });
+  });
+
   it("times an externally admitted run from its own start, not the previous run's activity", () => {
     vi.useFakeTimers();
     onTestFinished(() => {

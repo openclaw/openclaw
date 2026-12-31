@@ -7,6 +7,7 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
@@ -14,6 +15,11 @@ import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { beginClipboardCopy } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  clearChatRunStarts,
+  promoteRetainedRunStart,
+  retainedRunStartKey,
+} from "../../lib/session-run-state.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -237,6 +243,7 @@ export function reconcilePendingInputPage(
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
+  const consumed = new Set<string>();
   const view = receipts?.length ? getChatPendingInputs(state) : undefined;
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.cancelled) {
@@ -250,6 +257,7 @@ export function reconcilePendingInputPage(
         }
       }
     } else if (receipt.state === "consumed") {
+      consumed.add(receipt.runId);
       view?.ownCancellationRuns?.delete(receipt.runId);
     }
   }
@@ -268,7 +276,8 @@ export function reconcilePendingInputPage(
     if (!accepted && (!canonical || (canonical.id === null && canonical.sequence === null))) {
       continue;
     }
-    if (accepted ? !stopped.has(runId) : canonical && !canonical.isImported) {
+    const delivered = !stopped.has(runId) && !canonical?.isImported;
+    if (delivered) {
       const sessionKey = item.sessionKey ?? state.sessionKey;
       retainReconnectReply(
         state,
@@ -281,27 +290,41 @@ export function reconcilePendingInputPage(
     const removed = removeQueuedMessage(state, item.id);
     if (
       removed === "removed" &&
-      runId === activeRunId &&
-      item.sendState === "waiting-reconnect" &&
-      !item.waitingForInjection &&
+      delivered &&
+      (item.sendState === "waiting-reconnect" ||
+        (accepted &&
+          item.sendState === "sending" &&
+          item.queueMode === "followup" &&
+          item.waitingForInjection)) &&
       item.queueMode !== "steer" &&
       (!item.sessionKey || item.sessionKey === state.sessionKey) &&
       Number.isFinite(item.createdAt) &&
       item.createdAt > 0 &&
-      item.createdAt <= Date.now() &&
-      (accepted
-        ? receipts?.some((receipt) => receipt.runId === runId && receipt.state === "consumed")
-        : canonical && !canonical.isImported)
+      item.createdAt <= Date.now()
     ) {
-      state.chatSnapshotStart = {
-        sessionKey: state.sessionKey,
+      const { sessionKey } = state;
+      if (canonical) {
+        consumed.add(runId);
+      }
+      state.chatRetainedRunStarts ??= new Map();
+      state.chatRetainedRunStarts.set(retainedRunStartKey(sessionKey, runId), {
+        sessionKey,
         runId,
         startedAt: item.createdAt,
-        source: "local",
-      };
+      });
     }
   }
+  const retained = state.chatRetainedRunStarts;
+  if (retained?.size) {
+    if (activeRunId && consumed.has(activeRunId)) {
+      promoteRetainedRunStart(state, activeRunId);
+    }
+    pruneMapToMaxSize(retained, CHAT_INPUT_RECEIPT_MAX_RUN_IDS);
+  }
   if (stopped.size) {
+    for (const runId of stopped) {
+      clearChatRunStarts(state, state.sessionKey, runId);
+    }
     settleStoppedReconnectReply(state, stopped);
   }
   return displayPage;

@@ -27,6 +27,11 @@ import {
   retainPrivateChatEntries,
 } from "../../lib/chat/private-command-display.ts";
 import {
+  type ChatRunStartState,
+  clearChatRunStarts,
+  promoteRetainedRunStart,
+} from "../../lib/session-run-state.ts";
+import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
   resolveStoredUiConversationIdentity,
@@ -62,6 +67,7 @@ const CHAT_PROJECTION_SCOPE_KEYS = [
 ] as const;
 
 type ChatSessionProjectionOwner = ChatComposerScope &
+  ChatRunStartState &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
@@ -322,6 +328,7 @@ export function getChatRunOwner(owner: object): string | undefined {
 }
 
 export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: string): void {
+  promoteRetainedRunStart(owner, runId);
   if (owner.chatRunId === runId) {
     return;
   }
@@ -786,6 +793,7 @@ export function reduceChatSessionProjection(
     projection = admitRetainedSubmissionProjection(owner, projection);
   }
   if (event.type === "sessionReset" && projection !== current) {
+    clearChatRunStarts(owner, owner.sessionKey);
     submissions?.accept(
       new Set(
         current.entries.flatMap((entry) =>

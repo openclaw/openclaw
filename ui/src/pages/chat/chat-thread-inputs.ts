@@ -56,6 +56,7 @@ export function placeChatInputs(
   const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
+  let interruptInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
     const inputItems = buildPendingInputItems([input], props);
@@ -110,7 +111,14 @@ export function placeChatInputs(
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
     hideSearchMiss(message, key);
-    if (!activeInputKey && !isQueuedSendInlineState(queued)) {
+    if (
+      currentRunId &&
+      currentRunId !== (queued.sendRunId ?? queued.pendingRunId) &&
+      queued.queueMode === "interrupt" &&
+      (queued.sendState === "submitting" || queued.sendState === "sending")
+    ) {
+      interruptInputKey ??= key;
+    } else if (!activeInputKey && !isQueuedSendInlineState(queued)) {
       activeInputKey = key;
     }
     const nextAccepted = orderedQueue
@@ -157,7 +165,7 @@ export function placeChatInputs(
       }
     }
   }
-  return { pendingKeys, historicalKeys, activeInputKey };
+  return { pendingKeys, historicalKeys, activeInputKey, interruptInputKey };
 }
 
 function startsLaterTurn(item: ChatItem, time: number): boolean {
