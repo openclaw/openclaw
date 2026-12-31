@@ -987,14 +987,71 @@ describe("agent event handler", () => {
     await h.emit(runId, "assistant", { text: `${text}!`, delta: "!" }, { seq: 4 });
     vi.advanceTimersByTime(74);
     expect(h.deltas()).toHaveLength(2);
+    expect(h.agent()).toHaveLength(2);
     await h.end(runId, 5);
     vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", chunk + chunk, "!"]);
     expect(h.deltas()).toEqual(["start", chunk + chunk, "!"]);
     expect(h.deltas().join("")).toBe(`${text}!`);
     expect(h.chat().at(-1)?.[1]).toMatchObject({
       state: "final",
       message: { content: [{ text: `${text}!` }] },
     });
+  });
+
+  it.each([
+    ["assistant", "thinking", 1, 105],
+    ["assistant", "thinking", 192, 105],
+    ["thinking", "assistant", 192, 75],
+  ] as const)(
+    "preserves a mixed %s then %s batch with %i assistant chars",
+    async (first, second, size, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("mixed");
+      const runId = "run-mixed";
+      await h.emit(runId, "thinking", { text: "T", delta: "T" });
+      vi.advanceTimersByTime(30);
+      await h.emit(runId, "assistant", { text: "A", delta: "A" }, { seq: 2 });
+      for (const [index, stream] of [first, second].entries()) {
+        vi.advanceTimersByTime(10);
+        const delta = stream === "assistant" ? "x".repeat(size) : "y";
+        await h.emit(
+          runId,
+          stream,
+          { text: (stream === "assistant" ? "A" : "T") + delta, delta },
+          { seq: index + 3 },
+        );
+      }
+      vi.advanceTimersByTime(due - 51);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(h.agent().map(([, event]) => event.seq)).toEqual([1, 2, 3, 4]);
+      await h.end(runId, 5);
+    },
+  );
+
+  it("keeps later assistant items at the steady cadence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("later");
+    const runId = "run-later";
+    const first = "a".repeat(300);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "b", text: "start" + delta, delta }, { seq: 3 });
+    vi.advanceTimersByTime(74);
+    expect(h.agent()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 4);
   });
 
   it("keeps the normal frame budget after an opening burst", async () => {

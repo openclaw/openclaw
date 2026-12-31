@@ -130,6 +130,13 @@ export function createAgentTextDelivery({
     const state = run && stream ? ((run.agentText ??= {})[stream] ??= {}) : undefined;
     const last = state?.lastSentAt;
     const previous = state?.bufferedEvent;
+    const delta = payload.data.delta;
+    if (state && payload.stream === "assistant" && typeof delta === "string") {
+      state.assistantChars = Math.max(
+        (state.assistantChars ?? 0) + delta.length,
+        typeof payload.data.text === "string" ? payload.data.text.length : 0,
+      );
+    }
     if (
       run &&
       state &&
@@ -148,9 +155,12 @@ export function createAgentTextDelivery({
       };
       const growth =
         payload.stream === "assistant" &&
-        typeof payload.data.delta === "string" &&
-        typeof payload.data.text === "string"
-          ? { deltaChars: payload.data.delta.length, textChars: payload.data.text.length }
+        typeof delta === "string" &&
+        state.assistantChars !== undefined &&
+        !run.agentText?.thinking &&
+        !run.agentText?.preamble &&
+        !run.agentText?.answer_candidate
+          ? { deltaChars: delta.length, textChars: state.assistantChars }
           : undefined;
       scheduleLiveTextFlush(run, "agent", last, growth, () =>
         flushBufferedAgentDeltaIfNeeded(clientRunId),

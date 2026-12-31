@@ -393,7 +393,7 @@ export function scheduleLiveTextFlush(
   const openingBurst =
     growth && pendingChars >= BURST_CHARS && growth.textChars - pendingChars < BURST_CHARS;
   const dueAt = lastSentAt + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
-  if (existing && existing.dueAt <= dueAt) {
+  if (existing && (!openingBurst || existing.dueAt <= dueAt)) {
     existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
