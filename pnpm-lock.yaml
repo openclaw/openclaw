@@ -540,8 +540,8 @@ importers:
         specifier: 2.28.0
         version: 2.28.0
       acpx:
-        specifier: 0.27.2
-        version: 0.27.2(@modelcontextprotocol/server@2.6.0)
+        specifier: 0.28.0
+        version: 0.28.0(@modelcontextprotocol/server@2.6.0)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -728,8 +728,8 @@ importers:
         specifier: 0.29.1
         version: 0.29.1
       acpx:
-        specifier: 0.27.2
-        version: 0.27.2(@modelcontextprotocol/server@2.6.0)
+        specifier: 0.28.0
+        version: 0.28.0(@modelcontextprotocol/server@2.6.0)
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -7263,8 +7263,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  acpx@0.27.2:
-    resolution: {integrity: sha512-30Bh9rdTZXVSjFuS9KvKpxM6PNu/f46Bbd8fZNRoFQmA2dqUxugnR7nxYhUhgaQnY2lp82QjxaQMe3Y25Kwmtg==}
+  acpx@0.28.0:
+    resolution: {integrity: sha512-X486AfWGrbrqe9SgVg8cs1ZBCd7v1cz3pu0iVvrIiYgSjin4Vh32dH9vfTbO6AOaxzc9L11eHhoumUdsrbGQQw==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
@@ -14976,7 +14976,7 @@ snapshots:
 
   acorn@8.19.2: {}
 
-  acpx@0.27.2(@modelcontextprotocol/server@2.6.0):
+  acpx@0.28.0(@modelcontextprotocol/server@2.6.0):
     dependencies:
       '@agentclientprotocol/sdk': 2.15.0(@modelcontextprotocol/server@2.6.0)(zod@4.6.7)
       '@openclaw/fs-safe': 0.29.1
