@@ -15,7 +15,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
-import { saveQueuedAgentStop } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  cancelHeldAgentInputs,
+  saveQueuedAgentStop,
+} from "../../sessions/session-controller.mailbox-source.js";
 import {
   holdSessionControllerSourceWithdrawal,
   type SessionControllerInput,
@@ -27,6 +30,7 @@ import {
   getReservedRpcSourceInput,
   isRpcSourceQueued,
   isRpcSourceRegistered,
+  isRpcSourceWaitingForTurn,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import {
@@ -272,27 +276,42 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
       return;
     }
-    let saved = false;
-    if (adapter.stopQueuedInput) {
-      await saveQueuedAgentStop(reservedCandidate, adapter.stopQueuedInput, () => {
-        assertCurrent();
-        return getReservedRpcSourceInput(runId, { resolveGatewayContext }) === reservedCandidate;
-      });
-      saved = true;
+    const stopQueuedInput = adapter.stopQueuedInput;
+    const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+    if (stopQueuedInput) {
+      try {
+        await saveQueuedAgentStop(stopQueuedInput, () => {
+          assertCurrent();
+          const registered = getRpcSourceForGateway(runId, resolveGatewayContext);
+          const current = registered
+            ? registered.input === reservedCandidate && isRpcSourceWaitingForTurn(registered)
+            : getReservedRpcSourceInput(runId, { resolveGatewayContext }) === reservedCandidate;
+          if (registered && current && holds.length === 0) {
+            holds.push(holdSessionControllerSourceWithdrawal(reservedCandidate));
+          }
+          return current;
+        });
+      } catch (error) {
+        holds.forEach((hold) => hold.release());
+        throw error;
+      }
     }
-    const stopped = cancelCapturedSessionControllerSource(
-      captureSessionControllerStop({ inputs: [reservedCandidate] }),
-      {
-        assertCurrent,
-        reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
-        cause: params.userInitiated ? "user-stop" : "rpc",
-      },
+    const stopped = cancelHeldAgentInputs(holds, [reservedCandidate], () =>
+      cancelCapturedSessionControllerSource(
+        captureSessionControllerStop({ inputs: [reservedCandidate] }),
+        {
+          assertCurrent,
+          reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
+          cause: params.userInitiated ? "user-stop" : "rpc",
+        },
+      ),
     );
     const failure = stopped.failures[0];
     if (failure) {
       throw failure.error;
     }
-    const aborted = saved || stopped.abortedInputs.includes(reservedCandidate);
+    const aborted =
+      stopQueuedInput !== undefined || stopped.abortedInputs.includes(reservedCandidate);
     respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
     return;
   }

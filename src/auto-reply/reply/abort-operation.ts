@@ -281,14 +281,17 @@ export function abortSessionRunTargetWithOutcome(params: {
     recordAbortTarget: params.recordAbortTarget,
     stopChildren: async (applyParentStop) => {
       let failures: unknown[] = [];
-      const children = await params.stopChildren(async () => {
-        failures = await saveQueuedAgentStops(
+      const children = await params.stopChildren(() =>
+        saveQueuedAgentStops(
           resolveCapture().controller.inputs,
+          (unsaved) => {
+            failures = unsaved;
+            return applyParentStop();
+          },
           params.assertCurrent,
           (runId) => savedStops.add(runId),
-        );
-        return applyParentStop();
-      });
+        ),
+      );
       throwCollectedErrors(failures, "Queued agent cancellation failed");
       return children;
     },

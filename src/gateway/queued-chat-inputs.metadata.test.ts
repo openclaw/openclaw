@@ -330,6 +330,9 @@ const recoveryModes = [
   "retired channel Stop",
   "session Stop",
   "channel Stop",
+  "waiting Stop",
+  "unsaved Stop",
+  "racing Stop",
 ];
 
 it.each(recoveryModes)(
@@ -453,7 +456,7 @@ it.each(recoveryModes)(
             await gate.hold();
             return retain(args);
           });
-      } else if (reconnect || mode === "retired exact Stop") {
+      } else if (reconnect || mode === "racing Stop" || mode === "retired exact Stop") {
         const register = sourceAdmission.registerAgentTurnSourceAdmission;
         cleanup
           .use(vi.spyOn(sourceAdmission, "registerAgentTurnSourceAdmission"))
@@ -489,7 +492,10 @@ it.each(recoveryModes)(
           }),
         );
       const running =
-        mode === "session Stop"
+        mode === "session Stop" ||
+        mode === "waiting Stop" ||
+        mode === "unsaved Stop" ||
+        mode === "racing Stop"
           ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
               createReplyOperation({
                 ...fixture.scope,
@@ -533,7 +539,51 @@ it.each(recoveryModes)(
           ]);
           fixture.client.connect.scopes = ["operator.admin"];
         }
-        if (registeredStop) {
+        if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
+          const racing = mode === "racing Stop";
+          const register = async () => {
+            gate.release();
+            await vi.waitFor(() =>
+              expect(getRpcSourceForGateway(runId, resolveGatewayContext)?.input.phase).toBe(
+                "waiting",
+              ),
+            );
+          };
+          if (racing) {
+            fixture.client.connect.scopes = ["operator.admin"];
+          } else {
+            await register();
+          }
+          const write = pendingStore.preparePendingInputStore;
+          using saving = vi.spyOn(pendingStore, "preparePendingInputStore");
+          saving.mockImplementationOnce(async (...args: Parameters<typeof write>) => {
+            if (racing) {
+              await register();
+            } else {
+              running?.complete();
+            }
+            if (mode === "unsaved Stop") {
+              throw new Error("Stop write failed");
+            }
+            return await write(...args);
+          });
+          const respond = vi.fn<RespondFn>();
+          const stop = stopRecoveredInput(fixture, racing ? runId : undefined, respond);
+          if (mode === "unsaved Stop") {
+            await expect(stop).rejects.toThrow("Stop write failed");
+            expect(respond).not.toHaveBeenCalled();
+          } else {
+            await stop;
+            expect(respond).toHaveBeenCalledWith(true, {
+              ok: true,
+              aborted: true,
+              runIds: [runId],
+            });
+            expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+              { runId, state: "cancelled", endCause: "user-stop" },
+            ]);
+          }
+        } else if (registeredStop) {
           expect(getRpcSourceForGateway(runId, resolveGatewayContext)).toBeDefined();
           const composer = mode === "registered composer Stop";
           const wholeSession = composer || mode === "registered session Stop";
@@ -625,7 +675,7 @@ it.each(recoveryModes)(
         await replay;
       }
       expect(agentCommandMock).not.toHaveBeenCalled();
-      if (mode === "session Stop") {
+      if (mode === "session Stop" || mode === "unsaved Stop") {
         return;
       }
       const next = await retireOriginalInputs(fixture);

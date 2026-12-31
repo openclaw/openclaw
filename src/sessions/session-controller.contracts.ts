@@ -725,7 +725,7 @@ export type SessionControllerSourceInjection = {
 };
 
 export type SessionControllerWithdrawalHold = (() => void) & {
-  release(): void;
+  release(wake?: boolean): void;
   commit(reason?: unknown): boolean;
   cancel(assertCurrent: () => void, reason?: unknown): boolean;
 };

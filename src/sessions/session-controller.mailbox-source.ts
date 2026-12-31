@@ -599,20 +599,31 @@ function clearReturnedClaimFailure(custody: SessionControllerSourceCustody) {
 }
 
 export async function saveQueuedAgentStop(
-  input: SessionControllerInput,
   stop: NonNullable<SessionControllerSourceAdapter["stopQueuedInput"]>,
   isCurrent: () => boolean,
 ) {
-  const hold = holdSessionControllerSourceWithdrawal(input);
+  const assertSaved = (ok: boolean) => {
+    if (!ok) {
+      throw new Error("Queued message cancellation was not confirmed; retry Stop.");
+    }
+  };
+  assertSaved(await stop(() => assertSaved(isCurrent())));
+}
+
+export function cancelHeldAgentInputs<T>(
+  holds: readonly SessionControllerWithdrawalHold[],
+  inputs: readonly SessionControllerInput[],
+  cancel: () => T,
+): T {
+  for (const hold of holds) {
+    hold.release(false);
+  }
   try {
-    const assertSaved = (ok: boolean) => {
-      if (!ok) {
-        throw new Error("Queued message cancellation was not confirmed; retry Stop.");
-      }
-    };
-    assertSaved(await stop(() => assertSaved(isCurrent())));
+    return cancel();
   } finally {
-    hold.release();
+    for (const input of inputs) {
+      input.mailbox.wake();
+    }
   }
 }
 
@@ -634,8 +645,8 @@ export function holdSessionControllerSourceWithdrawal(
   let released = false;
   const cancellation = input[inputCancellation].signal;
   // Cancellation invokes adapters while the input is still marked as cancelling.
-  const releaseCancelled = () => queueMicrotask(release);
-  const release = () => {
+  const releaseCancelled = () => queueMicrotask(() => release());
+  const release = (wake = true) => {
     if (released || input.cancelling) {
       return;
     }
@@ -645,7 +656,9 @@ export function holdSessionControllerSourceWithdrawal(
     if (input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     }
-    input.mailbox.wake();
+    if (wake) {
+      input.mailbox.wake();
+    }
   };
   cancellation.addEventListener("abort", releaseCancelled, { once: true });
   const commit = (reason?: unknown): boolean => {

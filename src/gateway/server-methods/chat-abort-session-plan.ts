@@ -501,16 +501,18 @@ export function prepareChatSessionAbort(
     result,
     abort: abortAuthorizedRuns,
     async stop() {
-      if (isExplicitRunStopSource(params.stopSource)) {
-        for (const error of await saveQueuedAgentStops(
-          targetByInput.keys(),
-          params.assertCurrent,
-          recordRun,
-        )) {
-          failures.add(error);
-        }
+      if (!isExplicitRunStopSource(params.stopSource)) {
+        return abortAuthorizedRuns();
       }
-      return abortAuthorizedRuns();
+      return await saveQueuedAgentStops(
+        targetByInput.keys(),
+        (unsaved) => {
+          unsaved.forEach((error) => failures.add(error));
+          return abortAuthorizedRuns();
+        },
+        params.assertCurrent,
+        recordRun,
+      );
     },
     async finish() {
       params.markPhase?.("stopSettlement");
