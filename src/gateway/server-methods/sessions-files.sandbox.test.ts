@@ -18,11 +18,12 @@ import {
   prepareSandboxRegistryClose,
   prepareSandboxWorkspaceAdmission,
 } from "../../agents/sandbox/registry-lifecycle.js";
-import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
+import { removeRegistryEntry, updateRegistry } from "../../agents/sandbox/registry.js";
 import { expectSandboxWorkspaceRecovery } from "../../agents/sandbox/registry.test-support.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/subagent-attachment-paths.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { initializeManagedWorktreeTestRepository } from "../../agents/worktrees/service.test-support.js";
@@ -479,6 +480,67 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         };
         await save(adminKey, adminEntry);
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        {
+          const defaults = cfg.agents!.defaults!;
+          const previous = defaults.sandbox!;
+          defaults.sandbox = { ...previous, mode: "all", backend: "ssh", workspaceAccess: "ro" };
+          setRuntimeConfigSnapshot(cfg);
+          const remoteKey = "agent:main:dashboard:remote-files";
+          const remoteRoot = state.path("remote-files");
+          await save(remoteKey, {
+            ...adminEntry,
+            sessionId: "remote-files",
+            spawnedCwd: remoteRoot,
+          });
+          const remoteFile = Buffer.from("remote bytes");
+          const release = registerAgentWorkspaceAccess(remoteRoot, {
+            bridge: {
+              readFile: async () => remoteFile,
+              writeFile: vi.fn(),
+              stat: async () => ({ type: "file", size: remoteFile.length, mtimeMs: 1 }),
+            },
+          });
+          const prior = "previous-shared";
+          try {
+            await updateRegistry({
+              containerName: prior,
+              backendId: "docker",
+              sessionKey: "shared",
+              workspaceDir: previous.workspaceRoot,
+              image: "fixture",
+              createdAtMs: 1,
+              lastUsedAtMs: 1,
+            });
+            gateway = prepareSandboxRegistryClose();
+            await expect(
+              request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+            ).rejects.toThrow(/previous-shared/u);
+            await expect(request("diff", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /previous-shared/u,
+            );
+            await save(adminKey, { ...adminEntry, execNode: "build-mac" });
+            await expect(
+              request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+            ).rejects.toThrow(/previous-shared/u);
+            await expectContent("remote.txt", "remote bytes", admin, remoteKey);
+            await expect(request("diff", { sessionKey: remoteKey }, admin)).rejects.toThrow(
+              /previous-shared/u,
+            );
+            await save(adminKey, { ...adminEntry, execNode: undefined });
+            defaults.sandbox.workspaceAccess = "none";
+            expect((await ok("list", { sessionKey: adminKey }, admin)).root).toBeUndefined();
+            defaults.sandbox.workspaceAccess = "ro";
+            await removeRegistryEntry(prior);
+            await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+          } finally {
+            release();
+            await removeRegistryEntry(prior);
+            await gateway?.drain();
+            gateway = undefined;
+            defaults.sandbox = previous;
+            setRuntimeConfigSnapshot(cfg);
+          }
+        }
         {
           const defaults = cfg.agents!.defaults!;
           const previous = defaults.sandbox!;

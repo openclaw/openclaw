@@ -56,8 +56,9 @@ prepare the directory before upgrading, including any custom permissions needed 
 The Gateway checks the engine serving the request, Docker and Podman engines configured for shared
 sandboxes, and the recorded original engines of previous shared sandboxes. Shared sandbox defaults
 also apply to the built-in system agent, even when every listed agent overrides them. The first
-sandboxed reply can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
-the Gateway. The Gateway waits for active work in previous shared sandboxes, then stops them, including
+sandboxed reply can wait, even without tools. **Files** and **Changes** also wait when opening a
+Gateway-local workspace, including with remote sandbox backends. The Gateway waits for active work
+in previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
 For Podman, select the original connection first. For a sandbox with automatic restart,
 use Podman 5.1 or later to let the Gateway stop and retain it. To recover that sandbox on an older version,

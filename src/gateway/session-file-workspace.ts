@@ -11,6 +11,7 @@ import {
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -186,12 +187,22 @@ export async function prepareSessionFileWorkspace(
       };
     }
   }
+  const sandboxedFileRoot =
+    selected.runtime.sandboxed && !selectedEntry.repositoryWorkspaceId ? roots.root : undefined;
   return {
     ...roots,
     sandboxWorkspace,
     historical,
-    prepareFiles: localSandbox
-      ? async (assertCurrent: () => void, administrator = false, access?: "read") => {
+    prepareFiles: sandboxedFileRoot
+      ? async (assertCurrent: () => void, administrator = false, access?: "read" | "diff") => {
+          if (
+            !localSandbox &&
+            !selectedEntry.worktree?.id &&
+            access !== "diff" &&
+            getAgentWorkspaceAccess(sandboxedFileRoot)
+          ) {
+            return undefined;
+          }
           try {
             const { prepareSandboxWorkspaceAdmission } =
               await import("../agents/sandbox/registry-lifecycle.js");
@@ -207,7 +218,11 @@ export async function prepareSessionFileWorkspace(
                 workspaceDir: layout.sandboxWorkspaceDir,
                 create: layout.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none",
                 fileAccess:
-                  roots.root === layout.sandboxWorkspaceDir ? (access ?? "reuse") : "layout",
+                  roots.root === layout.sandboxWorkspaceDir
+                    ? access === "read"
+                      ? "read"
+                      : "reuse"
+                    : "layout",
                 guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
                 ...(layout.scopeKey === "shared"
                   ? {

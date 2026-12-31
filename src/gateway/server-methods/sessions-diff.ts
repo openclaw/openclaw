@@ -219,7 +219,7 @@ export async function loadSessionDiff(
       if (!cwd) {
         return empty(checkoutPending ? undefined : loaded.root ? "not_git" : "unknown_session");
       }
-      await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, administrator);
+      await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, administrator, "diff");
       timing?.mark("managedBase");
       const managedBase = hasLocalWorktreeBinding
         ? await (
