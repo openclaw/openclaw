@@ -34,6 +34,9 @@ export function createAgentEventDeliveryStartOrder(options?: {
         }
         await delivery;
       })();
+      if (deliveryOptions?.waitForEarlierDeliveries) {
+        startTail = scheduled.catch(() => undefined);
+      }
       settledTail = Promise.all([previousSettlement, scheduled.catch(() => undefined)]).then(
         () => undefined,
       );
