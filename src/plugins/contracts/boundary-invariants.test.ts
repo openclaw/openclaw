@@ -197,6 +197,19 @@ describe("plugin contract boundary invariants", () => {
     );
   });
 
+  it("builds new agent harness instructions from the shared base prompt", () => {
+    const withoutSharedRules = ["agentsapi", "copilot", "muse"];
+    const pluginsWith = (call: string) =>
+      new Set(
+        listTsFiles("extensions", { excludeTests: true })
+          .filter((file) => readRepoSource(file).includes(call))
+          .map((file) => file.split("/")[1]),
+      );
+    const shared = pluginsWith("buildAgentHarnessBasePrompt(");
+    const missing = [...pluginsWith(".registerAgentHarness(")].filter((id) => !shared.has(id));
+    expect(missing).toStrictEqual(withoutSharedRules);
+  });
+
   it("keeps long-lived bundled hook handlers on live runtime config lookups", () => {
     expectSnippetGuards(BUNDLED_LIVE_CONFIG_HOOK_GUARDS);
   });

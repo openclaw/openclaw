@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-plugin.test-support.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
+import { SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 const toolNames = ["exec", "openclaw", "sessions_spawn", "image_generate", "skill_workshop"];
@@ -40,6 +41,20 @@ describe("buildAgentHarnessBasePrompt", () => {
     for (const turnFact of ["## Workspace", "## Runtime\n", "## Skills", "Runtime: agent="]) {
       expect(base).not.toContain(turnFact);
     }
+  });
+
+  it("classifies every regular prompt section as shared with harnesses or covered elsewhere", () => {
+    const owners = {
+      shared:
+        "identity communication_guidance interaction_style execution_bias promised_work provider_stable_prefix runtime_context tool_workflow tool_call_style care openclaw_control tool_guidance documentation",
+      harness:
+        "workspace workspace_guidance bootstrap project_context tooling skills memory delegation ui_presentation output_directives",
+      turn: "session_project model_aliases sandbox project_memory elevated_level exec_approval authorized_senders messaging silent_replies collapsible_details control_ui reactions voice conversation_context provider_dynamic_suffix watched_sessions automations runtime",
+      embeddedRunnerOnly: "reasoning_format",
+    };
+    expect(Object.values(owners).join(" ").split(" ").toSorted()).toEqual(
+      SYSTEM_PROMPT_SECTIONS.map((section) => section.id).toSorted(),
+    );
   });
 
   it.each([
