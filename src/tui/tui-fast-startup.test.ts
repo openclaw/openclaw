@@ -292,7 +292,7 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it("keeps the launch non-send notice visible across recovery and sends the draft only on Return", async () => {
+  it("keeps the launch retry notice until the withheld message is sent, then retires it", async () => {
     const snapshot = createDeferredCore<unknown>();
     const loadHistory = vi
       .fn<TuiBackend["loadHistory"]>()
@@ -307,10 +307,15 @@ describe("runTui progressive non-blocking startup", () => {
       .mockResolvedValueOnce({
         sessionId: "recovered",
         messages: [
-          { role: "user", content: "draft during recovery" },
-          { role: "assistant", content: "draft received" },
+          { role: "user", content: "withheld at launch" },
+          { role: "assistant", content: "launch message received" },
         ],
-      });
+      })
+      .mockImplementation(async ({ sessionKey }) => ({
+        sessionId: "recovered",
+        sessionInfo: { key: sessionKey, sessionId: "recovered" },
+        messages: [{ role: "assistant", content: `history for ${sessionKey}` }],
+      }));
     const ctrl = createControlledBackend({ loadHistory });
     connectGateway.mockResolvedValueOnce(ctrl.backend);
     const session = "agent:main:main";
@@ -326,7 +331,7 @@ describe("runTui progressive non-blocking startup", () => {
       });
       ctrl.backend.onGap?.({ expected: 4, received: 6 });
       expect(loadHistory).toHaveBeenCalledOnce();
-      term.emitInput("draft during recovery");
+      term.emitInput("withheld at launch");
       await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2), { timeout: 3_000 });
       expect(loadHistory.mock.calls[1]?.[0].recovery).toBe(true);
       expect(ctrl.sendChat).not.toHaveBeenCalled();
@@ -341,18 +346,34 @@ describe("runTui progressive non-blocking startup", () => {
         expect(output).toContain("history recovered");
         expect(output).toContain("initial message not sent");
         expect(output).toContain("gateway event gap: expected 4, got 6");
-        expect(term.renderedText()).toContain("draft during recovery");
+        expect(term.renderedText()).toContain("withheld at launch");
       });
       expect(ctrl.sendChat).not.toHaveBeenCalled();
+      const beforeResend = term.writes.length;
       term.emitInput("\r");
       await vi.waitFor(() =>
         expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ sessionKey: session, message: "draft during recovery" }),
+          expect.objectContaining({ sessionKey: session, message: "withheld at launch" }),
         ),
       );
-      await vi.waitFor(() => expect(term.renderedText()).toContain("draft received"));
+      await vi.waitFor(() => {
+        const output = stripVTControlCharacters(term.writes.slice(beforeResend).join(""));
+        expect(output).toContain("launch message received");
+        expect(output).not.toContain("initial message not sent");
+      });
       expect(loadHistory).toHaveBeenCalledTimes(3);
       expect(loadHistory.mock.calls[2]?.[0].recovery).toBeUndefined();
+      expect(ctrl.sendChat).toHaveBeenCalledOnce();
+      for (const target of ["agent:main:other", session]) {
+        const beforeSwitch = term.writes.length;
+        term.emitInput(`/session ${target}`);
+        term.emitInput("\r");
+        await vi.waitFor(() => {
+          const output = stripVTControlCharacters(term.writes.slice(beforeSwitch).join(""));
+          expect(output).toContain(`history for ${target}`);
+          expect(output).not.toContain("initial message not sent");
+        });
+      }
       expect(ctrl.sendChat).toHaveBeenCalledOnce();
     } finally {
       term.emitInput("\u0003");

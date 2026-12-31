@@ -771,9 +771,45 @@ async function runConfiguredTui(
     }
     chatLog.addSystem(text, { coalesceConsecutive: true });
   };
+  let launchRetryNotice:
+    | { text: string; message: string; sessionKey: string; agentId: string }
+    | undefined;
+  const addLaunchRetryNotice = (
+    text: string,
+    message: string,
+    selection: { sessionKey: string; agentId: string },
+  ) => {
+    launchRetryNotice = { text, message: message.trim(), ...selection };
+    if (
+      selection.sessionKey === state.currentSessionKey &&
+      selection.agentId === state.currentAgentId
+    ) {
+      chatLog.addSystem(text, { coalesceConsecutive: true });
+    }
+  };
+  const retireLaunchRetryNotice = (
+    selection: { sessionKey: string; agentId: string },
+    message: string,
+  ) => {
+    if (
+      launchRetryNotice &&
+      launchRetryNotice.sessionKey === selection.sessionKey &&
+      launchRetryNotice.agentId === selection.agentId &&
+      launchRetryNotice.message === message.trim()
+    ) {
+      launchRetryNotice = undefined;
+    }
+  };
   const restoreConnectionNotices = () => {
     for (const notice of connectionNotices) {
       chatLog.addSystem(notice, { coalesceConsecutive: true });
+    }
+    if (
+      launchRetryNotice &&
+      launchRetryNotice.sessionKey === state.currentSessionKey &&
+      launchRetryNotice.agentId === state.currentAgentId
+    ) {
+      chatLog.addSystem(launchRetryNotice.text, { coalesceConsecutive: true });
     }
   };
   const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
@@ -2124,6 +2160,8 @@ async function runConfiguredTui(
     client,
     chatLog,
     addConnectionNotice,
+    addLaunchRetryNotice,
+    retireLaunchRetryNotice,
     tui,
     opts: { ...opts, local: isLocalMode },
     state,

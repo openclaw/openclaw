@@ -176,8 +176,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   };
 
   const autoMessage = opts.message?.trim();
-  const recordInitialFailure =
-    context.addConnectionNotice ?? ((text: string) => chatLog.addSystem(text));
   let launchAfterTransition: (() => Promise<void>) | undefined;
   const sendInitialMessage = async (options?: {
     history?: Promise<TuiHistoryLoadResult>;
@@ -187,7 +185,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       return;
     }
     state.autoMessageSent = true;
-    const target = sessionTransition.active && captureTuiSessionSelection(state);
+    const launchSelection = captureTuiSessionSelection(state);
+    const target = sessionTransition.active && launchSelection;
     const send = async () => {
       if (options?.withheldReason) {
         context.returnTextToEditor(
@@ -199,7 +198,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         (target && !matchesTuiSessionSelection(state, target)) ||
         resolveMessageAdmission(autoMessage).status === "blocked"
       ) {
-        recordInitialFailure("initial message not sent — retry it after the session is ready");
+        const notice = "initial message not sent — retry it after the session is ready";
+        if (context.addLaunchRetryNotice) {
+          context.addLaunchRetryNotice(notice, autoMessage, launchSelection);
+        } else {
+          chatLog.addSystem(notice);
+        }
       } else {
         await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }
@@ -1054,6 +1058,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const current = isCurrentSendViewport();
       if (sendFailed) {
         holdQueueAfterFailedSend();
+      } else if (!isBtw) {
+        context.retireLaunchRetryNotice?.(sendSelection, text);
       }
       unconfirmedSends.delete(sendSelection);
       if (!current || (isBtw && terminalAck)) {

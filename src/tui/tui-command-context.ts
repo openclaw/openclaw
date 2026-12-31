@@ -11,6 +11,15 @@ export type CommandHandlerContext = {
   client: TuiBackend;
   chatLog: ChatLog;
   addConnectionNotice?: (text: string) => void;
+  addLaunchRetryNotice?: (
+    text: string,
+    message: string,
+    selection: { sessionKey: string; agentId: string },
+  ) => void;
+  retireLaunchRetryNotice?: (
+    selection: { sessionKey: string; agentId: string },
+    message: string,
+  ) => void;
   tui: TUI;
   opts: TuiOptions;
   state: TuiStateAccess;
