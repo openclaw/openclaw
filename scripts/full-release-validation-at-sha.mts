@@ -235,6 +235,10 @@ function usage() {
        node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>
        node scripts/full-release-validation-at-sha.mjs --resume-request <path>
 
+OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS sets the per-attempt npm deadline for
+fresh baseline lookups here and in release-upgrade-baseline.mjs (1-2147483647 ms,
+default 30000 ms, up to three attempts).
+
 Admitted candidate qualification is the default: Q defaults to C. Explicitly
 select --workflow-sha to freeze an independent canonical-repository Q, including
 off-main tooling. Invoking it

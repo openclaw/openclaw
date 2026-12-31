@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   parseArgs,
   queryPublishedVersions,
@@ -13,11 +13,16 @@ vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
 
 describe("published upgrade baseline lookup", () => {
   const npm = vi.mocked(execFileSync);
+  const timeoutEnv = "OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS";
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
   const hung = () => {
     throw Object.assign(new Error("spawnSync npm ETIMEDOUT"), { code: "ETIMEDOUT" });
   };
 
   it("retries a hung lookup with a fresh cache and a hard deadline", () => {
+    vi.stubEnv(timeoutEnv, undefined);
     npm.mockReset().mockImplementationOnce(hung).mockReturnValueOnce('["2026.12.24"]');
     expect(queryPublishedVersions()).toEqual(["2026.12.24"]);
     expect(npm).toHaveBeenCalledTimes(2);
@@ -41,10 +46,35 @@ describe("published upgrade baseline lookup", () => {
     expect(new Set(caches).size).toBe(2);
   });
 
-  it("fails closed after three timeouts", () => {
+  it.each([1000, 45000])("applies a %i ms deadline to all attempts", (timeout) => {
+    vi.stubEnv(timeoutEnv, String(timeout));
     npm.mockReset().mockImplementation(hung);
-    expect(() => queryPublishedVersions()).toThrow("failed after 3 attempts");
+    expect(() => queryPublishedVersions()).toThrow(
+      `failed after 3 attempts: timed out after ${timeout} ms`,
+    );
     expect(npm).toHaveBeenCalledTimes(3);
+    for (const call of npm.mock.calls) {
+      expect(call[2]).toMatchObject({ timeout, killSignal: "SIGKILL" });
+    }
+  });
+
+  it.each(["0", "1.5", "invalid", "2147483648"])(
+    "rejects invalid deadline %s before npm",
+    (value) => {
+      vi.stubEnv(timeoutEnv, value);
+      npm.mockReset();
+      expect(() => queryPublishedVersions()).toThrow(timeoutEnv);
+      expect(npm).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports launch failure without copying the subprocess message", () => {
+    npm.mockReset().mockImplementation(() => {
+      throw Object.assign(new Error("private subprocess output"), { code: "ENOENT" });
+    });
+    expect(() => queryPublishedVersions()).toThrow(
+      /^npm view openclaw versions failed after 3 attempts: cannot launch npm \(ENOENT\)$/u,
+    );
   });
 
   it.each(["not json", "{}", "[]", '["2026.12.24", null]'])(

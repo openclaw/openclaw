@@ -309,7 +309,25 @@ function readPublishedVersions(args) {
   return queryPublishedVersions();
 }
 
+function npmFailureReason(cause, timeout) {
+  if (cause?.code === "ETIMEDOUT") {
+    return `timed out after ${timeout} ms`;
+  }
+  if (["ENOENT", "EACCES", "EPERM", "ENOEXEC"].includes(cause?.code)) {
+    return `cannot launch npm (${cause.code})`;
+  }
+  return Number.isInteger(cause?.status)
+    ? `npm exited with status ${cause.status}`
+    : "npm command failed";
+}
+
 export function queryPublishedVersions() {
+  const timeout = Number(process.env.OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS ?? 30_000);
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
+    throw new Error(
+      "OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS must be an integer from 1 to 2147483647",
+    );
+  }
   const attempts = 3;
   for (let attempt = 1; ; attempt++) {
     const cache = mkdtempSync(join(tmpdir(), "openclaw-baseline-"));
@@ -330,13 +348,16 @@ export function queryPublishedVersions() {
         {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "inherit"],
-          timeout: 30_000,
+          timeout,
           killSignal: "SIGKILL",
         },
       );
     } catch (cause) {
       if (attempt === attempts) {
-        throw new Error(`npm view openclaw versions failed after ${attempts} attempts`, { cause });
+        throw new Error(
+          `npm view openclaw versions failed after ${attempts} attempts: ${npmFailureReason(cause, timeout)}`,
+          { cause },
+        );
       }
       console.error(`npm view openclaw versions failed (attempt ${attempt}/${attempts}); retrying`);
       continue;
