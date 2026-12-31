@@ -45,7 +45,11 @@ import {
 } from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import {
+  getSubagentRunRuntimeKey,
+  isSameSubagentRunOwner,
+  isSameSubagentTask,
+} from "./subagent-run-generation.js";
 import {
   hasSubagentRunEnded,
   isRequesterSettleMemberReady,
@@ -225,7 +229,7 @@ async function resolveSupersedingFollowup(
   const followup = findLatestRequesterFollowup(
     entry,
     [...getSubagentRunsForChildSession(entry.childSessionKey, childAgentId)].filter(
-      (run) => run.taskRunId !== undefined && run.taskRunId !== run.runId,
+      (run) => !isSameSubagentTask(run, { runId: run.runId }),
     ),
   );
   if (
