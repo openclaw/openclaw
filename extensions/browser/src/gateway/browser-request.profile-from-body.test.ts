@@ -376,7 +376,16 @@ it("selects browser nodes by their catalog names and preserves exact ids", async
 it.each([
   { timeouts: {}, expected: 20_000 },
   { timeouts: { "plugin.browser.evaluate": 180_000 }, expected: 20_000 },
+  {
+    timeouts: {
+      "plugin.browser.existing-session.wait-min": 5_000,
+      "plugin.browser.interaction.min": 500,
+    },
+    expected: 20_000,
+  },
   { timeouts: { "plugin.browser.existing-session.wait": 180_000 }, expected: 366_250 },
+  { timeouts: { "plugin.browser.existing-session.wait-min": 180_000 }, expected: 366_250 },
+  { timeouts: { "plugin.browser.interaction.min": 90_000 }, expected: 126_250 },
   {
     timeouts: {
       "plugin.browser.existing-session.wait": 180_000,
@@ -449,6 +458,13 @@ it.each([undefined, 5_000])(
     expect(nodeRegistry.invoke).toHaveBeenCalledOnce();
   },
 );
+
+it("does not infer a Playwright batch timeout from a Chrome condition minimum", async () => {
+  m.config.mockReturnValue({ timeouts: { "plugin.browser.existing-session.wait-min": 180_000 } });
+  const body = { kind: "batch", actions: [{ kind: "wait", text: "Ready" }] };
+  const { nodeRegistry } = await runRequest("/act", { ...click, body });
+  expect(nodeInvocation(nodeRegistry).params).toMatchObject({ timeoutMs: 20_000, body });
+});
 
 const errorBody = {
   error: "headed mode needs a display",

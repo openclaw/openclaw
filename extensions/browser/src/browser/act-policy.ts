@@ -386,17 +386,38 @@ export function resolveBrowserToolActOptions(
   return { timeoutMs, defaultTimeoutMs };
 }
 
-function hasActionBudget(request: BrowserActRequest, cfg?: TimeoutConfig): boolean {
+function hasActionBudget(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+  canUseExistingSession = true,
+): boolean {
   if (request.kind === "batch") {
-    return request.actions.some((action) => hasActionBudget(action, cfg));
+    return request.actions.some((action) => hasActionBudget(action, cfg, false));
   }
   if (request.kind === "wait" && !hasWaitCondition(request)) {
     return false;
   }
+  if ("timeoutMs" in request && request.timeoutMs !== undefined) {
+    return true;
+  }
+  if (resolveActDefaultMs(request.kind, "playwright", cfg, 0) > 0) {
+    return true;
+  }
+  if (BROWSER_ACT_KIND_FACTS[request.kind].timeout === "default") {
+    const phaseMs =
+      request.kind === "wait" || request.kind === "evaluate" || request.kind === "scrollIntoView"
+        ? ACT_DEFAULT_WAIT_TIMEOUT_MS
+        : ACT_DEFAULT_INTERACTION_TIMEOUT_MS;
+    if (resolveTimeoutMs("plugin.browser.interaction.min", ACT_MIN_TIMEOUT_MS, cfg) > phaseMs) {
+      return true;
+    }
+  }
   return (
-    ("timeoutMs" in request && request.timeoutMs !== undefined) ||
-    resolveActDefaultMs(request.kind, "playwright", cfg, 0) > 0 ||
-    (request.kind === "wait" && resolveActDefaultMs(request.kind, "existing-session", cfg, 0) > 0)
+    canUseExistingSession &&
+    request.kind === "wait" &&
+    (resolveActDefaultMs(request.kind, "existing-session", cfg, 0) > 0 ||
+      resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg) >
+        DEFAULT_BROWSER_ACTION_TIMEOUT_MS)
   );
 }
 
