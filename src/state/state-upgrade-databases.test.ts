@@ -12,6 +12,7 @@ import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
+import { SQLITE_SNAPSHOT_PREFIX } from "../infra/sqlite-snapshot-retirement.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
@@ -348,7 +349,9 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
     const parent = path.join(fs.realpathSync(dirs.make("state-preview-parent-")), "tmp");
     fs.mkdirSync(parent);
     fs.chmodSync(parent, 0o770);
-    vi.stubEnv("TMPDIR", path.relative(process.cwd(), parent));
+    const alias = path.join(path.dirname(parent), "alias");
+    fs.symlinkSync(parent, alias, "dir");
+    vi.stubEnv("TMPDIR", path.relative(process.cwd(), alias));
     const options = { temporary: true, agentDatabases: true } as const;
     const prepare = () => sqliteSource.prepareArtifactPreservingSqliteRead(store);
     const refused = /writable by group or others.*set TMPDIR/s;
@@ -357,13 +360,18 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
     expect(fs.readdirSync(parent)).toEqual([]);
 
     fs.chmodSync(parent, 0o1770);
-    await withArtifactPreservingStateReads(async () => {
-      await prepare();
-      const snapshot = sqliteSource.getArtifactPreservingSqliteRead(store);
-      expect(snapshot?.canonicalPath.startsWith(parent + path.sep)).toBe(true);
-    }, options);
-    expect(fs.readdirSync(parent)).toEqual([]);
-    expectUnchanged();
+    const allocate = vi.spyOn(fs, "mkdtempSync");
+    for (const preview of [discover, prepare]) {
+      allocate.mockClear();
+      await withArtifactPreservingStateReads(async () => {
+        await preview();
+        const snapshot = sqliteSource.getArtifactPreservingSqliteRead(store);
+        expect(snapshot?.canonicalPath.startsWith(parent + path.sep)).toBe(true);
+      }, options);
+      expect(allocate).toHaveBeenCalledWith(path.join(parent, SQLITE_SNAPSHOT_PREFIX));
+      expect(fs.readdirSync(parent)).toEqual([]);
+      expectUnchanged();
+    }
   },
 );
 

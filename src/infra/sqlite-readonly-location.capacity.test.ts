@@ -110,6 +110,26 @@ it("matches an absolute worker path to the relative temporary root used by the p
   });
 });
 
+it.skipIf(process.platform === "win32" || process.platform === "android")(
+  "reports TMPDIR when the preview uses the physical path of its temporary parent",
+  () => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const root = fs.realpathSync(tempDirs.make("sqlite-capacity-alias-"));
+    const parent = path.join(root, `${SQLITE_SNAPSHOT_PREFIX}abc123`);
+    fs.mkdirSync(parent);
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(parent, alias, "dir");
+    vi.stubEnv("TMPDIR", path.relative(process.cwd(), alias));
+    const failure = sqliteSnapshotStagingError(
+      path.join(parent, `${SQLITE_SNAPSHOT_PREFIX}def456`),
+      Object.assign(new Error("full"), { code: "ENOSPC" }),
+    );
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("set TMPDIR to a writable filesystem"),
+    });
+  },
+);
+
 it("preserves capacity errors when a relative temporary root has no working directory", () => {
   const absolute = path.resolve("cache");
   vi.stubEnv(process.platform === "win32" ? "TEMP" : "TMPDIR", "preview-temp");

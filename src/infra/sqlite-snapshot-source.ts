@@ -84,7 +84,11 @@ function snapshotParent(temporary = isTemporaryStateRead()): string {
   }
   const root = tmpdir();
   try {
-    const parent = path.resolve(root);
+    const resolved = path.resolve(root);
+    const parent =
+      process.platform === "win32" || process.platform === "android"
+        ? resolved
+        : fs.realpathSync.native(resolved);
     assertSafeTempAncestors(
       path.join(parent, SQLITE_SNAPSHOT_PREFIX),
       { purpose: "worker" },

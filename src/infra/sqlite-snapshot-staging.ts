@@ -6,6 +6,7 @@ import {
   isPrivateDirectoryCreationRefused,
   markPrivateDirectoryCreationRefused,
 } from "./private-directory-creation.js";
+import { realpathOrUndefined } from "./realpath-or-undefined.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import {
   markSqliteInspectionOperation,
@@ -105,13 +106,18 @@ export function sqliteSnapshotStagingError(
     cwd ? path.resolve(cwd, directory) : path.normalize(directory);
   let root = normalizeRoot(allocation ? tempDir : path.dirname(tempDir));
   const temporary = normalizeRoot(tmpdir());
-  while (root !== temporary && isSqliteSnapshotStagingName(path.basename(root))) {
+  const physical =
+    process.platform === "win32" || process.platform === "android" || root === temporary
+      ? temporary
+      : realpathOrUndefined(temporary);
+  const isTemporary = () => root === temporary || root === physical;
+  while (!isTemporary() && isSqliteSnapshotStagingName(path.basename(root))) {
     root = path.dirname(root);
   }
   const temporaryVariable = process.platform === "win32" ? "TEMP" : "TMPDIR";
   const privateRootVariable =
     process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? "TMPDIR" : "XDG_CACHE_HOME";
-  const selector = root === temporary ? temporaryVariable : privateRootVariable;
+  const selector = isTemporary() ? temporaryVariable : privateRootVariable;
   const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${root}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
   const error =
     capacity && !cleanupFailure && readSqliteInspectionOperation(cause) !== "source"
