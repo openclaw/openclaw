@@ -3,7 +3,7 @@ import {
   type GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
 import { sleepWithAbort } from "@openclaw/retry";
-import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import { getEarlyGateway, takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
 import { GatewayRequestError as GatewayError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -63,6 +63,33 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       void retry().catch(() => undefined);
     }
     return () => cleanupRetries.delete(retry);
+  };
+
+  const releaseWithRecovery = (isCurrent: () => boolean) => {
+    const drop = (run: () => Promise<void>, retry = true): Promise<void> =>
+      run().catch(async (error: unknown) => {
+        const busy = error instanceof GatewayError && error.code === "UNAVAILABLE";
+        if (!busy || !error.retryable) {
+          if (error instanceof GatewayProtocolRequestTimeoutError && error.requestSent) {
+            retainFailedCleanup(run);
+          }
+          throw error;
+        }
+        const forget = retainFailedCleanup(run);
+        if (!retry && available(host.gateway.snapshot)) {
+          throw error;
+        }
+        await sleepWithAbort(error.retryAfterMs ?? 300);
+        if (isCurrent() && !available(host.gateway.snapshot)) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const cancel = retainFailedCleanup(async () => resolve());
+          const off = host.gateway.subscribe((s) => (available(s) || !isCurrent()) && resolve());
+          await promise.finally(off).finally(cancel);
+        }
+        forget();
+        return isCurrent() ? drop(run, false) : Promise.reject(error);
+      });
+    return drop;
   };
 
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
@@ -211,6 +238,19 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     rewind,
     setFile,
     statFiles,
+    bindOpeningPane(key: string) {
+      const client = host.gateway.snapshot.client;
+      const dispatch = client?.connectSent;
+      return getEarlyGateway(client)?.bindPane(
+        key,
+        releaseWithRecovery(
+          () =>
+            !disposed &&
+            host.gateway.snapshot.client === client &&
+            client?.connectSent === dispatch,
+        ),
+      );
+    },
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
@@ -240,29 +280,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       if (!isCurrent()) {
         throw new Error(replaced);
       }
-      const drop = (run: () => Promise<void>, retry = true): Promise<void> =>
-        run().catch(async (error: unknown) => {
-          const busy = error instanceof GatewayError && error.code === "UNAVAILABLE";
-          if (!busy || !error.retryable) {
-            if (error instanceof GatewayProtocolRequestTimeoutError && error.requestSent) {
-              retainFailedCleanup(run);
-            }
-            throw error;
-          }
-          const forget = retainFailedCleanup(run);
-          if (!retry && available(host.gateway.snapshot)) {
-            throw error;
-          }
-          await sleepWithAbort(error.retryAfterMs ?? 300);
-          if (isCurrent() && !available(host.gateway.snapshot)) {
-            const { promise, resolve } = Promise.withResolvers<void>();
-            const cancel = retainFailedCleanup(async () => resolve());
-            const off = host.gateway.subscribe((s) => (available(s) || !isCurrent()) && resolve());
-            await promise.finally(off).finally(cancel);
-          }
-          forget();
-          return isCurrent() ? drop(run, false) : Promise.reject(error);
-        });
+      const drop = releaseWithRecovery(isCurrent);
       const early = takeEarlyGatewaySubscription(client, normalizedKey, options, isCurrent, drop);
       const subscription =
         (early ? await early : null) ??
@@ -291,6 +309,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     unsubscribeMessages,
     retireConnection: (previousClient: GatewayBrowserClient | null) => {
       if (previousClient) {
+        getEarlyGateway(previousClient)?.retire();
         subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(previousClient);
       }
       ownedSubscriptions.clear();

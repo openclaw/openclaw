@@ -26,6 +26,7 @@ export class EarlyGateway {
   private bytes = 0;
   private active = true;
   private draining = false;
+  private paneBound = false;
   private subscription?: Promise<GatewaySessionMessageSubscription> | null;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
@@ -80,7 +81,6 @@ export class EarlyGateway {
       onClose: (info) => {
         this.earlyCatalog = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
-          this.history = undefined;
           this.clearBuffer();
           if (this.retain(info)) {
             this.closed = info;
@@ -200,6 +200,30 @@ export class EarlyGateway {
     return this.client;
   }
 
+  bindPane(key: string, drop: Release) {
+    if (this.paneBound || key !== this.sessionKey) {
+      return;
+    }
+    this.paneBound = true;
+    this.drop = drop;
+    return () => {
+      if (this.subscription === null || !boots.has(this.client)) {
+        return;
+      }
+      const pending = this.subscription;
+      this.subscription = undefined;
+      this.drain();
+      void pending?.then((handle) => this.release(handle)).catch(() => {});
+    };
+  }
+
+  private release(subscription: GatewaySessionMessageSubscription) {
+    delete subscription.initialHistory;
+    return this.drop(() =>
+      this.subscriptionRuntime!.releaseGatewaySessionMessageSubscription(subscription),
+    );
+  }
+
   async takeSubscription(
     key: string,
     options: SubscriptionOptions,
@@ -266,15 +290,14 @@ export class EarlyGateway {
     } finally {
       this.drain();
       for (const subscription of release) {
-        await this.drop(() =>
-          this.subscriptionRuntime!.releaseGatewaySessionMessageSubscription(subscription),
-        );
+        await this.release(subscription);
       }
     }
   }
 
   private drain() {
     if (!this.subscription) {
+      this.history = undefined;
       boots.delete(this.client);
     }
     if (this.draining) {
@@ -314,7 +337,7 @@ export class EarlyGateway {
     }
   }
 
-  private retire() {
+  retire() {
     this.active = false;
     this.closed = undefined;
     clearTimeout(this.timeout);
@@ -325,9 +348,14 @@ export class EarlyGateway {
   private clearBuffer() {
     this.events = [];
     this.bytes = 0;
+    this.history = undefined;
     this.subscription = undefined;
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
+}
+
+export function getEarlyGateway(client: GatewayBrowserClient | null) {
+  return client ? boots.get(client) : undefined;
 }
 
 export function takeEarlyGatewaySubscription(

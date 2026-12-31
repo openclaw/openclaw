@@ -108,13 +108,14 @@ it.each([
   "changed cursor",
   "split before claim",
   "disconnect before claim",
+  "replacement before claim",
 ])("streams the other pane during handoff (%s)", async (order) => {
   const otherFirst = order !== "opening reply first";
   const changed = order === "changed cursor";
   const connection = await handshake();
   const { socket } = connection;
   const initial = await acceptHello(connection);
-  const { gateway, emitEvent } = createGatewayHarness(boot.client);
+  const { gateway, emitEvent, publish } = createGatewayHarness(boot.client);
   const received: unknown[] = [];
   gateway.subscribeEvents((event) => received.push(event.payload));
   expect(boot.adopt({ ...options, onEvent: emitEvent })).toBe(boot.client);
@@ -163,8 +164,15 @@ it.each([
   socket.emitMessage({ type: "event", event: "chat", payload: final });
   expect(received).toEqual([delta, final]);
   expect(socket.lastClose).toBeNull();
-  if (order === "disconnect before claim") {
-    socket.emitClose(1006, "restart");
+  if (order === "disconnect before claim" || order === "replacement before claim") {
+    if (order === "replacement before claim") {
+      socket.emitMessage(firstReply);
+      await vi.advanceTimersByTimeAsync(0);
+      boot.client.stop();
+      publish(false, null);
+    } else {
+      socket.emitClose(1006, "restart");
+    }
     expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
     return;
   }

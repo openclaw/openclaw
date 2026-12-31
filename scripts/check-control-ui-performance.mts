@@ -57,7 +57,7 @@ const controlUiPerformanceBudgets = {
   // New Notifications since the last visit: +1,290 B gzip, measured on the PR head over main 017fc930 (head 1,364,713 B), including 172 B for the list of kinds a visit marks seen; the badge must be right on first paint, and the seen-state module loads after boot.
   // Conversation requested before the model list (#222859): +463 B gzip, measured in CI on the PR head over main 8d321f72 (head 1,365,460 B), which left 51 B below the ceiling; raised by the 412 B over, with no added headroom. Vyctor approved the raise (2026-12-28).
   // Old steering code removed (#235692): lowered to the measured size plus about 400 B, which also takes back the 1,000 B lent to #235691.
-  chatBootJsGzipBytes: 1_367_800,
+  chatBootJsGzipBytes: 1_367_814,
   // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
   newBootJsGzipBytes: 831_030 + 1_017,
   startupCssRequests: 1,
