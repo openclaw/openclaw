@@ -43,31 +43,33 @@ import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 const log = createSubsystemLogger("sandbox-workspace");
 const REUSABLE_INPUT_DIRECTORIES = 4;
 
-async function findStagedInput(params: {
+async function readStagedInput(params: {
   root: Root;
-  paths: string[];
+  stagedPath: string;
   size: number;
   digest: string;
   signal?: AbortSignal;
-}): Promise<string | undefined> {
-  const { root, size, digest, signal } = params;
-  for (const stagedPath of params.paths) {
-    try {
-      await using staged = await root.open(stagedPath, {
-        symlinks: "reject",
-        hardlinks: "reject",
-      });
-      if (
-        staged.stat.size === size &&
-        (await sha256File(staged.handle, { maxBytes: size, signal })).digest === digest
-      ) {
-        return stagedPath;
-      }
-    } catch {
-      signal?.throwIfAborted();
-    }
+}): Promise<"missing" | "intact" | "changed"> {
+  const { root, stagedPath, size, digest, signal } = params;
+  try {
+    await using staged = await root.open(stagedPath, { symlinks: "reject", hardlinks: "reject" });
+    const intact =
+      staged.stat.size === size &&
+      (await sha256File(staged.handle, { maxBytes: size, signal })).digest === digest;
+    return intact ? "intact" : "changed";
+  } catch (error) {
+    signal?.throwIfAborted();
+    return error instanceof FsSafeError && error.code === "not-found" ? "missing" : "changed";
   }
-  return undefined;
+}
+
+function isUnusableStagedInput(error: unknown): boolean {
+  const cause = error instanceof FsSafeError ? error.cause : error;
+  return (
+    (error instanceof FsSafeError && error.code === "already-exists") ||
+    hasErrnoCode(cause, "EACCES") ||
+    hasErrnoCode(cause, "EPERM")
+  );
 }
 
 async function removeLegacyState(
@@ -314,7 +316,7 @@ export async function executeWorkspaceFilesystemOperation(
         break;
       }
       case "stage-input": {
-        const { sourcePath, destination, prepareDirectory, reuseKey, maxBytes } = operation;
+        const { sourcePath, destination, prepareDirectory, reuse, maxBytes } = operation;
         let size: number;
         let digest: string | undefined;
         {
@@ -326,7 +328,7 @@ export async function executeWorkspaceFilesystemOperation(
               `file exceeds limit of ${maxBytes} bytes (got ${size})`,
             );
           }
-          if (reuseKey) {
+          if (reuse) {
             ({ digest } = await sha256File(source.handle, { maxBytes, signal }));
           }
         }
@@ -342,13 +344,11 @@ export async function executeWorkspaceFilesystemOperation(
           created = true;
           stagedPath = target;
         };
-        if (digest) {
-          const name = path.posix.basename(destination);
-          // Sibling names are deterministic so a retry finds the fallback an earlier one made.
+        if (reuse && digest) {
           for (let attempt = 0; attempt < REUSABLE_INPUT_DIRECTORIES && !stagedPath; attempt += 1) {
             const directory = stagedInputDirectory(
               createHash("sha256")
-                .update(JSON.stringify([reuseKey, attempt]))
+                .update(JSON.stringify([reuse.key, attempt]))
                 .digest("hex"),
             );
             const owned = await ensureStagedInputDirectory(root, directory, signal).then(
@@ -359,19 +359,24 @@ export async function executeWorkspaceFilesystemOperation(
             if (!owned) {
               continue;
             }
-            const paths = (await root.list(directory))
-              .filter((entry) => entry !== ".gitignore")
-              .map((entry) => `${directory}/${entry}`);
-            stagedPath = await findStagedInput({ root, paths, size, digest, signal });
-            // An entry that no longer matches was edited or replaced; leave its directory alone.
-            if (stagedPath || paths.length > 0) {
-              continue;
-            }
-            try {
-              await copyTo(`${directory}/${name}`);
-            } catch (error) {
-              if (!(error instanceof FsSafeError && error.code === "already-exists")) {
-                throw error;
+            const candidate = `${directory}/${reuse.fileName}`;
+            const state = await readStagedInput({
+              root,
+              stagedPath: candidate,
+              size,
+              digest,
+              signal,
+            });
+            if (state === "intact") {
+              stagedPath = candidate;
+            } else if (state === "missing") {
+              try {
+                await copyTo(candidate);
+              } catch (error) {
+                signal?.throwIfAborted();
+                if (!isUnusableStagedInput(error)) {
+                  throw error;
+                }
               }
             }
           }

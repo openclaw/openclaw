@@ -39,13 +39,19 @@ import {
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
-import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media/store.js";
+import {
+  allocateHostInputRoot,
+  extractOriginalFilename,
+  getMediaDir,
+  saveMediaBuffer,
+} from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../templating.js";
 
 const SCP_STDERR_TAIL_CHARS = 16_384;
+const UNNAMED_UPLOAD = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
@@ -209,8 +215,6 @@ async function stageSandboxMediaIntoWorkspace(
     return EMPTY_STAGE_RESULT;
   }
 
-  // Only a redelivery of one message may share a writable copy, so an edit stays with its turn.
-  // MessageSid can be a process-local short id; prefer the full one where a channel has both.
   const messageId =
     normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid);
   const reuseScope =
@@ -284,7 +288,10 @@ async function stageSandboxMediaIntoWorkspace(
             sourcePath,
             destination: relativeDest,
             prepareDirectory: stagingReady ? undefined : inputDirectory,
-            reuseKey: reuseScope && JSON.stringify([...reuseScope, entry.index]),
+            reuse: reuseScope && {
+              key: JSON.stringify([...reuseScope, entry.index]),
+              fileName: reusableStagedFileName(source, entry.index),
+            },
             maxBytes: streamedStagingMaxBytes,
           },
           { filesystem, assertHost: assertCurrent },
@@ -611,6 +618,12 @@ async function isAllowedSourcePath(params: {
     logVerbose(`Blocking attempt to stage media from outside media directory: ${params.source}`);
     return false;
   }
+}
+
+function reusableStagedFileName(source: string, slot: number): string {
+  const { name, ext } = path.parse(extractOriginalFilename(source));
+  const original = UNNAMED_UPLOAD.test(name) ? "attachment" : name;
+  return stagedInputFileName(`${original}${slot > 0 ? `-${slot + 1}` : ""}${ext}`);
 }
 
 function allocateStagedFileName(source: string, usedNames: Set<string>): string {

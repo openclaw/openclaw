@@ -26,7 +26,6 @@ async function createWorkspace(home: string) {
     await fs.writeFile(source, bytes);
     return { path: source, contentType: "video/mp4", kind: "video" };
   };
-  // Calls describe redeliveries of one inbound message unless `message` says otherwise.
   const stage = async (
     media: MediaFact[],
     message: Partial<MsgContext> = {},
@@ -78,7 +77,9 @@ it.for(["clip", ""])(
     for (let attempt = 0; attempt < 5; attempt += 1) {
       paths.add(await workspace.deliver({}, name));
     }
-    expect(paths.size).toBe(1);
+    expect([...paths].map((file) => path.basename(file))).toEqual([
+      name ? "input-clip.mp4" : "input-attachment.mp4",
+    ]);
     expect(await workspace.copies()).toHaveLength(1);
     expect(await read([...paths][0]!)).toBe(CLIP);
   },
@@ -189,6 +190,35 @@ it.for(["edited", "truncated", "deleted", "linked", "unmarked", "unowned"] as co
     if (change === "edited") {
       expect(await read(original!)).toBe(edited);
     }
+  },
+);
+
+it("never hands out another file the agent keeps beside the copy", async ({ workspace }) => {
+  const original = await workspace.deliver();
+  const backup = path.join(path.dirname(original), "backup.mp4");
+  await fs.rename(original, backup);
+  const redelivered = await workspace.deliver();
+  expect(redelivered).toBe(original);
+  await fs.writeFile(redelivered, "edited");
+  expect(await read(backup)).toBe(CLIP);
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).for([0o500, 0o300, 0o100, 0])(
+  "keeps delivering when the staged directory loses access: %o",
+  async (mode, { workspace }) => {
+    const original = await workspace.deliver();
+    const directory = path.dirname(original);
+    await fs.rm(original);
+    await fs.chmod(directory, mode);
+    try {
+      const replacement = await workspace.deliver();
+      expect(replacement).not.toBe(original);
+      expect(await read(replacement)).toBe(CLIP);
+      expect(await workspace.deliver()).toBe(replacement);
+    } finally {
+      await fs.chmod(directory, 0o700);
+    }
+    expect(await workspace.copies()).toHaveLength(1);
   },
 );
 
