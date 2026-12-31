@@ -582,7 +582,7 @@ export async function streamAgentResponse(
           source: AssistantMessage,
           delivery?: "prefix" | "progress",
         ) => {
-          const fragment: AssistantMessage =
+          let fragment: AssistantMessage =
             delivery &&
             source.content.some((block) => block.type === "toolCall") &&
             source.content.some((block) => block.type === "text")
@@ -592,6 +592,16 @@ export async function streamAgentResponse(
                   ...(source.stopReason === "stop" ? { endTurn: false } : {}),
                 }
               : source;
+          if (
+            isPendingSplitAnswer(fragment) &&
+            !("display" in fragment) &&
+            !("openclawDisplayContent" in fragment) &&
+            fragment.content.some((block) => block.type === "text")
+          ) {
+            fragment = Object.assign({}, fragment, {
+              openclawDisplayContent: splitReplyDisplayContent(fragment.content, "commentary"),
+            });
+          }
           let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
             const index = await startFragment(message);
@@ -966,17 +976,6 @@ export async function streamAgentResponse(
             };
           }
           const settleReply = (message: AssistantMessage & { display?: boolean }) => {
-            if (
-              message.openclawSplitAnswer &&
-              message.endTurn === false &&
-              message.display === undefined &&
-              !("openclawDisplayContent" in message)
-            ) {
-              return {
-                ...message,
-                openclawDisplayContent: splitReplyDisplayContent(message.content, "commentary"),
-              };
-            }
             if (
               !projection ||
               message.endTurn === false ||

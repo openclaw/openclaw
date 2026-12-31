@@ -39,17 +39,24 @@ export function splitReplyDisplayContent(
   phase: "commentary" | "final_answer",
 ) {
   return content.map((block) => {
-    if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
+    if (block.type !== "text") {
       return block;
     }
-    const signature = parseOpenAIResponsesTextSignature(block.textSignature);
+    const narration = readAnthropicProgressUpdateSignature(block.textSignature);
+    const signature = narration
+      ? undefined
+      : parseOpenAIResponsesTextSignature(block.textSignature);
     if (signature?.phase === "commentary") {
       return block;
     }
     return {
       type: "text" as const,
       text: block.text,
-      textSignature: JSON.stringify({ v: 1, id: signature?.id, phase }),
+      textSignature: JSON.stringify({
+        v: 1,
+        id: signature?.id,
+        phase: narration ? "commentary" : phase,
+      }),
     };
   });
 }

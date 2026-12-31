@@ -3,8 +3,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import {
   captureAgent,
+  makeAssistantMessage,
   makeCall,
   makeTool,
+  reply,
 } from "../../../agent-core/src/agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy } from "../../../agent-core/src/internal-hooks.js";
 import { getAiTransportHost } from "../host.js";
@@ -37,6 +39,11 @@ function signedAs(kind: string): string {
 const update = "Os sete PRs já estão na main.";
 const updateSignature = signedAs("narration");
 const reasoningSignature = signedAs("thinking");
+const displayUpdate = {
+  type: "text",
+  text: update,
+  textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+};
 const shownUpdate = {
   type: "text" as const,
   text: update,
@@ -155,6 +162,42 @@ describe("Anthropic progress updates", () => {
       openclawSplitAnswer: true,
       content: [expect.objectContaining({ id: "toolu_denied" }), shownUpdate],
     });
+    expect(stored).toHaveProperty("openclawDisplayContent", [
+      makeCall("read", "toolu_denied"),
+      displayUpdate,
+    ]);
+  });
+
+  it("stores signed progress as commentary during a hosted search pause and before a lookup", async () => {
+    const model = makeAnthropicTransportModel();
+    const terminal = { ...makeAssistantMessage([shownUpdate]), endTurn: false };
+    const lookup = makeCall("lookup", "toolu_lookup");
+    const confirmed = { type: "text" as const, text: "Confirmed." };
+    const responses = [
+      terminal,
+      makeAssistantMessage([shownUpdate, lookup]),
+      makeAssistantMessage([confirmed]),
+    ];
+    const { agent, requests } = captureAgent([makeTool("lookup")], {
+      initialState: { model },
+      streamFn: () => {
+        const next = responses.shift();
+        if (!next) {
+          throw new Error("Unexpected provider request");
+        }
+        return reply(next);
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Check.");
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.at(-1)).toMatchObject({ content: [shownUpdate], endTurn: false });
+    expect(requests[2]?.at(-2)).toMatchObject({ content: [shownUpdate, lookup] });
+    expect(agent.state.messages.filter((row) => row.role === "assistant")).toMatchObject([
+      { content: [shownUpdate], openclawDisplayContent: [displayUpdate] },
+      { content: [shownUpdate, lookup], openclawDisplayContent: [displayUpdate, lookup] },
+      { content: [confirmed] },
+    ]);
   });
 
   it("returns a shown progress update to Anthropic as its signed thinking block", async () => {
