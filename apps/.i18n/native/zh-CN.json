@@ -2879,6 +2879,7 @@
     "native.apple.3d91de55ac46969e": "被技能允许列表阻止。",
     "native.apple.3daa9d32e2ab1652": "启动时自动连接",
     "native.apple.3dcede2497f8ebb1": "切换到前置摄像头",
+    "native.apple.3dda6bca69adb7ac": "无法保存 API 密钥。请重试。",
     "native.apple.3de95899b3297585": "无效的 Watch 消息提交时间。",
     "native.apple.3df72eeef2997669": "启用 Gateway TLS, 或在手动设置中输入你的 Tailscale Serve HTTPS 主机。仅对可信的专用局域网地址使用未加密连接。",
     "native.apple.3dfd01a0e7106a37": "停用 %@？",

@@ -2872,6 +2872,7 @@
     "native.apple.3d91de55ac46969e": "スキルの許可リストによりブロックされています。",
     "native.apple.3daa9d32e2ab1652": "起動時に自動接続",
     "native.apple.3dcede2497f8ebb1": "前面カメラに切り替え",
+    "native.apple.3dda6bca69adb7ac": "API キーを保存できませんでした。もう一度お試しください。",
     "native.apple.3de95899b3297585": "無効なWatchメッセージ送信時刻。",
     "native.apple.3df72eeef2997669": "Gateway TLSを有効にするか、手動設定でTailscale ServeのHTTPSホストを入力してください。 暗号化なしの接続は、信頼できるプライベートLANアドレスでのみ使用してください。",
     "native.apple.3dfd01a0e7106a37": "%@を無効にしますか？",
