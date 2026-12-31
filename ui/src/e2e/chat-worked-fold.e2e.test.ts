@@ -1293,4 +1293,613 @@ suite.define(() => {
       expect(expandedText).toContain("notes-again.md");
       await captureProof(page, "untagged-stopped-reasoning-expanded");
     }));
+
+  it("keeps same-run capped follow-ups beside an earlier completed fold", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-capped-followup";
+      const now = Date.now();
+      const started = now - 12_000;
+      let seq = 0;
+      const row = (role: string, content: unknown, extra: Record<string, unknown> = {}) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra as {
+          __openclaw?: Record<string, unknown>;
+        };
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + seq * 1_000,
+          __openclaw: { id: `capped-seq-${seq}`, seq, ...metadata },
+        };
+      };
+      const omitted = [{ type: "text", text: "[chat.history omitted: message too large]" }];
+      const messages = [
+        row("user", "Read the notes."),
+        row("assistant", [{ type: "toolCall", id: "read-notes", name: "read" }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "toolUse",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("toolResult", [{ type: "text", text: "notes loaded" }], {
+          toolCallId: "read-notes",
+          toolName: "read",
+          isError: false,
+          runId: "done-run",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("assistant", [{ type: "text", text: "First answer." }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "stop",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("assistant", omitted, {
+          ...provider,
+          runId: "done-run",
+          __openclaw: { id: "capped-one", truncated: true, reason: "oversized", runId: "done-run" },
+        }),
+        row("assistant", omitted, {
+          ...provider,
+          runId: "done-run",
+          __openclaw: { id: "capped-two", truncated: true, reason: "oversized", runId: "done-run" },
+        }),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-capped-followup",
+            label: "Capped follow-up",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: {
+          "chat.history": prepareChatHistoryFixture(messages),
+          "chat.message.get": { ok: false, unavailableReason: "oversized" },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("First answer.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").textContent())
+        .not.toContain("omitted");
+      await captureProof(page, "capped-follow-up");
+    }));
+
+  it.each([
+    {
+      name: "prompt",
+      messages: (
+        row: (role: string, content: unknown, extra?: Record<string, unknown>) => unknown,
+      ) => [
+        row("user", [{ type: "text", text: "[chat.history omitted: message too large]" }], {
+          __openclaw: { id: "oversized-prompt", truncated: true, reason: "oversized" },
+        }),
+        row("assistant", [{ type: "toolCall", id: "read-notes", name: "read" }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "toolUse",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("toolResult", [{ type: "text", text: "notes loaded" }], {
+          toolCallId: "read-notes",
+          toolName: "read",
+          isError: false,
+          runId: "done-run",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("assistant", [{ type: "text", text: "The notes are checked." }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "stop",
+          __openclaw: { runId: "done-run" },
+        }),
+      ],
+      proof: "oversized-prompt",
+    },
+    {
+      name: "tool row",
+      messages: (
+        row: (role: string, content: unknown, extra?: Record<string, unknown>) => unknown,
+      ) => [
+        row("user", "Read the notes."),
+        row("assistant", [{ type: "toolCall", id: "read-notes", name: "read" }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "toolUse",
+          __openclaw: { runId: "done-run" },
+        }),
+        row("toolResult", [{ type: "text", text: "[chat.history omitted: message too large]" }], {
+          toolCallId: "read-notes",
+          toolName: "read",
+          isError: false,
+          runId: "done-run",
+          __openclaw: {
+            id: "oversized-tool",
+            truncated: true,
+            reason: "oversized",
+            runId: "done-run",
+          },
+        }),
+        row("assistant", [{ type: "text", text: "The notes are checked." }], {
+          ...provider,
+          runId: "done-run",
+          stopReason: "stop",
+          __openclaw: { runId: "done-run" },
+        }),
+      ],
+      proof: "oversized-tool-row",
+    },
+  ])("folds completed work in a turn with an oversized $name", ({ messages: build, proof }) =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = `agent:main:dashboard:worked-fold-${proof}`;
+      const now = Date.now();
+      let seq = 0;
+      const row = (role: string, content: unknown, extra: Record<string, unknown> = {}) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra as {
+          __openclaw?: Record<string, unknown>;
+        };
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: now - 10_000 + seq * 1_000,
+          __openclaw: { id: `oversized-seq-${seq}`, seq, ...metadata },
+        };
+      };
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: proof,
+            label: `Oversized ${proof}`,
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: {
+          "chat.history": prepareChatHistoryFixture(build(row) as Record<string, unknown>[]),
+          "chat.message.get": { ok: false, unavailableReason: "oversized" },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("The notes are checked.", { exact: true }).waitFor();
+      await expect.poll(() => thread.locator(".chat-work-group > button").count()).toBe(1);
+      await captureProof(page, proof);
+    }),
+  );
+
+  it("keeps a recovered stopped oversized reply inline before and after recovery", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-recovered-stopped";
+      const messageId = "stopped-capped";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Read the notes.",
+          timestamp: now - 5_000,
+          __openclaw: { id: "stopped-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "toolCall", id: "read-notes", name: "read" }],
+          timestamp: now - 4_500,
+          stopReason: "toolUse",
+          runId: "stopped-run",
+          __openclaw: { id: "stopped-read", seq: 2, runId: "stopped-run" },
+        },
+        {
+          role: "toolResult",
+          content: [{ type: "text", text: "notes loaded" }],
+          timestamp: now - 4_000,
+          toolCallId: "read-notes",
+          toolName: "read",
+          isError: false,
+          runId: "stopped-run",
+          __openclaw: { id: "stopped-result", seq: 3, runId: "stopped-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          timestamp: now - 3_000,
+          runId: "stopped-run",
+          __openclaw: {
+            id: messageId,
+            seq: 4,
+            runId: "stopped-run",
+            truncated: true,
+            reason: "oversized",
+          },
+        },
+      ];
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-recovered-stopped",
+            label: "Recovered stopped reply",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        deferredMethods: ["chat.message.get"],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await gateway.waitForRequest("chat.message.get");
+      await expect.poll(() => thread.locator(".chat-work-group").count()).toBe(0);
+      await captureProof(page, "recovered-stopped-before");
+      await gateway.resolveDeferred("chat.message.get", {
+        ok: true,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Recovered reasoning." },
+            { type: "text", text: "I started checking the frozen notes." },
+          ],
+          stopReason: "aborted",
+          openclawAbort: { aborted: true },
+          __openclaw: { id: messageId },
+        },
+      });
+      await thread.getByText("I started checking the frozen notes.", { exact: true }).waitFor();
+      await expect.poll(() => thread.locator(".chat-work-group").count()).toBe(0);
+      await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(1);
+      await captureProof(page, "recovered-stopped-after");
+    }));
+
+  it("keeps a thinking-only follow-up read inline after an earlier completed answer", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-thinking-followup";
+      const messageId = "thinking-followup";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Check the notes twice.",
+          timestamp: now - 7_000,
+          __openclaw: { id: "thinking-followup-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "toolCall", id: "read-first", name: "read" }],
+          timestamp: now - 6_000,
+          stopReason: "toolUse",
+          runId: "done-run",
+          __openclaw: { id: "read-first", seq: 2, runId: "done-run" },
+        },
+        {
+          role: "toolResult",
+          content: [{ type: "text", text: "first notes loaded" }],
+          timestamp: now - 5_500,
+          toolCallId: "read-first",
+          toolName: "read",
+          isError: false,
+          runId: "done-run",
+          __openclaw: { id: "first-result", seq: 3, runId: "done-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "First answer." }],
+          timestamp: now - 5_000,
+          stopReason: "stop",
+          runId: "done-run",
+          __openclaw: { id: "first-answer", seq: 4, runId: "done-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "toolCall", id: "read-second", name: "read", arguments: { path: "second.md" } },
+          ],
+          timestamp: now - 4_000,
+          stopReason: "toolUse",
+          runId: "done-run",
+          __openclaw: { id: "read-second", seq: 5, runId: "done-run" },
+        },
+        {
+          role: "toolResult",
+          content: [{ type: "text", text: "second notes loaded" }],
+          timestamp: now - 3_500,
+          toolCallId: "read-second",
+          toolName: "read",
+          isError: false,
+          runId: "done-run",
+          __openclaw: { id: "second-result", seq: 6, runId: "done-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          timestamp: now - 3_000,
+          runId: "done-run",
+          __openclaw: {
+            id: messageId,
+            seq: 7,
+            runId: "done-run",
+            truncated: true,
+            reason: "oversized",
+          },
+        },
+      ];
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-thinking-followup",
+            label: "Thinking-only follow-up",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        deferredMethods: ["chat.message.get"],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await gateway.waitForRequest("chat.message.get");
+      await gateway.resolveDeferred("chat.message.get", {
+        ok: true,
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Follow-up thinking." }],
+          stopReason: "stop",
+          __openclaw: { id: messageId },
+        },
+      });
+      await thread.getByText("First answer.", { exact: true }).waitFor();
+      await expect.poll(() => thread.locator(".chat-work-group > button").count()).toBe(1);
+      const followUp = thread.locator(".chat-tool-row").filter({ hasText: "second.md" });
+      await expect.poll(() => followUp.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").textContent())
+        .not.toContain("second.md");
+      await captureProof(page, "thinking-only-followup");
+    }));
+
+  it.each([
+    {
+      kind: "commentary",
+      resolved: {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "Recovered commentary.",
+            textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+          },
+          {
+            type: "toolCall",
+            id: "recovered-read-commentary",
+            name: "read",
+            arguments: { path: "recovered.md" },
+          },
+        ],
+        stopReason: "toolUse",
+      },
+      waitFor: "Recovered commentary.",
+      toolRows: 1,
+    },
+    {
+      kind: "tool-use",
+      resolved: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "recovered-read", name: "read" }],
+        stopReason: "toolUse",
+      },
+      waitFor: null,
+      toolRows: 1,
+    },
+    {
+      kind: "thinking-only",
+      resolved: {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "Recovered thinking." }],
+        stopReason: "stop",
+      },
+      waitFor: null,
+      toolRows: 0,
+    },
+  ])(
+    "leaves an unanswered turn inline when a recovered row is $kind",
+    ({ kind, resolved, waitFor, toolRows }) =>
+      suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+        const sessionKey = `agent:main:dashboard:worked-fold-unanswered-${kind}`;
+        const messageId = `unanswered-${kind}`;
+        const now = Date.now();
+        const messages = [
+          {
+            role: "user",
+            content: "Recover this reply.",
+            timestamp: now - 5_000,
+            __openclaw: { id: `unanswered-prompt-${kind}`, seq: 1 },
+          },
+          {
+            role: "assistant",
+            ...provider,
+            content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+            timestamp: now - 4_000,
+            __openclaw: { id: messageId, seq: 2, truncated: true, reason: "oversized" },
+          },
+        ];
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessionInfo: { reasoningLevel: "on" },
+          sessions: [
+            {
+              key: sessionKey,
+              sessionId: `worked-fold-unanswered-${kind}`,
+              label: `Unanswered ${kind}`,
+              kind: "direct",
+              status: "done",
+              hasActiveRun: false,
+              contextTokens: 40000,
+              totalTokens: 12000,
+              updatedAt: now,
+              model: provider.model,
+              modelProvider: provider.provider,
+              reasoningLevel: "on",
+            },
+          ],
+          deferredMethods: ["chat.message.get"],
+          methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const thread = page.locator(".chat-thread");
+        await gateway.waitForRequest("chat.message.get");
+        await gateway.resolveDeferred("chat.message.get", {
+          ok: true,
+          message: { ...resolved, __openclaw: { id: messageId } },
+        });
+        if (waitFor) {
+          await thread.getByText(waitFor, { exact: true }).waitFor();
+        }
+        await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(toolRows);
+        await expect.poll(() => thread.locator(".chat-work-group").count()).toBe(0);
+        await captureProof(page, `unanswered-recovered-${kind}`);
+      }),
+  );
+
+  it("keeps a same-run Sign in card visible with tools hidden", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-hidden-connect";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Check the release checklist.",
+          timestamp: now - 6_000,
+          __openclaw: { id: "hidden-connect-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "toolCall", id: "read-checklist", name: "read" }],
+          timestamp: now - 5_000,
+          stopReason: "toolUse",
+          runId: "work-run",
+          __openclaw: { id: "hidden-connect-read", seq: 2, runId: "work-run" },
+        },
+        {
+          role: "toolResult",
+          content: [{ type: "text", text: "checklist.md loaded" }],
+          timestamp: now - 4_500,
+          toolCallId: "read-checklist",
+          toolName: "read",
+          isError: false,
+          runId: "work-run",
+          __openclaw: { id: "hidden-connect-result", seq: 3, runId: "work-run" },
+        },
+        {
+          role: "toolResult",
+          content: [{ type: "text", text: "Sign-in required." }],
+          timestamp: now - 4_000,
+          toolCallId: "fieldnotes",
+          toolName: "fieldnotes__list_items",
+          isError: true,
+          details: {
+            mcpConnect: {
+              serverName: "Fieldnotes",
+              authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
+            },
+          },
+          runId: "work-run",
+          __openclaw: { id: "hidden-connect-card", seq: 4, runId: "work-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "Sign in to continue." }],
+          timestamp: now - 3_000,
+          stopReason: "stop",
+          runId: "work-run",
+          __openclaw: { id: "hidden-connect-answer", seq: 5, runId: "work-run" },
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-hidden-connect",
+            label: "Hidden tools connect",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Sign in to continue.", { exact: true }).waitFor();
+      const trigger = page.getByRole("button", { name: /^Actions for / });
+      await trigger.click();
+      await page.getByRole("menuitem", { name: "View", exact: true }).click();
+      await page.getByRole("menuitemcheckbox", { name: "Tool calls", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      const connect = thread.getByRole("region", { name: "Sign in to Fieldnotes" });
+      await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(0);
+      await expect.poll(() => connect.count()).toBe(1);
+      await expect.poll(() => connect.first().isVisible()).toBe(true);
+      await captureProof(page, "hidden-tools-connect");
+    }));
 });
