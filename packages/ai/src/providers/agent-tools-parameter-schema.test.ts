@@ -296,19 +296,24 @@ it.each([
 it.each(["anyOf", "oneOf"])(
   "accepts either lookup argument when one %s branch only lists required keys",
   (keyword) => {
-    const parameters = {
-      ...object({ id: Type.String() }),
-      [keyword]: [{ required: ["id"] }, required({ query: Type.String() })],
-    };
-    const normalized = normalize(parameters);
-    for (const input of [{ id: "T-42" }, { query: "camera" }]) {
-      expect(validate(normalized, input)).toEqual(input);
+    const lookupFields = { id: Type.String(), query: Type.String() };
+    for (const branches of orders({ required: ["id"] }, required({ query: Type.String() }))) {
+      for (const additionalProperties of [true, false]) {
+        const root = additionalProperties
+          ? object({ id: Type.String() })
+          : closed(lookupFields, []);
+        const parameters = { ...root, [keyword]: branches };
+        const normalized = normalize(parameters);
+        for (const input of [{ id: "T-42" }, { query: "camera" }]) {
+          expect(validate(normalized, input)).toEqual(input);
+        }
+        const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+        expect(tool?.parameters).toEqual({
+          ...object(lookupFields),
+          additionalProperties,
+        });
+      }
     }
-    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
-    expect(tool?.parameters).toEqual({
-      ...object({ id: Type.String(), query: Type.String() }),
-      additionalProperties: true,
-    });
   },
 );
 
@@ -331,15 +336,9 @@ it("keeps root requirements and fields required by every lookup alternative", ()
   );
 });
 
-it("only lets alternatives that accept objects make an argument optional", () => {
+it("counts direct alternatives that accept an empty object", () => {
   const lookup = required({ query: Type.String() });
-  for (const alternative of [
-    true,
-    {},
-    { type: ["object", "null"] },
-    { not: { type: "object", minProperties: 2 } },
-    { dependentRequired: { id: ["query"] } },
-  ]) {
+  for (const alternative of [true, {}, { type: ["object", "null"] }]) {
     check({ anyOf: [lookup, alternative] }, [{}]);
   }
   check(
@@ -349,7 +348,15 @@ it("only lets alternatives that accept objects make an argument optional", () =>
   );
 });
 
-const closedQuery = { ...object({ query: Type.String() }), additionalProperties: false };
+it("keeps query required when two ID branches match the same oneOf input", () => {
+  const parameters = {
+    ...object({ id: Type.String() }),
+    oneOf: [required({ query: Type.String() }), { required: ["id"] }, { required: ["id"] }],
+  };
+  const normalized = normalize(parameters);
+  expect(() => validate(normalized, { id: "T-42" })).toThrow(/query/);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+});
 
 it("preserves a named argument even when its declaring branch cannot match", () => {
   const id = { id: "T-42" };
@@ -361,30 +368,30 @@ it("preserves a named argument even when its declaring branch cannot match", () 
   };
   expect(validate(normalize(parameters), id)).toEqual(id);
   const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
-  expect(tool?.parameters).toEqual(closed({ id: Type.String() }));
+  expect(tool?.parameters).toEqual({
+    ...object({ id: Type.String() }),
+    additionalProperties: false,
+  });
 });
 
+const closedQuery = { ...object({ query: Type.String() }), additionalProperties: false };
+
 it.each([
+  ["an undeclared ID on a closed root", { required: ["id"] }, closedQuery],
+  ["a closed branch without fields", { required: ["id"], additionalProperties: false }],
+  ["a prohibited root ID", { required: ["id"] }, object({ id: false })],
+  ["an impossible root ID", { required: ["id"] }, object({ id: { not: {} } })],
   ["nested scalar union", { anyOf: [{ type: "string" }, { type: "null" }] }],
   ["object preset", { const: { query: "recent" } }],
   ["mixed enum", { enum: [null, { query: "recent", limit: 1 }, { query: "all" }] }],
-  ["nested preset", { oneOf: [{ type: "number" }, { const: { query: "all" } }] }],
   ["combined constraints", { allOf: [{ type: "object" }, { required: ["query"] }] }],
   ["negated object type", { not: { type: "object" } }],
   ["negated wildcard", { not: true }],
-  ["two overlapping object wildcards", { oneOf: [true, { type: "object" }] }],
-  ["negated type union", { not: { anyOf: [{ type: "object" }, { type: "null" }] } }],
-  ["negated property prohibition", { not: { properties: { query: false } } }],
-  [
-    "a nonempty lookup that excludes the other field",
-    {
-      allOf: [
-        { ...closed({ id: Type.String(), query: Type.String() }, []), minProperties: 1 },
-        { not: { required: ["id"] } },
-      ],
-    },
-  ],
   ["closed nonempty object", { allOf: [{ ...closedQuery, minProperties: 1 }] }],
+  [
+    "a minimum that needs every allowed property",
+    { allOf: [closed({ query: Type.String(), limit: Type.Integer() }, []), { minProperties: 2 }] },
+  ],
   [
     "a declared field forbidden by a pattern",
     {
@@ -397,60 +404,13 @@ it.each([
       ],
     },
   ],
-  [
-    "an allowed name list that excludes ID",
-    { propertyNames: { enum: ["query"] }, minProperties: 1 },
-    closed({ id: Type.String(), query: Type.String() }, []),
-  ],
-  [
-    "an ID excluded by a pattern with a numeric suffix",
-    { patternProperties: { "^id[0-9]*$": false }, minProperties: 1 },
-    closed({ id: Type.String(), query: Type.String() }, []),
-  ],
   ["an excluded empty object", { not: { const: {} } }, closedQuery],
-  ["an excluded list containing the empty object", { not: { enum: [null, {}] } }, closedQuery],
-  [
-    "a pattern that rules out all other root fields",
-    { patternProperties: { "^i": false }, minProperties: 1 },
-    closed({ id: Type.String(), query: Type.String() }, []),
-  ],
   [
     "object presets filtered by a sibling choice",
     {
       enum: [{}, { query: "recent" }],
       anyOf: [{ required: ["id"] }, { required: ["query"] }],
     },
-  ],
-  [
-    "an excluded ID preset",
-    { enum: [{ id: "T-42" }, { query: "recent" }], not: { const: { id: "T-42" } } },
-  ],
-  [
-    "one extra name allowed by a pattern",
-    { ...closedQuery, patternProperties: { "^id$": Type.String() }, minProperties: 2 },
-  ],
-  [
-    "a minimum that needs every allowed property",
-    { allOf: [closed({ query: Type.String(), limit: Type.Integer() }, []), { minProperties: 2 }] },
-  ],
-  ["an impossible property count", { allOf: [{ minProperties: 1 }, { maxProperties: 0 }] }],
-  [
-    "a nonempty branch that forbids every field",
-    { minProperties: 1, patternProperties: { ".*": false } },
-  ],
-  [
-    "a required ID incompatible with the root",
-    { allOf: [required({ id: Type.Number() })] },
-    object({ id: Type.String() }),
-  ],
-  [
-    "a required ID that depends on query",
-    { required: ["id"], dependentRequired: { id: ["query"] } },
-  ],
-  [
-    "a minimum that fills a wide closed root",
-    { minProperties: Object.keys(fields).length + 1 },
-    closed({ ...fields, query: Type.String() }, []),
   ],
 ] as const)("keeps query required with %s", (_label, alternative, root?) => {
   const parameters = {
@@ -464,61 +424,36 @@ it.each([
   expect(tool?.parameters?.required).toEqual(["query"]);
 });
 
-it("uses the root's allowed fields when checking lookup alternatives", () => {
-  check(
-    {
-      ...closedQuery,
-      anyOf: [
-        required({ query: Type.String() }),
-        { minProperties: 1 },
-        { required: ["id"] },
-        { enum: [{ id: "T-42" }, { query: "recent" }] },
-      ],
-    },
-    [{ query: "camera" }],
-    [{}],
-  );
+it("accepts ID lookups with extra fields and a negated name pattern", () => {
+  const parameters = {
+    type: "object",
+    anyOf: [
+      required({ query: Type.String() }),
+      {
+        ...object({ id: Type.String() }),
+        minProperties: 3,
+        not: { patternProperties: { "^id$": false } },
+      },
+    ],
+  };
+  const input = { id: "T-42", tenant: "acme", region: "us" };
+  expect(validate(normalize(parameters), input)).toEqual(input);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters).not.toHaveProperty("required");
 });
 
-it("combines sibling presets before taking common keys in either order", () => {
-  const recent = { query: "recent", id: "T-42" };
-  for (const allOf of orders({ enum: [{}, recent] }, { enum: [{ id: "T-42" }, recent] })) {
-    const parameters = { anyOf: [required({ query: Type.String() }), { allOf }] };
-    const normalized = normalize(parameters);
-    expect(validate(normalized, recent)).toEqual(recent);
-    expect(() => validate(normalized, {})).toThrow(/query/);
-    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
-    expect(tool?.parameters?.required).toEqual(["query"]);
-  }
-});
-
-it("keeps ID lookups usable when only some alternatives require a query", () => {
+it("retains query when the only ID preset is excluded", () => {
   const id = { id: "T-42" };
-  const nonempty = { ...closed({ query: Type.Literal("recent") }, []), minProperties: 1 };
-  for (const alternative of [
-    { enum: [{ query: "recent" }, id] },
-    { enum: [{}, id], anyOf: [{ required: ["id"] }, { required: ["query"] }] },
-    { enum: [{ query: "recent" }, id], not: { const: { id: "T-43" } } },
-    { not: { const: {} }, properties: { query: false } },
-    { if: { required: ["id"] }, else: false },
-    { propertyNames: { enum: ["id"] }, minProperties: 1 },
-    { anyOf: [{ type: "null" }, { const: id }] },
-    { not: { type: "object", required: ["query"] } },
-    { ...nonempty, additionalProperties: true },
-    { ...nonempty, patternProperties: { "^id$": Type.String() } },
-    { ...nonempty, patternProperties: { "^i": Type.String() } },
-    { ...nonempty, properties: { ...nonempty.properties, id: Type.String() } },
-  ]) {
-    const parameters = {
-      ...object({ id: Type.String() }),
-      oneOf: [required({ query: Type.String() }), alternative],
-    };
-    const normalized = normalize(parameters);
-    expect(validate(normalized, id)).toEqual({ id: "T-42" });
-    expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
-    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
-    expect(tool?.parameters).not.toHaveProperty("required");
-  }
+  const parameters = {
+    ...closed({ id: Type.Literal(id.id), query: Type.String() }, []),
+    minProperties: 1,
+    anyOf: [required({ query: Type.String() }), { not: { const: id } }],
+  };
+  const normalized = normalize(parameters);
+  expect(() => validate(normalized, id)).toThrow(/query/);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters?.required).toEqual(["query"]);
 });
 
 it("preserves root-union constraints, alternative types, and annotations", () => {

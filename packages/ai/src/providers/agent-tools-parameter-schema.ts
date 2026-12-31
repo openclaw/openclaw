@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
+  filterStringEntries,
   normalizeStringEntries,
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
@@ -31,7 +32,6 @@ import {
   SCHEMA_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS,
 } from "./tool-schema-refs.js";
-import { requiredObjectKeys } from "./tool-schema-required-keys.js";
 
 export type ToolSchemaModelCompat = {
   toolSchemaProfile?: string;
@@ -285,6 +285,73 @@ export function normalizeToolParameterSchema(
     : defaultToolParameterNormalizer(schema, options?.toolName);
 }
 
+const objectAnnotations = new Set([
+  "title",
+  "description",
+  "default",
+  "examples",
+  "$comment",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+]);
+
+function isDirectObject(schema: Record<string, unknown>, variantKey?: string) {
+  const { type, additionalProperties } = schema;
+  return (
+    (type === undefined || type === "object" || (Array.isArray(type) && type.includes("object"))) &&
+    (additionalProperties === undefined || typeof additionalProperties === "boolean") &&
+    Object.keys(schema).every(
+      (key) =>
+        key === variantKey ||
+        objectAnnotations.has(key) ||
+        ["type", "properties", "required", "additionalProperties"].includes(key),
+    )
+  );
+}
+
+function commonRequiredKeys(branches: Record<string, unknown>[]) {
+  const [first, ...rest] = branches.map((branch) => new Set(filterStringEntries(branch.required)));
+  return first ? [...first].filter((key) => rest.every((keys) => keys.has(key))) : [];
+}
+
+function projectedRequiredKeys(
+  root: Record<string, unknown>,
+  keyword: "anyOf" | "oneOf",
+  variants: unknown[],
+  properties: Record<string, unknown>,
+) {
+  const required = filterStringEntries(root.required);
+  const objects = variants.map((entry) => (entry === true ? {} : entry)).filter(isSchemaRecord);
+  const withProperties = objects.filter((entry) => isSchemaRecord(entry.properties));
+  const withoutProperties = objects.filter((entry) => !isSchemaRecord(entry.properties));
+  function isAvailableRootKey(key: string) {
+    if (!Object.hasOwn(properties, key)) {
+      return root.additionalProperties !== false;
+    }
+    const field = properties[key];
+    return (
+      field === true ||
+      (isSchemaRecord(field) &&
+        Object.keys(field).every((name) => name === "type" || objectAnnotations.has(name)))
+    );
+  }
+  if (
+    !withoutProperties.length ||
+    !isDirectObject(root, keyword) ||
+    !objects.every((entry) => isDirectObject(entry)) ||
+    (keyword === "oneOf" && withoutProperties.length > 1 && withProperties.length > 0) ||
+    withoutProperties.some(
+      (entry) =>
+        entry.additionalProperties === false ||
+        !filterStringEntries(entry.required).every(isAvailableRootKey),
+    )
+  ) {
+    return required.length ? required : commonRequiredKeys(withProperties);
+  }
+  return uniqueValues([...required, ...commonRequiredKeys(objects)]);
+}
+
 function normalizeToolParameterSchemaForPolicy(
   schema: unknown,
   toolName: string | undefined,
@@ -417,7 +484,12 @@ function normalizeToolParameterSchemaForPolicy(
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const mergedRequired = Array.from(requiredObjectKeys(schemaRecord));
+  const mergedRequired = projectedRequiredKeys(
+    schemaRecord,
+    flattenableVariantKey,
+    variants,
+    rootProperties,
+  );
 
   const flattenedSchema = {
     type: "object",
