@@ -179,12 +179,12 @@ it.for<Scenario>([
           state === "queued"
             ? (
                 await fixture.client.request<{
-                  inputReceipts: { runId: string; state: string }[];
+                  inputReceipts: { runId: string; state: string; cancelled?: true }[];
                 }>("sessions.get", { key: receiver, limit: 1, inputRunIds: [runId] })
-              ).inputReceipts.find((entry) => entry.runId === runId)?.state
+              ).inputReceipts.find((entry) => entry.runId === runId)
             : undefined;
         return {
-          state: receipt === "consumed" ? "sent" : receipt === "cancelled" ? "failed" : state,
+          state: receipt?.state === "consumed" ? "sent" : receipt?.cancelled ? "failed" : state,
           output: result.outputText,
         };
       };

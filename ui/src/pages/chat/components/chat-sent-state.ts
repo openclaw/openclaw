@@ -19,15 +19,18 @@ export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
         return;
       }
       const reply = await gateway?.snapshot.client
-        ?.request<{ inputReceipts?: { runId: string; state: string }[] }>("sessions.get", {
-          key: send.recipient.sessionKey,
-          limit: 1,
-          inputRunIds: [runId],
-        })
+        ?.request<{ inputReceipts?: { runId: string; state: string; cancelled?: true }[] }>(
+          "sessions.get",
+          {
+            key: send.recipient.sessionKey,
+            limit: 1,
+            inputRunIds: [runId],
+          },
+        )
         .catch(() => undefined);
-      const receipt = reply?.inputReceipts?.find((entry) => entry.runId === runId)?.state;
-      if (receipt === "consumed" || receipt === "cancelled") {
-        setSettled({ runId, state: receipt === "consumed" ? "sent" : "failed" });
+      const receipt = reply?.inputReceipts?.find((entry) => entry.runId === runId);
+      if (receipt?.state === "consumed" || receipt?.cancelled) {
+        setSettled({ runId, state: receipt.cancelled ? "failed" : "sent" });
       }
     };
     void read();
