@@ -53,6 +53,18 @@ export function usageDailyModelIdentity(date: string, provider?: string, model?:
   return `[${JSON.stringify(date)},${usageModelIdentity(provider, model).slice(1)}`;
 }
 
+export function usageModelGroup(provider = "unknown", model = "unknown"): string {
+  return usageModelIdentity(provider, model);
+}
+
+export function usageDailyModelGroup(
+  date: string,
+  provider = "unknown",
+  model = "unknown",
+): string {
+  return usageDailyModelIdentity(date, provider, model);
+}
+
 function sessionActivityDates(usage: NonNullable<SessionUsageEntry["usage"]>): string[] {
   const activity = usage.activityDates ?? [];
   const extra = [
@@ -177,7 +189,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     usage: Pick<NonNullable<SessionUsageEntry["usage"]>, "dailyModelUsage"> | null,
   ) {
     for (const day of usage?.dailyModelUsage ?? []) {
-      const key = usageDailyModelIdentity(day.date, day.provider, day.model);
+      const key = usageDailyModelGroup(day.date, day.provider, day.model);
       const existing: SessionDailyModelUsage = dailyModels.get(key) ?? {
         date: day.date,
         provider: day.provider,
@@ -238,7 +250,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of usage.modelUsage ?? []) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
@@ -321,7 +333,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of aggregates.byModel) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
     }
     for (const entry of aggregates.byProvider) {
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);

@@ -814,10 +814,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const { creatorModelChecks: _checks, ...verified } = slice;
           slice = {
             ...verified,
-            overview: {
-              ...verified.overview,
-              creatorModelUsage: snapshotIsCurrent() ? usage : undefined,
-            },
+            overview: { ...verified.overview, creatorModelUsage: usage },
           };
         }
       }

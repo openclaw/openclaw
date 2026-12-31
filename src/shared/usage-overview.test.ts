@@ -359,6 +359,33 @@ function aggregate(...summaries: Partial<SessionCostSummary>[]) {
   return accumulator.finish();
 }
 
+it("keeps legacy report grouping while creator selection counts exact model identities", () => {
+  const rows = [undefined, "unknown"].map((model, index) => {
+    const tokens = index ? 80 : 20;
+    const entry = { model, provider: "cloud", count: 1 };
+    return {
+      key: String(index),
+      creatorKey: "A",
+      usage: usage({
+        totalTokens: tokens,
+        modelUsage: [{ ...entry, totals: usage({ totalTokens: tokens }) }],
+        dailyModelUsage: [{ ...entry, date: "2026-03-12", tokens, cost: 0 }],
+      }),
+    };
+  });
+  const original = overview(rows);
+  expect(original.aggregates.byModel).toMatchObject([{ count: 2, totals: { totalTokens: 100 } }]);
+  expect(original.aggregates.modelDaily).toMatchObject([{ count: 2, tokens: 100 }]);
+  for (const [model, tokens] of [
+    [null, 20],
+    ["unknown", 80],
+  ] as const) {
+    const selected = overview(rows, { creatorModel: { model, provider: "cloud" } });
+    expect(selected.aggregates).toEqual(original.aggregates);
+    expect(selected.overview.creatorModelUsage?.rows).toEqual([{ key: "A", tokens }]);
+  }
+});
+
 it("merges models and providers by identity and ranks equal costs by token usage", () => {
   const rows = [
     ["fixture", "bedrock::arn", 10],
