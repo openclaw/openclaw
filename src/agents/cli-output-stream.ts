@@ -370,7 +370,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         : undefined;
     if (assistant) {
       if (claudeStreamJson) {
-        if (parsed.error === "authentication_failed" || parsed.error === "rate_limit") {
+        if (typeof parsed.error === "string") {
           params.onAssistantMessage?.(assistant);
           return;
         }

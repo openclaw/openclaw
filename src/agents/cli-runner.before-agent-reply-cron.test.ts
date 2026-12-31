@@ -7,12 +7,18 @@ import {
   withAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
 import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
+import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
 import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
@@ -348,6 +354,46 @@ describe("runCliAgent before_agent_reply seam", () => {
       });
     },
   );
+
+  it("links a restarted Claude CLI harness and captures its own span for the next restart", async () => {
+    const runId = "cli-resume";
+    const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+    registerAgentRunContext(runId, { restartTraceparent });
+    onTestFinished(() => clearAgentRunContext(runId));
+    let harnessSpanId: string | undefined;
+    let link: string | undefined;
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent(
+        (event, _metadata, data) => {
+          if (event.type === "harness.run.started" && event.runId === runId) {
+            harnessSpanId = event.trace?.spanId;
+            link = data.restartTraceparent;
+          }
+        },
+        { include: ["harness.run.started"] },
+      ),
+    );
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext(trace) {
+          return harnessSpanId && trace.spanId === harnessSpanId
+            ? {
+                traceId: "b".repeat(32),
+                spanId: "2".repeat(16),
+                traceFlags: "01",
+                exportEligible: true,
+              }
+            : undefined;
+        },
+      }),
+    );
+    executeMock.mockResolvedValueOnce({ text: "ok" });
+    await runCliAgent({ provider: "claude-cli", runId, trigger: "event" });
+    expect(link).toBe(restartTraceparent);
+    expect(getAgentRunContext(runId)?.harnessTraceparent).toBe(
+      "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01",
+    );
+  });
 
   it("attributes terminal run and harness spans to the resolved execution owner", async () => {
     const runId = "run-owner-attribution";

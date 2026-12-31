@@ -2,6 +2,7 @@ import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
+import { reconnectMockGateway } from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import {
@@ -29,7 +30,7 @@ suite.define(() => {
       const card = cards[0]!;
       card.notes = "Synthetic detail paragraph.\n\n".repeat(80);
       const boards = [makeBoard("default", { total: cards.length, active: cards.length })];
-      await installNativePluginMockGateway(page, {
+      const gateway = await installNativePluginMockGateway(page, {
         ...workboardUi,
         sessions: [],
         methodResponses: {
@@ -52,8 +53,14 @@ suite.define(() => {
       await page.reload();
       await expect.poll(top).toBe(500);
       await page.getByRole("tab", { name: "Activity" }).click();
+      const note = page.locator(".workboard-detail__note");
+      await note.fill("Waiting for approval");
+      await reconnectMockGateway(page, gateway);
+      await expect.poll(() => note.inputValue()).toBe("Waiting for approval");
+      expect(await gateway.getRequests("workboard.cards.comment")).toEqual([]);
       await page.reload();
       await page.getByRole("tab", { name: "Activity", selected: true }).waitFor();
+      expect(await note.inputValue()).toBe("");
       await page.locator(".workboard-detail__close").click();
       await page.locator(".workboard-card").first().click();
       await page.getByRole("tab", { name: "Overview", selected: true }).waitFor();

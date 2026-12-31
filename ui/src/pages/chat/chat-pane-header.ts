@@ -309,7 +309,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           addPanelAction("companion", {
             id: "session-companion",
             label: t("chat.rail.show"),
-            icon: "spark",
+            icon: "sideChat",
             onActivate: callbacks.companion,
           });
         }

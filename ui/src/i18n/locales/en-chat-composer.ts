@@ -145,6 +145,8 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
       recordingMainChatOnly:
         "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
