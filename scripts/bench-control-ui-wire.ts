@@ -1605,7 +1605,11 @@ async function runWorker() {
             for (;;) {
               const persisted = await page.evaluate(
                 async ({ sessionKey, bootRecordKey }) => {
-                  if (bootRecordKey && localStorage.getItem(bootRecordKey) === null) {
+                  if (
+                    bootRecordKey &&
+                    localStorage.getItem(bootRecordKey) === null &&
+                    localStorage.getItem(`${bootRecordKey}#token`) === null
+                  ) {
                     return false;
                   }
                   const databases = await indexedDB.databases();

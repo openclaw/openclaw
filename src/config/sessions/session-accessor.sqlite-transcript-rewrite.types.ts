@@ -11,8 +11,14 @@ export type TranscriptReplacementOptions = {
 };
 
 export type TranscriptRewriteOptions = {
+  confirmRecording?: (
+    seq: number,
+    eventJson: string,
+    payload: import("./transcript-payload.js").TranscriptPayloadRecord,
+  ) => void;
   legacyTextStorage?: boolean;
   projectionCurrent?: boolean;
   touchMutation?: boolean;
   previousGeneration?: string | null;
+  onProjectionReconcileNeeded?: () => void;
 };

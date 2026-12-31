@@ -17,7 +17,6 @@
   white-space: nowrap;
 }
 
-.cron-detail-meta,
 .model-setup__provider-copy {
   display: flex;
   align-items: center;
@@ -1604,6 +1603,7 @@ div.shell.shell--onboarding {
 }
 
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head:hover .session-run-spinner {
+  animation: none;
   opacity: 0;
 }
 
@@ -1911,9 +1911,9 @@ div.shell.shell--onboarding {
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
-  width: var(--sidebar-child-session-toggle-width, 30px);
+  width: var(--sidebar-child-session-toggle-width);
   height: var(--sidebar-session-row-min-height);
-  flex: 0 0 var(--sidebar-child-session-toggle-width, 30px);
+  flex: 0 0 var(--sidebar-child-session-toggle-width);
   margin-left: 2px;
   padding: 0 9px 0 0;
   border: 0;
@@ -1953,7 +1953,6 @@ div.shell.shell--onboarding {
   justify-content: center;
   width: 18px;
   height: 18px;
-  aspect-ratio: 1;
   flex-shrink: 0;
   overflow: hidden;
   border: 1.5px solid var(--sidebar-bg, var(--bg));
@@ -1965,8 +1964,7 @@ div.shell.shell--onboarding {
   letter-spacing: -0.02em;
 }
 
-.viewer-facepile > openclaw-tooltip:not(:first-child) .viewer-avatar,
-.viewer-facepile > .viewer-avatar:not(:first-child) {
+.viewer-facepile > openclaw-tooltip:not(:first-child) .viewer-avatar {
   margin-left: -5px;
 }
 
@@ -2002,25 +2000,11 @@ div.shell.shell--onboarding {
   justify-content: center;
 }
 
-.sidebar-recent-session .viewer-facepile .viewer-avatar--overflow {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  min-width: 0;
-  margin-left: -5px;
-  padding: 0;
-  border: 1.5px solid var(--sidebar-bg, var(--bg));
-  border-radius: 50%;
-}
-
 .viewer-avatar--overflow {
   background: color-mix(in srgb, var(--text) 12%, var(--sidebar-bg, var(--bg)));
   color: var(--text);
   font-size: 9px;
   font-weight: 650;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
 }
 
 .viewer-facepile--session {
@@ -2075,10 +2059,10 @@ div.shell.shell--onboarding {
   color: var(--danger);
 }
 
-.sidebar-recent-session--active .sidebar-recent-session__name,
-.sidebar-recent-session--selected .sidebar-recent-session__name,
-.sidebar-recent-session--active .sidebar-recent-session__rename-input,
-.sidebar-recent-session--selected .sidebar-recent-session__rename-input {
+:is(.sidebar-recent-session--active, .sidebar-recent-session--selected)
+  .sidebar-recent-session__name,
+:is(.sidebar-recent-session--active, .sidebar-recent-session--selected)
+  .sidebar-recent-session__rename-input {
   color: var(--text-strong);
 }
 
@@ -3108,6 +3092,15 @@ openclaw-sidebar-attention {
   line-height: 1;
 }
 
+.sidebar-issues-button__waiting {
+  position: absolute;
+  inset: 2px 2px auto auto;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+}
+
 .sidebar-identity-card {
   display: flex;
   align-items: center;
@@ -3947,7 +3940,8 @@ html.openclaw-native-web-chrome
   flex: 1 1 0;
 }
 
-.sidebar-recent-session__details {
+.sidebar-recent-session__details,
+.sidebar-recent-session__preview {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3989,19 +3983,55 @@ html.openclaw-native-web-chrome
   letter-spacing: 0;
 }
 
+.sidebar-recent-session__preview {
+  display: contents;
+}
+
+.sidebar-recent-session:not(
+    .sidebar-recent-session--single-line,
+    .sidebar-recent-session--child,
+    :has(.session-row-trail)
+  )
+  .sidebar-recent-session__text:has(.session-row-badge--pull-request) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 6px;
+
+  .sidebar-recent-session__details {
+    display: contents;
+  }
+
+  .sidebar-recent-session__preview {
+    display: flex;
+  }
+
+  .sidebar-recent-session__details-endcap {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+  }
+}
+
 .sidebar-recent-session__details-endcap {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 100%;
   height: 18px;
   min-width: 0;
   overflow: hidden;
-  flex: 0 1 auto;
   margin-left: auto;
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .shell:not(.shell--mobile-nav) .sidebar-recent-session:is(:hover, :focus-within) {
+    .sidebar-recent-session__title-row {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .sidebar-recent-session__text .sidebar-recent-session__details-endcap {
+      grid-row: 2;
+    }
+  }
+
   .shell:not(.shell--mobile-nav)
     .sidebar-recent-session:not(.sidebar-recent-session--team)
     .sidebar-recent-session__details-endcap:has(

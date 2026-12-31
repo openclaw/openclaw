@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
+import {
+  applyGatewayToolPolicy,
+  createGatewayToolPolicyAssertion,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
   createTestPluginServiceScheduler,
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import { researchToolDefinition } from "./src/contract.js";
+
+it("exposes only permitted research actions when the Gateway assembles tools for chat", () => {
+  const allow = ["deep_research"];
+  const actions = { deep_research: ["start", "status", "unknown"] };
+  const config = { tools: { gatewayPolicy: { allow, actions } } };
+  const [tool] = applyGatewayToolPolicy([researchToolDefinition], config);
+  assert.ok(tool);
+  const status = { action: "status", jobId: "job" };
+  const cancel = { ...status, action: "cancel" };
+  expect(Check(tool.parameters, status)).toBe(true);
+  expect(Check(tool.parameters, cancel)).toBe(false);
+  expect(Check(tool.parameters, { action: "unknown" })).toBe(false);
+  const authorize = createGatewayToolPolicyAssertion(tool, config);
+  expect(() => authorize(status)).not.toThrow();
+  expect(() => authorize(cancel)).toThrow('denies deep_research action "cancel"');
+  expect(() =>
+    applyGatewayToolPolicy([researchToolDefinition], { tools: { gatewayPolicy: { allow } } }),
+  ).toThrow("requires tools.gatewayPolicy.actions.deep_research");
+});
 
 function createReadOnlyRuntime() {
   const runtime = createPluginRuntimeMock();
@@ -135,6 +160,13 @@ it("registers lazily and scans bounded recovery state without network, invokes w
       throw new Error("Expected one tool");
     }
     vi.mocked(runtime.gateway.request).mockRejectedValue(new Error("method unavailable"));
+    for (const args of [
+      { action: "start" },
+      { action: "status" },
+      { action: "capabilities", jobId: "job" },
+    ]) {
+      await expect(tool.execute("invalid", args)).rejects.toThrow("Invalid research data");
+    }
     const response = await tool.execute("capabilities", { action: "capabilities" });
     expect(response.details).toMatchObject({
       portable: { runtime: "isolated-agent-runtime", nativeFunctionCallingRequired: false },

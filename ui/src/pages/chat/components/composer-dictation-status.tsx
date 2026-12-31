@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
@@ -63,6 +64,14 @@ export function ActiveDictationStatus(props: {
             ) : (
               t("chat.composer.dictationListening")
             )}
+            <ShimmerLight
+              active={current === "listening"}
+              text={t(
+                props.readDictation()?.recordingAudio
+                  ? "chat.composer.recordingAudio"
+                  : "chat.composer.dictationListening",
+              )}
+            />
           </span>
           <MicrophoneActivity
             status={current}

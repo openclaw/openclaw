@@ -24,6 +24,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
+import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
@@ -552,6 +553,46 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the first completed effort offer while remembering cold rejections (aborted=%s)",
+    async (aborted) => {
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            compat: {
+              thinkingLevels: ["low", "medium", "high"],
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            },
+          },
+        };
+      });
+      const first = "Unsupported reasoning_effort. Supported values are: medium.";
+      const second = "Unsupported reasoning_effort. Supported values are: low.";
+      sessionCompactImpl
+        .mockRejectedValueOnce(
+          new CheckpointSummaryError(second, [
+            { message: first, aborted },
+            { message: second, requestKey: "cold" },
+          ]),
+        )
+        .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
+      expect(await compactDirect()).toMatchObject(compacted);
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+        { thinkingLevel: "high" },
+        {
+          thinkingLevel: aborted ? "low" : "medium",
+          rejectedCompactionRequests: new Map([["cold", new Error(second)]]),
+        },
+      ]);
+    },
+  );
+
   it.each(["openai-responses", "openai-completions"])(
     "compares summary retries on the responding %s API",
     async (responseApi) => {
@@ -577,8 +618,8 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       const message = "Unsupported reasoning_effort. Supported values are: xhigh.";
       sessionCompactImpl.mockRejectedValueOnce(
         new CheckpointSummaryError(message, [
-          { message: "busy", responseApi: "openai-completions" },
-          { message, responseApi },
+          { message: "busy", responseApi: "openai-completions", requestKey: "unrelated" },
+          { message, responseApi, requestKey: "effort" },
         ]),
       );
       const redirected = responseApi === "openai-responses";
@@ -613,7 +654,13 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
       expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
         redirected
-          ? [{ thinkingLevel: "max" }, { thinkingLevel: "xhigh" }]
+          ? [
+              { thinkingLevel: "max" },
+              {
+                thinkingLevel: "xhigh",
+                rejectedCompactionRequests: new Map([["effort", new Error(message)]]),
+              },
+            ]
           : [{ thinkingLevel: "max" }],
       );
       expect(result).toMatchObject(redirected ? compacted : notCompacted);
@@ -1119,6 +1166,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       conversationCapabilityProfile: {
         policy: { explicitToolAllowlist: expect.arrayContaining([toolName]) },
       },
+      skillEnv: { SKILL_FIXTURE_KEY: "own" },
     });
     expect(mockCallArg(createAgentSessionMock)).toMatchObject({
       tools: expect.arrayContaining([toolName]),
@@ -1244,6 +1292,74 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       resolveModelAsyncMock.mockImplementation(resolveModel);
       vi.mocked(shouldPreferProviderRuntimeResolvedModel).mockImplementation(preferRuntime);
     }
+  });
+
+  it.each([
+    { outcome: "a listed fallback", models: ["claude-fallback"] },
+    { outcome: "no request to a fallback the operator may not use", deny: true, models: [] },
+    {
+      outcome: "/compact asks the primary and announces its own compaction",
+      manual: true,
+      models: ["gpt-primary", "claude-fallback"],
+    },
+    { outcome: "no request without a fallback", fallbacks: [], models: [] },
+  ])("after the turn's own summary failed: $outcome", async (testCase) => {
+    const [bridge, { FailoverError }, authority, policy] = await Promise.all([
+      import("./run/compaction-accounting-bridge.js"),
+      import("../failover/error.js"),
+      import("../admitted-run-context.test-support.js"),
+      import("../operator-model-policy.js"),
+    ]);
+    const fallback = "anthropic/claude-fallback";
+    const config: OpenClawConfig = defaultsConfig({});
+    if (testCase.manual) {
+      sessionCompactImpl.mockRejectedValueOnce(rateLimited());
+    }
+    const contextEngineRuntimeContext = {};
+    bridge.attachCompactionAccountingRecorder(contextEngineRuntimeContext, {
+      ...(testCase.manual
+        ? {}
+        : {
+            primaryFailure: new FailoverError("primary summary rate limited", {
+              reason: "rate_limit",
+            }),
+          }),
+      operatorAuthority: authority.createTestOperatorAuthority({
+        profileId: "fallback-operator",
+        scopes: ["operator.write"],
+        modelPolicy: policy.prepareOperatorModelPolicy({
+          cfg: config,
+          policy: {
+            sourceAgent: "main",
+            allow: testCase.deny ? ["openai/*"] : ["openai/*", fallback],
+          },
+          manifestPlugins: [],
+        }),
+      }),
+    });
+
+    const result = await compactDirect({
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      modelFallbacksOverride: testCase.fallbacks ?? [fallback],
+      config,
+      contextEngineRuntimeContext,
+    });
+
+    expect(result, result.reason).toMatchObject(testCase.models.length ? compacted : notCompacted);
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+      testCase.models.map((id) => ({ model: { id } })),
+    );
+    expect(
+      triggerInternalHookMock.mock.calls.some(
+        ([event]) =>
+          typeof event === "object" &&
+          event !== null &&
+          "action" in event &&
+          event.action === "compact:before",
+      ),
+    ).toBe(testCase.manual === true);
   });
 
   registerSessionCompactionTests({
@@ -2288,6 +2404,80 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
         pending.terminal.resolve({ ok: false, compacted: false, reason: "aborted" });
         await resultPromise.catch(() => undefined);
       }
+    },
+  );
+
+  it.each([
+    { runtime: "embedded", next: "message" },
+    { runtime: "embedded", next: "compaction" },
+    { runtime: "codex", next: "message" },
+    { runtime: "codex", next: "compaction" },
+  ] as const)(
+    "reports a failed $runtime compaction in a reply and holds the next $next until cleanup ends",
+    async ({ runtime, next }) => {
+      const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
+      const { runWithAsyncWorkResources } = await import("../../shared/async-work-resources.js");
+      mockContextEngine(runtime === "embedded");
+      if (runtime === "codex") {
+        useCodexPolicy();
+      }
+      const cleanup = createDeferred();
+      const events: string[] = [];
+      const failCompaction = async () =>
+        await runWithAsyncWorkResources(async (onAcquired) => {
+          events.push("compaction started");
+          onAcquired({
+            release: async () => {
+              await cleanup.promise;
+              events.push("cleanup ended");
+            },
+          });
+          return { ok: false, compacted: false, reason: "compaction failed" };
+        });
+      const compactionMock =
+        runtime === "embedded" ? contextEngineCompactMock : maybeCompactAgentHarnessSessionMock;
+      compactionMock.mockImplementation(failCompaction);
+      const compactInReply = async () =>
+        await withSessionTurn(wrappedCompactionArgs(), async (admitted) => {
+          const { abortSignal } = expectDefined(admitted, "admitted reply");
+          const args = { abortSignal, trigger: "manual" } as const;
+          const result = await compactQueued(
+            runtime === "codex" ? codexArgs({ model: "gpt-5.4", ...args }) : args,
+          );
+          events.push(result.ok ? "success reported" : "failure reported");
+        });
+
+      const failedReply = compactInReply();
+      let nextTurn: Promise<unknown> | undefined;
+      try {
+        await vi.waitFor(
+          () => {
+            expect(events).toEqual(["compaction started", "failure reported"]);
+          },
+          { timeout: 10_000 },
+        );
+        nextTurn =
+          next === "compaction"
+            ? compactInReply()
+            : withSessionTurn(wrappedCompactionArgs(), async () => {
+                events.push("message started");
+              });
+        await vi.waitFor(() => {
+          const mailbox = findSessionControllerEntries(TEST_SESSION_KEY)[0]?.mailbox;
+          const waiting = mailbox?.entries.filter((input) => input.phase === "waiting") ?? [];
+          expect(waiting).toHaveLength(1);
+          expect(mailbox?.claim?.inputs).not.toContain(waiting[0]);
+        });
+        expect(events).toEqual(["compaction started", "failure reported"]);
+      } finally {
+        cleanup.resolve(undefined);
+        await Promise.all([failedReply, nextTurn]);
+      }
+      expect(events.slice(2, 4)).toEqual([
+        "cleanup ended",
+        next === "compaction" ? "compaction started" : "message started",
+      ]);
+      expect(compactionMock).toHaveBeenCalledTimes(next === "compaction" ? 2 : 1);
     },
   );
 

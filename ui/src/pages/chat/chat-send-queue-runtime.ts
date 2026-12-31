@@ -11,6 +11,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
@@ -20,7 +21,7 @@ import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
-import { isActiveLeafChangedError } from "./chat-send-ack.ts";
+import { isActiveLeafChangedError, isChatSessionBusyError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
@@ -68,6 +69,12 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id, queued);
   const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
+  if (recordingTarget(prepared.attachments) && activeLeafChanged) {
+    finishSending();
+    return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
+      ? "failed"
+      : "storage-failed";
+  }
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);
@@ -156,12 +163,18 @@ export function settleQueuedChatSendFailure(
       }
       return restore ? "failed" : "pending";
     }
-    const awaitingGateway =
-      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
+    const awaitingIdle = isChatSessionBusyError(err);
+    if (awaitingIdle && options?.retryGuard) {
+      options.retryGuard.awaitingIdle = true;
+    }
+    const expectedWait =
+      awaitingIdle ||
+      isGatewayRestartUnavailableError(err) ||
+      isGatewaySuspendUnavailableError(err);
     const waiting = updateQueuedMessage(host, id, (item) => ({
       ...item,
       ...rollbackAttempt,
-      sendError: awaitingGateway ? undefined : error,
+      sendError: expectedWait ? undefined : error,
       sendState: "waiting-reconnect",
     }));
     if (!waiting) {
@@ -172,7 +185,7 @@ export function settleQueuedChatSendFailure(
       }
       return storageFailed();
     }
-    if (!awaitingGateway && isVisible()) {
+    if (!expectedWait && isVisible()) {
       setChatError(
         host,
         retryDelayMs === null

@@ -360,6 +360,76 @@ describe("attachEventBridge", () => {
     ]);
   });
 
+  it.each(["ordered", "repeated", "late", "missing"] as const)(
+    "totals distinct model calls while retaining final-call context (%s receipts)",
+    (order) => {
+      const { emit: send, assistant, bridge, message } = setup();
+      const first = {
+        apiCallId: "call-1",
+        ...(order === "missing" ? {} : { inputTokens: 100, outputTokens: 10 }),
+      };
+      send("assistant.usage", first);
+      assistant("Checking.", { apiCallId: "call-1", messageId: "first" }, { id: "first" });
+      send("tool.execution_start", { toolCallId: "tool-1", toolName: "echo" });
+      send("tool.execution_complete", { toolCallId: "tool-1", success: true });
+      const last = { apiCallId: "call-2", inputTokens: 200, outputTokens: 20 };
+      send("assistant.usage", last);
+      assistant("Done.", { apiCallId: "call-2", messageId: "last" }, { id: "last" });
+      if (order === "repeated") {
+        send("assistant.usage", last);
+      } else if (order === "late") {
+        send("assistant.usage", first);
+      }
+      expect(bridge.snapshot().usage).toMatchObject(
+        order === "missing"
+          ? { usageReport: { state: "unavailable" } }
+          : { input: 300, output: 30, total: 330 },
+      );
+      expect(message()?.usage).toMatchObject({ input: 200, output: 20, totalTokens: 220 });
+    },
+  );
+
+  it.each([0, 1, 2])("reports unknown usage when all %i tracked calls lack receipts", (calls) => {
+    const { assistant, bridge } = setup();
+    for (let index = 0; index < calls; index += 1) {
+      assistant(
+        "Done.",
+        { apiCallId: `call-${index}`, messageId: `message-${index}` },
+        { id: `event-${index}` },
+      );
+    }
+    expect(bridge.snapshot().usage).toEqual(
+      calls === 0 ? undefined : { usageReport: { state: "unavailable" } },
+    );
+  });
+
+  it.each([false, true])(
+    "preserves legacy usage while reporting uncorrelated calls (%s)",
+    (tracked) => {
+      const { assistant, bridge, emit: send } = setup();
+      send("assistant.usage", { inputTokens: 100, outputTokens: 10 });
+      assistant("Done.", tracked ? { apiCallId: "tracked-call" } : {});
+      expect(bridge.snapshot().usage).toMatchObject({ input: 100, output: 10, total: 110 });
+      if (tracked) {
+        expect(bridge.snapshot().usage).toHaveProperty("usageReport.state", "unavailable");
+      } else {
+        expect(bridge.snapshot().usage).not.toHaveProperty("usageReport");
+      }
+    },
+  );
+
+  it("becomes complete after late receipts cover all tracked calls", () => {
+    const { assistant, bridge, emit: send } = setup();
+    assistant("First.", { apiCallId: "first-call", messageId: "first" }, { id: "first" });
+    assistant("Last.", { apiCallId: "last-call", messageId: "last" }, { id: "last" });
+    expect(bridge.snapshot().usage).toMatchObject({ usageReport: { state: "unavailable" } });
+    send("assistant.usage", { apiCallId: "last-call", inputTokens: 200, outputTokens: 20 });
+    expect(bridge.snapshot().usage).toMatchObject({ usageReport: { state: "unavailable" } });
+    send("assistant.usage", { apiCallId: "first-call", inputTokens: 100, outputTokens: 10 });
+    expect(bridge.snapshot().usage).toMatchObject({ input: 300, output: 30, total: 330 });
+    expect(bridge.snapshot().usage).not.toHaveProperty("usageReport");
+  });
+
   it("replaces prior usage and terminal token fallback with an invalid usage zero snapshot", () => {
     const { bridge, emit: send, message } = setup();
 
@@ -380,6 +450,7 @@ describe("attachEventBridge", () => {
       input: undefined,
       output: undefined,
       total: 0,
+      usageReport: { state: "unavailable" },
     });
     expect(message(9.5)?.usage).toEqual(expectedUsage(0));
   });

@@ -38,7 +38,10 @@ import {
 } from "./config.js";
 import { startNodeHostConnection } from "./connection.js";
 import { canReuseNodeHostDeviceToken } from "./gateway-auth.js";
-import { createNodeHostGatewayCandidateConnection } from "./gateway-candidate-connection.js";
+import {
+  createNodeHostGatewayCandidateConnection,
+  defaultNodeHostGatewayTls,
+} from "./gateway-candidate-connection.js";
 import {
   resolveNodeHostCloudflareAccess,
   type NodeHostCloudflareAccessConfig,
@@ -226,7 +229,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     opts.gatewayTarget ?? {
       host: opts.gatewayHost,
       port: opts.gatewayPort,
-      tls: opts.gatewayTls ?? cfg.gateway?.tls?.enabled ?? false,
+      tls: opts.gatewayTls ?? defaultNodeHostGatewayTls(cfg),
       tlsFingerprint: opts.gatewayTlsFingerprint,
       contextPath: opts.gatewayContextPath,
       cloudflareAccess: opts.gatewayCloudflareAccess,
@@ -440,6 +443,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       mode: GATEWAY_CLIENT_MODES.NODE,
       role: "node",
       scopes: [],
+      nodeInvokeTraceparent: true,
       caps: preparedRuntime.manifest.caps,
       commands: preparedRuntime.manifest.commands,
       computerUse: preparedRuntime.manifest.computerUse,
@@ -506,6 +510,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       activeRuntime.connect({
         url,
         protocol: hello.protocol,
+        bootId: hello.server?.bootId,
         capabilities: hello.features?.capabilities ?? [],
         ...(tlsFingerprint ? { tlsFingerprint } : {}),
         ...(cloudflareAccess ? { cloudflareAccess } : {}),

@@ -426,6 +426,18 @@ esac
     });
   });
 
+  it("stops before accepting provider intents if any provider fails", () => {
+    const { result, summary, loggedArgs } = runRecipeFixture({
+      scenario: "base",
+      version: "2026.12.17",
+      failPath: "models.providers.anthropic",
+    });
+    expect(result.status).toBe(1);
+    expect(loggedArgs).toHaveLength(3);
+    expect(summary.acceptedIntents).toEqual(["update", "gateway"]);
+    expect(summary.steps.at(-1)).toMatchObject({ id: "providers", status: 17, ok: false });
+  });
+
   it.each([
     { version: "2026.6.34", batched: true, failPath: undefined },
     { version: "2026.6.34", batched: true, failPath: "channels.telegram" },
@@ -439,6 +451,9 @@ esac
         version,
         failPath,
       });
+      expect(summary.acceptedIntents).toEqual(
+        expect.arrayContaining(["models", "models-anthropic", "models-google"]),
+      );
       const failed = failPath !== undefined;
       expect(result.status, result.stdout + result.stderr).toBe(failed ? 1 : 0);
       expect(summary.acceptedIntents.includes("discord-channel")).toBe(!failed || !batched);
@@ -446,7 +461,7 @@ esac
       expect(summary.acceptedIntents.includes("validate")).toBe(!failed);
       const steps = baselineSteps(scenario, version);
       expect(loggedArgs).toEqual(
-        (failed ? steps.slice(0, batched ? 9 : 10) : steps).map((step) => step.argv),
+        (failed ? steps.slice(0, batched ? 7 : 10) : steps).map((step) => step.argv),
       );
       if (failed) {
         expect(summary.steps.slice(0, -1).every((step: { ok: boolean }) => step.ok)).toBe(true);

@@ -9,6 +9,35 @@ import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 
+const conditionalDependencies = { "conditional-dependency": "1.0.0" };
+const conditionalExports = { import: "./import.mjs", require: "./require.cjs" };
+
+function writePackageJson(root: string, manifest: object) {
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(manifest));
+}
+
+function createDependency(root: string, name: string, manifest: object) {
+  const dir = path.join(root, "node_modules", name);
+  fs.mkdirSync(dir, { recursive: true });
+  writePackageJson(dir, manifest);
+  return dir;
+}
+
+function writeConditionalDependency(root: string, importOnly: boolean) {
+  const dir = createDependency(root, "conditional-dependency", {
+    exports: importOnly ? { import: "./import.mjs" } : conditionalExports,
+  });
+  fs.writeFileSync(path.join(dir, "import.mjs"), "export const value = 99;");
+  fs.writeFileSync(path.join(dir, "require.cjs"), "exports.value = 42;");
+  return dir;
+}
+
+function loadLegacy(source: string, options?: { interopDefault: false }) {
+  return createJiti(source, { tryNative: false, fsCache: false, moduleCache: false, ...options })(
+    source,
+  );
+}
+
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const nativeRequire = createRequire(import.meta.url);
 const instances: PluginInstance[] = [];
@@ -70,35 +99,15 @@ describe("plugin module generations", () => {
     "preserves synchronous $extension startup conditions in a $type package across reload (import-only: $importOnly)",
     ({ type, extension, importOnly }) => {
       const root = temp.make("plugin-source-startup-conditions-");
-      fs.writeFileSync(
-        path.join(root, "package.json"),
-        JSON.stringify({
-          type,
-          dependencies: { "conditional-dependency": "1.0.0" },
-          ...(importOnly
-            ? { imports: { "#conditional": { import: "conditional-dependency" } } }
-            : {}),
-        }),
-      );
-      const dependency = path.join(root, "node_modules", "conditional-dependency");
-      fs.mkdirSync(dependency, { recursive: true });
-      fs.writeFileSync(
-        path.join(dependency, "package.json"),
-        JSON.stringify({
-          exports: { import: "./import.mjs", ...(importOnly ? {} : { require: "./require.cjs" }) },
-        }),
-      );
-      fs.writeFileSync(path.join(dependency, "import.mjs"), "export const value = 99;");
-      const required = path.join(dependency, "require.cjs");
-      fs.writeFileSync(required, "exports.value = 42;");
-      fs.writeFileSync(
-        path.join(root, "helper.ts"),
-        'export { value } from "conditional-dependency";',
-      );
-      fs.writeFileSync(
-        path.join(root, "unvisited.ts"),
-        'export { value } from "conditional-dependency";',
-      );
+      const reexport = 'export { value } from "conditional-dependency";';
+      writePackageJson(root, {
+        type,
+        dependencies: conditionalDependencies,
+        imports: importOnly ? { "#conditional": { import: "conditional-dependency" } } : undefined,
+      });
+      const dependency = writeConditionalDependency(root, importOnly);
+      fs.writeFileSync(path.join(root, "helper.ts"), reexport);
+      fs.writeFileSync(path.join(root, "unvisited.ts"), reexport);
       const entry = `index.${extension}`;
       const source = path.join(root, entry);
       fs.writeFileSync(
@@ -133,12 +142,7 @@ describe("plugin module generations", () => {
         nativeResolve(): string;
         requireProperties(): boolean[];
       };
-      const legacy = createJiti(source, {
-        tryNative: false,
-        fsCache: false,
-        moduleCache: false,
-        interopDefault: false,
-      })(source) as StartupPlugin;
+      const legacy = loadLegacy(source, { interopDefault: false }) as StartupPlugin;
       expect(legacy).toMatchObject(expected);
       expect(legacy.resolveThenRequire()).toBe(value);
       const first = load(root, entry).value as StartupPlugin;
@@ -161,7 +165,7 @@ describe("plugin module generations", () => {
         }
       }
       fs.writeFileSync(
-        importOnly ? path.join(dependency, "import.mjs") : required,
+        path.join(dependency, importOnly ? "import.mjs" : "require.cjs"),
         importOnly ? "export const value = 100;" : "exports.value = 43;",
       );
       const next = load(root, entry).value as StartupPlugin;
@@ -181,23 +185,15 @@ describe("plugin module generations", () => {
     (extension) => {
       const root = temp.make("plugin-source-import-meta-");
       fs.mkdirSync(path.join(root, "nested"));
-      fs.writeFileSync(
-        path.join(root, "package.json"),
-        JSON.stringify({
-          type: "module",
-          imports: { "#helper": "./nested/helper.mjs" },
-          dependencies: { "conditional-dependency": "1.0.0" },
-        }),
-      );
+      writePackageJson(root, {
+        type: "module",
+        imports: { "#helper": "./nested/helper.mjs" },
+        dependencies: conditionalDependencies,
+      });
       fs.writeFileSync(path.join(root, "nested/helper.mjs"), "export const value = 1;");
-      const dependency = path.join(root, "node_modules/conditional-dependency");
-      fs.mkdirSync(dependency, { recursive: true });
-      fs.writeFileSync(
-        path.join(dependency, "package.json"),
-        JSON.stringify({
-          exports: { import: "./import.mjs", require: "./require.cjs" },
-        }),
-      );
+      const dependency = createDependency(root, "conditional-dependency", {
+        exports: conditionalExports,
+      });
       fs.writeFileSync(path.join(dependency, "import.mjs"), "export const value = 'import';");
       fs.writeFileSync(
         path.join(dependency, "require.cjs"),
@@ -226,9 +222,7 @@ describe("plugin module generations", () => {
         ];
       `,
       );
-      const legacy = createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(
-        source,
-      ) as { read(): unknown[] };
+      const legacy = loadLegacy(source) as { read(): unknown[] };
       const expected = [
         true,
         true,
@@ -260,9 +254,7 @@ describe("plugin module generations", () => {
       path.join(root, `helper.${extension}`),
       "export const value = await Promise.resolve(42); export default value;",
     );
-    const legacy = createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(
-      source,
-    ) as { read(): Promise<number[]> };
+    const legacy = loadLegacy(source) as { read(): Promise<number[]> };
     await expect(legacy.read()).resolves.toEqual([42, 42]);
     const current = load(root, "index.ts").value as typeof legacy;
     await expect(current.read()).resolves.toEqual([42, 42]);
@@ -305,9 +297,7 @@ describe("plugin module generations", () => {
         typeof module.read === 'function' ? module.read() : null];
     };`,
       );
-      const legacy = createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(
-        source,
-      ) as { read(): Promise<unknown[]> };
+      const legacy = loadLegacy(source) as { read(): Promise<unknown[]> };
       await expect(legacy.read()).resolves.toEqual(expected);
       const current = load(root, "index.ts").value as typeof legacy;
       await expect(current.read()).resolves.toEqual(expected);
@@ -317,15 +307,10 @@ describe("plugin module generations", () => {
   it("retains a failed computed package capture through another export path", () => {
     const root = temp.make("plugin-failed-computed-package-");
     fs.writeFileSync(path.join(root, "index.cjs"), "exports.read = name => require(name).value;");
-    const dependency = path.join(root, "node_modules", "failed-dependency");
-    fs.mkdirSync(dependency, { recursive: true });
-    fs.writeFileSync(
-      path.join(dependency, "package.json"),
-      JSON.stringify({
-        main: "index.cjs",
-        dependencies: { "missing-required-dependency": "1.0.0" },
-      }),
-    );
+    const dependency = createDependency(root, "failed-dependency", {
+      main: "index.cjs",
+      dependencies: { "missing-required-dependency": "1.0.0" },
+    });
     fs.writeFileSync(path.join(dependency, "index.cjs"), "exports.value = 42;");
     const plugin = load(root, "index.cjs", true).value as { read(name: string): number };
     expect(() => plugin.read("failed-dependency")).toThrow("missing-required-dependency");
@@ -344,9 +329,7 @@ describe("plugin module generations", () => {
          export const value = await Promise.resolve(42);`,
       );
       const source = path.join(root, entry);
-      expect(() =>
-        createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(source),
-      ).toThrow(/await|Promise/);
+      expect(() => loadLegacy(source)).toThrow(/await|Promise/);
       expect(() => load(root, entry)).toThrow(/await|Promise/);
     },
   );
@@ -362,23 +345,8 @@ describe("plugin module generations", () => {
     "preserves authored $assignment CommonJS exports beside $imports imports",
     ({ imports, assignment }) => {
       const root = temp.make("plugin-type-only-commonjs-");
-      fs.writeFileSync(
-        path.join(root, "package.json"),
-        JSON.stringify({ type: "commonjs", dependencies: { "conditional-dependency": "1.0.0" } }),
-      );
-      const dependency = path.join(root, "node_modules", "conditional-dependency");
-      fs.mkdirSync(dependency, { recursive: true });
-      fs.writeFileSync(
-        path.join(dependency, "package.json"),
-        JSON.stringify({
-          exports: {
-            import: "./import.mjs",
-            ...(imports === "require-import-only" ? {} : { require: "./require.cjs" }),
-          },
-        }),
-      );
-      fs.writeFileSync(path.join(dependency, "import.mjs"), "export const value = 99;");
-      fs.writeFileSync(path.join(dependency, "require.cjs"), "exports.value = 42;");
+      writePackageJson(root, { type: "commonjs", dependencies: conditionalDependencies });
+      writeConditionalDependency(root, imports === "require-import-only");
       const source = path.join(root, "index.ts");
       const value = imports === "runtime" || imports.startsWith("require") ? "value" : "42";
       const declaration =
@@ -394,12 +362,7 @@ describe("plugin module generations", () => {
         `${declaration}
          ${assignment === "exports" ? `exports.value = ${value};` : `${assignment === "module" ? "module.exports" : "export"} = { value: ${value} };`}`,
       );
-      const legacy = createJiti(source, {
-        tryNative: false,
-        fsCache: false,
-        moduleCache: false,
-        interopDefault: false,
-      })(source);
+      const legacy = loadLegacy(source, { interopDefault: false });
       expect(legacy).toEqual({ value: imports === "require-import-only" ? 99 : 42 });
       expect(load(root, "index.ts").value).toEqual(legacy);
     },
@@ -420,17 +383,25 @@ describe("plugin module generations", () => {
       const helper = typescript ? "helper.ts" : mode === "require" ? "helper.cjs" : "helper.mjs";
       const specifier =
         dependency === "package" ? "computed-dependency" : `./${helper.replace(/\.ts$/, ".js")}`;
-      fs.writeFileSync(
-        path.join(root, "package.json"),
-        JSON.stringify({ dependencies: { "computed-dependency": "1.0.0" } }),
-      );
-      const packageRoot = path.join(root, "node_modules", "computed-dependency");
-      fs.mkdirSync(packageRoot, { recursive: true });
-      fs.writeFileSync(
-        path.join(packageRoot, "package.json"),
-        JSON.stringify({ exports: { import: "./import.mjs", require: "./require.cjs" } }),
-      );
+      let packageRoot: string | undefined;
+      if (dependency === "package") {
+        writePackageJson(root, { dependencies: { "computed-dependency": "1.0.0" } });
+        packageRoot = createDependency(root, "computed-dependency", {
+          exports: conditionalExports,
+        });
+      }
       const write = (value: string) => {
+        if (packageRoot) {
+          fs.writeFileSync(
+            path.join(packageRoot, "require.cjs"),
+            `exports.value = ${JSON.stringify(`require:${value}`)};`,
+          );
+          fs.writeFileSync(
+            path.join(packageRoot, "import.mjs"),
+            `export const value = ${JSON.stringify(`import:${value}`)};`,
+          );
+          return;
+        }
         fs.writeFileSync(
           path.join(root, helper),
           typescript
@@ -438,14 +409,6 @@ describe("plugin module generations", () => {
             : mode === "require"
               ? `exports.value = ${JSON.stringify(value)};`
               : `export const value = ${JSON.stringify(value)};`,
-        );
-        fs.writeFileSync(
-          path.join(packageRoot, "require.cjs"),
-          `exports.value = ${JSON.stringify(`require:${value}`)};`,
-        );
-        fs.writeFileSync(
-          path.join(packageRoot, "import.mjs"),
-          `export const value = ${JSON.stringify(`import:${value}`)};`,
         );
       };
       write("before");
@@ -595,12 +558,7 @@ describe("plugin module generations", () => {
               ? path.relative(process.cwd(), tsconfig)
               : "false",
       );
-      const legacy = createJiti(source, {
-        tryNative: false,
-        fsCache: false,
-        moduleCache: false,
-        interopDefault: false,
-      })(source) as {
+      const legacy = loadLegacy(source, { interopDefault: false }) as {
         default: { value: string; read(): Promise<string>; missing(): Promise<unknown> };
       };
       expect(legacy.default.value).toBe("ready");
@@ -765,14 +723,7 @@ describe("plugin module generations", () => {
           : "const value = { answer: 42 }; export { value as 'module.exports' }; export default { id: 'ignored' };",
       );
       const source = path.join(root, entry);
-      const expected =
-        mode === "native"
-          ? nativeRequire(source)
-          : createJiti(source, {
-              tryNative: false,
-              fsCache: false,
-              moduleCache: false,
-            })(source);
+      const expected = mode === "native" ? nativeRequire(source) : loadLegacy(source);
       expect(load(root, entry).value).toEqual(expected);
     },
   );
@@ -822,15 +773,10 @@ describe("plugin module generations", () => {
 
   it("loads TypeScript package main without parsing unused nested package metadata", () => {
     const root = temp.make("plugin-unused-package-metadata-");
-    const dependency = path.join(root, "node_modules", "source-main");
-    fs.mkdirSync(dependency, { recursive: true });
     fs.mkdirSync(path.join(root, "unused"));
     fs.writeFileSync(path.join(root, "unused", "package.json"), "{");
-    fs.writeFileSync(
-      path.join(root, "package.json"),
-      JSON.stringify({ type: "module", dependencies: { "source-main": "1.0.0" } }),
-    );
-    fs.writeFileSync(path.join(dependency, "package.json"), '{"main":"./index.ts"}');
+    writePackageJson(root, { type: "module", dependencies: { "source-main": "1.0.0" } });
+    const dependency = createDependency(root, "source-main", { main: "./index.ts" });
     fs.writeFileSync(
       path.join(dependency, "index.ts"),
       "enum Value { Current = 42 }; export const value = Value.Current;",
@@ -882,9 +828,7 @@ describe("plugin module generations", () => {
          new URL(import.meta.url).pathname.endsWith('/index.ts')];`,
     );
     const source = path.join(root, "index.ts");
-    const legacy = createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(
-      source,
-    ) as { read(): unknown[] };
+    const legacy = loadLegacy(source) as { read(): unknown[] };
     const expected = ["function", 3, 5, true, true];
     expect(legacy.read()).toEqual(expected);
     expect((load(root, "index.ts").value as typeof legacy).read()).toEqual(expected);
@@ -980,9 +924,7 @@ describe("plugin module generations", () => {
         `export { value } from './helper.${emitted}';`,
       );
       const source = path.join(root, `index.${extension}`);
-      const legacy = createJiti(source, { tryNative: false, fsCache: false, moduleCache: false })(
-        source,
-      ) as { read(): Promise<number[]> };
+      const legacy = loadLegacy(source) as { read(): Promise<number[]> };
       expect(await legacy.read()).toEqual([1, 1]);
       const first = load(root, `index.${extension}`);
       const a = first.value as typeof legacy;

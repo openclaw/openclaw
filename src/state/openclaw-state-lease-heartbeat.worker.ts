@@ -13,6 +13,7 @@ import {
 } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { setSqliteWalAutoCheckpoint } from "../infra/sqlite-wal-write-admission.js";
+import { guardSqliteWalWriteback } from "../infra/sqlite-wal.js";
 import { exchangeSqliteDatabaseAdmissions } from "../infra/sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { serveWorkerMemorySamples } from "../infra/worker-memory.js";
@@ -120,6 +121,11 @@ async function startHeartbeat(
       synchronous: "NORMAL",
     });
     try {
+      // This can be the last writer after Gateway drains the managed state handles.
+      guardSqliteWalWriteback(database, {
+        databasePath: params.path,
+        databaseLabel: "openclaw-state",
+      });
       // SQLite applies its checkpoint threshold per connection, including the heartbeat writer.
       setSqliteWalAutoCheckpoint(database);
     } catch (error) {
@@ -211,7 +217,7 @@ async function startHeartbeat(
         retainedDatabase = undefined;
       }
     } catch (error) {
-      port.postMessage({ startupError: coerceErrorMessage(error) }, []);
+      port.postMessage({ closeError: coerceErrorMessage(error) }, []);
       return;
     }
     closed = true;
