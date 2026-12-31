@@ -290,7 +290,7 @@ export async function runEmbeddedAttemptPromptPhase(
       effectiveWorkspace,
       sandbox,
       attempt,
-      prompt: clientHistory + (attempt.imagePrompt ?? promptContext.promptSubmission.prompt),
+      prompt: clientHistory + (attempt.imageScanPrompt ?? promptContext.promptSubmission.prompt),
       skipPromptSubmission,
       signal: runAbortController.signal,
     });

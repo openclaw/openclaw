@@ -229,7 +229,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
           `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
     : turn.commandBody;
-  const imagePrompt = resolveRelayedContentImagePrompt(turn.followupRun.run);
+  const imageScanPrompt = resolveRelayedContentImagePrompt(turn.followupRun.run);
   const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
     config: turn.followupRun.run.config,
     channel:
@@ -256,7 +256,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
     prompt,
-    ...(imagePrompt !== undefined ? { imagePrompt } : {}),
+    ...(imageScanPrompt !== undefined ? { imageScanPrompt } : {}),
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
     transcriptPrompt: turn.transcriptCommandBody,

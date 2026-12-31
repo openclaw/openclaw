@@ -252,7 +252,7 @@ export async function executePreparedCliRun(
       (params.mediaImageLayout
         ? params.mediaImageLayout.slots.length > 0
         : hasHydratableMediaImages(params.media)) ||
-      (params.imagePrompt && detectImageReferences(params.imagePrompt).length > 0))
+      (detectImageReferences(params.imageScanPrompt ?? params.imagePrompt ?? "").length > 0))
   ) {
     throw new Error("paired-node Claude CLI sessions do not support attachments or images");
   }
@@ -264,6 +264,7 @@ export async function executePreparedCliRun(
     escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
     geminiImageReferences: isBundledGeminiCliBackend(backendResolved),
     imagePrompt: params.imagePrompt,
+    imageScanPrompt: params.imageScanPrompt,
     workspaceDir: context.workspaceDir,
     agentId: params.agentId,
     config: params.config,

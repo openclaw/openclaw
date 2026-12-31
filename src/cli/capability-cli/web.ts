@@ -137,9 +137,7 @@ export function registerWebCapabilityCommands(capability: Command): void {
           if (!isRecord(result)) {
             throw new Error("web.fetch returned no structured result.");
           }
-          const resultProvider = isRecord(result.externalContent)
-            ? result.externalContent.provider
-            : undefined;
+          const resultProvider = result.provider;
           return {
             provider: typeof resultProvider === "string" ? resultProvider : "direct",
             result,

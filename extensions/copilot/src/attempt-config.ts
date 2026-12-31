@@ -163,7 +163,7 @@ export async function createMessageOptions(
         : undefined;
     const model = params.model;
     const result = await detectAndLoadAgentHarnessPromptImages({
-      prompt: params.imagePrompt ?? params.prompt,
+      prompt: params.imageScanPrompt ?? params.prompt,
       workspaceDir,
       model: { input: typeof model === "object" ? (model.input ?? ["image"]) : ["image"] },
       existingImages: params.images,

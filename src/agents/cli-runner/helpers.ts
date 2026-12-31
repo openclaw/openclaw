@@ -361,6 +361,7 @@ export async function writeCliSystemPromptFile(params: {
 type CliPromptImageInput = {
   prompt: string;
   imagePrompt?: string;
+  imageScanPrompt?: string;
   workspaceDir: string;
   agentId?: string;
   config?: OpenClawConfig;
@@ -372,7 +373,7 @@ type CliPromptImageInput = {
 };
 
 async function hydrateCliPromptImages(params: CliPromptImageInput) {
-  const imagePrompt = params.imagePrompt ?? params.prompt;
+  const imagePrompt = params.imageScanPrompt ?? params.imagePrompt ?? params.prompt;
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
     cfg: params.config,
     agentId: params.agentId,

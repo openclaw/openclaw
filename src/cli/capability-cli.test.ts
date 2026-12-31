@@ -2057,15 +2057,16 @@ describe("capability cli", () => {
 
   it.each([
     { format: undefined, provider: undefined, interrupted: false },
+    { format: undefined, provider: "firecrawl", interrupted: false },
     { format: "text", provider: "firecrawl", interrupted: true },
   ])(
-    "fetches through the default tool with $format output",
+    "fetches through the default tool with $format output from $provider",
     async ({ format, provider, interrupted }) => {
       const scope = new AsyncWorkScope();
       const result = {
         title: "Example Domain",
         text: "Example content",
-        externalContent: { untrusted: true, source: "web_fetch", wrapped: true, provider },
+        ...(provider ? { provider } : {}),
       };
       const execute = vi.fn(async () => {
         if (interrupted) {

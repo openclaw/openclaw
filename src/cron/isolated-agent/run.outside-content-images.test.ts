@@ -11,8 +11,11 @@ const image = "/tmp/openclaw-outside-content/secret.png";
 const authorImage = "/tmp/openclaw-outside-content/author.png";
 
 function scannedImagePaths(): string[] {
-  const params = mockCall(h.runEmbeddedAgentMock)[0] as { prompt?: unknown; imagePrompt?: unknown };
-  const text = typeof params.imagePrompt === "string" ? params.imagePrompt : params.prompt;
+  const params = mockCall(h.runEmbeddedAgentMock)[0] as {
+    prompt?: unknown;
+    imageScanPrompt?: unknown;
+  };
+  const text = typeof params.imageScanPrompt === "string" ? params.imageScanPrompt : params.prompt;
   return detectImageReferences(typeof text === "string" ? text : "").map((ref) => ref.resolved);
 }
 
@@ -84,5 +87,25 @@ describe("runCronIsolatedAgentTurn local image paths in outside content", () => 
   it("does not scan a path named in an event payload", async () => {
     await runEventJob();
     expect(scannedImagePaths()).not.toContain(image);
+  });
+
+  it("replays the full event prompt on a CLI backend while scanning only the author's text", async () => {
+    h.isCliProviderMock.mockReturnValue(true);
+    h.runCliAgentMock.mockResolvedValue({
+      payloads: [{ text: "done" }],
+      meta: { agentMeta: { usage: { input: 1, output: 1 } } },
+    });
+    await runEventJob();
+    const params = mockCall(h.runCliAgentMock)[0] as {
+      prompt?: string;
+      imagePrompt?: string;
+      imageScanPrompt?: string;
+    };
+    const replayed = params.imagePrompt ?? params.prompt ?? "";
+    expect(replayed).toContain(image);
+    expect(replayed).toContain(authorImage);
+    expect(
+      detectImageReferences(params.imageScanPrompt ?? replayed).map((ref) => ref.resolved),
+    ).toEqual([authorImage]);
   });
 });

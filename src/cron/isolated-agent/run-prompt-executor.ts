@@ -99,7 +99,7 @@ export function createCronPromptExecutor(
   },
 ) {
   const trigger = params.trigger === "event" ? "event" : "cron";
-  const imagePrompt = resolveCronImagePrompt({
+  const imageScanPrompt = resolveCronImagePrompt({
     job: params.job,
     hookExternalContentSource: params.cronSession.sessionEntry.hookExternalContentSource,
     authorMessage: params.authorMessage,
@@ -428,7 +428,7 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
-            ...(imagePrompt !== undefined ? { imagePrompt } : {}),
+            ...(imageScanPrompt !== undefined ? { imageScanPrompt } : {}),
             runtimeContextFragments: workspaceNotice
               ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
               : undefined,

@@ -99,6 +99,7 @@ export type RunCliAgentParams = Pick<
   authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
+  imagePrompt?: string;
   mediaImageLayout?: MediaImageLayout;
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
