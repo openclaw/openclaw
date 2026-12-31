@@ -1026,8 +1026,8 @@ describe("history guard compaction at the request boundary", () => {
         prepared = await prepare();
       }
       expect(prepared.outcome).toBe("sent");
-      expect(prepared.messages.join()).toContain(`T${turn}E`);
-      expect(prepared.messages.join()).toContain("Photo number 0");
+      expect(prepared.messages.join("\n")).toContain(`T${turn}E`);
+      expect(prepared.messages.join("\n")).toContain("Photo number 0");
       if (!cut) {
         expect(prepared.messages.slice(0, earlier.length)).toEqual(earlier);
       }
@@ -1040,7 +1040,7 @@ describe("history guard compaction at the request boundary", () => {
     expect(cutAt.length).toBeGreaterThan(1);
     const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
     expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
-    expect(earlier.join()).not.toContain("T0E");
+    expect(earlier.join("\n")).not.toContain("T0E");
     const kept = JSON.stringify((await SessionManager.openAsync(scope)).getEntries());
     expect(Array.from({ length: 24 }, (_, turn) => kept.includes(photo(turn)))).not.toContain(
       false,

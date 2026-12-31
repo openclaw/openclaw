@@ -103,10 +103,11 @@ async function appendBranchEntry(params: {
             }
           : omissions.length
             ? {
-                omissions: omissions.map((omission) => ({
-                  ...omission,
-                  id: rewrittenEntryIds.get(omission.id) ?? omission.id,
-                })),
+                omissions: omissions.map((omission) =>
+                  Object.assign(omission, {
+                    id: rewrittenEntryIds.get(omission.id) ?? omission.id,
+                  }),
+                ),
               }
             : entry.data,
       );
