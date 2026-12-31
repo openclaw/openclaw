@@ -438,7 +438,7 @@ async function withInheritedProjection(
     snapshot: (agentId: string) => ReturnType<typeof getPreparedModelRuntimeSnapshot>;
     admission: () => ReturnType<typeof readAgentDatabaseAdmissionRefusal>;
     expectVisible: (agentId: string) => Promise<void>;
-    readMetadata: () => Promise<unknown>;
+    readMetadata: (agentId?: string) => Promise<unknown>;
     beginShutdown: () => void;
     releaseStartup: (
       expected?: "agent-database-inspection-pending" | "agent-database-inspection-failed",
@@ -568,7 +568,7 @@ async function withInheritedProjection(
         await withinTest(projecting.promise, signal);
         await run({
           advanceConfig,
-          readMetadata: () => metadata.read({ agentId: "observer", includeModels: false }),
+          readMetadata: (agentId = "observer") => metadata.read({ agentId, includeModels: false }),
           beginShutdown,
           profile,
           waitForProfile,
@@ -989,6 +989,7 @@ async function expectDispatch(signal: AbortSignal, agentId: string) {
 it.for([
   "commits",
   "commits after the independent profile times out",
+  "fails before the independent profile times out",
   "fails",
   "fails with a pre-grace profile",
   "reloads during pre-grace profile replay",
@@ -1003,6 +1004,7 @@ it.for([
     const shutdown = cancelAdopted || outcome === "shuts down during post-grace profile replay";
     const beforeGrace = reload || cancelAdopted || outcome === "fails with a pre-grace profile";
     const partial = outcome === "fails with another pending agent";
+    const lateFailure = outcome === "fails before the independent profile times out";
     const profileTimeout = outcome === "commits after the independent profile times out";
     const reject = outcome !== "commits" && !profileTimeout;
     const deferred = reject && !partial ? "second" : "first";
@@ -1021,6 +1023,7 @@ it.for([
         },
       },
       async ({
+        readMetadata,
         releaseStartup,
         profile,
         waitForProfile,
@@ -1124,18 +1127,27 @@ it.for([
           expect(settled).toBe(false);
           expect(snapshot("observer")).toBeUndefined();
           expect(snapshot(deferred)).toBeUndefined();
-          if (profileTimeout) {
+          if (profileTimeout || lateFailure) {
+            if (lateFailure) {
+              expect(await withinTest(readMetadata("first"), signal)).toBeDefined();
+            }
             const expired = expect(independent).rejects.toThrow("timed out");
             await vi.advanceTimersByTimeAsync(120_001);
             await Promise.all([expired, finishing]);
-            expect(admission()).toBeUndefined();
-            expect(snapshot(deferred)).toBeDefined();
+            if (lateFailure) {
+              expect(admission()?.code).toBe("agent-database-inspection-failed");
+              expect(snapshot(deferred)).toBeUndefined();
+              expect(await withinTest(readMetadata("first"), signal)).toBeDefined();
+            } else {
+              expect(admission()).toBeUndefined();
+              expect(snapshot(deferred)).toBeDefined();
+            }
             expect(snapshot("observer")).toBeUndefined();
             expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
               degraded: true,
               pendingAgents: ["observer"],
             });
-            await expectDispatch(signal, deferred);
+            await expectDispatch(signal, lateFailure ? "first" : deferred);
             hold.resolve();
             await writer;
             await expectDispatch(signal, "observer");

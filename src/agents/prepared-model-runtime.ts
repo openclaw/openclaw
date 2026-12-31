@@ -899,7 +899,7 @@ async function drainPendingAuthMutations(
           completing.restoreReadyProfiles?.();
         }
       } else {
-        notifyPreparedModelRuntimePublication({ phase: "failed", error: refreshError });
+        failInvalidatedModelRuntimePublication(refreshError);
       }
       log.warn(`auth-triggered model runtime refresh failed: ${String(refreshError)}`);
     },
