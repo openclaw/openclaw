@@ -252,12 +252,13 @@ private fun ColumnScope.ChatChangedFiles(
       item(key = "no-text") { ChatChangesNotice(if (view.file.binary) nativeString("Binary file changed") else nativeString("No text patch available")) }
     }
     itemsIndexed(view.lines, key = { index, _ -> "${view.file.path}:$index" }, contentType = { _, _ -> "line" }) { index, line ->
+      if (index == 0 && line.kind == SessionDiffLineKind.Hunk) return@itemsIndexed
       ChatChangedLine(
         line = line,
         showNumber = showNumbers,
         before = selection?.before ?: (line.kind == SessionDiffLineKind.Deletion),
         isSelected = selection?.contains(index) == true,
-        first = index == 0,
+        first = index == 0 || (index == 1 && view.lines[0].kind == SessionDiffLineKind.Hunk),
         last = index == view.lines.lastIndex,
         onSelect = { selection = selection?.select(index) ?: SessionDiffSelection.start(view, index) },
         onStart = {
