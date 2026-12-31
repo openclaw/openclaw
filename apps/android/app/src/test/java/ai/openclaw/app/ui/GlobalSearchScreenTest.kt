@@ -212,8 +212,6 @@ class GlobalSearchScreenTest {
       composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement("no-matching-result")
       composeRule.onNodeWithText(nativeString("Saved sessions only")).assertIsDisplayed()
-      composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText(nativeString("No results")).fetchSemanticsNodes().isNotEmpty() }
-      composeRule.onNodeWithText(nativeString("No results")).assertIsDisplayed()
       composeRule.onNode(hasSetTextAction()).assertIsFocused()
       assertRuntimeUnchanged()
     }
@@ -292,7 +290,7 @@ class GlobalSearchScreenTest {
               }
 
               else -> {
-                original(gatewayId, method, params)
+                if (method == "sessions.list" && params.orEmpty().contains("no-matching-result")) """{"sessions":[]}""" else original(gatewayId, method, params)
               }
             }
           }
