@@ -1,6 +1,5 @@
 type ProcessOutput = {
   prefix: string;
-  failurePrefix: string;
   output: string;
   suffix: string;
 };
@@ -31,13 +30,13 @@ export function markProcessOutput(
   text: string,
   prefix: string,
   output: string,
-  failurePrefix = prefix,
+  guidance = prefix,
 ): void {
   if (output && text.startsWith(prefix + output)) {
+    const retained = prefix.slice(0, prefix.length - guidance.length);
     processOutput.set(details, {
-      prefix,
-      failurePrefix,
-      output,
+      prefix: guidance,
+      output: retained + output,
       suffix: text.slice(prefix.length + output.length),
     });
   } else {

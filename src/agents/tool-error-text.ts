@@ -277,7 +277,12 @@ function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolea
   }
   if (item.length > 64) {
     for (const original of originals) {
-      if (original.length >= 64 && item.length > original.length && item.includes(original)) {
+      if (
+        original.length >= 64 &&
+        (item.length > original.length
+          ? item.includes(original)
+          : item.length * 2 > original.length && original.includes(item))
+      ) {
         return true;
       }
     }
@@ -285,23 +290,48 @@ function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolea
   return false;
 }
 
-function groupDiagnosticArrays(raw: string, moved: ReadonlySet<string>): string {
-  let start = -1;
+function groupDiagnosticArrays(raw: string, moved?: ReadonlySet<string>): string {
+  type Span = { start: number; end: number; replacement?: string };
+  // Track string slots in each array. Keep all other tokens, including numeric IDs, verbatim.
+  const spans: Span[] = [];
+  const stack: (Span[] | undefined)[] = [];
+  let key = "";
+  for (const token of raw.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]]/gsu)) {
+    const text = token[0];
+    if (text === "{") {
+      stack.push(undefined);
+    } else if (text === "[") {
+      const diagnostic =
+        moved || /^(?:errors?|issues?|messages?|diagnostics?|reasons?)$/u.test(key);
+      stack.push(diagnostic ? [] : undefined);
+    } else if (text === "}" || text === "]") {
+      const group = stack.pop();
+      if (group?.[0] && group.length > 1) {
+        group[0].replacement = JSON.stringify("[" + group.length + " diagnostics omitted]");
+        for (const span of group.slice(1)) {
+          span.start = raw.lastIndexOf(",", span.start - 1);
+          span.replacement = "";
+        }
+      }
+    } else {
+      const value: string = JSON.parse(text);
+      const group = stack.at(-1);
+      if (group && (!moved || moved.has(value))) {
+        const span = { start: token.index, end: token.index + text.length };
+        group.push(span);
+        spans.push(span);
+      }
+      key = value;
+    }
+  }
   let previous = 0;
   let result = "";
-  for (const token of raw.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[[\]]/gsu)) {
-    if (token[0] === "[") {
-      start = token.index;
-    } else if (token[0] === "]" && start >= 0) {
-      const values: unknown[] = JSON.parse(raw.slice(start, token.index + 1));
-      if (values.length > 1 && values.every((v) => typeof v === "string" && moved.has(v))) {
-        result +=
-          raw.slice(previous, start) +
-          JSON.stringify(["[" + values.length + " diagnostics omitted]"]);
-        previous = token.index + 1;
-      }
-      start = -1;
+  for (const span of spans) {
+    if (span.replacement === undefined) {
+      continue;
     }
+    result += raw.slice(previous, span.start) + span.replacement;
+    previous = span.end;
   }
   return result + raw.slice(previous);
 }
@@ -353,7 +383,13 @@ function shortenErrorJson(
     : maxChars;
   let shown = shortenJsonText(encoded, note, fieldLimit);
   if (isOversizedToolErrorText(shown, fieldLimit)) {
-    shown = collapseErrorFields(fields, note, fieldLimit);
+    const grouped = mapRootFields(encoded, (_, raw) =>
+      raw.trimStart().startsWith("{") ? groupDiagnosticArrays(raw) : raw,
+    );
+    shown = shortenJsonText(grouped, note, fieldLimit);
+    if (isOversizedToolErrorText(shown, fieldLimit)) {
+      shown = collapseErrorFields(fields, note, fieldLimit);
+    }
   }
   const shortened = new Map<string, string>();
   mapRootFields(shown, (key, raw) => {

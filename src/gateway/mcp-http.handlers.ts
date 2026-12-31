@@ -312,7 +312,7 @@ export async function handleMcpJsonRpc(params: {
             })) ?? raw;
         } catch {
           return toolError(
-            (segment?.failurePrefix ?? "") +
+            (segment?.prefix ?? "") +
               completedNotice +
               "Tool output unavailable due to post-processing error." +
               (segment?.suffix ?? ""),
@@ -360,7 +360,7 @@ export async function handleMcpJsonRpc(params: {
         const first = content[0];
         const last = content.at(-1);
         const formatFailed = details?.middlewareError === true;
-        const prefix = formatFailed ? segment.failurePrefix + completedNotice : segment.prefix;
+        const prefix = segment.prefix + (formatFailed ? completedNotice : "");
         const suffix = segment.suffix;
         if (first?.type === "text" && last?.type === "text") {
           first.text = prefix + first.text;

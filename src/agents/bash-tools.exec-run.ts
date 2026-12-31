@@ -865,7 +865,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             const segment = readProcessOutput(toolResult.details);
             if (segment) {
               segment.prefix = notice + segment.prefix;
-              segment.failurePrefix = notice + segment.failurePrefix;
             }
           }
         }
