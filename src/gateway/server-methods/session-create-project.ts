@@ -441,7 +441,7 @@ export async function prepareSessionWorkspaceForRun(params: {
   resolvedWorktreeBase?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  runId: string;
+  runId?: string;
   sessionKey: string;
   storePath: string;
   context: Parameters<typeof emitSessionsChanged>[0] &
@@ -472,13 +472,13 @@ export async function prepareSessionWorkspaceForRun(params: {
       metadata?.assertCurrent();
     },
   );
-  assertRunOwnership();
-  emitAgentRunStatusEvent({
-    runId: clientRunId,
-    sessionKey,
-    agentId,
-    phase: "preparing_workspace",
-  });
+  const status = (phase: Parameters<typeof emitAgentRunStatusEvent>[0]["phase"]) => {
+    assertRunOwnership();
+    if (clientRunId) {
+      emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
+    }
+  };
+  status("preparing_workspace");
   const prepare = () =>
     workspacePreparations.enqueue(`${storePath}\0${sessionKey}`, async () => {
       assertRunOwnership();
@@ -634,10 +634,6 @@ export async function prepareSessionWorkspaceForRun(params: {
       if (!directory) {
         throw new Error("Saved worktree workspace is invalid; select the repository and retry.");
       }
-      const status = (phase: Parameters<typeof emitAgentRunStatusEvent>[0]["phase"]) => {
-        assertRunOwnership();
-        emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
-      };
       const repository = request
         ? project && gitUrl
           ? await captureSessionSetupRepository(
