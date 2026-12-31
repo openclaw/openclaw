@@ -209,14 +209,20 @@ A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to 
 
 ## Voice wake + talk mode
 
-- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.
-- OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration stays Gateway-owned. See [Talk mode](/nodes/talk).
-- Talk-capable iOS nodes support `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted nodes. While a Gateway push-to-talk capture records, Chat shows the Talk bar with **Listening**, and its red end button cancels the capture.
-- iOS may suspend background audio; treat voice features as best-effort when the app is not active.
+- Configure Voice Wake and Talk in **Settings → Voice & Talk**. Voice Wake sends commands to the active chat. Tap **Talk** in Chat. Each device controls its own call, even in shared chats.
+- For OpenAI [Talk](/nodes/talk), `talk.realtime.transport` selects client-owned WebRTC (`webrtc`) or Gateway-owned audio (`gateway-relay`).
+- The Gateway allows `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once` by default for trusted Talk-capable iOS nodes. During capture, Chat shows **Listening**. Tap the red end button to cancel.
+- iOS may suspend background audio.
+
+### Home Screen quick actions
+
+Hold the OpenClaw icon. **New Chat** opens a draft. **Voice Input** dictates into the selected chat without sending, attaching audio, or starting Talk. **Done** inserts text; **Cancel** discards dictation.
+
+Actions wait for startup and onboarding. Finish recordings or attachments first. Allow microphone and speech recognition access when prompted.
 
 ### Start live voice with Siri or Shortcuts
 
-After you [pair and connect](/platforms/ios#quick-start-pair-+-connect), choose **Start Live Voice** in **Shortcuts → Apps → OpenClaw**, or ask Siri: **"Start live voice with OpenClaw"**. It opens the current chat and starts Talk with your [Talk mode configuration](/nodes/talk). Allow microphone access, unlock if asked, and keep OpenClaw in the foreground while Talk starts. You can also assign it to **Settings → Action Button → Shortcut** or **Add to Home Screen**.
+After [pairing](/platforms/ios#quick-start-pair-+-connect), choose **Shortcuts → Apps → OpenClaw → Start Live Voice** or say “Siri, start live voice with OpenClaw” for the current chat. Unlock if prompted, allow microphone access, and keep OpenClaw onscreen during startup. Alternatives: **Settings → Action Button → Shortcut** or **Add to Home Screen**.
 
 ## Apple Watch voice and chat
 

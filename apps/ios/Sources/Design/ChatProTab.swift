@@ -42,6 +42,29 @@ private struct ChatUncoveredAction: ViewModifier {
 }
 
 @MainActor
+@Observable
+final class ChatCollaborationPresentation {
+    enum Sheet: Identifiable {
+        case people
+        case share
+
+        var id: Self {
+            self
+        }
+    }
+
+    var sheet: Sheet?
+    var sideChat: ChatSideChatVisit?
+    var sideChatRequest: UUID?
+
+    func dismiss() {
+        self.sheet = nil
+        self.sideChat = nil
+        self.sideChatRequest = nil
+    }
+}
+
+@MainActor
 struct ChatDesktopPresentations {
     private var shown = Set<OpenClawQuestionDesktopHandoff>()
 
@@ -116,12 +139,9 @@ struct ChatProTab: View {
     @State private var isChatVisible = false
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
-    @State private var showsPeople = false
-    @State private var showsShare = false
+    @State var collaborationPresentation = ChatCollaborationPresentation()
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
-    @State private var sideChat: ChatSideChatVisit?
-    @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -133,29 +153,31 @@ struct ChatProTab: View {
               supported.generation == self.sideChatGeneration, let model = self.viewModel else { return nil }
         let target = model.currentSessionTarget
         return {
-            guard self.sideChat == nil, self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
+            let presentation = self.collaborationPresentation
+            guard presentation.sideChat == nil, presentation.sideChatRequest == nil,
+                  supported.generation == self.sideChatGeneration,
                   self.viewModel === model, model.currentSessionTarget == target,
                   let row = model.activeSessionEntry() else { return }
             let id = UUID()
-            self.sideChatRequest = id
+            presentation.sideChatRequest = id
             let request = ChatSideChat.request(
                 target: target,
                 running: row.hasActiveRun == true || model.isSending || model.pendingRunCount > 0,
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
-                defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
+                defer { if presentation.sideChatRequest == id { presentation.sideChatRequest = nil } }
                 do {
                     let data = try await self.appModel.operatorSession.request(request, ifCurrentRoute: supported.route)
                     let response = try JSONDecoder().decode(OpenClawChatCreateSessionResponse.self, from: data)
-                    guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
+                    guard presentation.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           self.viewModel === model, model.currentSessionTarget == target else { return }
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
-                    self.sideChat = ChatSideChatVisit(
+                    presentation.sideChat = ChatSideChatVisit(
                         key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession)
                 } catch {
-                    guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
+                    guard presentation.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           model.currentSessionTarget == target else { return }
                     self.appModel.toasts.post(.failure(ChatSideChat.creationFailure(error)))
                 }
@@ -339,8 +361,9 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
-            !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
-            self.sideChat == nil && self.sideChatRequest == nil
+            self.collaborationPresentation.sheet == nil && !self.showsVideoCall &&
+            self.collaborationPresentation.sideChat == nil &&
+            self.collaborationPresentation.sideChatRequest == nil
     }
 
     private func retireQuestionDesktop() {
@@ -555,7 +578,8 @@ struct ChatProTab: View {
     }
 
     private var content: some View {
-        self.chatSurface
+        @Bindable var collaborationPresentation = self.collaborationPresentation
+        return self.chatSurface
             .background {
                 if self.childKey != nil {
                     ChatNativeEdgeBack(
@@ -660,19 +684,23 @@ struct ChatProTab: View {
                 self.unavailableSessionLinks.removeAll()
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
             }
-            .sheet(isPresented: self.$showsPeople) {
-                if let viewModel { ChatPeopleSheet(viewModel: viewModel) }
+            .sheet(item: $collaborationPresentation.sheet) { sheet in
+                if let viewModel {
+                    switch sheet {
+                    case .people:
+                        ChatPeopleSheet(viewModel: viewModel)
+                    case .share:
+                        ChatShareSheet(viewModel: viewModel)
+                    }
+                }
             }
             .task(id: self.viewModel?.sessionViewers.isEmpty) {
                 // Screenshots open People without a tap once someone else has the chat open.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-people-sheet"),
                       self.viewModel?.sessionViewers.isEmpty == false else { return }
-                self.showsPeople = true
+                self.collaborationPresentation.sheet = .people
             }
-            .sheet(isPresented: self.$showsShare) {
-                if let viewModel { ChatShareSheet(viewModel: viewModel) }
-            }
-            .sheet(item: self.$sideChat) { visit in
+            .sheet(item: $collaborationPresentation.sideChat) { visit in
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
@@ -685,11 +713,11 @@ struct ChatProTab: View {
                         })
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
-                self.sideChat = nil
+                self.collaborationPresentation.sideChat = nil
             }
-            .onDisappear { self.sideChatRequest = nil }
+            .onDisappear { self.collaborationPresentation.sideChatRequest = nil }
             .task(id: self.sideChatGeneration) {
-                self.sideChatRequest = nil
+                self.collaborationPresentation.sideChatRequest = nil
                 self.sideChatRoute = nil
                 guard let generation = self.sideChatGeneration,
                       let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
@@ -702,14 +730,11 @@ struct ChatProTab: View {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),
                       self.viewModel?.gatewayHasMultiplePeople == true else { return }
-                self.showsShare = true
+                self.collaborationPresentation.sheet = .share
             }
             .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
                 self.linkedSession = nil
-                self.showsPeople = false
-                self.showsShare = false
-                self.sideChat = nil
-                self.sideChatRequest = nil
+                self.collaborationPresentation.dismiss()
             }
     }
 
@@ -1277,7 +1302,7 @@ struct ChatProTab: View {
     @ViewBuilder
     private var peoplePill: some View {
         if let viewers = self.viewModel?.sessionViewers, !viewers.isEmpty {
-            Button { self.showsPeople = true } label: { ChatPeoplePill(viewers: viewers) }
+            Button { self.collaborationPresentation.sheet = .people } label: { ChatPeoplePill(viewers: viewers) }
                 .buttonStyle(.plain)
                 .accessibilityHint(Text("Shows everyone in this chat"))
         }
@@ -1300,7 +1325,8 @@ struct ChatProTab: View {
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
-            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
+            share: self.viewModel?
+                .gatewayHasMultiplePeople == true ? { self.collaborationPresentation.sheet = .share } : nil,
             sideChat: self.openSideChat,
             sideRail: self.headerSidebarAction?.sideRail)
     }
