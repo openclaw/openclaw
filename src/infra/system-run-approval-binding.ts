@@ -424,8 +424,13 @@ export async function resolveMutableFileOperandSnapshot(params: {
         ...(neighbor ?? []).filter((item) => /^__init__\./iu.test(item.name)),
       ].filter((item) => !item.isDirectory() && extension.test(item.name));
       const build = extensions.length ? await systemPythonBuild(params) : undefined;
+      const source = windows ? /^__main__\.pyw?$/iu : /^__main__\.py$/iu;
+      const entry = ["__main__.py", "__main__.pyc"].find((name) =>
+        entries.some((item) => item.name === name),
+      );
       if (
-        !entries.some((item) => item.name === "__main__.py") ||
+        !entry ||
+        (entry === "__main__.pyc" && entries.some((item) => source.test(item.name))) ||
         !neighbor ||
         neighbor.some((item) => !item.isDirectory() && packageSource.test(item.name)) ||
         extensions.some((item) => {
@@ -442,7 +447,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
           message: "SYSTEM_RUN_DENIED: approval requires an unambiguous Python entry file",
         };
       }
-      filePath = path.join(filePath, "__main__.py");
+      filePath = path.join(filePath, entry);
     }
   }
   const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });

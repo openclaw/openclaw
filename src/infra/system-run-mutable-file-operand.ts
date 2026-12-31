@@ -89,6 +89,7 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--heap-prof-name",
   "--heapsnapshot-near-heap-limit",
   "--heapsnapshot-signal",
+  "--icu-data-dir",
   "--inspect-port",
   "--inspect-publish-uid",
   "--localstorage-file",

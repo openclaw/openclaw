@@ -1208,6 +1208,8 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --icu-data-dir=./icu ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --icu-data-dir ./icu ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node24 ./report.js ./input.txt >out'", "report.js"],
           ["bash -lc 'node24.16 ./report ./input.txt >out'", "report.js"],
           ["bash -lc 'node24 ./report.js --prof-process isolate.log >out'", "report.js"],
@@ -1357,6 +1359,7 @@ describe("mutable file operand binding", () => {
           "php8.4 ./report.php --ini",
           "php -n ./report.php --info",
           "php -n ./report.php -v",
+          "php -n ./report.php -h",
         ]) {
           const line = `${invocation} input.txt`;
           for (const command of [
@@ -1568,20 +1571,35 @@ describe("mutable file operand binding", () => {
       } as const;
       fs.mkdirSync(app);
       expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      const bytecode = path.join(app, "__main__.pyc");
+      fs.writeFileSync(bytecode, "original");
+      const compiled = await bind(command, cwd);
+      expect(scriptPaths(compiled)).toEqual([bytecode]);
+      await expectRevalidation(compiled, cwd);
+      fs.writeFileSync(bytecode, "changed");
+      await expectRevalidation(compiled, cwd, false);
+      const updated = await bind(command, cwd);
+      await expectRevalidation(updated, cwd);
       const neighbor = path.join(app, "__main__");
       fs.mkdirSync(neighbor);
       const windows = process.platform === "win32";
       const foreign = windows ? "so" : "pyd";
       const native = windows ? "pyd" : "so";
+      const alternate = path.join(app, windows ? "__main__.pyw" : "__MAIN__.py");
+      fs.writeFileSync(alternate, "print(0)");
+      await expectRevalidation(updated, cwd, false);
+      fs.unlinkSync(alternate);
       fs.writeFileSync(path.join(app, `__main__.${foreign}`), "");
       fs.writeFileSync(path.join(neighbor, `__init__.other.${foreign}`), "");
       const windowed = path.join(neighbor, "__init__.pyw");
       if (!windows) {
         fs.writeFileSync(windowed, "");
       }
-      fs.writeFileSync(entry, "print(1)");
+      fs.writeFileSync(entry, "changed");
+      await expectRevalidation(updated, cwd, false);
       const binding = await bind(command, cwd);
       expect(scriptPaths(binding)).toEqual([entry]);
+      fs.unlinkSync(bytecode);
       await expectRevalidation(binding, cwd);
       fs.writeFileSync(entry, "print(2)");
       await expectRevalidation(binding, cwd, false);
@@ -1678,6 +1696,10 @@ describe("mutable file operand binding", () => {
         "php -n -v",
         "php -nv",
         "php8.4 -n --version",
+        "php -n -h",
+        "php -nh",
+        "php -n --help",
+        'php -n "-?"',
         "php --rf strlen",
         "php -n --rclass=Exception",
         "php --re date",
@@ -2318,6 +2340,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php8 -mdprecision=10 >out'", runtime],
           ["bash -lc 'php -nidprecision=10 >out'", runtime],
           ["bash -lc 'php -nvdprecision=10 >out'", runtime],
+          ["bash -lc 'php -nhdprecision=10 >out'", runtime],
           ["bash -lc 'php --info -c input.ini >out'", runtime],
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
