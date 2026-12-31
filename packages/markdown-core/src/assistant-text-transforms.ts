@@ -395,6 +395,25 @@ export function stripRelevantMemoriesTags(
 
 const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 
+function unfinishedTraceEnd(text: string, start: number): number {
+  let end = text.indexOf("\n", start);
+  while (end !== -1) {
+    const next = end + 1;
+    const lineEnd = text.indexOf("\n", next);
+    const line = text.slice(next, lineEnd === -1 ? text.length : lineEnd).trim();
+    if (line.startsWith('"')) {
+      const keyEnd = consumeJsonish(line, 0);
+      if (keyEnd !== null && !/^\s*[:,]/.test(line.slice(keyEnd))) {
+        return end;
+      }
+    } else if (line && !/^(?:[{}[\],]+|(?:true|false|null|-?\d+(?:\.\d+)?)\s*,)$/.test(line)) {
+      return end;
+    }
+    end = lineEnd;
+  }
+  return text.length;
+}
+
 function stripStructuredTracePayloads(
   text: string,
   skipped?: (line: number, start: number, end: number) => void,
@@ -430,10 +449,10 @@ function stripStructuredTracePayloads(
     ) {
       continue;
     }
-    const end = consumeJsonish(text, start) ?? text.length;
-    skipped?.(match.index, from, end);
+    const end = consumeJsonish(text, start);
+    skipped?.(match.index, from, end ?? text.length);
     result += text.slice(cursor, from);
-    cursor = end;
+    cursor = end ?? unfinishedTraceEnd(text, start);
   }
   return cursor ? result + text.slice(cursor) : text;
 }

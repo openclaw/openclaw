@@ -217,6 +217,25 @@ describe("sanitizeAssistantVisibleText", () => {
   });
 });
 
+it.each([
+  ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ["Tool call: read {\n42", "42"],
+  ['Tool call: read {\n"Confirmed."', '"Confirmed."'],
+  ["Tool call: read {\n[Guide](https://example.test/)", "[Guide](https://example.test/)"],
+  ['Tool call: read {\n\n  "path": "internal",\nConfirmed.', "Confirmed."],
+  ['Tool call: read {\n  "path": "internal",\nThe total is 42.', "The total is 42."],
+  ["Tool result: [1,\nThe total is 42.", "The total is 42."],
+  ['Tool call: read {\n  "path": "internal"\n}\nThe total is 42.', "The total is 42."],
+  [
+    "~~~text\nTool call: read {\nThe total is 42.\n~~~",
+    "~~~text\nTool call: read {\nThe total is 42.\n~~~",
+  ],
+])("preserves answer lines outside tool traces: %j", (source, expected) => {
+  expect(stripAssistantInternalScaffolding(source)).toBe(expected);
+  expect(sanitizeAssistantVisibleTextWithProfile(source, "final-answer-delivery")).toBe(expected);
+  expectChunkedProjection(source, 4, expected);
+});
+
 describe("assistantTraceTextFilter streamed projection", () => {
   const prose = "An ordinary explanation continues with a function call and a tool call.\n";
   const code = 'const value = { label: "example", nested: { count: 42 } };\n';
