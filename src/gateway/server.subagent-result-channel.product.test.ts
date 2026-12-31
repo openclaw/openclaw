@@ -9,6 +9,7 @@ import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { addTestHook } from "../plugins/hooks.test-helpers.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
   withPluginRuntimeGatewayContextResolver,
@@ -44,6 +45,8 @@ it.for<{
   report?: string;
   yields?: boolean;
   live?: number;
+  thread?: string;
+  movedTo?: string;
 }>([
   { parent: "answers in plain text", answer: parentAnswer, shown: [parentAnswer] },
   {
@@ -90,6 +93,19 @@ it.for<{
     toolsBySender: { "id:100": {}, "*": { deny: ["read"] } },
     reads: true,
   },
+  {
+    parent: "was asked in a thread and answers",
+    answer: parentAnswer,
+    shown: [parentAnswer],
+    thread: "7",
+  },
+  {
+    parent: "was asked in a thread that a plugin moves and answers",
+    answer: parentAnswer,
+    shown: [parentAnswer],
+    thread: "7",
+    movedTo: "9",
+  },
 ])(
   "a chat whose agent $parent about a finished subagent",
   { timeout: 180_000 },
@@ -104,6 +120,8 @@ it.for<{
       report = childResult,
       yields = false,
       live,
+      thread,
+      movedTo,
     },
     { signal },
   ) => {
@@ -111,6 +129,7 @@ it.for<{
       signal,
       async ({ sender, events, providerReplies }) => {
         const messages: string[] = [];
+        const places: unknown[] = [];
         await activateTestChannelRegistry(
           createTestRegistry([
             {
@@ -120,8 +139,9 @@ it.for<{
                 id: "telegram",
                 outbound: {
                   deliveryMode: "direct",
-                  sendText: async ({ text }) => {
+                  sendText: async ({ text, to, threadId }) => {
                     messages.push(text);
+                    places.push({ to, threadId: threadId?.toString() });
                     return { channel: "telegram", messageId: `text-${messages.length}` };
                   },
                 },
@@ -177,6 +197,16 @@ it.for<{
         if (!registry || !context) {
           throw new Error("Test Gateway is not ready");
         }
+        if (movedTo) {
+          addTestHook({
+            registry,
+            pluginId: "test-media",
+            hookName: "subagent_delivery_target",
+            handler: async () => ({
+              origin: { channel: "telegram", to: "telegram:100", threadId: movedTo },
+            }),
+          });
+        }
         const sessionKey = "agent:main:telegram:direct:100";
         await sender.request("sessions.messages.subscribe", { key: sessionKey }, { signal });
         const replies: string[] = [];
@@ -195,6 +225,7 @@ it.for<{
                   Provider: "telegram",
                   Surface: "telegram",
                   AccountId: "default",
+                  MessageThreadId: thread,
                   SenderId: "100",
                   SessionKey: sessionKey,
                   InboundAccessAuthorized: true,
@@ -216,6 +247,9 @@ it.for<{
           .waitFor(() => expect(messages.length).toBeGreaterThan(shown.length), { timeout: 15_000 })
           .catch(() => undefined);
         expect(messages).toEqual(shown);
+        if (thread) {
+          expect(places).toEqual([{ to: "telegram:100", threadId: movedTo ?? thread }]);
+        }
         if (live !== undefined) {
           const answers = events.sender.filter(
             ({ event, payload }) =>
