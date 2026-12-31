@@ -62,7 +62,7 @@ internal fun UnifiedChatShellScreen(
     contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
     contentWindowInsets = WindowInsets.safeDrawing,
   ) {
-    CompositionLocalProvider(LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions)) {
+    CompositionLocalProvider(LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo)) {
       ChatScreen(
         viewModel = viewModel,
         offlineNotice = offlineNotice,
