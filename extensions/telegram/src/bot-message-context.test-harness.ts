@@ -32,7 +32,7 @@ type BuildTelegramMessageContextForTestParams = {
   replyChain?: BuildTelegramMessageContextParams["replyChain"];
   promptContext?: BuildTelegramMessageContextParams["promptContext"];
   options?: BuildTelegramMessageContextParams["options"];
-  cfg?: Record<string, unknown>;
+  cfg?: BuildTelegramMessageContextParams["cfg"] | Record<string, unknown>;
   accountId?: string;
   buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
   historyLimit?: number;
