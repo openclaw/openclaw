@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliSessionBinding } from "../config/sessions.js";
+import * as transcript from "../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
@@ -7,11 +8,13 @@ import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import {
   createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
 } from "./run-termination.js";
 
 const { executePreparedCliRunMock } = vi.hoisted(() => ({
-  executePreparedCliRunMock: vi.fn(),
+  executePreparedCliRunMock:
+    vi.fn<typeof import("./cli-runner/execute.runtime.js").executePreparedCliRun>(),
 }));
 
 vi.mock("./cli-runner/execute.runtime.js", () => ({
@@ -25,9 +28,9 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
 const getGlobalHookRunnerMock = vi.mocked(getGlobalHookRunner);
 const partialText = "partial answer";
 const sessionId = "stopped-first-session";
-const partialOutput = (reason: "aborted" | "timeout") => ({
-  text: partialText,
-  rawText: partialText,
+const partialOutput = (reason: "aborted" | "timeout", text = partialText) => ({
+  text,
+  rawText: text,
   sessionId,
   terminalInterruption: { reason },
 });
@@ -38,6 +41,44 @@ beforeEach(() => {
 });
 
 describe("runPreparedCliAgent interrupted partial output", () => {
+  it("saves streamed replies as aborted when a Gateway restart interrupts the run", async () => {
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart",
+      sessionId: "restart",
+      storePath: "store",
+    };
+    const context = buildPreparedCliRunContext({ sessionTarget: target });
+    const stop = new AbortController();
+    const reason = createAgentRunRestartAbortError();
+    context.params.persistAssistantTranscript = true;
+    context.params.abortSignal = stop.signal;
+    context.params.assertCurrent = () => stop.signal.throwIfAborted();
+    using append = vi
+      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+      .mockResolvedValue({ ok: true, target, messageId: "reply" });
+    const text = "Streamed before restart.";
+    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+      options?.onNativeReply?.({
+        text,
+        cliSessionId: sessionId,
+        externalId: "reply",
+        timestamp: 1,
+      });
+      stop.abort(reason);
+      return partialOutput("aborted", text);
+    });
+
+    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+    expect(append).toHaveBeenCalledOnce();
+    expect(append.mock.calls[0]?.[0].message).toMatchObject({
+      role: "assistant",
+      stopReason: "aborted",
+      content: [{ type: "text", text }],
+      __openclaw: { externalId: "reply" },
+    });
+  });
+
   it.each(["aborted", "timeout"] as const)(
     "retains partial text while settling %s as non-success",
     async (reason) => {

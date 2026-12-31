@@ -532,6 +532,7 @@ async function runPreparedCliAgentOwned(
     try {
       params.assertCurrent?.();
     } catch (error) {
+      await nativeReplies.persistFailed(error);
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }
