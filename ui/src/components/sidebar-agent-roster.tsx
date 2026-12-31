@@ -137,7 +137,6 @@ export function SidebarAgentRoster(props: {
             host().selectedAgentMainSessionKey(card.id),
           ),
       )?.id,
-    presented,
   );
   const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
     const pinned = pinnedIds().has(card.id);

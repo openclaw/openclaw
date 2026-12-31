@@ -14,7 +14,6 @@ import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 export function createSidebarRosterWindow<T extends { id: string }>(
   cards: () => readonly T[],
   activeId: () => string | undefined,
-  presented: () => boolean,
 ) {
   const scroll = useContext(SidebarScrollContext);
   let list: HTMLDivElement;
@@ -56,10 +55,10 @@ export function createSidebarRosterWindow<T extends { id: string }>(
     return mountVirtualizer();
   });
   createLayoutMeasurement(
-    () => ({ cards: cards(), active: activeId(), focused: focusedId(), presented: presented() }),
+    () => ({ cards: cards(), active: activeId(), focused: focusedId() }),
     (next) => {
       const scroller = viewport();
-      if (!next?.presented || !scroller) {
+      if (!next || !scroller) {
         return;
       }
       const focusedIndex = next.cards.findIndex((card) => card.id === next.focused);
