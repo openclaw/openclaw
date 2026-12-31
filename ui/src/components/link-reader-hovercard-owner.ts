@@ -408,9 +408,7 @@ export class HovercardOwner {
         this.show(anchor, request.preview);
       }
     } else if (request?.state === "error" && (this.hovercard.card || this.hovercard.held)) {
-      this.show(anchor, request.preview ?? this.seedPreview(target), true, () =>
-        linkReaderErrorMessage(request.error),
-      );
+      this.show(anchor, request.preview ?? this.seedPreview(target), true, request);
     }
   }
 
@@ -553,7 +551,7 @@ export class HovercardOwner {
     anchor: HTMLAnchorElement,
     preview?: LinkPreview,
     seeded = false,
-    error?: () => string,
+    failure?: { error?: unknown },
   ): void {
     const existing = this.hovercard.card;
     const card =
@@ -563,9 +561,10 @@ export class HovercardOwner {
         "link-reader-hovercard",
       );
     if (preview) {
+      const error = failure ? () => linkReaderErrorMessage(failure.error) : undefined;
       renderPreview(card, preview, seeded, error, this.positionPreview);
-    } else if (error && this.activeTarget) {
-      renderPreviewError(card, this.activeTarget, error, this.positionPreview);
+    } else if (failure && this.activeTarget) {
+      renderPreviewError(card, this.activeTarget, failure.error, this.positionPreview);
     } else {
       renderLoading(card, this.positionPreview);
     }

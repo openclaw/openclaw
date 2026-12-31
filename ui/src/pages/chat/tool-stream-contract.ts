@@ -1,5 +1,6 @@
 import type { AgentEvent } from "../../../../packages/gateway-protocol/src/schema/agent.js";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ContextHandoffFact } from "../../../../src/shared/context-handoff-fact.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type {
   ChatGuardianNotice,
@@ -11,6 +12,7 @@ import type { DiffStat } from "../../lib/chat/tool-call-diff.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ProjectedContinuationSource } from "./chat-turn-boundary.ts";
 
 export type ChatReasoning = {
   runId: string;
@@ -47,6 +49,7 @@ export type ToolStreamEntry = {
   isError?: boolean;
   exitCode?: number;
   resultReceived?: boolean;
+  retainedAfterSend?: true;
   resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;
@@ -65,6 +68,10 @@ export type ProviderPolicyNotice = {
   fallbackModel?: string;
 };
 
+export function isProviderPolicyError(notice: ProviderPolicyNotice | null | undefined) {
+  return notice?.state === "blocked" || notice?.state === "unavailable";
+}
+
 export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;
@@ -72,6 +79,13 @@ export type CompactionStatus = {
   manualOperation?: true;
   startedAt: number | null;
   completedAt: number | null;
+};
+
+/** The switch view the run's request was sent, until a saved reply records it. */
+export type ChatContextHandoff = ContextHandoffFact & {
+  runId: string;
+  sentAt: number;
+  reason?: string;
 };
 
 export type FallbackStatus = {
@@ -83,6 +97,12 @@ export type FallbackStatus = {
   reason?: string;
   attempts: string[];
   occurredAt: number;
+};
+
+export type ChatRunContinuation = {
+  runId: string;
+  source: ProjectedContinuationSource;
+  startedAt: number;
 };
 
 export type WaitingApprovalStatus = {
@@ -111,11 +131,14 @@ export type ToolStreamHost = {
   activityEventSeqById?: Map<string, number>;
   chatToolMessages: Record<string, unknown>[];
   guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   compactionStatus?: CompactionStatus | null;
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
+  chatContextHandoff?: ChatContextHandoff | null;
+  chatRunContinuation?: ChatRunContinuation | null;
   toolStreamSyncTimer?: number | null;
   toolStreamPublishedAt?: number;
   toolStreamStructureChanged?: boolean;

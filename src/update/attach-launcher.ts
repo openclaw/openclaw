@@ -3,7 +3,6 @@ import path from "node:path";
 import { isNamedProfile } from "../config/paths.js";
 import { resolveServiceEntrypointIndex } from "../daemon/service-layout.js";
 import { readSystemdUserGatewayCommand } from "../daemon/systemd-scope.js";
-import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
 
@@ -13,6 +12,7 @@ export async function attachLauncher(params: {
   selected?: string;
   convertService?: boolean;
   serviceRuntime?: string;
+  preferPatchedNode?: boolean;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }): Promise<{ launcher: string; previous: string }> {
@@ -24,7 +24,15 @@ export async function attachLauncher(params: {
   }
   const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
-    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+    const { stageReleaseService } = await import("./convert-service.js");
+    await stageReleaseService({
+      runningRoot,
+      launcher,
+      runtime: params.serviceRuntime,
+      preferPatchedNode: params.preferPatchedNode,
+      env,
+      warn,
+    });
   }
   await markForwarding(runningRoot, launcher, env);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };

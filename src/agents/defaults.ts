@@ -5,6 +5,13 @@ export const DEFAULT_CONTEXT_TOKENS = 200_000;
 export const DEFAULT_MODEL_MAX_TOKENS = 32_768;
 const DEFAULT_MODEL_MAX_TOKENS_FLOOR = 8_192;
 
+export function resolveRuntimeContextWindow(model: {
+  contextWindow?: number;
+  contextTokens?: number;
+}): number {
+  return model.contextWindow ?? Math.max(model.contextTokens ?? 0, DEFAULT_CONTEXT_TOKENS);
+}
+
 export function resolveDefaultModelMaxTokens(contextWindow?: number): number {
   if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
     return DEFAULT_MODEL_MAX_TOKENS;

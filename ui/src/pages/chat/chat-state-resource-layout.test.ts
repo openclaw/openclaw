@@ -155,7 +155,6 @@ it.each(["catalog", "catalog-after-panel-switch", "external"] as const)(
           presentation: "desktop",
           presented: true,
           gatewaySnapshot: context.gateway.snapshot,
-          setObserverVisibility: () => {},
           updateSidebarLayout: state.updateSidebarLayout,
         });
         rails.sessionWorkspace.onOpenFile("README.md", "session");

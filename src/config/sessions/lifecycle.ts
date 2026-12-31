@@ -90,7 +90,10 @@ export function resolveTerminalMainSessionTranscriptRegistryCheck(
   if (params.entry.status === "done") {
     return undefined;
   }
-  if (params.entry.status === "failed") {
+  if (
+    params.entry.status === "failed" ||
+    (params.entry.status === "killed" && params.entry.abortedLastRun === true)
+  ) {
     return undefined;
   }
   const registryTimestampMs = resolvePositiveTimestamp(params.entry.updatedAt);

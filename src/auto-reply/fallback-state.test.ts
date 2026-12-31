@@ -107,6 +107,22 @@ it.each([
   }
 });
 
+it("summarizes wrapped quota errors without showing provider JSON or a misleading reset", () => {
+  const attempts = [
+    {
+      ...attempt,
+      status: 429,
+      errorIsProviderDiagnostic: true as const,
+      error:
+        'HTTP 429: API error HTTP 429: {"error":{"message":"Monthly usage limit reached for private account"}}; Retry-After: 30 seconds',
+    },
+  ];
+  expect(transition({ attempts }).reasonSummary).toBe("HTTP 429 · usage limit reached");
+  expect(
+    buildFallbackNotice({ ...pair("a", "one", "b", "two"), attempts, includeErrorDetails: false }),
+  ).toBe("↪️ Model Fallback: b/two (selected a/one; rate limit)");
+});
+
 it("refreshes a changed reason without reactivating the fallback", () => {
   expect(
     transition({ attempts: [{ ...attempt, reason: "timeout" }], state: notice() }),

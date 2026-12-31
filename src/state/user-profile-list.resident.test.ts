@@ -338,7 +338,7 @@ describe("resident profile display and reference catalog", () => {
       const profile = {
         profileId: first.id,
         emails: [email, "retained@example.test"].toSorted(),
-        ...(producer === "github" ? { githubAccountIds: [40] } : {}),
+        ...(producer === "github" ? { githubAccountIds: [40], hasOtherIdentity: true } : {}),
         assignedRole: null,
         githubLogin: producer === "github" ? "first-account" : null,
       };
@@ -392,6 +392,7 @@ describe("resident profile display and reference catalog", () => {
       const after = spyOnQueries(options);
       expect(prepared.readCurrentFacts().profile).toEqual({
         ...profile,
+        ...(producer === "delete" ? { hasOtherIdentity: true } : {}),
         emails: (producer === "github"
           ? ["retained@example.test"]
           : [email, "retained@example.test"]

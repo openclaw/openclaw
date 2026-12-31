@@ -141,6 +141,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         runtime: defaultRuntime,
         commandPath,
         startupPolicy,
+        options,
       });
       return;
     }
@@ -176,6 +177,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       commandPath,
       startupPolicy,
       allowInvalid,
+      options,
       ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
       ...(refreshService ? { serviceRefresh: true } : {}),
     });

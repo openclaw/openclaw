@@ -15,6 +15,7 @@ Leaving Labs at either default: follow [Labs graduation](../.agents/skills/labs-
 ## State Ownership And Async Results
 
 - Gateway owns shared state and authorization. Use existing stores and contracts. Views own presentation, not session or config decisions.
+- Per-reply usage, prompt size and cost come from the Gateway's projected `usage` (canonical counters, `contextUsage`) or the session row; the session row names the current provider. Never rebuild them from transcript rows: a zero-usage notice broke the idle divider and context growth (#227821). `pnpm check:ui-server-owned-ratchet` enforces this.
 - Scope requests and caches by connection, agent and session. Check owner and generation before publishing. Background results may update their cache, never foreground selection. Reconcile optimistic edits with the [original target](../src/gateway/AGENTS.md#write-target-and-outcome). Show recovery without undoing newer edits.
 - Block only on first paint. Load, refresh and retry each source independently.
 
@@ -57,7 +58,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 ## Tests and Exports
 
 - Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
-- `pnpm check:control-ui-test-selectors` fails absence assertions on `block__element` classes and `data-*` attributes that no production source renders. It skips plain block classes, which may come from props or third-party DOM. When UI is removed, grep its block classes too and delete their absence checks, or point the checks at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
+- `pnpm check:control-ui-test-selectors` catches absence checks for unused `block__element` classes and `data-*` attributes. It skips all plain block classes because some come from props or third-party DOM. When removing UI, search for those classes and remove obsolete checks or assert the replacement. See [E2E rules](src/e2e/AGENTS.md).
 
 ## CSS / Template Linting
 
@@ -65,7 +66,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 
 ## Stylesheet Policy
 
-- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing.
+- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing. Selector allowances only shrink.
 - Use `src/styles/base.css` tokens. New tabs get pointer cursors, mutations the default arrow. Justify new Stylelint breakpoints in the PR.
 - `main.runtime.ts` alone loads `components/kbd.css`. Never reload `styles.css` content from lazy JS. Resolve ties by specificity. Nest only in sections being rewritten. No `@layer` without computed-style parity on every mocked dev route.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` is advisory. Verify before deletion. Extend dynamic-stem detection, not the allowlist.

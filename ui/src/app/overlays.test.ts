@@ -147,6 +147,40 @@ describe("Control UI refresh nudge", () => {
     coordinator.reset();
   });
 
+  it.each([true, false])(
+    "keeps approvals live on reconnect (unattempted input: %s)",
+    async (unattempted) => {
+      const coordinator = createConnectionBootstrapCoordinator();
+      const gateway = createGatewayHarness(null, false);
+      const request = successfulRequest();
+      const connection = client(request);
+      const pane = {};
+      let run: string | undefined = "turn";
+      const overlays = ownOverlays(gateway.gateway, { connectionBootstrap: coordinator });
+      coordinator.setForegroundRoute("conversation");
+      coordinator.setForegroundPane(pane, {
+        sessionKey: "conversation",
+        client: connection,
+        ready: true,
+        replyRunId: () => run,
+        unattemptedSend: () => unattempted,
+      });
+      coordinator.prioritizeReconnect(connection);
+      coordinator.synchronize({ client: connection, connected: true });
+      gateway.update({ client: connection, phase: "connected" });
+      await flushMicrotasks();
+      const scans = () => request.mock.calls.filter(([method]) => method.endsWith("approval.list"));
+      expect(scans()).toHaveLength(unattempted ? 0 : 3);
+      gateway.emitEvent("exec.approval.requested", approval("urgent", 60_000));
+      expectQueue(overlays, "urgent");
+      run = undefined;
+      coordinator.reconcileReply(pane);
+      await flushMicrotasks();
+      expect(scans()).toHaveLength(3);
+      coordinator.reset();
+    },
+  );
+
   it("projects build rejection until admission or a fresh client lifetime", () => {
     const gatewayClient = client(async () => []);
     const { harness, overlays } = fixture(async () => [], undefined, {

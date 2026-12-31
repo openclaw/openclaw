@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import { TranscriptContinuationUnsupportedError } from "../agents/model-fallback-transcript-error.js";
 import {
   isAgentRunDirectAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -100,6 +101,35 @@ function isExpectedNonErrorLaneFailure(err: unknown, signal?: AbortSignal): bool
         err.name === "MemoryFlushToolsUnavailableError")) ||
     isExpectedRunCancellation(err)
   );
+}
+
+const runningLaneTask = new AsyncLocalStorage<QueueEntry>();
+const laneTaskParents = new WeakMap<QueueEntry, QueueEntry>();
+const laneFailureReporters = new WeakMap<object, QueueEntry[]>();
+
+function isNestedLaneTask(entry: QueueEntry, ancestor: QueueEntry): boolean {
+  for (let parent = laneTaskParents.get(entry); parent; parent = laneTaskParents.get(parent)) {
+    if (parent === ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function claimLaneFailureReport(err: unknown, entry: QueueEntry): boolean {
+  if (typeof err !== "object" || err === null) {
+    return true;
+  }
+  const reporters = laneFailureReporters.get(err);
+  if (reporters?.some((reporter) => isNestedLaneTask(reporter, entry))) {
+    return false;
+  }
+  if (reporters) {
+    reporters.push(entry);
+  } else {
+    laneFailureReporters.set(err, [entry]);
+  }
+  return true;
 }
 
 function isQuietProbeLane(lane: string): boolean {
@@ -216,8 +246,17 @@ function drainLane(
               (taskIdentity?.taskKind === "plugin-session-fork" &&
                 isAgentHarnessPreflightError(err) &&
                 err.code === "SIDE_QUESTION_UNAVAILABLE") ||
-              (taskIdentity?.modelFallbackCandidate && readErrorName(err) === "FailoverError");
-            if (!quietFailure && !isExpectedNonErrorLaneFailure(err, entry.abortSignal)) {
+              (taskIdentity?.modelFallbackCandidate &&
+                (readErrorName(err) === "FailoverError" ||
+                  err instanceof TranscriptContinuationUnsupportedError));
+            if (quietFailure) {
+              return;
+            }
+            if (isExpectedNonErrorLaneFailure(err, entry.abortSignal)) {
+              diag.debug(
+                `lane task interrupted: lane=${lane} durationMs=${Date.now() - startTime} reason="${String(err)}"`,
+              );
+            } else if (claimLaneFailureReport(err, entry)) {
               diag.error(
                 `lane task error: lane=${lane} durationMs=${Date.now() - startTime} error=${JSON.stringify(formatErrorMessage(err))}`,
                 {
@@ -226,10 +265,6 @@ function drainLane(
                   ...readOperatorAuthorityFailure(err),
                   ...readSessionWatchdogFailure(err),
                 },
-              );
-            } else if (!quietFailure) {
-              diag.debug(
-                `lane task interrupted: lane=${lane} durationMs=${Date.now() - startTime} reason="${String(err)}"`,
               );
             }
           },
@@ -363,7 +398,10 @@ export function enqueueCommandInLane<T>(
   return new Promise<T>((resolve, reject) => {
     const entry: QueueEntry = {
       lane: cleaned,
-      task: () => runInAsyncContext(runWithGatewayRootWorkReadmission, task),
+      task: () =>
+        runInAsyncContext(() =>
+          runningLaneTask.run(entry, runWithGatewayRootWorkReadmission, task),
+        ),
       resolve: (value) => resolve(value as T),
       reject,
       enqueuedAt: Math.floor(performance.now()),
@@ -377,6 +415,10 @@ export function enqueueCommandInLane<T>(
       sessionTarget: opts?.sessionTarget ? { ...opts.sessionTarget } : undefined,
       onWait: onWait ? (...args) => runInAsyncContext(onWait, ...args) : undefined,
     };
+    const parentTask = runningLaneTask.getStore();
+    if (parentTask) {
+      laneTaskParents.set(entry, parentTask);
+    }
     entry.queuedAheadAtEnqueue = enqueueLaneQueue(state.queue, entry);
     entry.activeAheadAtEnqueue = state.activeTasks.size;
     const signal = opts?.abortSignal;

@@ -106,7 +106,6 @@ const domains = {
   "src/agents/sessions/session-manager-metadata.worker.ts": {
     "session.metadata.append": true,
     "session.metadata.initialize": true,
-    "session.metadata.mutation": true,
     "session.transcript.appendMessage": true,
     "session.transcript.branch": true,
     "session.transcript.compactionBoundary": true,
@@ -169,7 +168,6 @@ const domains = {
     "session.transcript.lock.commit": true,
     "session.transcript.lock.facts": true,
     "session.transcript.lock.prepare": true,
-    "session.transcript.lock.read": true,
     "session.transcript.manualCompact": true,
   } satisfies DomainCommands<
     ReturnType<

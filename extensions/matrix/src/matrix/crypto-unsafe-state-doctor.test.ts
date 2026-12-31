@@ -55,7 +55,7 @@ function snapshotStore() {
 }
 function doctor() {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
   const command = new Command();
   registerMatrixDoctorCommands({
     program: command.command("doctor"),
@@ -69,8 +69,9 @@ function doctor() {
         { from: "user" },
       ),
     inspect: async () => {
+      using stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await command.parseAsync(["doctor", "inspect", "--json"], { from: "user" });
-      return JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      return JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(""));
     },
   };
 }

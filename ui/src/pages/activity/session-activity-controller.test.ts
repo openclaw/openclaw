@@ -290,13 +290,12 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
-  const replayKeyReads = async (index = 0) => {
+  const watchKey = (index: number) => {
     const published = controller.result!.sessions[index]!;
     const key = published.key;
     const readKey = vi.fn(() => key);
     Object.defineProperty(published, "key", { get: readKey });
-    await controller.load(client, filters, "query", true);
-    return readKey.mock.calls.length;
+    return readKey;
   };
 
   it("skips recap keys on an unchanged query with no attempts or retries", async () => {
@@ -306,7 +305,9 @@ describe("Activity recap generation", () => {
     request.mockResolvedValueOnce(listing([current]));
     await controller.load(client, filters, "query", true);
 
-    expect(await replayKeyReads()).toBe(0);
+    const readKey = watchKey(0);
+    await controller.load(client, filters, "query", true);
+    expect(readKey).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -315,14 +316,46 @@ describe("Activity recap generation", () => {
     const current = row("agent:main:other", {
       activitySummary: { state: "current", canEnsure: true, text: "Done" },
     });
-    request
-      .mockResolvedValueOnce(listing([source, current]))
-      .mockResolvedValueOnce(updating(source));
+    await startBackfill([source, current]);
+    const readOther = watchKey(1);
+    held.resolve(updating(source));
+    await waitForSummary(0, "updating");
+    expect(readOther).not.toHaveBeenCalled();
+
+    const readTracked = watchKey(0);
+    await controller.load(client, filters, "query", true);
+    expect(readTracked).not.toHaveBeenCalled();
+    expect(readOther).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("rescans a settled stale row when write access returns", async () => {
+    const source = row();
+    await startBackfill([source], updating(source));
+    const pending = controller.result;
+    held.resolve(updating());
+    await vi.waitFor(() => expect(controller.result).not.toBe(pending));
+    await controller.load(client, filters, "query", true);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    await controller.load(client, filters, "query", false);
     await controller.load(client, filters, "query", true);
     await waitForSummary(0, "updating");
+    expectEnsure(source);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 
-    expect(await replayKeyReads()).toBe(1);
-    expect(await replayKeyReads(1)).toBe(0);
+  it("reuses qualified recap keys only for the matching agent", async () => {
+    const first = row();
+    const second = row(first.key, { agentId: "work", sessionId: "other" });
+    await startBackfill([first, second]);
+    const stringify = vi.spyOn(JSON, "stringify");
+    held.resolve(updating(row(first.key, { agentId: undefined })));
+    await waitForSummary(0, "updating");
+    expect(controller.result!.sessions[1]!.activitySummary?.state).toBe("stale");
+
+    expect(stringify).not.toHaveBeenCalledWith([first.agentId, first.key]);
+    stringify.mockRestore();
     expect(request).toHaveBeenCalledTimes(2);
   });
 
@@ -395,15 +428,22 @@ describe("Activity recap generation", () => {
     const { agentId } = unrelated;
     const readAgent = vi.fn(() => agentId);
     Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    const stringify = vi.spyOn(JSON, "stringify");
     let readsAtDispatch = -1;
+    let targetKeys = -1;
     request.mockImplementationOnce(async () => {
       readsAtDispatch = readAgent.mock.calls.length;
+      targetKeys = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value[0] === target.agentId && value[1] === target.key,
+      ).length;
+      stringify.mockRestore();
       return updating(target);
     });
     held.resolve({ sessions: [] });
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
+    expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
   });
@@ -930,6 +970,39 @@ it("does not carry older running work across a scope change or a denial", async 
   expect(controller.denied).toBe(true);
 });
 
+it("paces a live search and ignores events from excluded worker rows", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  await controller.load(client, { personId: null, time: "7d", query: "release" });
+  request.mockClear();
+
+  for (let second = 0; second < 60; second += 1) {
+    controller.invalidate({
+      reason: "patch",
+      session: { ...active, key: `agent:work:subagent:worker-${second % 15}` },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(request).not.toHaveBeenCalled();
+
+  for (let second = 0; second < 60; second += 1) {
+    controller.invalidate({
+      reason: "patch",
+      session: { ...active, key: `agent:work:related-${second % 15}` },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(request).toHaveBeenLastCalledWith(
+    "sessions.list",
+    expect.objectContaining({ search: "release" }),
+    expect.anything(),
+  );
+});
+
 it("rechecks running work that ages out of Recent on a passive refresh", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const week = 7 * 24 * 60 * 60_000;
@@ -1110,7 +1183,9 @@ it("shows Running while Recent is pending and after Recent times out or is rejec
   expect(controller.loading).toBe(false);
   const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
   request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
-  await controller.load(client, filters, "retry");
+  const retry = controller.load(client, filters, "retry");
+  expect(controller.initialReadPending).toBe(true);
+  await retry;
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   expect(controller.error).toBeUndefined();
 });

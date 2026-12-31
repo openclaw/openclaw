@@ -10,12 +10,17 @@ import {
   writeDurableComposerDraft,
 } from "./composer-draft-store.runtime.ts";
 import { openControlUiDatabase, requestResult } from "./control-ui-database.runtime.ts";
-import { readOutboxPayload, writeOutboxPayload } from "./outbox-payload-store.runtime.ts";
+import { readOutboxPayload } from "./outbox-payload-read.runtime.ts";
+import { writeOutboxPayload } from "./outbox-payload-store.runtime.ts";
 
-it.each(server.browser === "webkit" ? [true] : [false, true])(
+it.each(server.browser === "webkit" ? ["temporary", "ios"] : ["persistent", "temporary", "ios"])(
   "preserves draft and queued bytes with temporary WebKit storage: %s",
-  async (temporary) => {
-    if (temporary) {
+  async (host) => {
+    const temporary = host !== "persistent";
+    if (host === "ios") {
+      vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+      vi.stubGlobal("__OPENCLAW_NATIVE_WEB_CHROME__", true);
+    } else if (temporary) {
       vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", true);
     }
     onTestFinished(() => {
@@ -69,7 +74,18 @@ it.each(server.browser === "webkit" ? [true] : [false, true])(
     const payload = await readOutboxPayload(owner, queued.value);
     const draft = await readDurableComposerDraft(scope);
     assert(payload.status === "ready" && draft.status === "found");
-    for (const [file] of [payload.value, draft.draft.attachments]) {
+    const copyOwner = { ...owner, queueId: "copy" };
+    const copy = await writeOutboxPayload(copyOwner, payload.value);
+    assert(copy.status === "ready");
+    const copiedRecord = await requestResult(
+      db.transaction("outboxPayloads").objectStore("outboxPayloads").get(copy.value.key),
+    );
+    expect(copiedRecord).toMatchObject({
+      attachments: [{ blob: expect.any(temporary ? ArrayBuffer : Blob) }],
+    });
+    const copiedPayload = await readOutboxPayload(copyOwner, copy.value);
+    assert(copiedPayload.status === "ready");
+    for (const [file] of [payload.value, draft.draft.attachments, copiedPayload.value]) {
       expect(file).toMatchObject({ fileName: "test.png", mimeType, sizeBytes: bytes.length });
       expect(file!.blob.type).toBe(mimeType);
       expect(new Uint8Array(await file!.blob.arrayBuffer())).toEqual(bytes);

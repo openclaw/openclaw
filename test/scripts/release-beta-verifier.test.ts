@@ -717,7 +717,7 @@ syncBuiltinESMExports();
     expect(text).not.toMatch(/password|token=|synthetic-secret/u);
   });
 
-  it("lists every core and plugin beta floor violation together", async () => {
+  it("verifies latest despite missing or stale core and plugin beta tags", async () => {
     const latest = "2026.9.3";
     const fixture = workflowFixture({}, true, undefined, {
       version: latest,
@@ -731,41 +731,29 @@ syncBuiltinESMExports();
       },
     });
 
-    const verification = verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
-    await expect(verification).rejects.toThrow(
-      "openclaw: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/gateway-client: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/demo: beta=2026.9.3-beta.1, latest=2026.9.3\n" +
-        "@openclaw/other: beta=<missing>, latest=2026.9.3",
-    );
-    await expect(verification).rejects.toThrow("npm dist-tag add <pkg>@<latest> beta");
+    const lines = await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+    expect(lines).toContain(`openclaw npm OK: ${latest} (latest)`);
+    expect(lines).toContain("plugin npm OK: 2");
   });
 
-  it.each([false, true])(
-    "rejects a core package with invalid beta readback (empty: %s)",
-    async (empty) => {
+  it.each(["openclaw", "@openclaw/gateway-client", "@openclaw/demo"])(
+    "still rejects stale latest for %s",
+    async (name) => {
       const latest = "2026.9.7";
-      const name = "@openclaw/gateway-client";
       const fixture = workflowFixture({}, true, undefined, {
         version: latest,
         distTag: "latest",
-        corePackages: [name],
-        emptyDistTags: empty ? name : undefined,
+        corePackages: ["@openclaw/gateway-client"],
         tags: {
-          openclaw: { latest, beta: latest },
-          [name]: { latest, beta: "2026.9.3" },
+          openclaw: { latest },
+          "@openclaw/gateway-client": { latest },
+          "@openclaw/demo": { latest },
+          [name]: { latest: "2026.9.3" },
         },
       });
-      fixture.args.skipPostpublish = false;
-
       await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
-        empty
-          ? `npm view ${name}@${latest} dist-tags returned invalid JSON`
-          : `${name}: beta=2026.9.3, latest=${latest}`,
+        `${name}: npm dist-tag latest points to 2026.9.3`,
       );
-      expect(readDiagnostic(fixture.rootDir)).toMatchObject({
-        stages: { coreNpm: { state: "failure" }, postpublish: { state: "unattempted" } },
-      });
       expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
     },
   );
@@ -898,12 +886,16 @@ syncBuiltinESMExports();`,
     const latest = "2026.9.3";
     const fixture = workflowFixture({}, true, undefined, {
       version: latest,
-      distTag: "latest",
+      distTag: "extended-stable",
       npm12: true,
       tags: {
-        openclaw: { latest, beta: coreStale ? "2026.9.1" : latest },
-        "@openclaw/a-plugin": { latest, beta: pluginStale ? "2026.9.3-beta.1" : latest },
-        "@openclaw/z-healthy": { latest, beta: latest },
+        openclaw: { "extended-stable": latest, latest, beta: coreStale ? "2026.9.1" : latest },
+        "@openclaw/a-plugin": {
+          "extended-stable": latest,
+          latest,
+          beta: pluginStale ? "2026.9.3-beta.1" : latest,
+        },
+        "@openclaw/z-healthy": { "extended-stable": latest, latest, beta: latest },
       },
     });
 
@@ -1188,6 +1180,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       run?: unknown;
       readbackArtifact?: unknown;
       packageArtifact?: unknown;
+      readProducerLock?: (sha: string) => Buffer;
       evidence?: unknown;
       expectedPackages?: string[];
     } = {},
@@ -1202,6 +1195,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       readbackArtifact: overrides.readbackArtifact ?? readbackArtifact,
       readbackArchiveSha256: readbackSha,
       packageArtifact: overrides.packageArtifact ?? packageArtifact,
+      readProducerLock: overrides.readProducerLock,
       evidence: overrides.evidence ?? evidence,
     });
   }
@@ -1227,6 +1221,84 @@ describe("validateClawHubBootstrapEvidence", () => {
         clawhubToolchainVersion,
       },
     });
+  });
+
+  it("binds a fresh readback to the failed producer, parent and original pack", () => {
+    const producerWorkflowSha = "e".repeat(40);
+    const name = "plugin-clawhub-new.yml [v2026.7.1-beta.3] readback=32/1 parent=31/1";
+    const artifactName = `clawhub-bootstrap-${releaseSha.slice(0, 12)}-32-1`;
+    const lock = Buffer.from(
+      JSON.stringify({
+        packages: {
+          "node_modules/clawhub": { integrity: clawhubToolchainIntegrity, version: "0.26.0" },
+        },
+      }),
+    );
+    const recovered = {
+      readProducerLock: (sha: string) => {
+        expect(sha).toBe(producerWorkflowSha);
+        return lock;
+      },
+      run: { ...run, name, display_title: name, run_attempt: 1 },
+      readbackArtifact: { ...readbackArtifact, name: "clawhub-bootstrap-readback-34-1" },
+      packageArtifact: {
+        ...packageArtifact,
+        name: artifactName,
+        workflow_run: { ...workflowRun, id: 32, head_sha: producerWorkflowSha },
+      },
+      evidence: {
+        ...evidence,
+        schemaVersion: 3,
+        clawhubToolchainSha256: sha256(lock),
+        clawhubToolchainVersion: "0.26.0",
+        terminalRunAttempt: "1",
+        artifactName,
+        producerRunId: "32",
+        producerWorkflowSha,
+        parent: "31/1",
+        approvedWorkflowSha: "f".repeat(40),
+      },
+    };
+    const tagged = {
+      ...recovered,
+      packageArtifact: {
+        ...recovered.packageArtifact,
+        workflow_run: {
+          ...recovered.packageArtifact.workflow_run,
+          head_branch: "release-publish/eeeeeeeeeeee-123",
+        },
+      },
+    };
+    expect(() => validate(tagged)).toThrow("approved SHA-pinned");
+    expect(
+      validate({
+        ...tagged,
+        evidence: { ...tagged.evidence, approvedWorkflowSha: producerWorkflowSha },
+      }).bootstrapEvidence.clawhubToolchainSha256,
+    ).toBe(sha256(lock));
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, clawhubToolchainSha256 } }),
+    ).toThrow("clawhubToolchainSha256 mismatch");
+    expect(() => validate({ ...recovered, readProducerLock: () => Buffer.from("{}") })).toThrow(
+      "missing clawhub",
+    );
+    expect(validate(recovered).bootstrapEvidence).toMatchObject({
+      producerRunId: "32",
+      producerWorkflowSha,
+      parent: "31/1",
+    });
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, parent: "30/1" } }),
+    ).toThrow("recovery tuple");
+    expect(() =>
+      validate({
+        ...recovered,
+        packageArtifact: { ...recovered.packageArtifact, workflow_run: workflowRun },
+      }),
+    ).toThrow("different workflow run");
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, schemaVersion: 2 } }),
+    ).toThrow("schema or mode");
   });
 
   it("rejects drift in the immutable bootstrap publication binding", () => {

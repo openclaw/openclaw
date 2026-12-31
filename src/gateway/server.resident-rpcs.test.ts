@@ -4,6 +4,7 @@ import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
+import { stopCronMaintenance } from "../cron/maintenance.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import * as stateRead from "../state/openclaw-state-db-readonly.js";
@@ -62,6 +63,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     await gateway.server.startupSettled;
     const maintenance = await withinTest(maintenanceStarted.promise, signal);
     await maintenance.stopPeriodicTasks();
+    await stopCronMaintenance();
     const ws = await gateway.openWs();
     await connectOk(ws, { token, scopes: ["operator.read"] });
     const describe = () => rpcReq(ws, "sessions.describe", { key }, signal);
