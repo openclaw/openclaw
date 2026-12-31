@@ -2338,6 +2338,70 @@ describe("cron method validation", () => {
     },
   );
 
+  it.each([
+    ["job", undefined, false],
+    ["global", undefined, false],
+    ["job", "agent:main:telegram:direct:123", true],
+  ] as const)(
+    "checks the inherited channel when re-enabling %s alerts with session %s",
+    async (pausedBy, sessionKey, accepted) => {
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        ...(pausedBy === "global" ? { cron: { failureAlert: { enabled: false } } } : {}),
+      });
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { failureAlert: {} } },
+        createCronJob({
+          sessionKey,
+          ...(pausedBy === "job" ? { failureAlert: false } : {}),
+          delivery: {
+            mode: "none",
+            channel: "telegram",
+            to: "123",
+            failureDestination: nestedAnnouncement,
+          },
+        }),
+      );
+      if (accepted) {
+        expect(context.cron.update).toHaveBeenCalled();
+        expectCronSuccess(respond);
+      } else {
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, failureAlertChannelError);
+      }
+    },
+  );
+
+  it.each([
+    ["456", false],
+    ["telegram:456", true],
+  ] as const)(
+    "validates the failure channel introduced by an agent-only move to %s",
+    async (to, accepted) => {
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        agents: { entries: { main: {}, other: {} } },
+        cron: {
+          agents: {
+            main: { failureAlert: { channel: "telegram", to: "123" } },
+            other: { failureAlert: { to } },
+          },
+        },
+      });
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { agentId: "other" } },
+        createCronJob({ agentId: "main", delivery: { mode: "none" } }),
+      );
+      if (accepted) {
+        expect(context.cron.update).toHaveBeenCalled();
+        expectCronSuccess(respond);
+      } else {
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, failureAlertChannelError);
+      }
+    },
+  );
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

@@ -34,7 +34,10 @@ import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
-import { assertFailureDestinationSupport } from "../../cron/service/jobs-validation.js";
+import {
+  assertFailureDestinationSupport,
+  cronPatchTouchesDeliveryResolution,
+} from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -231,7 +234,8 @@ export async function assertValidCronUpdatePatch(params: {
   if (
     failureAlertRoutingPatched ||
     alertNewlyEnabled ||
-    (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
+    (alertRouteChanged &&
+      (cronPatchTouchesDeliveryResolution(params.patch) || failureAlertPatch === null))
   ) {
     await assertValidCronFailureAlert({
       cfg: params.cfg,

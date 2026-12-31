@@ -137,11 +137,13 @@ function failureAlertValidationJob(params: CronDeliveryValidation) {
   };
 }
 
-function inheritedFailureRoute(params: CronDeliveryValidation) {
-  const route = resolveFailureAlertRoute(
+function inheritedFailureRoute(
+  params: CronDeliveryValidation,
+  route = resolveFailureAlertRoute(
     { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
     failureAlertValidationJob(params),
-  );
+  ),
+) {
   if (route?.mode !== "announce" || route.channel !== "last") {
     return route;
   }
@@ -255,7 +257,7 @@ export async function assertValidCronFailureAlert(
   });
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
-    channel: failureAlert.channel,
+    channel: inheritedFailureRoute(params, failureAlert)?.channel,
     field: "failureAlert.channel",
   });
 }
