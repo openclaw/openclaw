@@ -81,7 +81,6 @@ export type SessionsSendReplyContext = Omit<
 export function prepareSessionsSendReplyContext(params: {
   callerOwnsCompletion: boolean;
   requesterIsSubagent: boolean;
-  ownedTask: boolean;
   isIsolatedCronRequester: boolean;
   targetIsSubagent: boolean;
   sameSession: boolean;
@@ -120,10 +119,7 @@ export function prepareSessionsSendReplyContext(params: {
         })
       : undefined;
   const taskOwned =
-    params.callerOwnsCompletion ||
-    params.requesterIsSubagent ||
-    params.ownedTask ||
-    params.isIsolatedCronRequester;
+    params.callerOwnsCompletion || params.requesterIsSubagent || params.isIsolatedCronRequester;
   return {
     ...params.context,
     requester,

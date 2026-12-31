@@ -779,7 +779,6 @@ export async function executeSessionsSend(
               pluginOwner.childSessionKey === deliveryKey,
             ),
           requesterIsSubagent,
-          ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
           targetIsSubagent,
           sameSession,
