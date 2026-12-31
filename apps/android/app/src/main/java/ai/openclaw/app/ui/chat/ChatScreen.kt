@@ -2110,24 +2110,18 @@ private fun ChatMessageList(
   val density = LocalDensity.current
   val listState = readerScroll.listState
   val touchTarget = ClawTheme.spacing.touchTarget
-  val jumpInset =
-    if (onJumpToLatest == null || detailsExpanded || historyLoading) {
-      null
-    } else {
-      remember(listState, density, touchTarget, timeline, historyPaging.hasNewer) {
-        derivedStateOf {
-          val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
-          val spare = listState.layoutInfo.viewportSize.height - with(density) { touchTarget.roundToPx() }
-          if (spare < 0 || timeline.items.getOrNull(first) is ChatTimelineItem.QuestionPrompt) {
-            null
-          } else {
-            with(density) { minOf(10.dp, spare.toDp()) }
-          }
-        }
-      }.value
-    }
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
+  val jumpGap = 10.dp
+  val jumpRoom = with(density) { touchTarget.roundToPx() + jumpGap.roundToPx() + readerLineHeight }
+  val canFloatJump by
+    remember(listState, jumpRoom, timeline, historyPaging.hasNewer) {
+      derivedStateOf {
+        val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
+        listState.layoutInfo.viewportSize.height >= jumpRoom && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
+      }
+    }
+  val floatJump = onJumpToLatest != null && !detailsExpanded && !historyLoading && canFloatJump
   val minimumHeaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
@@ -2144,7 +2138,7 @@ private fun ChatMessageList(
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
-    header = { compact, tabletop -> header(onJumpToLatest.takeIf { jumpInset == null }, compact, tabletop) },
+    header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
@@ -2354,10 +2348,10 @@ private fun ChatMessageList(
               }
             }
 
-            if (onJumpToLatest != null && jumpInset != null) {
+            if (floatJump) {
               JumpToLatestButton(
                 onClick = onJumpToLatest,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = jumpInset),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = jumpGap),
               )
             }
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
