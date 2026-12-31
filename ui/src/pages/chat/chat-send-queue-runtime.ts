@@ -70,11 +70,7 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id, queued);
-  const rejectionState =
-    err instanceof GatewayRequestError &&
-    resolveGatewayErrorDetailCode(err) === "session_actor_reconciliation"
-      ? "held"
-      : queuedChatRejectionState(queued);
+  const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
@@ -102,6 +98,23 @@ export function settleQueuedChatSendFailure(
     );
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
+  }
+  if (
+    err instanceof GatewayRequestError &&
+    resolveGatewayErrorDetailCode(err) === "session_actor_reconciliation"
+  ) {
+    finishSending();
+    const held = updateQueuedSendItem(host, storageMode, id, (item) => ({
+      ...item,
+      sendState: "held",
+      sendError: error,
+      retryLifecycleRevision: item.retryLifecycleRevision ?? null,
+    }));
+    if (!held) {
+      return storageFailed();
+    }
+    reportFailure(error, { inline: storageMode === "durable" });
+    return "failed";
   }
   if (err instanceof GatewayPayloadLimitError) {
     if (!restoreComposer()) {

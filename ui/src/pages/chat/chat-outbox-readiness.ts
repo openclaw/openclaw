@@ -150,13 +150,16 @@ export async function retryChatDelivery(
     item.sendState === "held" &&
     (item.retryLifecycleRevision !== undefined ||
       Boolean(reviewedSessionId) ||
-      (retriesAttempted && !item.intent && !item.offlineTarget && !item.attachmentStorageError));
+      (retriesAttempted &&
+        !item.intent &&
+        !item.offlineTarget &&
+        !item.attachmentStorageError &&
+        review.target?.retryLifecycleRevision != null));
   const manualRetry =
     userInitiated && !item.localCommandName && (isFailedChatInput(item) || confirmingHeldRetry);
   const needsReview =
     manualRetry &&
-    ((confirmingHeldRetry && item.sessionId) ||
-      review.target !== undefined ||
+    (review.target !== undefined ||
       review.required ||
       review.loading ||
       host.chatLoading ||
