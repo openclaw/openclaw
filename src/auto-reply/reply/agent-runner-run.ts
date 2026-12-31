@@ -427,6 +427,7 @@ export async function runReplyAgent(
     const replySessionKey = sessionKey ?? followupRun.run.sessionKey;
     const replyRouteThreadId = resolveRoutedDeliveryThreadId({
       ctx: sessionCtx,
+      replyChannel: followupRun.originatingChannel,
       sessionKey: replySessionKey,
     });
     const replyTurnKind = resolveReplyTurnKind(opts);

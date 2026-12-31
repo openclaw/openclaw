@@ -274,6 +274,25 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(full.isEmpty)
     }
 
+    func testResetChatIsReadAheadOnlyOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "fixture")
+        let row = OpenClawChatSessionEntry(key: "agent:main:reset", updatedAt: 1, sessionId: "original")
+        let page = try XCTUnwrap(OpenClawChatRecentPage(row, agentID: "main", profileID: "reader", binding: "a"))
+        for hasMore in [true, false] {
+            let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+            {"sessionKey":"agent:main:reset","sessionId":"original","hasMore":\#(hasMore),
+            "messages":[{"role":"system","content":"Reset"}]}
+            """#.utf8))
+            await store.saveRecentPage(page, history: history)
+            let missing = try await store.missingRecentPages([page])
+            XCTAssertEqual(missing, hasMore ? [page] : [])
+        }
+    }
+
     func testSwitchStartsTranscriptReadBeforeTheMainActorYields() {
         let cache = SwitchTranscriptCache()
         let model = OpenClawChatViewModel(
