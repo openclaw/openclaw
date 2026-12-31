@@ -126,6 +126,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -3072,7 +3073,7 @@ class ChatComposerLayoutTest {
       val surface = effortSheetSurfaceBounds(dialog, renderedPopoverColor)
       assertTrue("The rendered Thinking Surface $surface must fit Activity pane $pane", pane.contains(surface))
       assertTrue("A benign remap retains the actual native opening", dialog === ShadowDialog.getLatestDialog())
-      composeRule.onNodeWithText(nativeString("Fast mode")).performScrollTo().assertIsDisplayed()
+      fastSwitch().performScrollTo().assertIsDisplayed()
     }
     composeRule.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     composeRule.onNode(isDialog()).assertDoesNotExist()
@@ -4056,91 +4057,6 @@ class ChatComposerLayoutTest {
       .apply { isAccessible = true }
       .get(controller) as MutableStateFlow<T>
 
-  @Test
-  @Config(qualifiers = "w800dp-h800dp-mdpi")
-  fun effortHeldDragPreviewsLabelAndCommitsOnlyOnRelease() =
-    withEffortRequests { model, requests, release ->
-      composeRule.runOnIdle {
-        controller.handleGatewayEvent(
-          "sessions.changed",
-          """{"reason":"patch","session":{"key":"${controller.sessionKey.value}","fastMode":true,"effectiveFastMode":true}}""",
-        )
-      }
-      assertEffortLabel("low", fast = true)
-      val dialog = openEffortSheet()
-      val (x, y, time) = startEffortDrag(dialog)
-      assertEquals("Preview must not dispatch", 0, requests.size)
-      assertEquals("Preview must not mutate the authoritative setting", "low", model.chatThinkingLevel.value)
-      assertEffortLabel("high", fast = true)
-      composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, x, y, time, time + 80) }
-      composeRule.waitUntil { requests.size == 1 }
-      assertEquals(JsonPrimitive("high"), requests.single().second["thinkingLevel"])
-      composeRule.runOnIdle { release.complete(Unit) }
-      composeRule.waitUntil { model.chatThinkingLevel.value == "high" }
-      assertEffortLabel("high", fast = true)
-      assertTrue(dialog.isShowing)
-    }
-
-  @Test
-  @Config(qualifiers = "w800dp-h800dp-mdpi")
-  fun effortCancelledDragAndRejectedReleaseRestoreAuthoritativeLabel() =
-    withEffortRequests { model, requests, release ->
-      val dialog = openEffortSheet()
-      val (x, y, time) = startEffortDrag(dialog)
-      composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_CANCEL, x, y, time, time + 80) }
-      composeRule.waitForIdle()
-      assertEquals("A cancelled drag must not dispatch", 0, requests.size)
-      assertEffortLabel("low")
-      effortSlider().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Low")))
-
-      val (nextX, nextY, nextTime) = startEffortDrag(dialog)
-      composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, nextX, nextY, nextTime, nextTime + 80) }
-      composeRule.waitUntil { requests.size == 1 }
-      composeRule.runOnIdle {
-        release.completeExceptionally(GatewayRequestRejected(ErrorShape("FORBIDDEN", "Effort update rejected")))
-      }
-      composeRule.waitUntil {
-        composeRule.runOnIdle { model.chatThinkingLevel.value == "low" && model.chatPendingSessionSettingsKeys.value.isEmpty() }
-      }
-      assertEffortLabel("low")
-      effortSlider().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Low")))
-      assertTrue(dialog.isShowing)
-    }
-
-  @Test
-  @Config(qualifiers = "w800dp-h800dp-mdpi")
-  fun effortModelChangeResetsHeldPreviewWithoutReplacingNativeSheet() =
-    withEffortRequests { model, requests, release ->
-      val dialog = openEffortSheet()
-      val staleSelect = checkNotNull(effortSlider().fetchSemanticsNode().config[SemanticsActions.SetProgress].action)
-      val (x, y, time) = startEffortDrag(dialog)
-      composeRule.mainClock.autoAdvance = false
-      composeRule.runOnUiThread {
-        controller.handleGatewayEvent(
-          "sessions.changed",
-          """{"session":{"key":"${controller.sessionKey.value}","modelProvider":"openai","model":"effort-proof-second"}}""",
-        )
-      }
-      composeRule.waitUntil { model.chatSelectedModelRef.value == "openai/effort-proof-second" }
-      composeRule.runOnUiThread { staleSelect(0f) }
-      assertEquals("A saved callback must reject the new model before recomposition", 0, requests.size)
-      composeRule.mainClock.autoAdvance = true
-      composeRule.waitForIdle()
-      assertTrue("A model change must preserve the same native sheet", dialog.isShowing)
-      assertTrue(dialog === ShadowDialog.getLatestDialog())
-      assertEffortLabel("low")
-      effortSlider().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Low")))
-      composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, x, y, time, time + 80) }
-      composeRule.waitForIdle()
-      assertEquals("The old model's held gesture cannot commit to the new model", 0, requests.size)
-      val (nextX, nextY, nextTime) = startEffortDrag(dialog)
-      composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, nextX, nextY, nextTime, nextTime + 80) }
-      composeRule.waitUntil { requests.size == 1 }
-      composeRule.runOnIdle { release.complete(Unit) }
-      composeRule.waitUntil { model.chatThinkingLevel.value == "high" }
-      assertTrue(dialog.isShowing)
-    }
-
   private fun assertEffortLabel(
     level: String,
     fast: Boolean = false,
@@ -4157,50 +4073,6 @@ class ChatComposerLayoutTest {
 
   @Test
   @Config(qualifiers = "w800dp-h800dp-mdpi")
-  fun effortOpeningRejectsHeldSliderReleaseAfterUnsafeRecovery() =
-    withEffortRequests { model, requests, release ->
-      val editor = composerEditor()
-      editor.performTextReplacement("retained effort draft")
-      editor.performSemanticsAction(SemanticsActions.SetSelection) { assertTrue(it(3, 8, false)) }
-      val editorId = editor.fetchSemanticsNode().id
-      val old = openEffortSheet()
-      val (x, y, time) = startEffortDrag(old)
-      assertEquals("Preview must not dispatch a request", 0, requests.size)
-      composeRule.mainClock.autoAdvance = false
-      composeRule.runOnUiThread {
-        val deliveries = sheetFeatures.deliveries
-        runBlocking {
-          sheetFeatures.publish(listOf(testFold(Rect(0, 0, 800, 800))))
-          sheetFeatures.publish(emptyList())
-        }
-        assertEquals(deliveries + 2, sheetFeatures.deliveries)
-        assertTrue("Original UP must reach the still-attached A window", old.isShowing)
-        sheetTouch(old, MotionEvent.ACTION_UP, x, y, time, time + 80)
-      }
-      composeRule.mainClock.autoAdvance = true
-      composeRule.waitForIdle()
-      assertEquals("A's recognized drag cannot commit after unsafe-to-safe recovery", 0, requests.size)
-      composeRule.onNode(isDialog()).assertDoesNotExist()
-      editor.assertTextEquals("retained effort draft")
-      assertEquals(editorId, editor.fetchSemanticsNode().id)
-      assertEquals(TextRange(3, 8), editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-
-      val fresh = openEffortSheet()
-      assertNotSame(old.window, fresh.window)
-      composeRule.runOnIdle { runBlocking { sheetFeatures.publish(listOf(testFold(Rect(0, 390, 800, 410)))) } }
-      composeRule.waitForIdle()
-      assertTrue(Rect(0, 0, 800, 390).contains(effortSheetSurfaceBounds(fresh, renderedPopoverColor)))
-      val (freshX, freshY, freshTime) = startEffortDrag(fresh)
-      composeRule.runOnUiThread { sheetTouch(fresh, MotionEvent.ACTION_UP, freshX, freshY, freshTime, freshTime + 80) }
-      composeRule.waitUntil { requests.size == 1 }
-      assertEquals(JsonPrimitive("high"), requests.single().second["thinkingLevel"])
-      composeRule.runOnIdle { release.complete(Unit) }
-      composeRule.waitUntil { model.chatThinkingLevel.value == "high" }
-      assertTrue("A valid remap and a fresh full gesture retain the opening", fresh.isShowing)
-    }
-
-  @Test
-  @Config(qualifiers = "w800dp-h800dp-mdpi")
   fun effortOpeningBRejectsSavedASelectionAndDismissal() =
     withEffortRequests { _, requests, _ ->
       val open =
@@ -4211,11 +4083,10 @@ class ChatComposerLayoutTest {
             .action,
         )
       val old = openEffortSheet()
-      val select = checkNotNull(effortSlider().fetchSemanticsNode().config[SemanticsActions.SetProgress].action)
+      val select = checkNotNull(effortButton("High").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
       val fast =
         checkNotNull(
-          composeRule
-            .onNodeWithContentDescription(nativeString("Fast mode"))
+          fastSwitch()
             .fetchSemanticsNode()
             .config[SemanticsActions.OnClick]
             .action,
@@ -4237,7 +4108,7 @@ class ChatComposerLayoutTest {
         assertTrue("B opens before deferred removal of the still-attached A", old.isShowing)
         assertTrue(open())
         // Material's saved actions still belong to attached A, never to logical opening B.
-        select(2f)
+        select()
         fast()
         dismiss()
         old.onBackPressedDispatcher.onBackPressed()
@@ -4249,8 +4120,8 @@ class ChatComposerLayoutTest {
       assertEquals(0, requests.size)
       assertTrue("A's late dismissal cannot close B", fresh.isShowing)
       assertTrue(fresh === ShadowDialog.getLatestDialog())
-      effortSlider().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Low")))
-      composeRule.onNodeWithContentDescription(nativeString("Fast mode")).assertIsEnabled().performClick()
+      effortButton("Low").assertIsSelected()
+      fastSwitch().assertIsEnabled().performClick()
       composeRule.waitUntil { requests.size == 1 }
       assertEquals(JsonPrimitive(true), requests.single().second["fastMode"])
     }
@@ -4261,11 +4132,10 @@ class ChatComposerLayoutTest {
     withEffortRequests { model, requests, _ ->
       val owner = model.captureChatShareOwner()
       openEffortSheet()
-      val select = checkNotNull(effortSlider().fetchSemanticsNode().config[SemanticsActions.SetProgress].action)
+      val select = checkNotNull(effortButton("High").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
       val fast =
         checkNotNull(
-          composeRule
-            .onNodeWithContentDescription(nativeString("Fast mode"))
+          fastSwitch()
             .fetchSemanticsNode()
             .config[SemanticsActions.OnClick]
             .action,
@@ -4274,7 +4144,7 @@ class ChatComposerLayoutTest {
       composeRule.runOnIdle { model.switchChatSession(other.key, other.ownerAgentId) }
       composeRule.waitUntil { !model.isCurrentChatComposerOwner(owner) }
       composeRule.runOnUiThread {
-        select(2f)
+        select()
         fast()
       }
       composeRule.waitForIdle()
@@ -4287,11 +4157,10 @@ class ChatComposerLayoutTest {
   fun effortCommandsRecheckWriteAndFastRunEligibility() =
     withEffortRequests { model, requests, _ ->
       openEffortSheet()
-      val select = checkNotNull(effortSlider().fetchSemanticsNode().config[SemanticsActions.SetProgress].action)
+      val select = checkNotNull(effortButton("High").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
       val fast =
         checkNotNull(
-          composeRule
-            .onNodeWithContentDescription(nativeString("Fast mode"))
+          fastSwitch()
             .fetchSemanticsNode()
             .config[SemanticsActions.OnClick]
             .action,
@@ -4315,7 +4184,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.waitUntil { model.pendingRunCount.value == 0 && "operator.write" !in model.operatorScopes.value }
       composeRule.runOnUiThread {
-        select(2f)
+        select()
         fast()
       }
       composeRule.waitForIdle()
@@ -4330,15 +4199,32 @@ class ChatComposerLayoutTest {
   @Config(qualifiers = "w800dp-h800dp-mdpi")
   fun effortOpeningPreservesAlreadyAdmittedFastEffect() = assertAdmittedEffortEffect(fast = true)
 
+  @Test
+  @Config(qualifiers = "w800dp-h800dp-mdpi")
+  fun rejectedEffortReturnsToTheConfirmedButtonWithoutClosingTheSheet() =
+    withEffortRequests { model, requests, release ->
+      composerEditor().performTextReplacement("retained effort draft")
+      val dialog = openEffortSheet()
+      effortButton("Low").assertIsSelected()
+      effortButton("High").performClick()
+      composeRule.waitUntil { requests.size == 1 }
+      assertEquals(JsonPrimitive("high"), requests.single().second["thinkingLevel"])
+      composeRule.runOnIdle { release.completeExceptionally(GatewayRequestRejected(ErrorShape("FORBIDDEN", "Effort update rejected"))) }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatThinkingLevel.value == "low" && model.chatPendingSessionSettingsKeys.value.isEmpty() } }
+      effortButton("Low").assertIsSelected()
+      assertTrue(dialog.isShowing)
+      composerEditor().assertTextEquals("retained effort draft")
+    }
+
   private fun assertAdmittedEffortEffect(fast: Boolean) =
     withEffortRequests { model, requests, release ->
       val owner = model.captureChatShareOwner()
       val session = controller.sessionKey.value
       val old = openEffortSheet()
       if (fast) {
-        composeRule.onNodeWithContentDescription(nativeString("Fast mode")).assertIsEnabled().performClick()
+        fastSwitch().assertIsEnabled().performClick()
       } else {
-        effortSlider().performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(2f)) }
+        effortButton("High").performClick()
       }
       composeRule.waitUntil { requests.size == 1 }
       assertFalse(release.isCompleted)
@@ -4373,29 +4259,15 @@ class ChatComposerLayoutTest {
       assertTrue("An admitted A request completes without closing or retargeting B", fresh.isShowing)
     }
 
-  private fun effortSlider() = composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+  private fun effortButton(level: String) = composeRule.onNode(hasAnyAncestor(isDialog()) and hasText(nativeString(level)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+
+  private fun fastSwitch() = composeRule.onNode(hasAnyAncestor(isDialog()) and hasText(nativeString("Fast")) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
 
   private fun openEffortSheet(): ComponentDialog {
     modelButton().performClick()
     composeRule.waitForIdle()
     composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Model"))).assertIsDisplayed()
     return checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
-  }
-
-  private fun startEffortDrag(dialog: ComponentDialog): Triple<Float, Float, Long> {
-    val slider = effortSlider().assertIsEnabled().assertIsDisplayed()
-    val bounds = slider.getUnclippedBoundsInRoot()
-    val x = bounds.right.value - 8f
-    val y = (bounds.top.value + bounds.bottom.value) / 2f
-    val time = SystemClock.uptimeMillis()
-    composeRule.runOnUiThread {
-      assertTrue("The real slider must receive DOWN", sheetTouch(dialog, MotionEvent.ACTION_DOWN, (bounds.left.value + bounds.right.value) / 2f, y, time, time))
-      sheetTouch(dialog, MotionEvent.ACTION_MOVE, x, y, time, time + 32)
-      sheetTouch(dialog, MotionEvent.ACTION_MOVE, x, y, time, time + 48)
-    }
-    composeRule.waitForIdle()
-    slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("High")))
-    return Triple(x, y, time)
   }
 
   private fun withEffortRequests(
@@ -4464,54 +4336,33 @@ class ChatComposerLayoutTest {
 
   @Test
   @Config(qualifiers = "en-rUS-w390dp-h844dp-mdpi")
-  fun modelSheetKeepsChatVisibleAndSearchesExpandableProviderGroups() {
+  fun modelSheetSearchesOneProviderAndKeepsTheDraftWhileFavoritesChange() {
     showChat(viewportWidth = 390.dp, viewportHeight = { 844.dp })
-    composeRule.runOnIdle { controllerFlow<String?>("_defaultModelRef").value = "openai/gpt-5.2" }
+    composeRule.runOnIdle {
+      val catalog = controllerFlow<List<GatewayModelSummary>>("_modelCatalog")
+      val base = catalog.value.first { it.providerQualifiedRef() == "openai/gpt-5.2" }
+      catalog.value = listOf(base, base.copy(id = "claude-sonnet", name = "Claude Sonnet", provider = "anthropic"), base.copy(id = "claude-sonnet", name = "Claude Sonnet", provider = "claude-cli"))
+    }
     val editor = composerEditor()
     editor.performTextReplacement("Keep this draft")
     modelButton().performClick()
-    val window = composeRule.onNode(isDialog()).getUnclippedBoundsInRoot()
-    val sheet = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).getUnclippedBoundsInRoot()
-    assertTrue("Model sheet must leave chat visible: sheet=$sheet window=$window", sheet.bottom - sheet.top <= (window.bottom - window.top) * 0.6f)
-    val composer = composeRule.onNodeWithTag("chat-composer-surface").getUnclippedBoundsInRoot()
-    assertTrue("Model menu opens above the composer", sheet.bottom <= composer.top)
-    composeRule.onNodeWithText(nativeString("Sign in")).assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Latest model call")).assertDoesNotExist()
-    val provider = composeRule.onNode(hasText("OpenAI") and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
-    provider.performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed"))).performClick()
-    provider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    composeRule.onNode(hasText("GPT-5.2") and hasText(nativeString("Default")) and hasClickAction()).assertIsDisplayed()
-    composeRule.runOnIdle { controller.handleGatewayEvent("config.changed", "{}") }
-    System.getenv("OPENCLAW_CHAT_WORK_PROOF_DIR")?.let { directory ->
-      val folder = File(directory).apply { mkdirs() }
-      val image =
-        composeRule
-          .onNodeWithTag("chat-viewport")
-          .captureToImage()
-          .asAndroidBitmap()
-          .copy(Bitmap.Config.ARGB_8888, true)
-      composeRule.runOnIdle {
-        val root = checkNotNull(checkNotNull(ShadowDialog.getLatestDialog()).window).decorView
-        assertEquals(image.width, root.width)
-        assertEquals(image.height, root.height)
-        root.draw(Canvas(image))
-      }
-      File(folder, "model-default-change.png").outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-    }
-    composeRule.onNodeWithText(nativeString("Default")).assertDoesNotExist()
-    modelSheetNode(hasText(nativeString("Default model")))
-      .assertIsDisplayed()
-      .assertHasClickAction()
-    modelSheetNode(hasContentDescription(nativeString("Search models"))).performTextReplacement("no-such-model")
-    composeRule.onNodeWithText(nativeString("No matching models")).performScrollTo().assertIsDisplayed()
-    composeRule.onNode(hasText("GPT-5.2") and hasClickAction() and hasAnyAncestor(isDialog())).assertDoesNotExist()
-    modelSheetNode(hasContentDescription(nativeString("Search models"))).performTextReplacement("gPt-5.2")
-    composeRule.onNode(hasText("GPT-5.2") and hasClickAction() and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithContentDescription(nativeString("Pin model")).performClick()
-    provider.assertIsDisplayed()
-    composeRule.onNodeWithContentDescription(nativeString("Providers")).assertDoesNotExist()
-    composeRule.runOnIdle { controllerFlow<List<ai.openclaw.app.GatewayModelSummary>>("_modelCatalog").value = emptyList() }
-    composeRule.onNodeWithContentDescription(nativeString("Providers")).assertDoesNotExist()
+    modelRow("GPT-5.2").assertIsSelected()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).performClick()
+    modelSearch("OpenAI").performTextReplacement("Claude")
+    composeRule.onNodeWithText(nativeString("No models found")).assertIsDisplayed()
+    composeRule.runOnIdle { (checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+    composeRule.onNodeWithContentDescription(nativeString("Anthropic")).performClick()
+    modelRow("GPT-5.2").assertDoesNotExist()
+    composeRule.onAllNodes(hasAnyAncestor(isDialog()) and hasContentDescription("Claude Sonnet", substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertCountEquals(2)
+    composeRule.onAllNodesWithContentDescription(nativeString("Add to favorites"), substring = true)[0].performClick()
+    assertEquals(1, prefs.modelFavorites.value.size)
+    composeRule.onNodeWithContentDescription(nativeString("More providers")).performClick()
+    composeRule.onNodeWithText(nativeString("Favorites")).performClick()
+    modelRow("Claude Sonnet").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("More providers")).performClick()
+    composeRule.onNodeWithText(nativeString("All models")).performClick()
+    modelRow("GPT-5.2").assertIsSelected()
+    assertEquals("openai/gpt-5.2", controller.selectedModelRef.value)
     editor.assertTextEquals("Keep this draft")
   }
 
@@ -4558,12 +4409,9 @@ class ChatComposerLayoutTest {
     modelButton().performClick()
     val modelSheet = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).getUnclippedBoundsInRoot()
     assertTrue("Models stay inside the native window", modelSheet.left >= window.left && modelSheet.right <= window.right && modelSheet.top >= window.top && modelSheet.bottom <= window.bottom)
-    modelSheetNode(hasContentDescription(nativeString("Search models"))).assertIsDisplayed()
-    composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(nativeString("Default model")))
-    modelSheetNode(hasText(nativeString("Default model")))
-      .assertIsDisplayed()
-      .assertHasClickAction()
-      .performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsDisplayed()
+    modelSheetNode(hasContentDescription("GPT-5.2", substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     assertEquals("Sheet interactions preserve draft bounds", draftBounds, editor.getUnclippedBoundsInRoot())
   }
@@ -4690,8 +4538,6 @@ class ChatComposerLayoutTest {
     thinking.performClick()
     composeRule.onNode(isDialog()).assertIsDisplayed()
     composeRule.onNode(isPopup()).assertDoesNotExist()
-    composeRule.onNode(hasText("Ultra") and hasAnyAncestor(isDialog())).assertIsDisplayed().assert(hasClickAction().not())
-    composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertDoesNotExist()
     listOf(nativeString("Off"), nativeString("High")).forEach { label ->
       composeRule
         .onNode(hasText(label) and hasClickAction())
@@ -4699,7 +4545,6 @@ class ChatComposerLayoutTest {
         .assertIsEnabled()
         .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
     }
-    composeRule.onNodeWithText(nativeString("Faster responses, higher usage of limits.")).assertIsDisplayed()
     assertEquals("Opening effort must not move or shrink the draft", editorBounds, editor.getUnclippedBoundsInRoot())
     composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> assertTrue(dismiss()) }
     composeRule.onNode(isDialog()).assertDoesNotExist()
@@ -4734,7 +4579,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithText(nativeString("Est. cost")).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Cost by type").uppercase()).assertDoesNotExist()
     composeRule.onNodeWithText("\$0.023").assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Default model")).assertDoesNotExist()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertDoesNotExist()
     for (cost in listOf(ChatMessageCost(input = 0.0, output = 0.0, cacheRead = 0.0, cacheWrite = 0.0), null)) {
       composeRule.runOnIdle {
         val messages = controllerFlow<List<ChatMessage>>("_messages")
@@ -4771,128 +4616,6 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun effortSliderPreviewsAndCommitsEveryAdvertisedLevel() {
-    val options =
-      listOf(
-        ChatThinkingLevelOption(id = "off", label = "Off"),
-        ChatThinkingLevelOption(id = "low", label = "Low"),
-        ChatThinkingLevelOption(id = "medium", label = "Medium"),
-        ChatThinkingLevelOption(id = "high", label = "High"),
-        ChatThinkingLevelOption(id = "xhigh", label = "Extra high"),
-      )
-    var committedId: String? = null
-    val selectedId = mutableStateOf("off")
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatEffortSliderControl(
-          options = options,
-          selectedId = selectedId.value,
-          enabled = true,
-          onSelect = { id ->
-            committedId = id
-            selectedId.value = id
-          },
-        )
-      }
-    }
-    val slider = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
-    slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, options.first().label))
-    composeRule.onNodeWithText(options.first().label).assertIsDisplayed().assert(hasClickAction().not())
-
-    options.drop(1).forEachIndexed { offset, option ->
-      val index = offset + 1
-      slider.performSemanticsAction(SemanticsActions.SetProgress) { setProgress -> assertTrue(setProgress(index.toFloat())) }
-      slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, option.label))
-      composeRule.onNodeWithText(option.label).assertIsDisplayed().assert(hasClickAction().not())
-      composeRule.runOnIdle { assertEquals(option.id, committedId) }
-    }
-  }
-
-  @Test
-  fun effortSliderRestoresTheAuthoritativeLevelWhenACommitIsRejected() {
-    val options =
-      listOf(
-        ChatThinkingLevelOption(id = "off", label = "Off"),
-        ChatThinkingLevelOption(id = "low", label = "Low"),
-        ChatThinkingLevelOption(id = "high", label = "High"),
-      )
-    var attemptedId: String? = null
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatEffortSliderControl(
-          options = options,
-          selectedId = "off",
-          enabled = true,
-          onSelect = { id -> attemptedId = id },
-        )
-      }
-    }
-    val slider = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
-
-    slider.performSemanticsAction(SemanticsActions.SetProgress) { setProgress -> assertTrue(setProgress(2f)) }
-
-    composeRule.runOnIdle { assertEquals("high", attemptedId) }
-    slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Off"))
-    composeRule.onNodeWithText("Off").assertIsDisplayed()
-  }
-
-  @Test
-  fun binaryEffortOptionsAreIndividuallyAccessible() {
-    val selectedId = mutableStateOf("off")
-    val options = listOf(ChatThinkingLevelOption("off", "Off"), ChatThinkingLevelOption("high", "High"))
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatEffortSliderControl(options, selectedId.value, true) { selectedId.value = it }
-      }
-    }
-
-    composeRule.onNode(hasText("High") and hasClickAction()).assertIsEnabled().performClick()
-    composeRule.runOnIdle { assertEquals("high", selectedId.value) }
-    composeRule.onNode(hasText("High") and hasClickAction()).assertIsSelected()
-    composeRule.onNode(hasText("Off") and hasClickAction()).performClick()
-    composeRule.runOnIdle { assertEquals("off", selectedId.value) }
-    composeRule.onNode(hasText("Off") and hasClickAction()).assertIsSelected()
-  }
-
-  @Test
-  fun unknownEffortCanSelectTheFirstAdvertisedOption() {
-    val selectedId = mutableStateOf("future-effort")
-    val options =
-      listOf(
-        ChatThinkingLevelOption("off", "Off"),
-        ChatThinkingLevelOption("low", "Low"),
-        ChatThinkingLevelOption("high", "High"),
-      )
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatEffortSliderControl(options, selectedId.value, true) { selectedId.value = it }
-      }
-    }
-
-    composeRule.onNode(hasText("Off") and hasClickAction()).assertIsEnabled().performClick()
-    composeRule.runOnIdle { assertEquals("off", selectedId.value) }
-  }
-
-  @Test
-  fun singleEffortOptionDoesNotClaimAnUnknownSelection() {
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatEffortSliderControl(
-          options = listOf(ChatThinkingLevelOption(id = "high", label = "High")),
-          selectedId = "future-effort",
-          enabled = true,
-          onSelect = {},
-        )
-      }
-    }
-
-    composeRule
-      .onNode(hasText("High") and hasClickAction())
-      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
-    composeRule.onNodeWithContentDescription(nativeString("Selected")).assertDoesNotExist()
-  }
-
-  @Test
   fun effortSheetScrollsFastModeIntoViewOnAConstrainedViewport() {
     showChat(viewportWidth = 320.dp, viewportHeight = { 320.dp }, fontScale = { 2f })
     composeRule.runOnIdle {
@@ -4909,11 +4632,7 @@ class ChatComposerLayoutTest {
     }
 
     modelButton().performClick()
-    composeRule
-      .onNodeWithText(nativeString("Faster responses, higher usage of limits."))
-      .performScrollTo()
-      .assertIsDisplayed()
-    composeRule.onNodeWithContentDescription(nativeString("Fast mode")).assertIsDisplayed()
+    fastSwitch().performScrollTo().assertIsDisplayed()
   }
 
   @Test
@@ -4931,7 +4650,7 @@ class ChatComposerLayoutTest {
 
     updatePermissions(null, pending = false)
     accessButton("Policy default").performClick()
-    composeRule.onNodeWithText(nativeString("Default model")).assertDoesNotExist()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertDoesNotExist()
     composeRule.onNode(isPopup()).assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("Back")).assert(hasAnyAncestor(isDialog()))
     composeRule.onNode(hasText(nativeString("Policy default")) and hasClickAction()).assertIsSelected()
@@ -4952,10 +4671,7 @@ class ChatComposerLayoutTest {
 
     modelButton().performClick()
     composeRule.onNodeWithText(nativeString("Policy default")).assertDoesNotExist()
-    modelSheetNode(hasText(nativeString("Default model")))
-      .assertIsDisplayed()
-      .performClick()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
+    modelRow("GPT-5.2").assertIsDisplayed()
   }
 
   @Test
@@ -4974,13 +4690,11 @@ class ChatComposerLayoutTest {
     val editorId = editor.fetchSemanticsNode().id
     val before = prefs.modelFavorites.value
     modelButton().performClick()
-    composeRule.onNodeWithContentDescription(nativeString("Search models")).performTextReplacement("GPT-5.2")
-    composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasContentDescription(nativeString("Pin model")))
-    val pin = composeRule.onAllNodesWithContentDescription(nativeString("Pin model"))[0].performScrollTo()
+    val pin = composeRule.onAllNodesWithContentDescription("favorites:", substring = true)[0]
     val bounds = pin.getUnclippedBoundsInRoot()
     val dialogBounds = composeRule.onNode(isDialog()).getUnclippedBoundsInRoot()
     assertTrue(
-      "The complete Pin target must remain inside the native window after search expands its provider: $bounds within $dialogBounds",
+      "The complete favorite target must remain inside the native window: $bounds within $dialogBounds",
       bounds.left >= dialogBounds.left && bounds.right <= dialogBounds.right && bounds.top >= dialogBounds.top && bounds.bottom <= dialogBounds.bottom,
     )
     val x = (bounds.left.value + bounds.right.value) / 2f
@@ -5024,9 +4738,7 @@ class ChatComposerLayoutTest {
     composeRule.waitForIdle()
     val fresh = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
     assertNotSame(old.window, fresh.window)
-    composeRule.onNodeWithContentDescription(nativeString("Search models")).performTextReplacement("GPT-5.2")
-    composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasContentDescription(nativeString("Pin model")))
-    val freshPin = composeRule.onAllNodesWithContentDescription(nativeString("Pin model"))[0].performScrollTo()
+    val freshPin = composeRule.onAllNodesWithContentDescription("favorites:", substring = true)[0]
     freshPin.performTouchInput {
       down(center)
       up()
@@ -5047,7 +4759,7 @@ class ChatComposerLayoutTest {
         """{"reason":"patch","session":{"key":"${session.key}","sessionId":"${session.sessionId}","agentId":"main","permissionMode":"guarded","permissionModePending":false,"totalTokens":24000,"contextTokens":200000}}""",
       )
     }
-    for ((page, actionLabel) in listOf("Model" to "Default model", "Context" to null, "Attachments" to "Location", "Permissions" to "Read only")) {
+    for ((page, actionLabel) in listOf("Model" to "GPT-5.2", "Context" to null, "Attachments" to "Location", "Permissions" to "Read only")) {
       val triggerLabel =
         when (page) {
           "Attachments" -> "Add"
@@ -5079,22 +4791,11 @@ class ChatComposerLayoutTest {
         } else {
           checkNotNull(
             composeRule
-              .onNode(hasText(nativeString(actionLabel)) and hasClickAction())
-              .performScrollTo()
+              .onNode(if (page == "Model") hasContentDescription(actionLabel, substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) else hasText(nativeString(actionLabel)) and hasClickAction())
               .fetchSemanticsNode()
               .config[SemanticsActions.OnClick]
               .action,
           )
-        }
-      val search =
-        if (page == "Model") {
-          composeRule
-            .onNodeWithContentDescription(nativeString("Search models"))
-            .fetchSemanticsNode()
-            .config[SemanticsActions.SetText]
-            .action
-        } else {
-          null
         }
       val beforeModel = controller.selectedModelRef.value
       val beforePermissions =
@@ -5110,7 +4811,6 @@ class ChatComposerLayoutTest {
         // Reopen through the attached toolbar; the old action is still attached until the next frame.
         assertTrue(open())
         action()
-        search?.invoke(AnnotatedString("stale search"))
         old.onBackPressedDispatcher.onBackPressed()
         assertEquals(beforeModel, controller.selectedModelRef.value)
         assertEquals(
@@ -5132,8 +4832,7 @@ class ChatComposerLayoutTest {
       assertFalse(old.isShowing)
       when (page) {
         "Model" -> {
-          composeRule.onNodeWithText(nativeString("Default model")).assertIsDisplayed()
-          composeRule.onNodeWithContentDescription(nativeString("Search models")).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+          composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsDisplayed()
         }
 
         "Context" -> {
@@ -5310,8 +5009,7 @@ class ChatComposerLayoutTest {
 
         fun openDefaultRow(): SemanticsNodeInteraction {
           modelButton().performClick()
-          composeRule.onNode(hasText("OpenAI") and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription)).performClick()
-          return composeRule.onNode(hasText(nativeString("Default")) and hasClickAction())
+          return modelRow("GPT-5.2")
         }
 
         for (reason in listOf(GatewayModelUnavailableReason.MissingAuth, GatewayModelUnavailableReason.AuthFailed, GatewayModelUnavailableReason.Cooldown)) {
@@ -5343,13 +5041,10 @@ class ChatComposerLayoutTest {
         composeRule.waitForIdle()
         composeRule.runOnIdle { (checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
         publishAvailability(null)
-        modelButton().performClick()
-        composeRule.onNode(hasText("OpenAI") and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription)).performClick()
-        composeRule.onNode(hasText(nativeString("Default")) and hasClickAction()).performClick()
+        openDefaultRow().performClick()
         composeRule.waitUntil { admitted.size == 1 }
-        composeRule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue("Choosing a model keeps the sheet open for effort and speed", checkNotNull(ShadowDialog.getLatestDialog()).isShowing)
         assertFalse(release.isCompleted)
-        modelButton().performClick()
         composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsDisplayed()
         composeRule.runOnUiThread {
           runBlocking {
@@ -5371,9 +5066,9 @@ class ChatComposerLayoutTest {
         assertEquals(originalOwner.gatewayStableId, gateway)
         assertEquals(JsonPrimitive(originalSession), payload["key"])
         assertEquals(JsonPrimitive(originalOwner.agentId), payload["agentId"])
-        composeRule.onNode(hasText("OpenAI") and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription)).performClick()
-        composeRule.onNode(hasText("GPT-5.2") and hasText(nativeString("Default")) and hasClickAction()).assertIsDisplayed()
-        modelSheetNode(hasText(nativeString("Default model"))).performClick()
+        composeRule.runOnIdle { controllerFlow<String?>("_defaultModelRef").value = "openai/another-default" }
+        composeRule.onNodeWithContentDescription(nativeString("More providers")).performClick()
+        composeRule.onNodeWithText(nativeString("Use default model")).performClick()
         composeRule.waitUntil { admitted.size == 2 }
         assertEquals("Only the separate default action clears the override", kotlinx.serialization.json.JsonNull, admitted.last().second["model"])
       }
@@ -5387,7 +5082,7 @@ class ChatComposerLayoutTest {
   fun modelBackDuringUnplacedPaneChangeRetiresOpeningAndAllowsReopen() {
     showChat(viewportWidth = 720.dp, viewportHeight = { 720.dp })
     modelButton().performClick()
-    composeRule.onNodeWithText(nativeString("Default model")).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsDisplayed()
     val old = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
     composeRule.mainClock.autoAdvance = false
     composeRule.runOnUiThread {
@@ -5399,7 +5094,7 @@ class ChatComposerLayoutTest {
     composeRule.waitForIdle()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     modelButton().performClick()
-    composeRule.onNodeWithText(nativeString("Default model")).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsDisplayed()
     val fresh = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
     assertNotSame(old.window, fresh.window)
     composeRule.runOnIdle { fresh.onBackPressedDispatcher.onBackPressed() }
@@ -5506,7 +5201,7 @@ class ChatComposerLayoutTest {
     showChat(viewportWidth = 320.dp, viewportHeight = { 640.dp })
     val sessionKey = controller.sessionKey.value
     val model = modelButton()
-    val defaultModel = hasText(nativeString("Default model")) and hasClickAction()
+    val search = hasContentDescription(nativeString("Search models"))
 
     for ((runtimeId, label) in listOf("codex" to nativeString("Native Codex model"), "other" to nativeString("Locked session model"))) {
       composeRule.runOnIdle {
@@ -5518,7 +5213,7 @@ class ChatComposerLayoutTest {
       model.assertTextContains(label).assertIsEnabled().performClick()
       composeRule.onNodeWithText(nativeString("Model selection is locked for this session.")).assertIsDisplayed()
       composeRule.onNodeWithContentDescription(nativeString("Providers")).assertDoesNotExist()
-      composeRule.onNode(defaultModel).assertDoesNotExist()
+      composeRule.onNode(search).assertDoesNotExist()
       composeRule.onNode(hasText("GPT-5.2") and hasClickAction()).assertDoesNotExist()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> assertTrue(dismiss()) }
       composeRule.onNode(accessButton).assertIsEnabled().performClick()
@@ -5544,7 +5239,7 @@ class ChatComposerLayoutTest {
       )
     }
     model.assertTextContains("GPT-5.2").performClick()
-    composeRule.onNode(defaultModel).assertIsEnabled()
+    composeRule.onNode(search).assertIsEnabled()
   }
 
   @Test
@@ -6558,7 +6253,7 @@ class ChatComposerLayoutTest {
     composeRule.onNode(hasText(nativeString("Guarded")) and hasClickAction()).performScrollTo().assertIsNotEnabled()
     composeRule.onNodeWithText(nativeString("Back")).performScrollTo().performClick()
     modelButton().assertIsEnabled().performClick()
-    composeRule.onNode(hasText(nativeString("Default model")) and hasClickAction()).performScrollTo().assertIsEnabled()
+    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsEnabled()
   }
 
   private fun updatePermissions(
@@ -7707,6 +7402,10 @@ class ChatComposerLayoutTest {
     expandComposer()
     return composeRule.onNodeWithTag("chat-composer-model")
   }
+
+  private fun modelRow(name: String) = composeRule.onNode(hasAnyAncestor(isDialog()) and hasContentDescription(name, substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+
+  private fun modelSearch(scope: String) = composeRule.onNodeWithContentDescription(nativeString("Search \$provider", scope))
 
   private fun modelSheetNode(matcher: SemanticsMatcher): SemanticsNodeInteraction {
     composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(matcher)

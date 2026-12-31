@@ -524,7 +524,7 @@ internal fun modelProviderReady(status: String): Boolean =
 
 private val modelComparator = compareBy<GatewayModelSummary>({ it.name.lowercase() }, { it.id.lowercase() })
 
-private fun providerPriority(provider: String): Int =
+internal fun providerPriority(provider: String): Int =
   when (provider.trim().lowercase()) {
     "openai" -> 0
     "anthropic" -> 1
