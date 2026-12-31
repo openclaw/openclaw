@@ -680,6 +680,32 @@ it.each([undefined, "draft"])(
   },
 );
 
+it("freezes restart output between records in one frame", () => {
+  let suppressed = false;
+  const parser = createClaudeParser({
+    onNativeReply: () => {},
+    onToolResult: () => {
+      suppressed = true;
+    },
+    shouldSuppressAssistantOutput: () => suppressed,
+  });
+  finishFrames(parser, init("batched"), messageStart, "Checking.", toolStart("send", 1), [
+    {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "send", content: "Sent." }],
+      },
+    },
+    messageStart,
+    claudeTextDelta("Late reply."),
+  ]);
+  expect(suppressed).toBe(true);
+  expect(parser.getOutput()?.restartSegments?.flatMap((s) => s.ranges.map((r) => r.text))).toEqual([
+    "Checking.",
+  ]);
+});
+
 it("keeps native-only text separate from the next streamed message", () => {
   const parser = createClaudeParser({ onNativeReply: () => {} });
   finishFrames(

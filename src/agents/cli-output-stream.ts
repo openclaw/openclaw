@@ -356,6 +356,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
+    if (restart && !beforeSuppression && params.shouldSuppressAssistantOutput?.()) {
+      beforeSuppression = restart.snapshot(
+        assistantText + pendingClaudeText,
+        params.turnTaint?.observed,
+      );
+    }
     if (parseErrorText) {
       return;
     }
@@ -737,12 +743,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleJsonlLine = (rawLine: string) => {
-    if (restart && !beforeSuppression && params.shouldSuppressAssistantOutput?.()) {
-      beforeSuppression = restart.snapshot(
-        assistantText + pendingClaudeText,
-        params.turnTaint?.observed,
-      );
-    }
     if (parseErrorText) {
       return undefined;
     }
