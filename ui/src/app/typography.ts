@@ -2,6 +2,7 @@ import { UI_APPEARANCE_TYPEFACE_VALUES } from "../../../packages/gateway-protoco
 import { isBuiltinThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { inferControlUiPublicAssetPath } from "./public-assets.ts";
+import { THEME_TYPEFACES } from "./theme-typefaces.ts";
 import type { ThemeName } from "./theme.ts";
 
 export type TypefaceId = (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
@@ -43,21 +44,6 @@ export const TYPEFACES = Object.fromEntries(
   TypefaceId,
   { label: string; stack: string; asset: `fonts/${TypefaceId}.css` | undefined }
 >;
-
-export const THEME_TYPEFACES = {
-  claw: { ui: "instrument-sans", chat: "instrument-sans" },
-  knot: { ui: "geist", chat: "geist" },
-  dash: { ui: "dm-sans", chat: "fraunces" },
-  absolutely: { ui: "space-grotesk", chat: "lora" },
-  tide: { ui: "ibm-plex-sans", chat: "ibm-plex-sans" },
-  beacon: { ui: "atkinson-hyperlegible", chat: "atkinson-hyperlegible" },
-  phosphor: { ui: "jetbrains-mono", chat: "jetbrains-mono" },
-  crt: { ui: "jetbrains-mono", chat: "jetbrains-mono" },
-  manuscript: { ui: "lora", chat: "lora" },
-  rose: { ui: "dm-sans", chat: "dm-sans" },
-  miami: { ui: "space-grotesk", chat: "space-grotesk" },
-  custom: { ui: "system", chat: "system" },
-} satisfies Record<ThemeName, TypefacePair>;
 
 export function normalizeTypefaceOverride(value: unknown): TypefaceId | undefined {
   return UI_APPEARANCE_TYPEFACE_VALUES.find((face) => face === value);

@@ -1,5 +1,5 @@
 // Generated file. Do not edit directly.
-// Source: ui/src/styles/base.css, ui/public/themes/*.css and ui/src/app/typography.ts
+// Source: ui/src/styles/base.css, ui/public/themes/*.css and ui/src/app/theme-typefaces.ts
 // Regenerate: pnpm gen:ios-theme-palettes:swift
 
 extension OpenClawThemePalette {
