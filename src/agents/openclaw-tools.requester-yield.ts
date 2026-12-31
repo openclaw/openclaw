@@ -1,5 +1,5 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
-import { captureExecRequestOwners } from "../infra/exec-request-context.js";
+import { captureExecRequestOwners, matchesExecRequestTurn } from "../infra/exec-request-context.js";
 import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
@@ -151,7 +151,9 @@ export function createRequesterYieldCallback(params: {
       };
       if (!participationCeiling && isSubagentSessionKey(requesterSessionKey)) {
         const exited = listUnclaimedExecExits(requesterChat, processScopeKey).filter(
-          (session) => session.exitWakeAfterYield && session.startedByRunId === runId,
+          (session) =>
+            session.exitWakeAfterYield &&
+            matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
         );
         if (exited.length > 0) {
           return collectExits(exited);
