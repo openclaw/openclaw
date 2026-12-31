@@ -197,6 +197,42 @@ it.each(["npm", "pnpm"] as const)(
       argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
       await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
       vi.stubEnv("OPENCLAW_CONTAINER", undefined);
+      const stateDir = path.join(home, ".openclaw-x");
+      const profileDotEnv = path.join(stateDir, ".env");
+      const workspaceDotEnv = path.join(home, ".env");
+      const configPath = process.env.OPENCLAW_CONFIG_PATH;
+      const cwd = vi.spyOn(process, "cwd").mockReturnValue(home);
+      vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      try {
+        const redirect = `OPENCLAW_STATE_DIR=${path.join(home, "other-state")}\n`;
+        await fs.writeFile(profileDotEnv, redirect);
+        await fs.writeFile(workspaceDotEnv, redirect);
+        argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+        expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        for (const args of [
+          ["--profile", "x", "doctor", "--fix"],
+          ["--version"],
+          ["doctor", "--help"],
+          ["database", "status"],
+          ["agent", "exec", "--", "true"],
+          ["setup", "--explain-error", "example"],
+        ]) {
+          argv.mockReturnValue(["node", "openclaw", ...args]);
+          await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+        }
+        await fs.rm(profileDotEnv);
+        argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+        expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+      } finally {
+        await fs.rm(profileDotEnv, { force: true });
+        await fs.rm(workspaceDotEnv, { force: true });
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        cwd.mockRestore();
+      }
       uid?.mockRestore();
       if (process.geteuid && process.geteuid() !== 0) {
         const entry = path.join(selected, "dist", "entry.js");

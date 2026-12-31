@@ -1,7 +1,28 @@
 import path from "node:path";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import type { resolveCliArgvInvocation } from "./argv-invocation.js";
 import type { ProfileLauncherCandidate } from "./profile-launcher-bootstrap.js";
+
+export async function loadProfileLauncherDotEnv(
+  invocation: ReturnType<typeof resolveCliArgvInvocation>,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const [{ isOfflineSetupExplanation }, { shouldLoadCliStartupDotEnv }] = await Promise.all([
+    import("./run-main-options.js"),
+    import("./run-main-policy.js"),
+  ]);
+  if (
+    shouldLoadCliStartupDotEnv(invocation, {
+      loadGlobalEnv: true,
+      offlineSetup: await isOfflineSetupExplanation(invocation),
+      env,
+    })
+  ) {
+    const { loadCliDotEnv } = await import("./dotenv.js");
+    loadCliDotEnv({ env });
+  }
+}
 
 function resolveShellPackageRoot(): string | undefined {
   const cli = resolveExecutablePath("openclaw");

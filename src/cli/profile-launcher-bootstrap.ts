@@ -27,6 +27,8 @@ async function readMetadataString(root: string, file: string, key: "buildId" | "
   return normalizeOptionalString(safeParseJsonRecord(info)?.[key]);
 }
 
+const loadProfileLauncher = () => import("./profile-launcher.js");
+
 export async function resolveProfileLauncher(
   root: string,
   marker: string | null,
@@ -40,7 +42,8 @@ export async function resolveProfileLauncher(
     return null;
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
-  const [command, action] = resolveCliArgvInvocation(argv).commandPath;
+  const invocation = resolveCliArgvInvocation(argv);
+  const [command, action] = invocation.commandPath;
   const gatewayAction =
     command === "gateway" || command === "daemon" ? (action ?? "run") : undefined;
   if (command === "update" || ["run", "status", "install"].includes(gatewayAction ?? "")) {
@@ -48,7 +51,12 @@ export async function resolveProfileLauncher(
   }
   const startsService = gatewayAction === "start" || gatewayAction === "restart";
   const env = { ...process.env };
-  applyCliProfileEnv({ env, profile });
+  if (parsed.profile) {
+    applyCliProfileEnv({ env, profile });
+  } else if (!invocation.hasHelpOrVersion) {
+    const { loadProfileLauncherDotEnv } = await loadProfileLauncher();
+    await loadProfileLauncherDotEnv(invocation, env);
+  }
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const slot = gitReleaseSlot(prefix);
@@ -74,7 +82,7 @@ export async function resolveProfileLauncher(
       }
     }
   }
-  const { resolveProfileLauncherFromCandidate } = await import("./profile-launcher.js");
+  const { resolveProfileLauncherFromCandidate } = await loadProfileLauncher();
   return resolveProfileLauncherFromCandidate(root, marker, {
     env,
     launcher,
