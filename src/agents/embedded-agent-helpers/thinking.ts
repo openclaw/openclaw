@@ -36,12 +36,16 @@ export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLeve
     model && (responseApi === undefined || responseApi === model.api)
       ? readAccountReasoningEfforts(model)
       : undefined;
-  return resolveThinkingRetry(params, accountEfforts)?.level;
+  return resolveProviderThinkingRetry(params, accountEfforts)?.level;
 }
 
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
-export function resolveThinkingRetry(
+export function resolveThinkingRetry(params: ThinkingRetryInput) {
+  return resolveProviderThinkingRetry(params);
+}
+
+function resolveProviderThinkingRetry(
   params: ThinkingRetryInput,
   accountEfforts?: readonly string[],
 ) {
@@ -181,10 +185,11 @@ function selectAllowedLevel(
                 ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
                 (binary && effort === "on" && level === value)),
           );
+      const eligibleMatches = matches.filter(({ effort }) => accountAllows(effort));
       const preferred = binary && value === "on" ? "low" : value;
-      const match = matches.find(({ level }) => level === preferred) ?? matches[0];
+      const match = eligibleMatches.find(({ level }) => level === preferred) ?? eligibleMatches[0];
       if (match) {
-        return accountAllows(match.effort) ? match.level : undefined;
+        return match.level;
       }
     }
     return undefined;
@@ -195,6 +200,7 @@ function selectAllowedLevel(
   for (const { level, effort } of candidates) {
     if (
       !effort ||
+      !accountAllows(effort) ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;
@@ -204,7 +210,5 @@ function selectAllowedLevel(
       minimum = { level, effort, rank };
     }
   }
-  return minimum && !attempted.has(minimum.effort) && accountAllows(minimum.effort)
-    ? minimum.level
-    : undefined;
+  return minimum && !attempted.has(minimum.effort) ? minimum.level : undefined;
 }

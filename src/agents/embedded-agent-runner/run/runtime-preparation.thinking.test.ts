@@ -313,7 +313,11 @@ describe("selected route thinking metadata at runtime preparation", () => {
 
   it("honors the active Copilot account for provider-requested reasoning retries", async () => {
     const providerId = "github-copilot";
-    const modelId = "gpt-5.6-sol";
+    const models = {
+      low: { id: "gpt-5.6-sol", reported: [" NONE ", "LoW"] },
+      medium: { id: "gpt-5.6-luna", reported: ["none", "medium"] },
+      both: { id: "gpt-5.6-order-fixture", reported: ["none", "low", "medium"] },
+    };
     const baseUrl = "https://api.individual.githubcopilot.com";
     const profileId = "github-copilot:fixture";
     const apiKey = "fixture-token";
@@ -341,17 +345,15 @@ describe("selected route thinking metadata at runtime preparation", () => {
           [providerId]: {
             baseUrl,
             api: "openai-responses",
-            models: [
-              {
-                id: modelId,
-                name: "Copilot fixture",
-                reasoning: true,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                maxTokens: 8_192,
-                compat: { supportedReasoningEfforts: configuredEfforts },
-              },
-            ],
+            models: Object.values(models).map(({ id }) => ({
+              id,
+              name: "Copilot fixture",
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              maxTokens: 8_192,
+              compat: { supportedReasoningEfforts: configuredEfforts },
+            })),
           },
         },
       },
@@ -362,7 +364,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
       resolveNativeWebSearchRoute({
         config,
         modelProvider: providerId,
-        modelId,
+        modelId: models.low.id,
         modelApi: "openai-responses",
         modelBaseUrl: baseUrl,
         pluginMetadataSnapshot: metadataSnapshot,
@@ -386,20 +388,18 @@ describe("selected route thinking metadata at runtime preparation", () => {
       }
       expect(request.url).toBe(`${baseUrl}/models`);
       return Response.json({
-        data: [
-          {
-            id: modelId,
-            object: "model",
-            supported_endpoints: ["/responses"],
-            policy: { state: "enabled" },
-            model_picker_enabled: true,
-            capabilities: {
-              type: "chat",
-              supports: { tool_calls: true, streaming: true, reasoning_effort: [" NONE ", "LoW"] },
-              limits: { max_context_window_tokens: 200_000, max_output_tokens: 8_192 },
-            },
+        data: Object.values(models).map(({ id, reported }) => ({
+          id,
+          object: "model",
+          supported_endpoints: ["/responses"],
+          policy: { state: "enabled" },
+          model_picker_enabled: true,
+          capabilities: {
+            type: "chat",
+            supports: { tool_calls: true, streaming: true, reasoning_effort: reported },
+            limits: { max_context_window_tokens: 200_000, max_output_tokens: 8_192 },
           },
-        ],
+        })),
       });
     });
     using guardedFetch = vi
@@ -411,8 +411,8 @@ describe("selected route thinking metadata at runtime preparation", () => {
       }));
     const realFetch = globalThis.fetch;
     vi.stubGlobal("fetch", discoveryFetch);
-    const requests: { body: unknown; authorization: string | undefined }[] = [];
-    let currentlyOffered: "low" | "medium" | undefined;
+    const requests: { body: unknown; authorization?: string; method?: string }[] = [];
+    let rejectionMessage: string | undefined;
     const server = createServer((request, response) => {
       request.setEncoding("utf8");
       let body = "";
@@ -420,17 +420,21 @@ describe("selected route thinking metadata at runtime preparation", () => {
         body += chunk;
       });
       request.on("end", () => {
-        requests.push({ body: JSON.parse(body), authorization: request.headers.authorization });
-        const offered = currentlyOffered;
-        currentlyOffered = undefined;
-        if (offered) {
+        requests.push({
+          body: JSON.parse(body),
+          authorization: request.headers.authorization,
+          method: request.method,
+        });
+        const message = rejectionMessage;
+        rejectionMessage = undefined;
+        if (message) {
           response.writeHead(400, { "content-type": "application/json" });
           response.end(
             JSON.stringify({
               error: {
                 type: "invalid_request_error",
                 param: "reasoning_effort",
-                message: `Reasoning is mandatory for this endpoint. Supported values are: ${offered}.`,
+                message,
               },
             }),
           );
@@ -479,10 +483,22 @@ describe("selected route thinking metadata at runtime preparation", () => {
       return response;
     };
     const modelsContext = { agentDir: copilotRuntime.agentDir, config, workspaceDir: root };
+    const cases = [
+      { model: "low", offer: "medium", mandatory: true },
+      { model: "low", offer: "low", mandatory: true, expected: "low" },
+      { model: "low", offer: "medium, low", mandatory: false, expected: "low" },
+      { model: "low", offer: "low, medium", mandatory: false, expected: "low" },
+      { model: "both", offer: "medium, low", mandatory: false, expected: "medium" },
+      { model: "both", offer: "low, medium", mandatory: false, expected: "low" },
+      { model: "medium", offer: "low, medium", mandatory: true, expected: "medium" },
+    ] as const;
     try {
       for (const caller of ["assistant", "prompt"] as const) {
-        for (const offered of ["medium", "low"] as const) {
-          const runId = `copilot-retry-${caller}-${offered}`;
+        for (const [index, scenario] of cases.entries()) {
+          const { offer, mandatory } = scenario;
+          const expected = "expected" in scenario ? scenario.expected : undefined;
+          const { id: modelId, reported } = models[scenario.model];
+          const runId = `copilot-retry-${caller}-${index}`;
           const runParams = {
             runId,
             admittedRunContext: createTestAdmittedRunContext(runId),
@@ -520,7 +536,9 @@ describe("selected route thinking metadata at runtime preparation", () => {
             expect(selected.effectiveModel.compat).toMatchObject({
               supportedReasoningEfforts: configuredEfforts,
             });
-            expect(readAccountReasoningEfforts(selected.effectiveModel)).toEqual(["none", "low"]);
+            expect(readAccountReasoningEfforts(selected.effectiveModel)).toEqual(
+              reported.map((effort) => effort.trim().toLowerCase()),
+            );
             expect(selected.effectiveModel).not.toHaveProperty("accountReasoningEfforts");
             expect(selected.canRetryThinkingLevel("medium")).toBe(true);
             const send = async () => {
@@ -557,7 +575,10 @@ describe("selected route thinking metadata at runtime preparation", () => {
               );
             };
             const baseline = requests.length;
-            currentlyOffered = offered;
+            const rejection = mandatory
+              ? "Reasoning is mandatory for this endpoint."
+              : "Unsupported value for reasoning_effort.";
+            rejectionMessage = `${rejection} Supported values are: ${offer}.`;
             sdkError = undefined;
             selected.attemptedThinking.add("off");
             const failed = await send();
@@ -609,17 +630,20 @@ describe("selected route thinking metadata at runtime preparation", () => {
               runtime.setThinkLevel(decision.outcome.thinkLevel, selected);
               expect((await send()).stopReason).toBe("stop");
             }
-            expect(requests.slice(baseline)).toEqual(
-              (offered === "low" ? ["none", "low"] : ["none"]).map((effort) => ({
+            const testCase = `${caller} ${mandatory ? "mandatory" : "ordinary"} ${scenario.model}: ${offer}`;
+            expect.soft(requests.slice(baseline), testCase).toEqual(
+              (expected ? ["none", expected] : ["none"]).map((effort) => ({
                 body: expect.objectContaining({ reasoning: expect.objectContaining({ effort }) }),
                 authorization: "Bearer fixture-token",
+                method: "POST",
               })),
             );
-            if (offered === "low") {
-              expect(decision.error).toBeUndefined();
-              assert(decision.outcome?.action === "retry");
-              expect(["minimal", "low"]).toContain(decision.outcome.thinkLevel);
-              expect(runtime.snapshot().thinkLevel).toBe(decision.outcome.thinkLevel);
+            if (expected) {
+              expect.soft(decision.error, testCase).toBeUndefined();
+              expect.soft(decision.outcome?.action, testCase).toBe("retry");
+              if (decision.outcome?.action === "retry") {
+                expect(runtime.snapshot().thinkLevel).toBe(decision.outcome.thinkLevel);
+              }
             } else {
               expect(decision.outcome).toBeUndefined();
               expect(runtime.snapshot().thinkLevel).toBe("off");
