@@ -245,13 +245,15 @@ describe("models cli", () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("selects the image model field for set-image", async () => {
-    await runModelsCommand("models set-image openai/gpt-image-1");
-    expect(mocks.modelsSetCommand).toHaveBeenCalledWith(
-      "openai/gpt-image-1",
-      defaultRuntime,
-      "imageModel",
-    );
+  it.each([
+    ["models set-image fixture/tiny", "imageModel", false],
+    ["models --json set fixture/tiny", "model", true],
+    ["models set-image fixture/tiny --json", "imageModel", true],
+  ] as const)("selects the field and output for %s", async (args, field, json) => {
+    await runModelsCommand(args);
+    expect(mocks.modelsSetCommand).toHaveBeenCalledWith("fixture/tiny", defaultRuntime, field, {
+      json,
+    });
   });
 
   it("shows help for models auth without error exit", async () => {
