@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { owesIdleSummaryNotes } from "../../agents/prompt-cache-idle-summary-store.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
@@ -41,6 +42,7 @@ async function scheduleMaintenance(
   context: FinalizeReplyAgentRunInput,
   accounting: Awaited<ReturnType<typeof accountAgentTurn>>,
   sessionEntry: FinalizeReplyAgentRunInput["activeSessionEntry"],
+  earlySummaryOnly = accounting.runResult.meta?.yielded,
 ): Promise<void> {
   const { cfg, execution, followupRun, replyOperation, sessionKey, storePath } = context;
   const meta = accounting.runResult.meta;
@@ -54,7 +56,8 @@ async function scheduleMaintenance(
     accounting.preserveUserFacingSessionState ||
     execution.status !== "ok" ||
     accounting.fallbackExhausted ||
-    accounting.autoCompactionCount > 0 ||
+    (accounting.autoCompactionCount > 0 &&
+      !owesIdleSummaryNotes(followupRun.run.agentId, sessionKey)) ||
     meta?.aborted ||
     meta?.error ||
     meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
@@ -86,7 +89,7 @@ async function scheduleMaintenance(
     lifecycleRevision: sessionEntry.lifecycleRevision,
     lifecycleGeneration: replyOperation.lifecycleGeneration,
     startedAt: replyOperation.startedAtMs,
-    earlySummaryOnly: meta?.yielded,
+    earlySummaryOnly,
   });
   if (request) {
     scheduleSessionMaintenance(
@@ -137,9 +140,7 @@ export async function finalizeReplyAgentRun(
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
         const entry = (await completion?.complete()) ?? accounting.activeSessionEntry;
-        if (accounting.runResult.meta?.yielded) {
-          await scheduleMaintenance(context, accounting, entry);
-        }
+        await scheduleMaintenance(context, accounting, entry, true);
         if (!diagnostics) {
           return { result: prepared.value, accounting };
         }

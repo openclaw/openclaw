@@ -1,3 +1,4 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { UserMessage } from "../../packages/llm-core/src/types.js";
 import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
@@ -148,9 +149,15 @@ function createTranscriptModelClassifier<T>(
     if (!pending) {
       return;
     }
+    const validTimestamp = reply ? asDateTimestampMs(pending.notice.timestamp) : undefined;
     emit(
       pending.message,
-      reply ? buildSchedulerNoticeContext(pending.message, pending.notice) : "omit",
+      validTimestamp !== undefined
+        ? buildSchedulerNoticeContext(pending.message, {
+            text: pending.notice.text,
+            timestamp: validTimestamp,
+          })
+        : "omit",
     );
     pending = undefined;
     const rows = held;

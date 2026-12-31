@@ -271,7 +271,7 @@ it("preserves settings, isolation, and complete output", async () => {
     contextInjection: "never",
     nativeRuntimeConsent: [],
     model: { primary: "fixture/preferred", fallbacks: [] },
-    tools: toolPolicy("Fixture/Preferred"),
+    tools: { ...toolPolicy("Fixture/Preferred"), toolSearch: false },
   };
   expect(agents).toEqual({ defaults: { systemAgent: { agentId: "caller" } }, entries: { caller } });
   await expect(fs.stat(path.dirname(cwd!))).rejects.toMatchObject({ code: "ENOENT" });

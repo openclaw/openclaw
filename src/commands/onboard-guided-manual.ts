@@ -98,7 +98,7 @@ export async function runManualStage(params: {
   );
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
   let startNow = params.freeStart !== undefined;
-  let freeStartFailed = false;
+  let previousStart: HowToStart | undefined;
   // Someone who declined the look around is only offered an account from this run.
   let mayReuse = params.refreshSavedCandidates !== undefined;
   let explainedFree = false;
@@ -144,12 +144,8 @@ export async function runManualStage(params: {
       startNow = false;
       choice = freeOption.id;
     } else if (askHowToStart && freeOption) {
-      const start = await promptHowToStart(
-        params.prompter,
-        detection,
-        freeProvider,
-        freeStartFailed ? "free" : undefined,
-      );
+      const start = await promptHowToStart(params.prompter, detection, freeProvider, previousStart);
+      previousStart = start;
       if (start === "skip") {
         return null;
       }
@@ -310,7 +306,7 @@ export async function runManualStage(params: {
     }
     // A failed free start returns to the question; other failures keep the saved sign-in list.
     askHowToStart = startingFree;
-    freeStartFailed = startingFree;
+    previousStart = startingFree ? "free" : undefined;
     const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
       (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
     );

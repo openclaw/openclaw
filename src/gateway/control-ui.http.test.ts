@@ -489,6 +489,15 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     expect(Buffer.isBuffer(body)).toBe(true);
     expect(body.byteLength).toBeLessThanOrEqual(256 * 1024);
     expect(preview.headers).toMatchObject({ "Content-Type": "image/webp" });
+    const etag = String(preview.headers.etag);
+    const revalidate = () =>
+      readMedia(source, "variant=thumbnail", {
+        headers: { ...authenticated.headers, "if-none-match": etag },
+      });
+    const unchanged = await revalidate();
+    expect(unchanged.res.statusCode).toBe(304);
+    expect(unchanged.body).toBeUndefined();
+    expect(unchanged.headers).toMatchObject({ etag, "Cache-Control": "private, no-cache" });
     expect(body.byteLength).toBeLessThan(bytes.byteLength);
     expect(await createImageProcessor().probe(body)).toMatchObject({
       format: "webp",
@@ -511,8 +520,9 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     const replacement = Buffer.concat([solid, Buffer.alloc(bytes.byteLength - solid.byteLength)]);
     await fs.writeFile(photoPath, replacement);
     await fs.utimes(photoPath, modified, modified);
-    const refreshed = await read();
+    const refreshed = await revalidate();
     expect(refreshed.res.statusCode).toBe(200);
+    expect(refreshed.headers.etag).not.toBe(etag);
     expect(refreshed.body).not.toEqual(body);
   });
 });

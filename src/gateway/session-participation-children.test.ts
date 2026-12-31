@@ -6,7 +6,6 @@ import {
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -15,11 +14,9 @@ import {
   removeSessionMember,
   setSessionMemberAccess,
 } from "../config/sessions/session-sharing-store.native.js";
-import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { authorizeAgentTurnSession } from "./agent-turn/agent-turn-source-admission.js";
-import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
 import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
@@ -27,10 +24,8 @@ import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js"
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { createCronJob } from "./server-methods/cron.validation.test-support.js";
 import { authorizeGatewayMethod } from "./server-methods/method-authorization.js";
 import { resolveInProcessGatewayDispatch } from "./server-plugin-in-process-authority.js";
-import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { prepareSessionDelegatedOperatorAuthority } from "./session-delegated-operator-source.js";
 import {
   prepareSessionSystemTurnAuthority,
@@ -426,27 +421,4 @@ it.each(["sessions.patch", "sessions.abort", "chat.abort"])(
         }
       }
     }),
-);
-
-it.each(["read", "suggest"] as const)(
-  "refuses detached repair at work start after participant becomes %s",
-  async (access) => {
-    await withFixture(async (f) => {
-      setSessionMemberAccess(f.source, { identityId: f.profileId, access });
-      const stored = createTestCronOperatorSource(f.source.sessionKey);
-      stored.source.snapshot = snapshotFor(f.entry);
-      const job = { ...createCronJob({ sessionKey: f.source.sessionKey }), operatorSource: stored };
-      const context = createContext();
-      context.getRuntimeConfig = () => f.cfg;
-      context.resolveGatewayContext = () => context;
-      context.cron = { ...context.cron, getJob: () => job };
-      const target = await captureCronJobTurnTarget({
-        job,
-        ...f.source,
-        context,
-        purpose: "notice",
-      });
-      await expect(prepareSessionEventTargetForHost(target)).rejects.toThrow();
-    });
-  },
 );

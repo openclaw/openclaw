@@ -2,6 +2,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
+import { AutomationPauseSchema } from "./sessions-patch.js";
 
 export const SessionsDeleteParamsSchema = closedObject({
   key: NonEmptyString,
@@ -38,6 +39,7 @@ export const SessionsDeleteResultSchema = closedObject({
   ok: Type.Literal(true),
   key: NonEmptyString,
   deleted: Type.Boolean(),
+  automationPause: Type.Optional(AutomationPauseSchema),
   archived: Type.Array(NonEmptyString),
   purgeStatus: Type.Optional(Type.Enum(["purged", "already-absent"], { type: "string" })),
   worktreePreserved: Type.Optional(PreservedSessionWorktreeSchema),

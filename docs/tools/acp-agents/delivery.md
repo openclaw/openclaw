@@ -18,6 +18,10 @@ An ACP session is either interactive, in a chat you can see, or background work 
     conversation go to the harness, and its output returns to the same place. Attachments
     are sent only when the harness supports them.
 
+    A session another agent starts with `sessions_spawn` and `thread: true` answers in
+    its thread when you write there, questions included. Work its parent sends it still
+    reports back to the parent.
+
     With `acp.stream.deliveryMode: "live"`, WebChat shows output while the turn runs.
 
     When the agent asks for structured input, OpenClaw shows up to three questions at a

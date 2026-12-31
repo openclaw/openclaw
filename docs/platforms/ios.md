@@ -83,7 +83,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Multiple Gateways
 
-**Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
+**Settings → Gateway** shows the selected Gateway first, with its status and **Reconnect** below the address. Only this Gateway receives device commands. Under **Other Gateways**, tap a name to switch or choose **Keep connected** from its menu for an operator session.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
 - The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
@@ -131,11 +131,11 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand or down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. Context is copied on your first send, through the last completed reply; closing unsent creates nothing. Drag up to expand, down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito starts on open, in memory.
 - **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
-- **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
+- **Message actions**: hold for **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
@@ -162,13 +162,13 @@ Add images via Photos, Camera, Files, paste, sharing, or drag screenshot preview
 
 ### Reactions
 
-Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-press menu. Controls follow operator scopes and session sharing. See [Reactions](/concepts/multi-user#reactions).
+Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap the pill for names. [Reaction permissions](/concepts/multi-user#reactions).
 
 ## Sessions
 
-The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
+The sidebar lists 15 recent chats plus pins. Eligible chats can preload for offline reading.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
+Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
 
 Long-press a session for these actions:
 
@@ -179,18 +179,18 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-In sidebar **Settings → Appearance**, choose a **Theme** (**System**, **Light**, or **Dark**) and **Chat text size** (**Smaller**, **Default**, or **Larger**). Text size affects native chat and Side Chat on this device. iOS accessibility sizes take priority. Dashboard text size is separate.
+In **Settings → Appearance**, choose **Theme** (System, Light, Dark) and **Chat text size** (Smaller, Default, Larger). This affects native chat and Side Chat. iOS accessibility sizes take priority. Dashboard sizing stays separate.
 
 **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work offline.
 
-- **Notifications** controls alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk** covers Voice Wake, Talk, background listening, and speakerphone. The Gateway sets provider, voice, and language (`talk.speechLocale`).
-- **Accessories** covers Apple Watch and ESP setup. Find **Diagnostics** under **About**.
+- **Notifications** manages alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
+- **Voice & Talk** includes Voice Wake, Talk, background listening, and speakerphone. The Gateway sets provider, voice, and language (`talk.speechLocale`).
+- **Accessories** covers Apple Watch and ESP setup. **About** includes **Diagnostics**.
 - **Advanced** opens Dashboard settings for channels, skills, providers, and credentials.
 
-Tap the chat model for effort and speed, or **More** > **Provider sign in** for accounts.
+Tap the model for effort and speed, or **More** > **Provider sign in** for accounts.
 
-**Advanced** and these sidebar pages require a connected `operator.admin` session.
+**Advanced** and these pages require a connected `operator.admin` session.
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -200,7 +200,7 @@ Tap the chat model for effort and speed, or **More** > **Provider sign in** for 
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-For plain-text or JSON Gateway errors, **Dashboard unavailable** shows the HTTP status and **Reload**. For unsupported pages, follow the banner to update the Gateway.
+If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
 
 ## Share extension
 

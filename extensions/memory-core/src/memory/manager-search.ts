@@ -140,9 +140,6 @@ function selectKeywordSnippet(
   }
   let displaySnippet: string | undefined;
   if (needsWindowCoverage(best)) {
-    if (!lines.some((line) => line.length > maxChars)) {
-      return { snippet: best };
-    }
     bestCoverage = coverage(best, bestSource, true);
     for (const line of lines) {
       if (lines.length === 1 || bestCoverage === windowPhrases.length) {
@@ -878,7 +875,7 @@ export async function searchPathKeyword(
     }
     const { rows, usedMatch } = loadLexicalRows(lexicalPlan);
     for (const row of rows) {
-      const pathScore = usedMatch ? bm25RankToScore(row.rank) : 1;
+      const pathScore = usedMatch ? bm25RankToScore(row.rank) : 0;
       const result = projectPathRow(row, pathScore);
       const existing = lexicalById.get(result.id);
       if (!existing) {

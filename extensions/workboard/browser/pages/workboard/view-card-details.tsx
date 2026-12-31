@@ -59,7 +59,7 @@ export function setCardDetails(state: WorkboardUiState, cardId: string | null) {
   inlineDiscardOpen.delete(state);
   state.detailCardId = cardId;
   state.detailTab = "overview";
-  state.detailCommentBody = (cardId && state.detailCommentDrafts.get(cardId)) ?? "";
+  state.detailCommentBody = (cardId && state.detailCommentDrafts.get(cardId)?.body) ?? "";
 }
 
 export function selectCardDetails(props: WorkboardProps, cardId: string | null) {
@@ -134,6 +134,17 @@ function CardDetailsContent(
   const card = () => {
     void props.revision;
     return props.card;
+  };
+  const unconfirmed = () => Boolean(state().detailCommentDrafts.get(card().id)?.unconfirmed);
+  const editNote = (value: string) => {
+    const current = state();
+    current.detailCommentBody = value;
+    if (value) {
+      current.detailCommentDrafts.set(card().id, { body: value });
+    } else {
+      current.detailCommentDrafts.delete(card().id);
+    }
+    props.onRequestUpdate?.();
   };
   const editors = new Set<WorkboardInlineText>();
   const inlineCard = () => state().inlinePreviews.get(card()) ?? card();
@@ -610,26 +621,43 @@ function CardDetailsContent(
                         placeholder={t("workboard.detailNotePlaceholder")}
                         ref={noteValue}
                         disabled={action().busy}
-                        onInput={(event) => {
-                          state().detailCommentBody = event.currentTarget.value;
-                          state().detailCommentDrafts.set(card().id, state().detailCommentBody);
-                          props.onRequestUpdate?.();
-                        }}
+                        readonly={unconfirmed()}
+                        onInput={(event) => editNote(event.currentTarget.value)}
                       />
-                      <button
-                        class="btn"
-                        type="button"
-                        disabled={action().busy || !state().detailCommentBody.trim()}
-                        onClick={() => {
-                          void addWorkboardCardComment({
-                            ...workboardMutationContext(props),
-                            cardId: card().id,
-                            body: state().detailCommentBody,
-                          });
-                        }}
-                      >
-                        {t("workboard.detailAddNote")}
-                      </button>
+                      {unconfirmed() ? (
+                        <>
+                          <p class="workboard-detail__empty" role="status">
+                            {t("workboard.detailNoteUnconfirmed")}
+                          </p>
+                          <div class="workboard-detail__actions">
+                            <button
+                              class="btn"
+                              type="button"
+                              onClick={() => editNote(state().detailCommentBody)}
+                            >
+                              {t("workboard.keepEditing")}
+                            </button>
+                            <button class="btn" type="button" onClick={() => editNote("")}>
+                              {t("workboard.discardDraft")}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <button
+                          class="btn"
+                          type="button"
+                          disabled={action().busy || !state().detailCommentBody.trim()}
+                          onClick={() => {
+                            void addWorkboardCardComment({
+                              ...workboardMutationContext(props),
+                              cardId: card().id,
+                              body: state().detailCommentBody,
+                            });
+                          }}
+                        >
+                          {t("workboard.detailAddNote")}
+                        </button>
+                      )}
                     </div>
                   ) : undefined}
                 </section>

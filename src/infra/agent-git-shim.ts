@@ -1127,6 +1127,11 @@ EOF
 $expressions
 EOF
 }
+two_object_diff_stat() {
+  [ "$command" = diff ] || return 1
+  shift "$global_count"
+  [ "$#" = 4 ] && [ "$2" = --stat ] && is_full_object_id "$3" && is_full_object_id "$4"
+}
 zero_context_show() {
   [ "$command" = show ] || return 1
   shift "$global_count"
@@ -1263,7 +1268,8 @@ if ! is_probe "$@"; then
     log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
-    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] ||
+        zero_context_show "$@" || two_object_diff_stat "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         before_pack_defaults=$#

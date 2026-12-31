@@ -245,6 +245,16 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `chat list requests rows with shared facts`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listSessions(limit: 50, search: nil, archived: false, agentID: "main")
+            _ = try await transport.listSessions(limit: 5, search: "agent:main:main", archived: false, agentID: "main")
+            let revisions = await recorder.all().filter { $0.method == "sessions.list" }
+                .map { $0.params["ifRowsRevision"]?.value as? String }
+            #expect(revisions == ["", nil])
+        }
+    }
+
     @Test func `child roster keeps titles separate from routes`() throws {
         let parent = "agent:main:main"
         let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"
@@ -1006,6 +1016,30 @@ struct IOSGatewayChatTransportTests {
             throw error
         }
         await gateway.disconnect()
+    }
+
+    @Test func `only a confirmed complete run avoids the second history read`() throws {
+        func needsRead(_ fields: [String: Any]) throws -> Bool {
+            var page = fields
+            page["sessionKey"] = "main"
+            page["inFlightRun"] = ["runId": "run", "text": "Working"]
+            let payload = try JSONDecoder().decode(
+                OpenClawChatHistoryPayload.self,
+                from: JSONSerialization.data(withJSONObject: page))
+            return IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(payload)
+        }
+        let complete: [String: Any] = ["hasMore": false, "deltaCursor": "tip", "inFlightRunUnclipped": true]
+        #expect(try !needsRead(complete))
+        #expect(try needsRead(["hasMore": false, "deltaCursor": "tip"]))
+        #expect(try needsRead(["hasMore": false, "inFlightRunUnclipped": true]))
+        let partial: [String: Any] = [
+            "hasMore": true, "olderCursor": "older", "windowReset": true, "inFlightRunUnclipped": false,
+        ]
+        for (key, value) in partial {
+            var page = complete
+            page[key] = value
+            #expect(try needsRead(page))
+        }
     }
 
     @Test func `history compatibility rejects only the old unsupported input run field`() {

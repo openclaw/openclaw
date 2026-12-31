@@ -1,3 +1,5 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import {
   createVisibleMessageCursor,
   encodeVisibleMessageCursor,
@@ -7,13 +9,14 @@ import {
   withVisibleResetBoundary,
   type VisibleMessageCursor,
 } from "./session-accessor.sqlite-visible-cursor.js";
-import type {
-  SessionTranscriptVisibleMessageDeltaLimits,
-  SessionTranscriptVisibleMessageDeltaResult,
-} from "./session-accessor.types.js";
-import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
+import type { SessionTranscriptVisibleMessageDeltaResult } from "./session-accessor.types.js";
+import {
+  createSessionActorMemoryHistoryNavigation,
+  type SessionActorMemoryHistoryRow,
+} from "./session-actor-memory-history-navigation.js";
 import type { SessionActorMemoryHistoryScope } from "./session-actor-memory-history-projection.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
+import { mayContainTouchedFileTool } from "./session-touched-file-tools.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 
 type VisibleDeltaResetReason = Extract<
@@ -21,10 +24,73 @@ type VisibleDeltaResetReason = Extract<
   { kind: "reset" }
 >["reason"];
 
+type VisibleNavigation = {
+  active: SessionActorMemoryHistoryRow[];
+  messages: SessionActorMemoryHistoryRow[];
+  resetMessages: SessionActorMemoryHistoryRow[];
+  latestResetRawSeq: number | null;
+  latestResetId: string | undefined;
+};
+
+const versionNavigation = new WeakMap<
+  SessionActorMemoryWindow["hot"]["transcript"]["version"],
+  Map<number | undefined, VisibleNavigation>
+>();
+
+function visibleNavigation(
+  window: SessionActorMemoryWindow,
+  scope: SessionActorMemoryHistoryScope,
+) {
+  const version = window.hot.transcript.version;
+  const beforeRawSeq = scope.readFence?.beforeRawSeq;
+  let byFence = versionNavigation.get(version);
+  const cached = byFence?.get(beforeRawSeq);
+  if (cached) {
+    return cached;
+  }
+  const { active, retainedMessages, boundaryActivePosition, latestResetRawSeq, latestResetId } =
+    createSessionActorMemoryHistoryNavigation(window);
+  const messages = active.filter((row) => row.messagePosition !== null);
+  const resetMessages =
+    boundaryActivePosition === undefined
+      ? messages
+      : [
+          ...retainedMessages,
+          ...messages.filter((row) => row.activePosition > boundaryActivePosition),
+        ];
+  const navigation: VisibleNavigation = {
+    active,
+    messages,
+    resetMessages,
+    latestResetRawSeq,
+    latestResetId,
+  };
+  if (!byFence) {
+    byFence = new Map();
+    versionNavigation.set(version, byFence);
+  }
+  byFence.set(beforeRawSeq, navigation);
+  return navigation;
+}
+
+function resumeResetWindow(rows: SessionActorMemoryHistoryRow[], position: number) {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (rows[mid]!.messagePosition! <= position) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 export function readSessionActorMemoryVisibleDelta(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
-  limits: SessionTranscriptVisibleMessageDeltaLimits,
+  limits: VisibleMessageDeltaReadOptions,
 ): SessionTranscriptVisibleMessageDeltaResult {
   const { maxBytes, maxMessages, start } = normalizeVisibleDeltaLimits(limits);
   const generation = window.hot.transcript.version.generation;
@@ -32,7 +98,7 @@ export function readSessionActorMemoryVisibleDelta(
   if (!generation || !sessionId) {
     return { kind: "missing" };
   }
-  const navigation = createSessionActorMemoryHistoryNavigation(window);
+  const navigation = visibleNavigation(window, scope);
   const latestReset =
     navigation.latestResetRawSeq === null
       ? null
@@ -78,35 +144,57 @@ export function readSessionActorMemoryVisibleDelta(
   if (resetChanged) {
     return reset("session_reset");
   }
-  const messages = navigation.active.filter((row) => row.messagePosition !== null);
-  let anchorActivePosition = -1;
-  if (cursor.lastEventSeq >= 0) {
-    const anchor = messages.find((row) => row.rawSeq === cursor.lastEventSeq);
-    if (!anchor) {
-      return reset("anchor_missing");
-    }
-    if (anchor.messagePosition !== cursor.lastMessagePosition) {
-      return reset("anchor_moved");
-    }
-    anchorActivePosition = anchor.activePosition;
+  const { messages, resetMessages } = navigation;
+  if (
+    cursor.lastEventSeq >= 0 &&
+    messages[cursor.lastMessagePosition]?.rawSeq !== cursor.lastEventSeq
+  ) {
+    return reset(
+      messages.some((row) => row.rawSeq === cursor.lastEventSeq)
+        ? "anchor_moved"
+        : "anchor_missing",
+    );
   }
-  const boundary = navigation.boundaryActivePosition;
-  const unread =
-    cursor.resetBoundarySeq !== undefined &&
-    boundary !== undefined &&
-    anchorActivePosition <= boundary
-      ? [...navigation.retainedMessages, ...messages.filter((row) => row.activePosition > boundary)]
-      : messages;
+  const unread = cursor.resetBoundarySeq === undefined ? messages : resetMessages;
+  const next =
+    unread === messages
+      ? cursor.lastMessagePosition + 1
+      : resumeResetWindow(unread, cursor.lastMessagePosition);
+  const isTouchedFiles = limits.projection === "touched-files";
+  const maxInspectedBytes = Math.max(maxBytes * 4, maxBytes);
   let serializedBytes = 0;
+  let inspectedBytes = 0;
+  let scannedMessages = 0;
   let hasMore = false;
   let requiredBytes: number | undefined;
   let lastEventSeq = cursor.lastEventSeq;
   let lastMessagePosition = cursor.lastMessagePosition;
   const events: Extract<SessionTranscriptVisibleMessageDeltaResult, { kind: "page" }>["events"] =
     [];
-  for (const row of unread) {
-    if (row.messagePosition! <= cursor.lastMessagePosition) {
-      continue;
+  for (let index = next; index < unread.length; index++) {
+    const row = unread[index]!;
+    if (isTouchedFiles) {
+      if (scannedMessages >= maxMessages) {
+        hasMore = true;
+        break;
+      }
+      scannedMessages += 1;
+      const message = asOptionalObjectRecord(asOptionalObjectRecord(row.event)?.message);
+      if (message?.role !== "assistant") {
+        lastEventSeq = row.rawSeq;
+        lastMessagePosition = row.messagePosition!;
+        continue;
+      }
+      if (inspectedBytes > 0 && inspectedBytes + row.serializedBytes > maxInspectedBytes) {
+        hasMore = true;
+        break;
+      }
+      inspectedBytes += row.serializedBytes;
+      if (!mayContainTouchedFileTool(row.eventJson)) {
+        lastEventSeq = row.rawSeq;
+        lastMessagePosition = row.messagePosition!;
+        continue;
+      }
     }
     if (events.length >= maxMessages || serializedBytes + row.serializedBytes > maxBytes) {
       hasMore = true;

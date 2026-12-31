@@ -25,6 +25,7 @@ import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
+import { forgetSessionPlacementRecoveries } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   pendingReconnectReply,
@@ -80,6 +81,7 @@ export function createApplicationGateway(
   options: ApplicationGatewayOptions & {
     earlyGateway?: EarlyApplicationGateway;
     connectionBootstrap?: ConnectionBootstrapCoordinator;
+    chatTimeouts?: GatewayBrowserClientOptions["chatTimeouts"];
   } = {},
 ): ApplicationGateway {
   let settings = initialSettings;
@@ -429,10 +431,11 @@ export function createApplicationGateway(
     );
     canvasSurface.stop();
 
-    const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
+    const scheduleReload = (buildId: string, refusal?: "required-update" | "refused-handshake") => {
       void scheduleStaleChunkReload({
         buildId,
-        reloadOnce,
+        reloadOnce: refusal !== undefined,
+        reason: refusal ?? "required-update",
         ...createGatewayControlUiReloadOptions(
           gateway,
           () => isCurrentClient(nextClient) && isSameOriginGateway(nextConnection.gatewayUrl),
@@ -447,6 +450,9 @@ export function createApplicationGateway(
       options.connectionBootstrap?.waitingForReply(nextClient) === true;
     const clientOptions: GatewayBrowserClientOptions = {
       ...credentials.prepare(nextConnection, credentialsChanged, client),
+      get chatTimeouts() {
+        return options.chatTimeouts;
+      },
       clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
@@ -598,7 +604,10 @@ export function createApplicationGateway(
           const serverBuildId = normalizeNullableString(
             asOptionalRecord(error?.details)?.gatewayBuildId,
           );
-          scheduleReload(mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId, true);
+          scheduleReload(
+            mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId,
+            buildMismatch ? "required-update" : "refused-handshake",
+          );
         }
         const startupPending =
           !buildMismatch &&
@@ -800,6 +809,8 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.recoveryScope);
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();

@@ -12,6 +12,7 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { MediaInputFile } from "../media-output.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
@@ -28,6 +29,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
     .command("image")
     .description("Image generation and description")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(imageCommand.helpCommand(true));
 
   for (const [commandName, description] of [
     ["generate", "Generate images"],
@@ -256,6 +258,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             entry,
             headerNames,
             useBearer,
+            useHeader,
           ) => {
             const request = entry.request;
             const isImageDefault = request === cfg.tools?.media?.image?.request;
@@ -272,6 +275,9 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             if (useBearer) {
               allowedPaths.add(`${prefix}.auth.token`);
             }
+            if (useHeader) {
+              allowedPaths.add(`${prefix}.auth.value`);
+            }
             if (allowedPaths.size === 0) {
               return request;
             }
@@ -283,8 +289,10 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               targetIds: new Set([
                 "tools.media.image.request.headers.*",
                 "tools.media.image.request.auth.token",
+                "tools.media.image.request.auth.value",
                 "tools.media.models[].request.headers.*",
                 "tools.media.models[].request.auth.token",
+                "tools.media.models[].request.auth.value",
               ]),
               allowedPaths,
             });

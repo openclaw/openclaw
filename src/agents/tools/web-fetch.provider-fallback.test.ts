@@ -403,6 +403,7 @@ describe("web_fetch", () => {
     ["legacy.xls", "application/x-cfb", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
     ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+    ["report.pdf", "binary/octet-stream", "%PDF-1.6"],
     [
       "asset-id",
       "application/octet-stream",
