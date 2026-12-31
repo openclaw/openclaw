@@ -64,6 +64,7 @@ export type BackupResourcePlan = BackupResourcePolicy &
   Readonly<{
     protectedPaths: readonly string[];
     excludedPaths: readonly string[];
+    projectionCandidates?: readonly { id: string; workspace: string }[];
     pluginResourceRoots: readonly string[];
   }>;
 

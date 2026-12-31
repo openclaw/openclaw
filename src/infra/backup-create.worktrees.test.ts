@@ -21,7 +21,6 @@ import {
   restoreBackup,
   withDatabase,
 } from "./backup-create-family.test-support.js";
-import { createBackupArchive } from "./backup-create.js";
 import { listArchiveEntries } from "./backup-create.test-support.js";
 
 const record = (root: string, id: string, worktreePath: string) =>
@@ -54,10 +53,7 @@ describe("backup managed workspaces", () => {
         }
       });
       const original = await fs.readFile(databasePath);
-      const archive = await createBackupArchive({
-        output: state.path("backup.tar.gz"),
-        includeWorkspace: false,
-      });
+      const archive = await createVerifiedBackup(state);
       const restored = await restoreBackup(state, archive);
       const restoredPath = (source: string) =>
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));
@@ -88,10 +84,8 @@ describe("backup managed workspaces", () => {
       await mkdirs(protectedAgent, credentials);
       await fs.writeFile(includePath, JSON.stringify({ identity: { name: "Kept" } }));
       await fs.writeFile(path.join(credentials, "credential.txt"), "synthetic credential\n");
-      Object.assign(state.envVars, {
-        OPENCLAW_INCLUDE_ROOTS: oldRoot,
-        OPENCLAW_OAUTH_DIR: credentials,
-      });
+      state.envVars.OPENCLAW_INCLUDE_ROOTS = oldRoot;
+      state.envVars.OPENCLAW_OAUTH_DIR = credentials;
       state.applyEnv();
       await state.writeConfig({
         agents: {
@@ -157,15 +151,22 @@ describe("backup managed workspaces", () => {
       const id = "00000000-0000-4000-8000-000000000001";
       const copy = await state.writeText(`${root}/${id}/workspace/copy.txt`, "copy");
       const worktreeId = "00000000-0000-4000-8000-000000000002";
+      const kept = await state.writeText("ordinary/data.txt", "keep");
+      const link = state.statePath(root, "00000000-0000-4000-8000-000000000003", "workspace");
+      await mkdirs(path.dirname(link));
+      const kind = process.platform === "win32" ? "junction" : "dir";
+      await fs.symlink(path.dirname(kept), link, kind);
       const row = localWorkspaceProjectionFixture(worktreeId, state.statePath(root));
       await withLocalWorkspaceStore({ worktreeId, env: state.env }, (store) => store.create(row));
       const edit = await state.writeText(`${root}/${worktreeId}/workspace/edit.txt`, "keep");
-      await fs.symlink(path.dirname(src), alias, process.platform === "win32" ? "junction" : "dir");
+      await fs.symlink(path.dirname(src), alias, kind);
       await insertRegistryWorktree(state.env, record(state.root, "aliased", alias));
       await closeStateDatabaseForTest();
       const { archiveRoot, archivePath } = await createVerifiedBackup(state, { includeWorkspace });
       const entries = await listArchiveEntries(archivePath);
-      expect(entries).toContain(buildBackupArchivePath(archiveRoot, edit));
+      for (const file of [edit, kept]) {
+        expect(entries).toContain(buildBackupArchivePath(archiveRoot, file));
+      }
       for (const file of [src, alias, copy]) {
         expect(entries.includes(buildBackupArchivePath(archiveRoot, file))).toBe(includeWorkspace);
       }

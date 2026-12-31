@@ -28,6 +28,7 @@ import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent
 import { readOpenClawAgentDatabaseRegistryRows } from "../state/openclaw-agent-db-registry.read.js";
 import { assertOpenClawStateDatabaseOwner } from "../state/openclaw-state-db-maintenance.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
   resolveOpenClawRegisteredAgentDatabasePath,
   resolveOpenClawStateSqlitePath,
@@ -176,7 +177,24 @@ export async function createBackupSqliteSnapshotPlan(params: {
   const postgresAnchors: BackupManifestPostgresAnchor[] = [];
   let sharedDatabaseSourcePath: string | undefined;
   let capturedAgents: Array<{ role: "agent"; agentId: string; sourcePath: string }> = [];
-  function captureAgentRegistry(database: DatabaseSync, archiveSourcePath: string) {
+  const projectionCandidates = params.resources.projectionCandidates ?? [];
+  let excludedProjections: string[] = [];
+  function captureGlobalRegistry(database: DatabaseSync, archiveSourcePath: string) {
+    // Only the archived image can tell us which checkouts restore will need.
+    if (projectionCandidates.length) {
+      const rows = tableExists(database, "local_workspace_projections")
+        ? executeSqliteQuerySync(
+            database,
+            getNodeSqliteKysely<DB>(database)
+              .selectFrom("local_workspace_projections")
+              .select("worktree_id"),
+          ).rows
+        : [];
+      const recorded = new Set(rows.map((row) => row.worktree_id));
+      excludedProjections = projectionCandidates
+        .filter(({ id }) => !recorded.has(id))
+        .map(({ workspace }) => workspace);
+    }
     capturedAgents = readOpenClawAgentDatabaseRegistryRows(database, archiveSourcePath).map(
       (row) => ({
         role: "agent" as const,
@@ -298,7 +316,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
               return;
             }
             if (canonicalSource?.role === "global") {
-              captureAgentRegistry(database, canonicalSource.archiveSourcePath);
+              captureGlobalRegistry(database, canonicalSource.archiveSourcePath);
               if (
                 params.legacyAuditDatabaseWitness !== undefined &&
                 createLegacyAuditDatabaseWitness(database) !== params.legacyAuditDatabaseWitness
@@ -400,7 +418,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
         using database = openNodeSqliteDatabase(path.join(directory, "database.sqlite"), {
           readOnly: true,
         });
-        captureAgentRegistry(database, canonicalSource.archiveSourcePath);
+        captureGlobalRegistry(database, canonicalSource.archiveSourcePath);
       }
       for (const name of ["anchor.sqlite", "database.sqlite", "manifest.json"]) {
         snapshots.push({
@@ -482,6 +500,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
     await captureSource(globalPath, globalGroup, globalSource);
     sharedDatabaseSourcePath = globalSource.sourcePath;
   } else {
+    excludedProjections = projectionCandidates.map(({ workspace }) => workspace);
     for (const sidecar of resolveSqliteDatabaseFilePaths(globalPath).slice(1)) {
       const exists = await fs.lstat(sidecar).catch(ignoreMissingSource);
       if (exists) {
@@ -559,6 +578,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
   const inventory = sealBackupResourceInventory(
     {
       ...params.resources,
+      excludedPaths: [...params.resources.excludedPaths, ...excludedProjections],
       protectedPaths: [...params.resources.protectedPaths, ...discoveredDatabasePaths],
     },
     coreDatabases,

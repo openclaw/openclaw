@@ -460,7 +460,9 @@ async function resolveBackupPlanFromPaths(params: {
     oauthDir,
     workspaceDirs: workspaceDirs.map((entry) => path.resolve(entry)),
     configCapture: params.configCapture,
-    resources,
+    resources: includeWorkspace
+      ? resources
+      : { ...resources, projectionCandidates: await listLocalWorkspaceProjections() },
     included,
     skipped,
   };
@@ -668,17 +670,6 @@ async function resolveBackupPlanFromState(params: {
         ).preparePostgresBackupDiscovery(discoveryInput)
       ).pluginInventory
     : resolveActivatedPluginBackupInventory(discoveryInput);
-  if (!includeWorkspace) {
-    for (const { id, workspace } of await listLocalWorkspaceProjections()) {
-      const projection = await executeExistingOpenClawStateRead(
-        { env: process.env },
-        { type: "localWorkspace.exists", input: { id } },
-      );
-      if (!projection?.exists) {
-        discoveredWorkspaceDirs.push(workspace);
-      }
-    }
-  }
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
     const sharedWorkspaceBase = discoverySnapshot.config.agents?.defaults?.workspace?.trim();
