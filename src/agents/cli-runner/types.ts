@@ -80,6 +80,7 @@ export type RunCliAgentParams = Pick<
   | "bashElevated"
   | "toolsAllow"
   | "toolExecutionAllow"
+  | "sessionReadScopeKey"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
   | "progressCardVisibleInChat"

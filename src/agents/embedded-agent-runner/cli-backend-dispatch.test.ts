@@ -647,6 +647,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       sessionManager,
       sessionKey: "agent:main:internal-session-effects:fork",
       sandboxSessionKey: "agent:main:source",
+      sessionReadScopeKey: "agent:main:source",
       toolsAllow: undefined,
       toolExecutionAllow: ["read", "ls"],
       senderIsOwner: false,
@@ -665,6 +666,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
     expect(grant).toMatchObject({
       runtimePolicySessionKey: "agent:main:source",
+      sessionReadScopeKey: "agent:main:source",
       sessionPermissionPolicy: { mode: "read-only", root: "/tmp/recall/source-root" },
       senderIsOwner: false,
       inputProvenance: { kind: "internal_system", sourceTool: "session_fork" },
@@ -672,20 +674,61 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
   });
 
   it.each([
-    ["ends on a native reply", "native-reply", true, true, false],
-    ["ends on a reply of another native session", "native-reply", false, true, false],
-    ["ends on a user message", undefined, false, true, false],
-    ["ends on a native reply whose session file is gone", "native-reply", true, false, false],
-    ["ends on a native reply from another account", "native-reply", true, true, true],
+    ["ends on a native reply", "native-reply", true, true, false, undefined],
+    ["ends on a reply of another native session", "native-reply", false, true, false, undefined],
+    ["ends on a user message", undefined, false, true, false, undefined],
+    [
+      "ends on a native reply whose session file is gone",
+      "native-reply",
+      true,
+      false,
+      false,
+      undefined,
+    ],
+    ["ends on a native reply from another account", "native-reply", true, true, true, undefined],
+    [
+      "has no recorded native owner with attestation enabled",
+      "native-reply",
+      true,
+      true,
+      false,
+      "absent",
+    ],
+    [
+      "has a recorded native owner with attestation enabled",
+      "native-reply",
+      true,
+      true,
+      false,
+      "known",
+    ],
+    ["has an owner record for another session", "native-reply", true, true, false, "other-session"],
   ] as const)(
     "forks the source's native CLI session when the conversation %s",
-    async (_label, finalReply, sameNativeSession, nativeFileExists, differentAccount) => {
+    async (
+      _label,
+      finalReply,
+      sameNativeSession,
+      nativeFileExists,
+      differentAccount,
+      attestedOwner,
+    ) => {
       const epoch = vi.spyOn(cliAuthEpoch, "resolveCliAuthEpoch").mockResolvedValue(undefined);
       onTestFinished(() => epoch.mockRestore());
       claudeCliSessionTranscriptHasContent.mockResolvedValue(nativeFileExists);
+      const cliHistoryBoundary =
+        attestedOwner && attestedOwner !== "absent"
+          ? {
+              version: 1 as const,
+              sessionId: attestedOwner === "known" ? "source-session" : "older-session",
+              state: "known" as const,
+              authFingerprint: "a".repeat(64),
+            }
+          : undefined;
       readSessionEntryReadOnlyInWorker.mockResolvedValue({
         sessionId: "source-session",
         updatedAt: 1,
+        cliHistoryBoundary,
         spawnedCwd: "/tmp/recall/source-cwd",
         cliSessionBindings: {
           "claude-cli": { sessionId: "native-source", resumeCheckpointId: "later-reply" },
@@ -728,13 +771,42 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         ...(differentAccount
           ? { selectedCliBackend: "claude-cli", authProfileId: "anthropic:other" }
           : {}),
+        ...(attestedOwner
+          ? {
+              selectedCliBackend: "claude-cli",
+              config: {
+                plugins: {
+                  entries: {
+                    anthropic: { config: { historyRecovery: { attestNativeLogin: true } } },
+                  },
+                },
+              },
+              sessionForkRequest: {
+                modelRef: { provider: "anthropic", model: "claude-opus-4-8" },
+                ownOutputLimit: false,
+                cliHistorySource: { sessionId: "source-session", cliHistoryBoundary },
+              },
+            }
+          : {}),
         requestedRouteResolution: "resolved",
         thinkLevel: "low",
       });
       const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
       expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
       expect(cliParams.thinkLevel).toBe("low");
-      if (!sameNativeSession || !nativeFileExists || differentAccount) {
+      if (attestedOwner) {
+        expect(cliParams.cliForkHistorySource).toEqual({
+          sessionId: "source-session",
+          cliHistoryBoundary,
+        });
+      }
+      if (
+        !sameNativeSession ||
+        !nativeFileExists ||
+        differentAccount ||
+        attestedOwner === "absent" ||
+        attestedOwner === "other-session"
+      ) {
         expect(cliParams.controlOperation).toBeUndefined();
         expect(cliParams.cliSessionId).toBeUndefined();
         expect(cliParams.cliToolAvailability).toEqual({ native: [], openClaw: ["read"] });
