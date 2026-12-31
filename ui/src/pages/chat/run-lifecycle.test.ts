@@ -9,6 +9,8 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
+  canRetryChatRun,
+  chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
   reconcileChatRunLifecycle,
@@ -23,6 +25,24 @@ type ReconcileHost = Parameters<typeof reconcileChatRunFromCurrentSessionRow>[0]
 function sessionRow(overrides: Partial<GatewaySessionRow>) {
   return sessionsResult([{ key: "s1", kind: "direct", updatedAt: 1, ...overrides }]);
 }
+
+it("retires a failed turn even when its input is outside the page and cannot be retried", () => {
+  const runId = "turn";
+  const card = { openclawRunError: { runId, summary: "Interrupted" } };
+  const session = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
+  expect(chatFailureRunId(null, session, [card])).toBe(runId);
+  expect(canRetryChatRun([card], runId)).toBe(false);
+  const input = { role: "user", __openclaw: { runId } };
+  const injected = { role: "assistant", provider: "openclaw", model: "gateway-injected" };
+  const messages = [input, card, injected];
+  expect(chatFailureRunId(null, sessionRow({ status: "failed" }).sessions[0], messages)).toBe(
+    runId,
+  );
+  expect(canRetryChatRun(messages, runId)).toBe(true);
+  expect(
+    canRetryChatRun([...messages, { role: "user", __openclaw: { runId: "new" } }], runId),
+  ).toBe(false);
+});
 
 function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
   return sessionRow({ hasActiveRun: true, status: "running", ...overrides });

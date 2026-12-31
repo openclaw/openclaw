@@ -99,8 +99,10 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
   if (isAgentRunSupersededAbortReason(reason)) {
     return "superseded";
   }
-  const record = asOptionalRecord(reason);
-  const cause = CHAT_ABORT_DIAGNOSTIC_REASONS.find((member) => member === record?.abortCause);
+  const cause = findErrorProperty(reason, (candidate) => {
+    const record = asOptionalRecord(candidate);
+    return CHAT_ABORT_DIAGNOSTIC_REASONS.find((member) => member === record?.abortCause);
+  });
   if (cause) {
     return cause;
   }
