@@ -27,7 +27,6 @@ export async function listLocalWorkspaceProjections(env?: NodeJS.ProcessEnv) {
         continue;
       }
       const workspace = localWorkspaceProjectionPathIn(root, entry.name);
-      // A workspace link does not give the sandbox ownership of its target.
       if ((await fs.lstat(workspace).catch(ignoreMissingPath))?.isDirectory()) {
         candidates.push({ id: entry.name, workspace });
       }

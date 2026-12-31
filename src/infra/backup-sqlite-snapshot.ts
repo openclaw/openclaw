@@ -180,7 +180,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
   const projectionCandidates = params.resources.projectionCandidates ?? [];
   let excludedProjections: string[] = [];
   function captureGlobalRegistry(database: DatabaseSync, archiveSourcePath: string) {
-    // Only the archived image can tell us which checkouts restore will need.
     if (projectionCandidates.length) {
       const rows = tableExists(database, "local_workspace_projections")
         ? executeSqliteQuerySync(

@@ -14,7 +14,6 @@ import {
   resolveStateDir,
 } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { listLocalWorkspaceProjections } from "../gateway/worker-environments/local-workspace-paths.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import {
   resolveBackupConfigCapture,
@@ -460,9 +459,7 @@ async function resolveBackupPlanFromPaths(params: {
     oauthDir,
     workspaceDirs: workspaceDirs.map((entry) => path.resolve(entry)),
     configCapture: params.configCapture,
-    resources: includeWorkspace
-      ? resources
-      : { ...resources, projectionCandidates: await listLocalWorkspaceProjections() },
+    resources,
     included,
     skipped,
   };

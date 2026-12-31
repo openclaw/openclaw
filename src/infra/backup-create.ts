@@ -21,6 +21,7 @@ import {
 } from "../commands/backup-shared.js";
 import { encodeBackupManifest, type BackupManifest } from "../commands/backup-verify-manifest.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import { listLocalWorkspaceProjections } from "../gateway/worker-environments/local-workspace-paths.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { runOfflineDatabaseBackup } from "../snapshot/database-backup.js";
@@ -475,7 +476,10 @@ async function createBackupArchiveAttempt(
   try {
     const configRemaps = await stageBackupConfigCapture(plan.configCapture, tempDir);
     const { legacyAuditSnapshots, stateSqliteBackup } = await createConsistentStateSnapshotPlan({
-      resources: plan.resources,
+      resources:
+        onlyConfig || includeWorkspace
+          ? plan.resources
+          : { ...plan.resources, projectionCandidates: await listLocalWorkspaceProjections() },
       stateDir: stateAsset?.sourcePath,
       tempDir,
       onlyConfig,
