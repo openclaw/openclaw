@@ -439,6 +439,56 @@ it.each([false, true])(
   },
 );
 
+it.each(["managed", "protected"])(
+  "keeps %s screenshots when policy removes run_steps",
+  async (kind) => {
+    const execute = vi.fn(async () => textToolResult("screenshot"));
+    const desktop = createTool("computer", {
+      executionMode: "sequential",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["screenshot", "run_steps"] },
+          steps: { type: "array", items: { type: "object" }, maxItems: 8 },
+        },
+        required: ["action"],
+      },
+      execute,
+    });
+    const hookContext = (computer: string[]) => ({
+      config: {
+        tools: { gatewayPolicy: { allow: ["computer"], actions: { computer } } },
+      },
+    });
+    const { specs } = createBridge([desktop], {
+      hookContext: hookContext(["screenshot", "run_steps"]),
+    });
+    const [declaration] = flattenCodexDynamicToolFunctions(specs);
+    if (!declaration) {
+      throw new Error("Expected a desktop declaration");
+    }
+    const resumed = createBridge([desktop], {
+      hookContext: hookContext(["screenshot"]),
+      ...(kind === "protected"
+        ? { registeredSpecs: specs, requireExactRegisteredDefinitions: true }
+        : {
+            managedComputer: {
+              declaration,
+              catalog: specs,
+              fingerprint: codexDynamicToolsFingerprint(specs),
+              fingerprintCatalog: codexDynamicToolsFingerprint,
+            },
+          }),
+    });
+    expect(resumed.specs).toEqual(specs);
+    expect((await callTool(resumed, "computer", { action: "screenshot" })).success).toBe(true);
+    expect(
+      (await callTool(resumed, "computer", { action: "run_steps", steps: [] }, "batch")).success,
+    ).toBe(false);
+    expect(execute).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["offline", "disjoint"])(
   "retains only the declaration for a desktop with %s actions",
   async (state) => {

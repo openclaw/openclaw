@@ -131,9 +131,7 @@ function desktopContract(schema: JsonValue) {
       properties[name] = shape;
     }
   }
-  if (actions.includes("run_steps")) {
-    delete properties.steps;
-  }
+  delete properties.steps;
   return {
     actions,
     nodeOnlyTarget,

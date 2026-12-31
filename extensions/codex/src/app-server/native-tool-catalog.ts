@@ -30,10 +30,7 @@ export function createCodexCatalogClientHandoff(
   let pending: CodexAppServerClient | undefined;
   const acquire: CodexAppServerClientFactory = async (options) => {
     if (pending?.getCloseError()) {
-      const closed = await pending.closeAndWait();
-      if (!closed.exited || closed.cleanup === "uncertain") {
-        throw new Error("Codex isolated client cleanup could not be confirmed");
-      }
+      await pending.closeForCatalogRecovery();
       pending = undefined;
     }
     options?.abandonSignal?.throwIfAborted();
@@ -49,10 +46,7 @@ export function createCodexCatalogClientHandoff(
   const retain = (client: CodexAppServerClient) => {
     pending = client;
     registerCleanup(async () => {
-      const result = await pending?.closeAndWait();
-      if (result?.cleanup === "uncertain") {
-        throw new Error("Codex isolated client cleanup could not be confirmed");
-      }
+      await pending?.closeForCatalogRecovery();
     });
   };
   return { acquire, retain };

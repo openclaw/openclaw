@@ -673,9 +673,10 @@ async function startInitializedCodexAppServerClientOnce(
 ): Promise<CodexAppServerClient> {
   const acquireStartedAt = performance.now();
   const closeFailedClient = async (client: CodexAppServerClient) => {
-    const result = await client.closeAndWait();
-    if (params.requireConfirmedStartupCleanup && result.cleanup === "uncertain") {
-      throw new Error("Codex isolated client cleanup could not be confirmed");
+    if (params.requireConfirmedStartupCleanup) {
+      await client.closeForCatalogRecovery();
+    } else {
+      await client.closeAndWait();
     }
   };
   const timeoutMs = params.timeoutMs ?? 0;
