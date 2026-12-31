@@ -9,6 +9,7 @@ import type {
   SessionTranscriptRawDeltaResult,
   SessionTranscriptVisibleMessageDeltaResult,
 } from "./session-accessor.types.js";
+import type { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
 import type {
   SessionActorMemoryHistoryFactsReads,
   SessionActorMemoryAnchorReads,
@@ -31,7 +32,9 @@ type Target = { sessionId?: string; admission?: UserTurnTranscriptAdmissionRecei
 type ProjectionReads = {
   [Key in keyof SessionTranscriptProjectionSelectionResults as `session.history.${Key}`]: {
     input: Target & Omit<Extract<SessionTranscriptProjectionSelection, { kind: Key }>, "kind">;
-    output: SessionTranscriptProjectionSelectionResults[Key];
+    output: Key extends "by-ids"
+      ? MemoryHistoryBatch
+      : SessionTranscriptProjectionSelectionResults[Key];
   };
 };
 
