@@ -79,7 +79,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     "This request would exceed the rate limit for your organization of 30000 input tokens per minute. Please try again in 118ms.",
     "429 RESOURCE_EXHAUSTED: You exceeded your current quota. Please retry in 0.118s.",
     "429 requests per minute: Limit 30, Used 30, Requested 100. Try again in 118ms.",
-  ])("bounds same-run learning retries for short refusals: %s", async (message) => {
+  ])("uses the controller budget for short learning refusals: %s", async (message) => {
     harness.mockRunCronFallbackPassthrough();
     await runTurn({
       job: {
@@ -102,6 +102,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       retryAfterMs: 118,
     } as const;
     const retry = controller.maybeRetryTransient;
+    controller.observeAttempt({ hasSuccessfulModelResponse: false, providerRetryMaxRetries: 3 });
     expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
     expect(await retry({ ...refusal, reason: "server_error" })).toBe(false);
     expect(
@@ -125,6 +126,9 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     expect(sleep).not.toHaveBeenCalled();
     expect(await retry(refusal)).toBe(true);
     expect(await retry(refusal)).toBe(true);
+    expect(await retry(refusal)).toBe(true);
+    expect(await retry(refusal)).toBe(false);
+    controller.observeAttempt({ hasSuccessfulModelResponse: true, providerRetryMaxRetries: 0 });
     expect(await retry(refusal)).toBe(false);
     controller.observeAttempt({ hasSuccessfulModelResponse: true });
     expect(await retry({ ...refusal, retryAfterMs: 10_000 })).toBe(true);

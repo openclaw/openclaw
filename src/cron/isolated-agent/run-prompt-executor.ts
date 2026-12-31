@@ -88,10 +88,10 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
 
-const learningStepRetryLimit: NonNullable<
-  Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0]["rejectedStepRetryLimit"]
+const allowLearningStepRetry: NonNullable<
+  Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0]["allowRejectedStepRetry"]
 > = ({ message, code, errorType, retryAfterMs }) =>
-  message &&
+  message !== undefined &&
   !isBillingErrorMessage(message) &&
   !isProviderRequestSizeCeilingError(message) &&
   classifyRateLimitWindow(
@@ -101,9 +101,7 @@ const learningStepRetryLimit: NonNullable<
       preferLongWindow: true,
       retryAfterMs,
     },
-  ).kind === "short"
-    ? 2
-    : 0;
+  ).kind === "short";
 
 export function createCronPromptExecutor(
   params: Omit<
@@ -634,7 +632,7 @@ export function createCronPromptExecutor(
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
           ...(keepsLearning(job)
-            ? { retryTransientErrors: false, rejectedStepRetryLimit: learningStepRetryLimit }
+            ? { retryTransientErrors: false, allowRejectedStepRetry: allowLearningStepRetry }
             : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,

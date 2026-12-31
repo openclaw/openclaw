@@ -500,11 +500,16 @@ export function createEmbeddedRunFailoverRetryController(input: {
           },
           { config: params.config },
         );
-      const stepLimit =
-        retry.rejectedWithoutOutput && retry.reason === "rate_limit" && !retry.retryDelaysMs
-          ? params.rejectedStepRetryLimit?.(retry)
-          : undefined;
-      if (params.retryTransientErrors === false && retry.reason !== "output_limit" && !stepLimit) {
+      const retryRejectedStep =
+        retry.rejectedWithoutOutput &&
+        retry.reason === "rate_limit" &&
+        !retry.retryDelaysMs &&
+        params.allowRejectedStepRetry?.(retry);
+      if (
+        params.retryTransientErrors === false &&
+        retry.reason !== "output_limit" &&
+        !retryRejectedStep
+      ) {
         recordDecision("rejected", "transient_retry_disabled");
         return false;
       }
@@ -547,7 +552,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         hasFallback &&
         retry.failoverEligible !== false &&
         (retries.sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
-      if (rateLimit && !stepLimit && hasLongWindowRateLimitEvidence(retry.message)) {
+      if (rateLimit && !retryRejectedStep && hasLongWindowRateLimitEvidence(retry.message)) {
         recordDecision("rejected", "long_window_rate_limit");
         return false;
       }
@@ -589,7 +594,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.retryAfterMs === undefined &&
         !preparedRuntime.snapshot().pluginHarnessOwnsTransport;
       const retryBudget = Math.min(
-        stepLimit ?? Infinity,
         connectionFallback ? CONNECTION_FALLBACK_MAX_RETRIES : Infinity,
         transientRetryBudget ?? (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
         retries.rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,

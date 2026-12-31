@@ -301,9 +301,9 @@ schedule until you choose **Keep caught up**. Review the replacement first.
 
 Each batch bills your model without a daily cap. The scribe estimates remaining
 work from recent runs. For short provider limits, the scribe retries that request
-up to twice in the current run. Other limits, exhausted retries, or three
-unsuccessful batches pause learning. Use **Disable** to pause it. Check the reason
-before **Enable**.
+within the current run. Existing retry settings apply. Other limits, exhausted
+retries, or three unsuccessful batches pause learning. Use **Disable** to pause it.
+Check the reason before **Enable**.
 
 <a id="example-prompt" />
 

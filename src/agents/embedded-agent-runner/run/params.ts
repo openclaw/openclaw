@@ -96,12 +96,12 @@ export type RunEmbeddedAgentParams = Pick<
   modelRun?: boolean;
   retryConnectionErrors?: boolean;
   retryTransientErrors?: boolean;
-  rejectedStepRetryLimit?: (refusal: {
+  allowRejectedStepRetry?: (refusal: {
     message?: string;
     code?: string;
     errorType?: string;
     retryAfterMs?: number;
-  }) => number;
+  }) => boolean;
   disableTrajectory?: boolean;
   promptMode?: PromptMode;
   forceMessageTool?: boolean;
