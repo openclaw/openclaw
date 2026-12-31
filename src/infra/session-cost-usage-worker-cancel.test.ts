@@ -19,7 +19,7 @@ import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.
 import { createUsageTranscriptEntry } from "./session-cost-usage-fixtures.test-support.js";
 import { withUsageWorkerPreload } from "./session-cost-usage-worker-io.test-support.js";
 
-it("stops a canceled refresh between bounded transcript-statistics pages", async () => {
+it("stops a canceled refresh between bounded transcript-replay pages", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const scope = resolveSqliteTranscriptScope({
@@ -37,7 +37,7 @@ it("stops a canceled refresh between bounded transcript-statistics pages", async
         appendTranscriptEventsInTransaction(
           owner,
           scope,
-          Array.from({ length: 512 }, (_, index) => ({
+          Array.from({ length: 1_536 }, (_, index) => ({
             ...createUsageTranscriptEntry(1, { content: "usage-cancel-row", cost: 1 }),
             id: `message-${index}`,
             parentId: index === 0 ? null : `message-${index - 1}`,
@@ -61,29 +61,28 @@ const fs = require("node:fs");
 if (!require("node:worker_threads").isMainThread) {
   const { DatabaseSync } = require("node:sqlite");
   const prepare = DatabaseSync.prototype.prepare;
-  const installed = new WeakSet();
-  let count = 0;
+  let pages = 0;
   DatabaseSync.prototype.prepare = function(sql) {
-    if (!installed.has(this) && sql.includes("transcript_events") && /coalesce/i.test(sql)) {
-      installed.add(this);
-      this.function("octet_length", { deterministic: true }, (value) => {
-        if (typeof value === "string" && value.includes("usage-cancel-row")) {
-          fs.appendFileSync(${JSON.stringify(visits)}, "x");
-          if (++count === 128) {
+    const stmt = Reflect.apply(prepare, this, [sql]);
+    if (sql.includes("transcript_events") && sql.includes("text_bytes")) {
+      const iterate = stmt.iterate.bind(stmt);
+      stmt.iterate = new Proxy(iterate, {
+        apply(target, thisArg, args) {
+          fs.appendFileSync(${JSON.stringify(visits)}, "p");
+          if (++pages === 1) {
             fs.writeFileSync(${JSON.stringify(reached)}, "ready");
             const deadline = Date.now() + 10000;
             const wait = new Int32Array(new SharedArrayBuffer(4));
             while (!fs.existsSync(${JSON.stringify(release)})) {
-              if (Date.now() >= deadline) throw new Error("Native stats gate was not released");
+              if (Date.now() >= deadline) throw new Error("Native replay gate was not released");
               Atomics.wait(wait, 0, 0, 10);
             }
           }
-        }
-        return value == null ? null : typeof value === "string" ? Buffer.byteLength(value)
-          : ArrayBuffer.isView(value) ? value.byteLength : Buffer.byteLength(String(value));
+          return Reflect.apply(target, thisArg, args);
+        },
       });
     }
-    return Reflect.apply(prepare, this, [sql]);
+    return stmt;
   };
 }
 `,
@@ -107,7 +106,7 @@ if (!require("node:worker_threads").isMainThread) {
         await fs.writeFile(release, "release");
         expect(await outcome).toBeInstanceOf(Error);
         await work.drain();
-        expect((await fs.readFile(visits)).byteLength).toBe(128);
+        expect((await fs.readFile(visits)).byteLength).toBe(1);
       } finally {
         work.beginClose(reason);
         await fs.writeFile(release, "release");

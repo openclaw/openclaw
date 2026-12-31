@@ -11,6 +11,7 @@ import {
 import type { SessionMetadataField } from "../../config/sessions/session-accessor.sqlite-replacement-types.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { parseSessionLabel } from "../../sessions/session-label.js";
@@ -19,6 +20,7 @@ import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.j
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import type { SessionPatchCatalogResult } from "./sessions-patch-catalog-preparation.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
+import { unexpectedPatchError } from "./sessions-patch-errors.js";
 import type {
   MutationOutcome,
   GroupAdmissionResult,
@@ -206,6 +208,18 @@ export function createSessionPatchGroupWriter(params: {
         if (entry && store.fieldPatch) {
           adoptPersistedSessionSnapshot(replacement.entry, entry);
           params.onResponseBaseline?.(patchDiffBaselines?.get(replacement.sessionKey));
+        }
+        if (!entry && store.fieldPatch && projected?.result.kind === "complete") {
+          const index = params.targets.findIndex(
+            (target) => target.canonicalKey === replacement.sessionKey,
+          );
+          projected.result.outcomes[index] = {
+            ok: false,
+            error: unexpectedPatchError(
+              replacement.sessionKey,
+              new SqliteSessionMutationConflictError("sessions.patch"),
+            ),
+          };
         }
       }
     };

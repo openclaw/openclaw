@@ -3,6 +3,7 @@ import { extractAgentRunTerminalError } from "./agent-run-result.js";
 import {
   buildAgentRunTerminalOutcome as buildOutcome,
   buildAgentRunTerminalOutcomeFromAttempt as fromAttempt,
+  buildAgentRunTerminalOutcomeFromLifecycleEvent as fromLifecycle,
   buildAgentRunTerminalOutcomeFromWaitResult as fromWait,
   isStickyAgentRunTerminalOutcome as isSticky,
   mergeAgentRunAttemptTerminal as mergeAttempt,
@@ -169,6 +170,32 @@ describe("agent run terminal outcome", () => {
     expect(isSticky(expected)).toBe(true);
     expect(mergeOutcome(first, second)).toBe(expected);
     expect(mergeOutcome(second, first)).toBe(expected);
+  });
+
+  it("preserves superseded lifecycle status as a sticky superseded outcome", () => {
+    for (const event of [
+      { phase: "end", data: { status: "superseded" } },
+      { phase: "end", data: { status: "superseded", aborted: true } },
+      { phase: "error", data: { status: "superseded", aborted: true } },
+    ] as const) {
+      const outcome = fromLifecycle(event);
+      expect(outcome).toEqual({ reason: "superseded", status: "error", stopReason: "superseded" });
+      expect(isSticky(outcome)).toBe(true);
+    }
+    const explicitStop = fromLifecycle({
+      phase: "end",
+      data: { status: "superseded", aborted: true, stopReason: "relay-closed" },
+    });
+    expect(explicitStop).toMatchObject({ reason: "aborted", stopReason: "relay-closed" });
+    expect(isSticky(explicitStop)).toBe(false);
+    const blocked = fromLifecycle({
+      phase: "end",
+      data: { status: "superseded", stopReason: "error", livenessState: "blocked" },
+    });
+    expect(blocked).toMatchObject({ reason: "blocked", stopReason: "error" });
+    const aborted = fromLifecycle({ phase: "end", data: { status: "aborted" } });
+    expect(aborted).toMatchObject({ reason: "aborted", status: "error", stopReason: "aborted" });
+    expect(isSticky(aborted)).toBe(false);
   });
 });
 
