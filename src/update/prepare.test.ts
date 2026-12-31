@@ -1108,9 +1108,15 @@ describe("package preparation npm freshness", () => {
     const npmEnvs: Record<string, NodeJS.ProcessEnv | undefined> = {};
     const runCommand = processExec.runCommandWithTimeout;
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      if (argv[0] === node && argv[1] === "--version") {
+        return { ...(await runCommand(argv, options)), stdout: "v24.24.0\n" };
+      }
       const command = argv.find((arg) => arg === "pack" || arg === "install");
       if (command && typeof options === "object") {
         npmEnvs[command] = options.baseEnv;
+        if (!process.versions.bun && process.platform !== "win32") {
+          expect(argv.slice(0, 3)).toEqual([node, "--no-maglev", "--no-concurrent-sparkplug"]);
+        }
       }
       return runCommand(argv, options);
     });
