@@ -185,16 +185,18 @@ const count = Type.Integer({ minimum: 0 });
 const AutomationPauseSchema = Type.Union([
   closedObject({ status: Type.Literal("skipped"), reason: Type.Literal("requires-admin") }),
   closedObject({ status: Type.Literal("failed"), reason: Type.Literal("list") }),
-  closedObject({ status: Type.Literal("completed"), paused: count }),
+  closedObject({ status: Type.Literal("completed"), retired: Type.Optional(count), paused: count }),
   closedObject({
     status: Type.Literal("skipped"),
     reason: Type.Literal("changed"),
+    retired: Type.Optional(count),
     paused: count,
     skipped: count,
   }),
   closedObject({
     status: Type.Literal("failed"),
     reason: Type.Literal("update"),
+    retired: Type.Optional(count),
     paused: count,
     skipped: count,
     failures: closedObject({ enabled: count, disabled: count, unknown: count }),
