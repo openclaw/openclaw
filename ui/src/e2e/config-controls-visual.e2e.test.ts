@@ -157,7 +157,6 @@ suite.define(() => {
           const { left, right } = element.getBoundingClientRect();
           return { left, right };
         });
-        // The first tab sits against two clipped strip edges. Focus must paint both inside it.
         const box = (await gateway.boundingBox())!;
         const edgePixels = () =>
           Promise.all(
@@ -288,7 +287,7 @@ suite.define(() => {
           const selected = page.getByRole("radio", { name: scenario.selected, exact: true });
           const unselected = page.getByRole("radio", { name: scenario.unselected, exact: true });
           await selected.waitFor();
-          expect(await selected.isChecked()).toBe(true);
+          await expect.poll(() => selected.isChecked()).toBe(true);
           expect(await unselected.isChecked()).toBe(false);
           const selectedLabel = selected.locator("..");
           const unselectedLabel = unselected.locator("..");

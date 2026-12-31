@@ -1,4 +1,3 @@
-// Import before a controller so its choice-prompt dependency sees this module mock.
 import type { Component, SelectItem } from "@earendil-works/pi-tui";
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";

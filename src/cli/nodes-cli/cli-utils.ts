@@ -1,7 +1,9 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -10,7 +12,6 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import type { NodesRpcOpts } from "./types.js";
 
-/** Return color helpers that degrade to plain text in non-rich terminals. */
 export function getNodesTheme() {
   const rich = isRich();
   const color = (fn: (value: string) => string) => (value: string) => (rich ? fn(value) : value);
@@ -34,12 +35,20 @@ export function formatConnectionFlagReminder(opts: NodesRpcOpts): string | null 
     : null;
 }
 
-/** Run a node CLI action with standard failure text and authorization hints. */
 export function runNodesCommand(label: string, action: () => Promise<void>) {
   return runCommandWithRuntime(defaultRuntime, action, (err) => {
     const message = formatErrorMessage(err);
     const { error, warn } = getNodesTheme();
-    defaultRuntime.error(error(sanitizeTerminalText(`nodes ${label} failed: ${message}`)));
+    const details = err instanceof GatewayClientRequestError ? err.details : undefined;
+    const dispatchedTimeout =
+      isRecord(details) &&
+      details.nodeCommandDispatched === true &&
+      isRecord(details.nodeError) &&
+      details.nodeError.code === "TIMEOUT";
+    const diagnostic = dispatchedTimeout
+      ? `nodes ${label}: ${message}. The device may still complete the command. Trying again could run it twice.`
+      : `nodes ${label} failed: ${message}`;
+    defaultRuntime.error(error(sanitizeTerminalText(diagnostic)));
     const normalized = normalizeLowercaseStringOrEmpty(message);
     if (
       normalized.includes("unauthorizedclient") ||
@@ -58,7 +67,6 @@ export function runNodesCommand(label: string, action: () => Promise<void>) {
   });
 }
 
-/** Ctrl+C owns the exit of an inventory read; node operations keep their response custody. */
 export function runNodesReadCommand(
   label: string,
   action: (signal?: AbortSignal) => Promise<void>,

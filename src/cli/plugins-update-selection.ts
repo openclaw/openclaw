@@ -88,7 +88,6 @@ function resolveTrackedUpdateSelection<T>(params: {
   };
 }
 
-/** Resolve plugin update targets and npm spec overrides from CLI inputs. */
 export function resolvePluginUpdateSelection(params: {
   installs: Record<string, PluginInstallRecord>;
   installOwnerByPluginId?: ReadonlyMap<string, string>;
@@ -105,7 +104,6 @@ export function resolvePluginUpdateSelection(params: {
   return { pluginIds: ids, ...selection };
 }
 
-/** Resolve hook-pack update targets and npm spec overrides from CLI inputs. */
 export function resolveHookPackUpdateSelection(params: {
   installs: Record<string, HookInstallRecord>;
   rawIds: readonly string[];

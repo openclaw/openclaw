@@ -1,7 +1,6 @@
 import { parse } from "@babel/parser";
 import { bundledModuleRegions } from "./bundled-module-regions.mjs";
 
-/** Keep module labels as legal comments without shifting source-map positions. */
 export function createCompactModuleLabelsPlugin() {
   return {
     name: "openclaw:compact-module-labels",
@@ -21,7 +20,6 @@ export function createCompactModuleLabelsPlugin() {
         ) {
           continue;
         }
-        // Parser offsets are present; comments inside statements cannot establish an owner.
         const start = comment.start!;
         let next = program.body[statement];
         while (next && next.end! <= start) {

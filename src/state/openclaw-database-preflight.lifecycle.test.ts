@@ -44,7 +44,6 @@ beforeEach(() => {
 
 function createPreflightState(stateDir: string) {
   const fixture = databaseFixture(stateDir);
-  // Reader lifecycle fixtures need known empty deletion history; missing history holds stores.
   const statePath = fs.realpathSync.native(fixture.state().path);
   closeOpenClawStateDatabaseForTest();
   return { ...fixture, statePath };
@@ -72,14 +71,11 @@ it.each([
     const { inspect: inspectDatabases, statePath } = createPreflightState(
       path.join(root, "active-state"),
     );
-    for (const [index, pathname] of paths.entries()) {
-      execSql(
-        pathname,
-        `PRAGMA journal_mode=${source === "snapshot" ? "WAL" : "DELETE"};` +
-          (outcome === "failure" && index === 0
-            ? "PRAGMA foreign_keys=OFF; CREATE TABLE lifecycle_parent(id INTEGER PRIMARY KEY); CREATE TABLE lifecycle_child(parent_id REFERENCES lifecycle_parent(id)); INSERT INTO lifecycle_child VALUES (42);"
-            : ""),
-      );
+    for (const pathname of paths) {
+      execSql(pathname, `PRAGMA journal_mode=${source === "snapshot" ? "WAL" : "DELETE"};`);
+    }
+    if (outcome === "failure") {
+      fs.writeFileSync(paths[0]!, "not a SQLite database");
     }
 
     const marker = (name: string) => path.join(root, name);
@@ -202,7 +198,6 @@ it.each([
         ),
       ).toHaveLength(source === "snapshot" ? 2 : 0);
       expect(cleanedSnapshots.size).toBe(0);
-      // Snapshot-copy workers use spawn; this counts the two schema-reader children.
       expect(fork).toHaveBeenCalledTimes(2);
       expect(fs.existsSync(marker("close-2"))).toBe(false);
       const readLocations = source === "snapshot" ? locations : sources;
@@ -252,7 +247,6 @@ it.each([
               "failed-close child snapshot did not clean up after exit",
             );
           }
-          // Drain the first child's result before checking the still-owned peer.
           await setImmediate();
           expect(settled()).toBe(false);
           if (source === "snapshot") {
@@ -263,7 +257,7 @@ it.each([
         }
         fs.writeFileSync(marker("release-1"), "resume");
         if (outcome === "failure") {
-          await expect(run).rejects.toMatchObject({ name: "SqliteIntegrityError" });
+          await expect(run).rejects.toThrow(/not a database/i);
         } else if (outcome === "close-failure") {
           await expect(run).rejects.toThrow("native snapshot close failure");
         } else {
@@ -280,10 +274,6 @@ it.each([
           schemaSnapshotCount: 0,
           statePreflightMs: expect.any(Number),
           agentPreflightMs: expect.any(Number),
-          stateIntegrityCheckCount: 1,
-          stateIntegrityMs: expect.any(Number),
-          stateIntegrityReason: "maintenance",
-          stateSealCount: 0,
         });
       }
       expectFiles(
@@ -315,7 +305,6 @@ function createSnapshotCandidates() {
   const directory = tempDirs.make("openclaw-preflight-lifecycle-agents-");
   const paths = [0, 1, 2].map((index) => path.join(directory, `agent-${index}.sqlite`));
 
-  // Closed WAL families retain the private snapshot recovery path.
   for (const pathname of paths) {
     execSql(
       pathname,

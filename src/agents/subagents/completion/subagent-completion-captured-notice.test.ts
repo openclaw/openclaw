@@ -16,7 +16,7 @@ import {
 
 const db = useCompletionDatabase("openclaw-completion-failure-notice-");
 
-async function fixture(count: number) {
+async function fixture() {
   const scope = {
     agentId: "main",
     sessionKey: "agent:main:main",
@@ -24,7 +24,7 @@ async function fixture(count: number) {
     sessionId: "notice-requester",
   };
   await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
-  const batch = Array.from({ length: count }, (_, index) => {
+  const batch = Array.from({ length: 4 }, (_, index) => {
     const { subagent } = records();
     const id = String(index).padStart(3, "0");
     subagent.runId = `notice-run-${id}`;
@@ -50,7 +50,7 @@ async function fixture(count: number) {
 }
 
 it("preserves captured results in model-visible requester history", async () => {
-  const { batch, readNotice } = await fixture(4);
+  const { batch, readNotice } = await fixture();
   batch[1]!.completionTarget = "parent";
   const runIds = batch.map((child) => child.runId);
   for (const subagent of batch) {
@@ -67,7 +67,6 @@ it("preserves captured results in model-visible requester history", async () => 
   }
   await settleRequesterCompletionBatch({
     entries: batch,
-    databaseOptions: { database: db.value },
     outcome: { delivered: false, path: "direct" },
   });
   const notice = await readNotice();

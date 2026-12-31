@@ -1,3 +1,4 @@
+import { readProcessMemory } from "../../infra/host-memory.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -13,18 +14,13 @@ export function preparingCronAgentIds(env: NodeJS.ProcessEnv): string[] {
     .map((refusal) => refusal.agentId);
 }
 
-/** Free memory that lets automation start one run past its default slots; see `cron.drainQueue`. */
 const CRON_EXTRA_RUN_FREE_MEMORY_BYTES = 1024 ** 3;
 
-/**
- * Whether one memory reading shows room for another automation run once the default slots are
- * busy. Node's available memory counts the process's cgroup limit, as in a container.
- */
-export function cronMemoryAllowsExtraRun(): boolean {
-  return process.availableMemory() >= CRON_EXTRA_RUN_FREE_MEMORY_BYTES;
+export function cronMemoryAllowsExtraRun(state: CronServiceState): boolean {
+  const read = state.readAvailableMemoryBytes ?? (() => readProcessMemory().availableBytes);
+  return (read() ?? 0) >= CRON_EXTRA_RUN_FREE_MEMORY_BYTES;
 }
 
-/** The conversation a job's run would have to wait for right now, if its turn is still running. */
 export function busyCronConversation(
   job: Parameters<typeof resolveCronContinuationSessionKey>[0],
 ): string | undefined {
@@ -32,19 +28,16 @@ export function busyCronConversation(
     const conversation = resolveCronContinuationSessionKey(job);
     return conversation && isSessionRunActiveForKey(conversation) ? conversation : undefined;
   } catch {
-    // An invalid session target is the launch's error to report, not every drain's.
     return undefined;
   }
 }
 
-/** Jobs whose run would only wait for the conversation it continues; see `cron.drainQueue`. */
 export function busyConversationCronJobIds(state: CronServiceState): string[] {
   return (state.store?.jobs ?? [])
     .filter((job) => busyCronConversation(job) !== undefined)
     .map((job) => job.id);
 }
 
-/** Resolve host-only configuration before submitting any worker command. */
 export async function captureCronSchedulerSnapshot(
   state: CronServiceState,
   configuredChannels?: readonly string[],
@@ -58,9 +51,10 @@ export async function captureCronSchedulerSnapshot(
       cronEnabled: state.deps.cronEnabled,
       preparingAgentIds: preparingCronAgentIds(state.deps.env),
       busyConversationJobIds: busyConversationCronJobIds(state),
-      memoryAllowsExtraRun: cronMemoryAllowsExtraRun(),
+      memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
       providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,
+      userTimezone: state.deps.resolveUserTimezone?.(),
       defaultAgentId: preparedOwner
         ? preparedOwner.defaultAgentId
         : needsDefault && state.deps.resolveDefaultAgentId

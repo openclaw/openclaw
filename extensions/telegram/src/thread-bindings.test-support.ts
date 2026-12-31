@@ -22,14 +22,12 @@ const acpHost = vi.hoisted(() => ({
     >(),
 }));
 
-// Cleanup owns its public ACP reader independently of target classification.
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
   acpHost.read.mockImplementation(actual.readAcpSessionEntryAsync);
   return { ...actual, readAcpSessionEntryAsync: acpHost.read };
 });
 
-// Adapter-isolation cases override this operation, not the classifier's private reader.
 vi.mock("openclaw/plugin-sdk/thread-bindings-session-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/thread-bindings-session-runtime")>()),
   resolveThreadBindingTargetKind: acpHost.classify,

@@ -68,7 +68,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
-  // This in-memory service places Doctor outside its synthetic process scope.
   inspectServiceProcessMembershipSync: (pid: number) =>
     pid === mocks.gatewayPid ? "outside" : "unknown",
 }));
@@ -117,7 +116,6 @@ beforeEach(() => {
   });
   mocks.stops = 0;
   vi.mocked(waitForGatewayHealthyRestart).mockClear();
-  // Exercise the real owner-lease reader without depending on a host listener or dist build.
   vi.spyOn(packageJson, "readPackageVersion").mockResolvedValue("2026.9.5");
   vi.spyOn(updateGitRuntime, "readBuiltGatewayBuildId").mockResolvedValue("doctor-fixture-build");
   vi.spyOn(portsInspect, "inspectPortUsage").mockImplementation(async (port) => ({
@@ -264,7 +262,6 @@ async function runDoctorFinishForStoppedUnit(
             now,
           );
         }
-        // Publish damaged bytes only after seeding the serving lease in the valid catalog.
         createDanglingSkillWorkshopReviewIndex(pathname);
         const readArtifacts = () => snapshotSourceFamily(pathname).files;
         const beforeArtifacts = readArtifacts();
@@ -280,7 +277,6 @@ async function runDoctorFinishForStoppedUnit(
                   .run().changes,
               ).toBe(1);
             });
-            // Only the simulated Gateway's shutdown writes; Doctor must preserve its result.
             beforeCatalog = fs.readFileSync(pathname);
           };
         }
@@ -428,7 +424,6 @@ async function runDoctorFinishForStoppedUnit(
               }
             }
             opts?.loadForInspection?.assertCurrent();
-            // Plain status omits UID; collected units also need authorized inspection.
             return opts?.requireLoaded
               ? { status: "stopped", systemd: { managerUid: 2001 } }
               : { status: "stopped" };
@@ -469,7 +464,6 @@ async function runDoctorFinishForStoppedUnit(
             ...owner,
             async release() {
               await owner.release();
-              // A queued CLI gets its first chance as soon as Doctor drops the root.
               try {
                 competingMaintenance = acquireGatewayStateOwnerFile(databasePath, owner.lockPath, {
                   pid: process.ppid,
@@ -698,7 +692,12 @@ it("continues owning-run Doctor maintenance", async () => {
   expect(result).toMatchObject({ finishError: undefined, restartCalls: 1 });
   expect(mocks.stops).toBe(1);
   expect(result.logs).toContain("Stopped the managed Gateway for Doctor repair.");
-  expect(result.logs).toContain("Gateway restarted and verified after Doctor maintenance.");
+  expect(result.logs).toContainEqual(
+    expect.stringContaining("its repairs write state that the running Gateway also writes"),
+  );
+  const restarted = result.logs.indexOf("Gateway restarted and verified after Doctor maintenance.");
+  expect(restarted).toBeGreaterThan(-1);
+  expect(result.logs[restarted + 1]).toMatch(/^The Gateway was stopped for \d+\.\d s\.$/u);
 });
 
 it("rechecks update admission after failed restoration inspection", async () => {

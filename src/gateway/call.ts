@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
-import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -22,11 +22,9 @@ import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../confi
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
-import { isVitestRuntimeEnv } from "../infra/env.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
-import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { operatorScopeSatisfied, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
@@ -40,11 +38,18 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
+  CallGatewayResponseOptions,
   GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
-import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
+import {
+  fitScopesToStoredDeviceGrant,
+  resolveCliScopeRetry,
+  resolveDefaultCliScopes,
+} from "./call-scopes.js";
+import { modelRunWaitOptions, resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
+import { cliGatewayTraceOptions } from "./cli-trace.js";
 import {
   ensureExplicitGatewayAuth,
   GatewayExplicitAuthRequiredError,
@@ -63,6 +68,7 @@ import {
   projectGatewayUrlForDiagnostics,
   type GatewayConnectionDetails,
 } from "./connection-details.js";
+import { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
 import {
   isGatewaySecretRefUnavailableError,
   resolveExplicitGatewayAuth,
@@ -80,8 +86,9 @@ import {
   resolveGatewayConnectionAuth,
 } from "./explicit-connection-policy.js";
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
-import { ADMIN_SCOPE, type OperatorScope } from "./operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
+  GatewayTransportError,
   type GatewayTransportErrorKind,
   createGatewayCloseTransportError,
   createGatewayTimeoutTransportError,
@@ -163,8 +170,6 @@ export function formatGatewayTransportErrorJson(value: unknown): GatewayTranspor
     error: {
       type: "gateway_transport_error",
       kind: value.kind,
-      // The message embeds the remote-controlled close reason, which can echo a
-      // credential-bearing URL; redact both before they reach CLI JSON output.
       message: redactSensitiveUrlLikeString(firstGatewayErrorLine(value.message)),
       ...(value.code !== undefined ? { code: value.code } : {}),
       ...(value.reason !== undefined ? { reason: redactSensitiveUrlLikeString(value.reason) } : {}),
@@ -232,7 +237,6 @@ export function isGatewayClientRequestError(value: unknown): value is Error & {
   return true;
 }
 
-/** Preserve machine-readable output for auth failures raised before transport startup. */
 export function formatGatewayAuthErrorJson(value: unknown): GatewayAuthErrorJson | null {
   if (
     !isGatewayCredentialsRequiredError(value) &&
@@ -269,8 +273,6 @@ export function isGatewayExplicitAuthRequiredError(
   return value instanceof Error && value.name === "GatewayExplicitAuthRequiredError";
 }
 
-// Gateway dispatch owns only connection, auth, TLS, and shell-env resolution.
-// Loading the full runtime config here makes every RPC pay unrelated plugin/state startup costs.
 async function loadGatewayConfig(): Promise<OpenClawConfig> {
   return getRuntimeConfigSnapshot() ?? (await readGatewayDispatchConfigWithShellEnvFallback());
 }
@@ -296,11 +298,6 @@ function resolveGatewayClientDisplayName(opts: CallGatewayBaseOptions): string |
   return method ? `gateway:${method}` : "gateway:request";
 }
 
-/**
- * Load config for a fully flag-addressed connection. Config only supplies
- * gateway.remote.edgeAuth here, so an unreadable or invalid config degrades to
- * empty rather than blocking a connection the flags already describe.
- */
 async function loadGatewayConfigForExplicitConnection(): Promise<OpenClawConfig> {
   try {
     return await loadGatewayConfig();
@@ -340,29 +337,6 @@ export type GatewayTargetClassificationOptions = Pick<
   "config" | "url" | "localPortOverride" | "ignoreEnvUrlOverride"
 >;
 
-function resolveGatewayCallTimeout(timeoutValue: unknown): {
-  timeoutMs: number | null;
-  startupTimeoutMs: number;
-  safeTimerTimeoutMs: number;
-} {
-  const hasEnvHandshakeTimeout =
-    Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
-    Boolean(isVitestRuntimeEnv() && process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS);
-  const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
-    ? resolvePreauthHandshakeTimeoutMs()
-    : undefined;
-  const defaultTimeoutMs =
-    typeof resolvedHandshakeTimeoutMs === "number" && resolvedHandshakeTimeoutMs > 10_000
-      ? resolvedHandshakeTimeoutMs
-      : 10_000;
-  const explicitTimeoutMs =
-    typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
-  const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
-  const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
-}
-
 async function resolveGatewayCallContext(
   opts: CallGatewayBaseOptions,
 ): Promise<ResolvedGatewayCallContext> {
@@ -398,10 +372,9 @@ async function resolveGatewayCallContext(
   };
 }
 
-/** Whether the caller selected the configured local Gateway without a URL override. */
-export async function isImplicitLocalGatewayTarget(
+async function resolveImplicitLocalGatewayConfig(
   opts: GatewayTargetClassificationOptions,
-): Promise<boolean> {
+): Promise<OpenClawConfig | undefined> {
   const urlOverride = resolveGatewayUrlOverride({
     gatewayUrl: opts.url,
     env: process.env,
@@ -409,10 +382,28 @@ export async function isImplicitLocalGatewayTarget(
     localPortOverride: opts.localPortOverride,
   });
   if (urlOverride.url) {
-    return false;
+    return undefined;
   }
   const config = opts.config ?? (await loadGatewayConfig());
-  return opts.localPortOverride !== undefined || config.gateway?.mode !== "remote";
+  return opts.localPortOverride !== undefined || config.gateway?.mode !== "remote"
+    ? config
+    : undefined;
+}
+
+export async function isImplicitLocalGatewayTarget(
+  opts: GatewayTargetClassificationOptions,
+): Promise<boolean> {
+  return (await resolveImplicitLocalGatewayConfig(opts)) !== undefined;
+}
+
+export async function prepareLocalGatewayRestartConnection() {
+  const config = await resolveImplicitLocalGatewayConfig({});
+  if (!config || resolveGatewayUrlOverride({}).url) {
+    return undefined;
+  }
+  const localPortOverride = resolveGatewayPort(config);
+  const auth = await resolveGatewayCredentialsWithSecretInputs({ config });
+  return { config, localPortOverride, ...auth, skipImplicitAuth: true };
 }
 
 function gatewayCallBootstrapOptions(
@@ -456,7 +447,7 @@ function ensureRemoteModeUrlConfigured(params: {
   );
 }
 
-export { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
+export { resolveGatewayCredentialsWithSecretInputs };
 
 function createGatewayRequestAbortError(method: string): Error {
   return createAbortError(`gateway request aborted for ${method}`);
@@ -479,10 +470,13 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
 }
 
 async function callGatewayWithScopes<T = Record<string, unknown>>(
-  input: CallGatewayBaseOptions,
+  input: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[] | undefined,
-  { localCliAbort = false, explicitScopes = false } = {},
+  { localCliAbort = false, explicitScopes = false, preferRead = false } = {},
 ): Promise<T> {
+  if (input.expectedSessionMutationTarget) {
+    throw new Error("A bound session mutation target requires in-process Gateway dispatch.");
+  }
   const context = await resolveGatewayCallContext(input);
   const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
     input.timeoutMs,
@@ -508,7 +502,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       ? {}
       : {
           overrideAuthErrorHint:
-            "Fix: pass --token or --password with --url (or gatewayToken in tools).",
+            "Fix: with --url, also pass --token or --password. In tools, pass gatewayToken.",
         }),
   });
   ensureRemoteModeUrlConfigured({
@@ -523,8 +517,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const deviceAuthScope = bootstrap.deviceAuthScope;
   const token = useStoredDeviceAuth ? undefined : bootstrap.auth.token;
   const password = useStoredDeviceAuth ? undefined : bootstrap.auth.password;
-  // Configured servers retain their inferred mode; config-free ad-hoc targets
-  // use only bootstrap-selected credentials, never unrelated ambient secrets.
   const resolvedAuth = resolveGatewayConnectionAuth({
     config: context.config,
     configSkipped: context.configSkipped,
@@ -538,16 +530,15 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     token,
     password,
   });
-  // Authentication metadata must not change the CLI-selected scopes or dispatch checks.
   const opts = { ...input, ...clientOptions };
   let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
-  if (useStoredDeviceAuth) {
+  if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
       deviceAuthScope,
       opts.sharedStateMode,
     );
-    if (!storedAuth?.token && deviceAuthScope) {
+    if (useStoredDeviceAuth && !storedAuth?.token && deviceAuthScope) {
       throw new GatewayStoredDeviceAuthUnavailableError(
         [
           "No stored device auth for this gateway origin.",
@@ -590,7 +581,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     (resolvedAuth.mode === "token" || resolvedAuth.mode === "password") &&
     !token &&
     !password &&
-    // gateway.remote.edgeAuth authenticates at the proxy; first connects then pair.
     !(opts.approvalRuntimeToken || resolvedAuth.allowTailscale || edgeAuthHeaders)
   ) {
     const availableAuth =
@@ -611,17 +601,24 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestScopes = await fitScopesToStoredDeviceGrant({
     opts,
     scopes,
-    keepRequest: explicitScopes || useStoredDeviceAuth || Boolean(token || password),
+    keepRequest: explicitScopes || useStoredDeviceAuth,
+    sharedAuth: Boolean(token || password),
     loadGrant: async () =>
-      storedAuth ??
-      (await loadStoredOperatorDeviceAuthToken(
-        deviceIdentity,
-        deviceAuthScope,
-        opts.sharedStateMode,
-      )),
+      storedAuth === undefined
+        ? await loadStoredOperatorDeviceAuthToken(
+            deviceIdentity,
+            deviceAuthScope,
+            opts.sharedStateMode,
+          )
+        : storedAuth,
   });
-  // A one-shot shared-auth CLI connection cannot match an earlier run's owner.
-  // Request admin authority for cancellation; the Gateway still validates it.
+  const readGranted =
+    preferRead &&
+    (deviceIdentity
+      ? !token &&
+        !password &&
+        Boolean(storedAuth?.token && operatorScopeSatisfied(READ_SCOPE, storedAuth.scopes))
+      : omitDeviceIdentity);
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -629,7 +626,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         ? undefined
         : localCliAbort && omitDeviceIdentity && !deviceIdentity
           ? [ADMIN_SCOPE]
-          : requestScopes;
+          : readGranted
+            ? [READ_SCOPE]
+            : requestScopes;
   const surfaceGatewayClientRequestErrors =
     useStoredDeviceAuth ||
     opts.requireLocalBackendSharedAuth === true ||
@@ -641,6 +640,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    const refreshTimeout = () => timer?.refresh();
+    const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, refreshTimeout);
     let responseWork: Promise<void> | undefined;
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
@@ -650,6 +651,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       startAbort.abort();
       opts.signal?.removeEventListener("abort", abortHandler);
       clearTimeout(timer);
+      timer = undefined;
     };
     const stopClientThenSettle = (err?: Error, value?: T) => {
       const complete = () => {
@@ -687,9 +689,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         stopAfterAbortHook();
         return;
       }
-      const request: GatewayRequestFunction = client.request.bind(client);
       void Promise.resolve()
-        .then(() => opts.onSignalAbort?.(request))
+        .then(() => opts.onSignalAbort?.(client.request.bind(client)))
         .catch(() => {})
         .finally(stopAfterAbortHook);
     };
@@ -706,9 +707,15 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
+      traceRequest: opts.traceRequest,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
-      caps: ["ultrafast", ...(opts.caps ?? [])],
+      caps: [
+        GATEWAY_CLIENT_CAPS.ULTRAFAST,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+        ...(opts.caps ?? []),
+      ],
+      ...wait.client,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,
       ...(opts.approvalRuntimeToken ? { approvalRuntimeToken: opts.approvalRuntimeToken } : {}),
@@ -732,7 +739,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         try {
           opts.onHelloOk?.(hello);
         } catch {}
-        // An observer may cancel after inspecting hello, before any RPC is sent.
         if (settled) {
           return;
         }
@@ -756,20 +762,29 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             if (settled || opts.signal?.aborted || dispatchGeneration !== connectionGeneration) {
               return;
             }
-            // This check must stay synchronous with request -> ws.send. Moving
-            // an await into that chain requires moving enforcement to the send owner.
             opts.assertDispatchCurrent?.();
+            opts.onDispatch?.();
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
               expectFinal: opts.expectFinal,
-              timeoutMs: opts.timeoutMs,
+              ...wait.request(hello.features?.events),
               signal: opts.signal,
-              onAccepted: opts.onAccepted,
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
+              const request: GatewayRequestFunction = async (method, params, options) => {
+                if (!client.connected) {
+                  throw new GatewayTransportError({
+                    kind: "closed",
+                    connectionDetails,
+                    requestDispatched: primaryRequestStarted,
+                    message: "Gateway connection closed before the follow-up request",
+                  });
+                }
+                return await client.request(method, params, options);
+              };
               responseWork = Promise.resolve().then(() =>
-                onResponse(client.request.bind(client), startAbort.signal),
+                onResponse(request, startAbort.signal, result, refreshTimeout),
               );
               await responseWork;
             }
@@ -788,13 +803,17 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           return;
         }
         if (info?.connectError) {
-          // Raw socket failures (ECONNREFUSED and friends) otherwise reach the
-          // operator as a bare Node error with no next step.
           stop(
             isGatewayUnreachableSocketError(info.connectError)
               ? createGatewayUnreachableTransportError({
                   cause: info.connectError,
                   connectionDetails,
+                  requestDispatched: primaryRequestStarted,
+                  matchesLocalGatewayConfig:
+                    connectionDetails.urlSource === "local loopback" &&
+                    context.config.gateway?.mode === "local" &&
+                    (input.localPortOverride === undefined ||
+                      input.localPortOverride === resolveGatewayPort(context.config)),
                 })
               : info.connectError,
           );
@@ -904,7 +923,7 @@ export async function buildGatewayProbeConnectionDetails(
 }
 
 async function callGatewayWithScopeEscalation<T>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[],
 ): Promise<T> {
   try {
@@ -919,11 +938,9 @@ async function callGatewayWithScopeEscalation<T>(
 }
 
 export async function callGatewayCli<T = Record<string, unknown>>(
-  input: CallGatewayCliOptions,
+  input: CallGatewayCliOptions<T>,
 ): Promise<T> {
-  assertGatewayCliMessageContext(input.method, input.params);
-  // Only finite read calls borrow the command lifetime. Explicit signals and
-  // multi-request/stream owners keep their existing cancellation contracts.
+  assertGatewayCliMessageContext(input.method);
   const signal =
     !input.signal &&
     !input.onAccepted &&
@@ -932,26 +949,22 @@ export async function callGatewayCli<T = Record<string, unknown>>(
     isReadOnlyGatewayCliCall(input.method, input.params)
       ? getAsyncWorkSignal()
       : undefined;
-  const opts = signal ? { ...input, signal } : input;
+  const opts = { ...cliGatewayTraceOptions(), ...input, ...(signal ? { signal } : {}) };
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
-  const {
-    CLI_DEFAULT_OPERATOR_SCOPES,
-    isGatewayMethodClassified,
-    resolveLeastPrivilegeOperatorScopesForMethod,
-  } = await import("./method-scopes.js");
-  const scopes = isGatewayMethodClassified(input.method)
-    ? resolveLeastPrivilegeOperatorScopesForMethod(input.method, input.params)
-    : CLI_DEFAULT_OPERATOR_SCOPES;
+  const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {
     return await callGatewayWithScopes(opts, scopes, { localCliAbort: true });
+  }
+  if (input.method === "system-presence") {
+    return await callGatewayWithScopes(opts, scopes, { preferRead: true });
   }
   return await callGatewayWithScopeEscalation(opts, scopes);
 }
 
 export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
 ): Promise<T> {
   const { resolveLeastPrivilegeOperatorScopesForMethod } = await import("./method-scopes.js");
   const scopes = resolveLeastPrivilegeOperatorScopesForMethod(opts.method, opts.params);
@@ -959,7 +972,7 @@ export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
 }
 
 export async function callGateway<T = Record<string, unknown>>(
-  opts: CallGatewayOptions,
+  opts: CallGatewayOptions<T>,
 ): Promise<T> {
   const callerMode = opts.mode ?? GATEWAY_CLIENT_MODES.BACKEND;
   const callerName = opts.clientName ?? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT;
@@ -975,4 +988,3 @@ export async function callGateway<T = Record<string, unknown>>(
 export function randomIdempotencyKey() {
   return randomUUID();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

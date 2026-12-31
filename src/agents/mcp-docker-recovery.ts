@@ -6,7 +6,6 @@ import { loadMergedBundleMcpConfig } from "./bundle-mcp-config.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 
-/** Metadata-only discovery keeps Docker and native identity out of other installations. */
 export async function recoverConfiguredMcpDockerServers(
   cfg: OpenClawConfig,
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">,
@@ -23,7 +22,6 @@ export async function recoverConfiguredMcpDockerServers(
   await recoverMcpDockerServers(servers);
 }
 
-/** CLI probes recover only the selected definitions, without discovering other registries. */
 export async function recoverMcpDockerServers(
   servers: Iterable<Record<string, unknown>>,
 ): Promise<void> {

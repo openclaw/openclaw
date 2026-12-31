@@ -135,8 +135,8 @@ it("preserves model paragraphs, cancellation, and object-valued choices", () => 
     Array.from(container.querySelectorAll(".wizard-step__message p"), (p) => p.textContent),
   ).toEqual(["Choose a preset", "Synthetic preset details"]);
   const choices = container.querySelector('[role="group"]')!;
-  expect(container.querySelectorAll(".cancel")).toHaveLength(1);
-  choices.querySelector<HTMLButtonElement>(".cancel")?.click();
+  expect(Array.from(choices.children, (button) => button.textContent)).toEqual(["One", "Two"]);
+  container.querySelector<HTMLButtonElement>(".cancel")!.click();
   expect(cancel).toHaveBeenCalledOnce();
   const firstChoice = choices.querySelector<HTMLButtonElement>("button.primary")!;
   expect(firstChoice.hasAttribute("autofocus")).toBe(true);
@@ -280,36 +280,31 @@ it("shows the pasted-address field of a browser sign-in and finishes with it", (
   expect(input.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+function mountChannelChoice(value?: string, opts: Pick<Props, "channelSelect"> = {}) {
+  const choices = [option("Telegram", "telegram"), option("Discord", "discord")];
+  return mountStep(step("select", choices), () => ({ value, presentation: "channels", ...opts }));
+}
+
 it("submits the channel ID from a single-choice picker", async () => {
-  const { container, answer } = mountStep(
-    step("select", [option("Telegram", "telegram"), option("Discord", "discord")]),
-    () => ({ value: "telegram", presentation: "channels", channelSelect: true }),
-  );
+  const { container, answer } = mountChannelChoice("telegram", { channelSelect: true });
   await updatePickers(container);
   await choosePickerValue(
     container.querySelector<HTMLElement>("openclaw-select-picker")!,
     "discord",
   );
-  // Choosing only moves the selection, so keeping the preselected choice is an equal path.
   expect(answer).not.toHaveBeenCalled();
   container.querySelector<HTMLButtonElement>(".channels-wizard__footer button")!.click();
   expect(answer).toHaveBeenCalledExactlyOnceWith("discord");
 });
 
 it("continues with a preselected choice without opening the picker", () => {
-  const { container, answer } = mountStep(
-    step("select", [option("Telegram", "telegram"), option("Discord", "discord")]),
-    () => ({ value: "telegram", presentation: "channels" }),
-  );
+  const { container, answer } = mountChannelChoice("telegram");
   container.querySelector<HTMLButtonElement>(".channels-wizard__footer button")!.click();
   expect(answer).toHaveBeenCalledExactlyOnceWith("telegram");
 });
 
 it("holds Continue until a choice exists", () => {
-  const { container, answer } = mountStep(
-    step("select", [option("Telegram", "telegram"), option("Discord", "discord")]),
-    () => ({ value: undefined, presentation: "channels" }),
-  );
+  const { container, answer } = mountChannelChoice();
   const button = container.querySelector<HTMLButtonElement>(".channels-wizard__footer button")!;
   expect(button.disabled).toBe(true);
   button.click();

@@ -123,7 +123,6 @@ const envelopes = Array.from({ length: messageCount }, (_, index) => {
     },
   };
 });
-// Validly signed receipts without outbound bindings exercise durable quarantine.
 const receipts = Array.from({ length: receiptCount }, (_, index) => {
   const id = `01J0000000000000000001${String(index).padStart(4, "0")}`;
   return {
@@ -236,7 +235,6 @@ try {
       REEF_SYNTHETIC_KEY: "synthetic-no-network-credential",
     },
   });
-  // Seed offline, then close the owner before the Gateway opens the same synthetic state.
   Object.assign(process.env, {
     OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR,
     OPENCLAW_CONFIG_PATH: configPath,
@@ -417,7 +415,6 @@ try {
         throw new Error("Reef did not finish processing the receipt backlog");
       }
     }
-    // Keep startup reconciliation out of the warm polling phase.
     await delay(40_000);
     const beforeResources = values.profile
       ? await readGatewayResources(child, { includeWorkers: true })

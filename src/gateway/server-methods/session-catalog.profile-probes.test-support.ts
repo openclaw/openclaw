@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { vi } from "vitest";
 import * as profileAliases from "../../state/user-profile-list.js";
 
-// Both observers pass through; distinguish alias work from unrelated store-path resolution.
 export function observeAliasRootProbes(stateDir: string) {
   let inAliasRead = false;
   const probes = { aliasRootProbes: 0, otherRootProbes: 0 };

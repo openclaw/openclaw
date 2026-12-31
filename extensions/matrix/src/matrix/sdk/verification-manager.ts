@@ -82,7 +82,6 @@ export class MatrixVerificationManager {
   ) {}
 
   private readRequestValue<T>(reader: () => T, fallback: T): T {
-    // The SDK leaves methods unimplemented; phase and phase-derived getters can also throw.
     try {
       return reader();
     } catch {
@@ -360,8 +359,6 @@ export class MatrixVerificationManager {
       return;
     }
     session.sasCallbacks = callbacks;
-    // Give the remote client a moment to surface the compare-emoji UI before
-    // we send our MAC and finish our side of the SAS flow.
     session.sasAutoConfirmTimer = setTimeout(() => {
       session.sasAutoConfirmTimer = undefined;
       const phase = this.readRequestValue(() => session.request.phase, VerificationPhase.Requested);
@@ -540,7 +537,6 @@ export class MatrixVerificationManager {
     this.clearSasAutoConfirmTimer(session);
     session.sasAutoConfirmStarted = true;
     await this.confirmSasForSession(session, callbacks);
-    // Join the done exchange and cross-signing uploads before the operator's next /keys/query.
     await session.verifyPromise;
     return this.touchVerificationSession(session);
   }

@@ -9,6 +9,7 @@ import {
 } from "../../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { killPidIfAlive, readPidFile, waitForPidToExit } from "../../test-utils/process-tree.js";
 import { createPostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 import {
@@ -25,10 +26,7 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const pluginUpdate = createPostCorePluginUpdateResult({ status: "ok", changed: true });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const withTempDir = () => tempDirs.make("openclaw-post-core-records-");
 
 describe("continuePostCoreUpdateInFreshProcess", () => {
@@ -40,6 +38,8 @@ describe("continuePostCoreUpdateInFreshProcess", () => {
       vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_SOURCE_CONFIG_PATH", "/tmp/stale-config.json");
       vi.stubEnv("OPENCLAW_TEST_POST_CORE_UNRELATED", "preserved");
       const root = withTempDir();
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       const settledPath = path.join(root, "settled");
       const pidPath = path.join(root, "writer.pid");
       const argvPath = path.join(root, "argv.json");
@@ -58,6 +58,8 @@ describe("continuePostCoreUpdateInFreshProcess", () => {
         `import fs from "node:fs/promises";
 import path from "node:path";
 const hold = setInterval(() => {}, 1000);
+process.stdout.write("post-core stdout diagnostic");
+process.stderr.write("post-core stderr diagnostic");
 setTimeout(() => process.exit(2), 10000).unref();
 process.once("SIGTERM", () => {
   if (!${JSON.stringify(cooperative)}) return;
@@ -101,7 +103,6 @@ await fs.writeFile(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, ${JSON.str
         settledAtReturn = await fs.readFile(settledPath, "utf8").catch(() => undefined);
         aliveAtReturn = isPidAlive(await readPidFile(pidPath));
       } finally {
-        // Join the real fixture even on the unsafe baseline before temp cleanup.
         const pid = await readPidFile(pidPath);
         if (cooperative) {
           await expect
@@ -112,6 +113,12 @@ await fs.writeFile(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, ${JSON.str
         expect(await waitForPidToExit(pid)).toBe(true);
       }
       expect(result).toEqual({ resumed: true, pluginUpdate });
+      const protocolOutput = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+      const diagnostics = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(protocolOutput).not.toContain("post-core stdout diagnostic");
+      expect(protocolOutput).not.toContain("post-core stderr diagnostic");
+      expect(diagnostics).toContain("post-core stdout diagnostic");
+      expect(diagnostics).toContain("post-core stderr diagnostic");
       expect(JSON.parse(await fs.readFile(argvPath, "utf8"))).toEqual([
         "update",
         "--json",

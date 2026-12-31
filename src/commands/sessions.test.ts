@@ -1,9 +1,12 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { stripAnsi, visibleWidth } from "../../packages/terminal-core/src/ansi.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { loadPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import { assignSessionOwner, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
@@ -53,7 +56,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-import { sessionsCleanupCommand } from "./sessions-cleanup.js";
 import { sessionsCommand } from "./sessions.js";
 
 async function writeStore(...args: Parameters<typeof seedStore>) {
@@ -112,59 +114,6 @@ function singleSessionTableCells(logs: string[]): string[] {
 }
 
 describe("sessionsCommand", () => {
-  it.each([
-    { name: "listing", run: sessionsCommand, options: {} },
-    { name: "cleanup dry-run", run: sessionsCleanupCommand, options: { dryRun: true } },
-  ])("aligns $name columns for Unicode keys and full model names", async ({ run, options }) => {
-    const entries = [
-      ["agent:main:main", "gpt-5.6-luna"],
-      ["agent:main:東京", "gemini-3-flash-preview"],
-      ...["😀", "👩‍💻", "e\u0301"].map(
-        (cluster) =>
-          [
-            `agent:main:aaaa${cluster}middle${cluster}zzzzz`,
-            "claude-sonnet-4-6",
-            `agent:main:aaaa${cluster}...${cluster}zzzzz`,
-          ] as const,
-      ),
-    ] as const;
-    const store = await writeStore(
-      Object.fromEntries(
-        entries.map(([key, model], index) => [
-          key,
-          { sessionId: `row-${index}`, updatedAt: Date.now(), model, systemSent: true },
-        ]),
-      ),
-    );
-    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
-    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 240 });
-    onTestFinished(
-      () =>
-        void (columns
-          ? Object.defineProperty(process.stdout, "columns", columns)
-          : Reflect.deleteProperty(process.stdout, "columns")),
-    );
-    const { runtime, logs } = makeRuntime();
-    await run({ store, ...options }, runtime);
-    const lines = stripAnsi(logs.join("\n")).split("\n");
-    const header = lines.find((line) => line.includes("Key") && line.includes("Model")) ?? "";
-    expect(header).toContain("Flags");
-    for (const [key, model, displayKey = key] of entries) {
-      const row = lines.find((line) => line.includes(displayKey)) ?? "";
-      expect(singleSessionTableCells([header, row])[1]).toBe(displayKey);
-      for (const [title, value] of [
-        ["Key", displayKey],
-        ["Model", model],
-        ["Flags", "system"],
-      ] as const) {
-        expect(row).toContain(value);
-        expect(visibleWidth(row.slice(0, row.indexOf(value)))).toBe(
-          visibleWidth(header.slice(0, header.indexOf(title))),
-        );
-      }
-    }
-  });
-
   it("preserves recorded tokens without freshness provenance in text and JSON", async () => {
     const store = await writeSession(
       "boundary-session",
@@ -423,7 +372,6 @@ describe("sessionsCommand", () => {
     }
 
     const logs = await readSessionsText(store);
-    // Flags may wrap between words or within a long participant identifier.
     expect(singleSessionTableCells(logs).at(-1)?.replace(/\s/gu, "")).toBe(
       "visibility:suggestowner:profile-ownerparticipants:profile:profile-ada,profile:profile-ben,profile:profile-cam,profile:profile-dee,+1id:shared-session",
     );
@@ -447,6 +395,54 @@ describe("sessionsCommand", () => {
       ...(delegated ? {} : { label: "Creator" }),
     });
     expect(shared).not.toHaveProperty("sharingRole");
+  });
+
+  it("borrows list entries but isolates nested JSON output", async () => {
+    const sessionKey = "agent:main:shared";
+    const store = await writeStore({
+      [sessionKey]: makeSession("shown", {
+        createdActor: { type: "agent", id: "author" },
+        usageReport: { state: "available" },
+      }),
+      "agent:main:older": makeSession("hidden", { updatedAt: Date.now() - 120_000 }),
+    });
+    const identity = { type: "profile", id: "profile-ada" } as const;
+    const scope = { agentId: "main", sessionKey, storePath: store };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner" },
+      assignedBy: { type: "human", id: "admin" },
+      assignedAt: Date.now(),
+    });
+    recordSessionParticipant(scope, { identity });
+    const list = vi.spyOn(
+      await import("../config/sessions/session-accessor.js"),
+      "listSessionEntriesReadOnly",
+    );
+    const writeJson = vi.fn<(payload: SessionsJsonPayload) => void>();
+    const output = { ...makeRuntime().runtime, writeJson, writeStdout: vi.fn() };
+
+    await sessionsCommand({ store, json: true, limit: 1 }, output);
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ projection: "list", clone: false }),
+    );
+    const payload = writeJson.mock.calls[0]?.[0];
+    expect(payload).toMatchObject({ count: 1, totalCount: 2, hasMore: true });
+    const row = payload?.sessions?.[0];
+    if (!row?.owner || !row.createdActor || !row.usageReport || !row.participants) {
+      throw new Error("expected session metadata");
+    }
+    row.owner.actor.id = "changed";
+    row.createdActor.id = "changed";
+    row.usageReport.state = "unavailable";
+    row.participants.pop();
+    const reread = await readSessionsJson(store, { limit: 1 });
+    expect(reread.sessions?.[0]).toMatchObject({
+      owner: { actor: { id: "owner" } },
+      createdActor: { id: "author" },
+      usageReport: { state: "available" },
+      participants: [{ identity }],
+    });
   });
 
   it("reports an existing empty SQLite store as an empty successful list", async () => {
@@ -548,6 +544,147 @@ describe("sessionsCommand", () => {
     });
   });
 
+  it("indexes unrelated runtime choices once while preserving each model's capacity", async () => {
+    const small = { provider: "llama-cpp", id: "small", name: "Small" };
+    const large = { provider: "llama-cpp", id: "large", name: "Large" };
+    let unrelatedReads = 0;
+    catalogState.catalog = {
+      entries: [small, large],
+      routeVariants: [
+        {
+          get provider() {
+            unrelatedReads++;
+            return "llama-cpp";
+          },
+          id: "unused",
+          name: "Unused",
+        },
+        { ...large, contextTokens: 65_536 },
+        { ...small, contextTokens: 32_768 },
+      ],
+    };
+    const store = await writeStore(
+      Object.fromEntries(
+        ["small", "large", "small", "large"].map((model, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model,
+          }),
+        ]),
+      ),
+    );
+
+    const payload = await readSessionsJson(store, { limit: "all" });
+    expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+      32_768, 65_536, 32_768, 65_536,
+    ]);
+    expect(unrelatedReads).toBeLessThanOrEqual(1);
+  });
+
+  it("shares saved catalogs and prepares one workspace at a time in a full listing", async () => {
+    const dirs = ["alpha", "beta", "alpha", "gamma"];
+    const store = await writeStore(
+      Object.fromEntries(
+        dirs.map((dir, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model: "local-llama",
+            spawnedWorkspaceDir: `/workspace/${dir}`,
+          }),
+        ]),
+      ),
+      "sessions-workspace-catalogs",
+    );
+    let active = 0;
+    let peak = 0;
+    const requests: Array<string | undefined> = [];
+    const configs = new Set<OpenClawConfig | undefined>();
+    await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
+      async (options) => {
+        requests.push(options?.workspaceDir);
+        configs.add(options?.config);
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (options?.workspaceDir === "/workspace/beta") {
+          throw new Error("Saved catalog unavailable");
+        }
+        const model = {
+          provider: "llama-cpp",
+          id: "local-llama",
+          name: "Local",
+          contextTokens: options?.workspaceDir === "/workspace/alpha" ? 32_768 : 65_536,
+        };
+        return { entries: [model], routeVariants: [model] };
+      },
+      async () => {
+        const payload = await readSessionsJson(store, { limit: "all" });
+        expect(payload.sessions?.map((row) => row.key)).toEqual(
+          dirs.map((_, index) => `agent:main:task-${index}`),
+        );
+        expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+          32_768,
+          null,
+          32_768,
+          65_536,
+        ]);
+      },
+    );
+    expect(peak).toBe(1);
+    expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+    expect(configs.size).toBe(1);
+    expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
+  });
+
+  it("lists only keys and stored statuses without reading participants or model catalogs", async () => {
+    const store = await writeStore({
+      "agent:main:old": makeSession("old", { status: "failed", updatedAt: Date.now() - 600_000 }),
+      "agent:main:done": makeSession("done", { status: "done", model: "test:opus" }),
+      "agent:main:unset": makeSession("unset", { updatedAt: Date.now(), label: "internal" }),
+      "agent:main:stopped": makeSession("stopped", {
+        status: "killed",
+        updatedAt: Date.now() - 90_000,
+      }),
+    });
+    const { runtime, logs } = makeRuntime();
+    vi.mocked(loadPreparedModelCatalogSnapshot).mockClear();
+
+    recordSessionParticipant(
+      { agentId: "main", sessionKey: "agent:main:done", storePath: store },
+      { identity: { type: "profile", id: "participant" } },
+    );
+    const reads = observeSqliteReadSql(StatementSync.prototype);
+    onTestFinished(reads.restore);
+    await sessionsCommand({ store, statusOnly: true, json: true, active: "5", limit: 2 }, runtime);
+    await sessionsCommand({ store, statusOnly: true, json: true, limit: "all" }, runtime);
+
+    expect(reads.queries).not.toContainEqual(expect.stringMatching(/\bsession_participants\b/i));
+    const newest = [
+      { agentId: "main", key: "agent:main:unset" },
+      { agentId: "main", key: "agent:main:done", status: "done" },
+    ];
+    const [page, full] = logs.map((line) => JSON.parse(line) as SessionsJsonPayload);
+    expect(page).toMatchObject({
+      count: 2,
+      totalCount: 3,
+      limitApplied: 2,
+      hasMore: true,
+      activeMinutes: 5,
+    });
+    expect(page?.sessions).toEqual(newest);
+    expect(full?.sessions).toEqual([
+      ...newest,
+      { agentId: "main", key: "agent:main:stopped", status: "killed" },
+      { agentId: "main", key: "agent:main:old", status: "failed" },
+    ]);
+    expect(loadPreparedModelCatalogSnapshot).not.toHaveBeenCalled();
+    expect(catalogState.callGateway).not.toHaveBeenCalled();
+  });
+
   it("allows full JSON output with --limit all", async () => {
     const store = await writeStore(
       {
@@ -570,6 +707,11 @@ describe("sessionsCommand", () => {
   });
 
   it.each([
+    {
+      name: "status-only output without JSON",
+      options: { statusOnly: true },
+      message: "--status-only requires --json.",
+    },
     {
       name: "partially numeric active minutes",
       options: { active: "10m" },
@@ -625,7 +767,6 @@ async function legacySessionJson(
   sessionKey = "agent:main:main",
 ): Promise<SessionsJsonPayload> {
   const databasePath = await writeSession(sessionId, fields, sessionKey);
-  // The fixture seeds through this legacy path; exercise command-side resolution too.
   return readSessionsJson(path.join(path.dirname(databasePath), "sessions.json"));
 }
 

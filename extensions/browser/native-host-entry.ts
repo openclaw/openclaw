@@ -15,6 +15,13 @@ function requiredArgument(name: string): string {
 }
 
 async function main(): Promise<void> {
+  if (import.meta.url.includes("/releases/")) {
+    try {
+      const { holdPackageReleaseLeaseForModule } =
+        await import("openclaw/plugin-sdk/process-runtime");
+      holdPackageReleaseLeaseForModule(import.meta.url);
+    } catch {}
+  }
   const { callerOrigin, expectedOrigins } = parseBrowserNativeHostOrigins(process.argv.slice(2));
   const response = await runBrowserNativeHost({
     manifestPath: requiredArgument("--manifest"),
@@ -22,20 +29,18 @@ async function main(): Promise<void> {
     callerOrigin,
     expectedOrigins,
     input: process.stdin,
-    buildPairing: async (boundProfile) => {
-      // Config and relay-key work must remain behind the host's validation boundary.
+    buildPairing: async (boundProfile, authVersion) => {
       const { buildBrowserNativeHostPairing } =
         await import("./src/browser/extension-native-host.runtime.js");
       const profileIndex = process.argv.indexOf("--browser-profile");
       const profile = profileIndex >= 0 ? requiredArgument("--browser-profile") : undefined;
-      return await buildBrowserNativeHostPairing(boundProfile ?? profile);
+      return await buildBrowserNativeHostPairing(boundProfile ?? profile, authVersion);
     },
     ensureRelay: async (port) => {
       const { createPluginRuntimeProcessEntrypoint, resolveRuntimeWorkerUrl } =
         await import("openclaw/plugin-sdk/process-runtime");
       const { ensureBrowserNativeRelay } =
         await import("./src/browser/extension-native-host.runtime.js");
-      // Resolve the sibling entry here, not relative to a shared runtime chunk.
       return await ensureBrowserNativeRelay(
         port,
         fileURLToPath(

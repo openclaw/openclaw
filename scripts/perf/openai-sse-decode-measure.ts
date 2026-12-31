@@ -1,21 +1,3 @@
-/**
- * Replay a recorded synthetic long response through the real Responses HTTP owner.
- * node --import ./scripts/tsx.mjs scripts/perf/openai-sse-decode-measure.ts
- *   --mode timing --turns 20 --output .local/sse-base.json
- *   [--fixture .local/recorded.sse] [--owner /absolute/path/to/replay-owner.ts]
- * Use --large-frame to record a 1 MiB output-item snapshot instead of 3,000 deltas.
- * Use --mixed for alternating text/tool-argument deltas and mixed CR/LF framing.
- * The first run records <output>.sse. Reuse those exact bytes for both revisions.
- * Team-shaped replay: --mixed --events 10000 --snapshot-every 2500 (64 KiB snapshots).
- * --frames-only measures the public framing adapter, including one-read-per-event
- * behavior with --chunk-size 128. Its --owner must name transport-stream-shared.ts.
- * Run timing/allocation separately in alternating order; hashes are outside measurement.
- * Allocation mode writes <output>.heapprofile with collected objects and deep stacks.
- * --attribution profiles named parse/slice/join/decode probes in temporary owner copies
- * beside --output, without modifying native prototypes or production source files.
- * Start Node with --no-turbo-inlining for attribution so the named probe frames survive.
- * --counters counts promises in a separate diagnostic pass. Do not compare instrumented timings.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -85,7 +67,8 @@ export function profileDecode(decoder, bytes, options) {
 }
 `,
   );
-  for (const name of ["transport-stream-shared", "openai-responses-replay-internal"]) {
+  const decoderModules = ["transport-stream-shared", "openai-responses-sse-decoder-internal"];
+  for (const name of [...decoderModules, "openai-responses-replay-internal"]) {
     let source = await readFile(
       name === "openai-responses-replay-internal" && values.owner
         ? values.owner
@@ -96,8 +79,11 @@ export function profileDecode(decoder, bytes, options) {
       if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) {
         return match;
       }
-      const target = /\/transport-stream-shared\.[jt]s$/.test(specifier)
-        ? path.join(directory, "transport-stream-shared.ts")
+      const decoderModule = decoderModules.find(
+        (module) => path.basename(specifier).replace(/\.[jt]s$/, "") === module,
+      );
+      const target = decoderModule
+        ? path.join(directory, `${decoderModule}.ts`)
         : path.resolve(sourceDirectory, specifier.replace(/\.js$/, ".ts"));
       return `from ${JSON.stringify(pathToFileURL(target).href)}`;
     });
@@ -113,7 +99,11 @@ export function profileDecode(decoder, bytes, options) {
             ["JSON.parse(", "profileJsonParse("],
           ];
     for (const [before, after] of replacements) {
-      assert(before && after && source.includes(before), `Missing attribution site: ${before}`);
+      assert(before && after);
+      assert(
+        source.includes(before) || !decoderModules.includes(name),
+        `Missing attribution site: ${before}`,
+      );
       source = source.replaceAll(before, after);
     }
     source = `import { profileJsonParse, profileStringSlice, profileArrayJoin, profileDecode } from ${JSON.stringify(pathToFileURL(probeFile).href)};\n${source}`;

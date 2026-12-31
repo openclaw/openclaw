@@ -32,6 +32,7 @@ it("keeps a child's question above the live draft, attachments, and IME without 
   });
   document.body.append(container);
   const draw = () => renderComposerInto(container, composerProps);
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(container.textContent).toContain("release-notes.txt"));
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   textarea.focus();

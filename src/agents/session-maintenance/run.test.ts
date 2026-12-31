@@ -2,6 +2,7 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -21,6 +22,12 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import {
+  owesIdleSummaryNotes,
+  persistAppliedIdleSummary,
+  readOwedNotesSource,
+} from "../prompt-cache-idle-summary-store.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -77,9 +84,6 @@ it.each([false, true])(
       const record = (event: string) => events.push(event);
       let scheduler: ReplyOperation | undefined;
       const flush = blockFlush(() => record("flush"));
-      memory.runSessionCompactionIfNeeded.mockImplementationOnce(
-        async () => void record("compaction"),
-      );
       try {
         await withSessionTurn(scope, async (operation) => {
           scheduler = operation;
@@ -88,14 +92,16 @@ it.each([false, true])(
           );
           schedule(waitForOwner ? ownerSettles : undefined);
           const checkpoint = waitForSessionMaintenance(scope.sessionKey).then(() => record("read"));
-          await drainContinuations(); // Drain no-I/O admission/checkpoint continuations.
+          await drainContinuations();
           expect(events).toEqual(["read"]);
           await checkpoint;
         });
         expect(scheduler?.result?.kind).toBe("completed");
         const drained = waitForSessionMaintenance(scope.sessionKey).then(() => record("drained"));
         await flush.started;
-        const operation = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0].replyOperation;
+        const params = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0];
+        expect(params).toMatchObject({ backgroundMaintenance: true });
+        const operation = params?.replyOperation;
         expect(operation !== undefined && isCurrentSessionControllerOperation(operation)).toBe(
           true,
         );
@@ -103,12 +109,52 @@ it.each([false, true])(
         expect(events).toEqual(["read", "flush"]);
         flush.release();
         await drained;
-        expect(events).toEqual(["read", "flush", "compaction", "drained"]);
+        expect(events).toEqual(["read", "flush", "drained"]);
         expectEffects(1);
       } finally {
         flush.release();
         await waitForSessionMaintenance(scope.sessionKey);
       }
+    }),
+);
+
+it.each([
+  { outcome: "completed", idle: true, kept: false },
+  { outcome: "failed", idle: true, kept: true },
+  { outcome: "failed", idle: false, kept: true },
+])(
+  "runs the notes an applied idle summary owes ($outcome, idle $idle)",
+  ({ outcome, idle, kept }) =>
+    withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
+      const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
+      request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
+      const source = {
+        ...scope,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      };
+      await persistAppliedIdleSummary({
+        source,
+        route: { provider: "test-provider", model: "test-model" },
+        expiresAt: 1,
+        endedAt: 1,
+        notesDue: "return",
+        row: scope,
+        result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+      });
+      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+        sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
+      });
+      const stored = await readSessionEntryReadOnlyInWorker(scope);
+      expect(readOwedNotesSource(stored) !== undefined).toBe(kept);
+      expect(owesIdleSummaryNotes(scope.agentId, scope.sessionKey)).toBe(kept);
     }),
 );
 
@@ -127,9 +173,10 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
     const effects: string[] = [];
     const callable = instance.wrap(() => effects.push("maintenance"));
     let selected: ReturnType<typeof getPluginRegistryForContext> = null;
-    memory.runSessionCompactionIfNeeded.mockImplementationOnce(async () => {
+    memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
       selected = getPluginRegistryForContext();
       callable();
+      return {};
     });
     setActivePluginRegistry(previous);
     const owner = createPluginRegistryOwner(previous);
@@ -155,4 +202,20 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
       restoreActivePluginRegistrySnapshot(snapshot);
     }
   });
+});
+
+it("keeps an explicitly passed operator authority on the maintenance run", () => {
+  const model = { provider: "test-provider", model: "test-model" };
+  const { run } = createTestFollowupRun({ ...model });
+  const operatorAuthority = createTestOperatorAuthority({ profileId: "proof", scopes: [] });
+  const maintenance = createSessionMaintenanceFollowup({
+    run,
+    ...model,
+    sessionEntry: { sessionId: "maintenance-authority", updatedAt: 1 },
+    sessionKey: "agent:main:maintenance-authority",
+    cfg: run.config,
+    auth: {},
+    operatorAuthority,
+  });
+  expect(maintenance.operatorAuthority).toBe(operatorAuthority);
 });

@@ -62,7 +62,6 @@ const REBIND_MESSAGES: Record<
     "Another workspace path still refers to the original location. Update the links for the moved workspace, then rerun doctor; no records were transferred.",
 };
 
-/** Read-only findings include failed inspection so health cannot report a false success. */
 export async function collectRepointedWorkspaceAliasFindings(
   cfg: OpenClawConfig,
 ): Promise<WorkspaceAliasFinding[]> {
@@ -104,7 +103,6 @@ async function maybeRepairRepointedWorkspaceAliases(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;
 }): Promise<void> {
-  // Explicit repair acquires Doctor's maintenance owner before any state move.
   if (!params.prompter.shouldRepair) {
     return;
   }
@@ -120,7 +118,6 @@ async function maybeRepairRepointedWorkspaceAliases(params: {
   };
   for (const workspaceDir of workspaceDirs) {
     try {
-      // Earlier repairs can cover another spelling; inspect each scope when used.
       const facts = detectRepointedWorkspaceAlias(workspaceDir);
       if (!facts) {
         continue;
@@ -167,7 +164,6 @@ async function maybeRepairRepointedWorkspaceAliases(params: {
   }
 }
 
-/** Stop migration discovery if its workspace owner still needs an operator decision. */
 export function createWorkspaceAliasMigrationRepair(
   prompter: DoctorPrompter | undefined,
 ): ((cfg: OpenClawConfig) => Promise<void>) | undefined {

@@ -79,7 +79,6 @@ it("uses a mode-independent Darwin census after the group leader exits", () => {
   vi.spyOn(process, "kill").mockImplementation(() => {
     throw Object.assign(new Error("group denied"), { code: "EPERM" });
   });
-  // Legacy BSD ps ignores -g; the exited leader PID then selects no rows.
   vi.mocked(spawnSync).mockImplementation((_command, args) =>
     Array.isArray(args) && args[0] === "-A"
       ? psResult("42 S\n12345 Z\n")
@@ -190,7 +189,6 @@ it.each(["exit", "missing PID", "alive"] as const)("unowned Windows tree: %s", a
   try {
     const completed = runFixtureCommand({
       platform: "win32",
-      // IPC bypasses Job admission.
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       runTaskkill,
       signal: abort.signal,

@@ -1,4 +1,3 @@
-// Node HTTP proxy tests cover proxy agent creation for provider requests.
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../../test-utils/env.js";
 import { createHttpProxyAgentsForTarget } from "./node-http-proxy.js";

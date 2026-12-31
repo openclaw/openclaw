@@ -82,14 +82,16 @@ describe("Canvas presenter tool", () => {
     expect(result.details).toEqual({ ok: true, node: "mac-1", url });
   });
 
-  it("forwards gateway and node selection options", async () => {
-    const gatewayOpts = { gatewayUrl: "ws://test", gatewayToken: "token", timeoutMs: 120_000 };
-    await execute({ action: "hide", node: "Studio", ...gatewayOpts });
+  it("forwards timeout and node selection, ignoring per-call Gateway URL and token", async () => {
+    await execute({
+      action: "hide",
+      node: "Studio",
+      gatewayUrl: "ws://test",
+      gatewayToken: "token",
+      timeoutMs: 120_000,
+    });
 
-    expectInvoke(
-      { command: "canvas.hide", timeoutMs: 120_000 },
-      { ...gatewayOpts, timeoutMs: 130_000 },
-    );
+    expectInvoke({ command: "canvas.hide", timeoutMs: 120_000 }, { timeoutMs: 130_000 });
   });
 
   it("rejects an explicit legacy non-macOS Canvas node", async () => {

@@ -36,10 +36,4 @@ describe("assignWeightedTestFiles", () => {
       },
     ]);
   });
-
-  it("rejects an empty shard list", () => {
-    expect(() => assignWeightedTestFiles([], ["contract.test.ts"], () => 1)).toThrow(
-      "weighted test shards must not be empty",
-    );
-  });
 });

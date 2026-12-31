@@ -10,18 +10,71 @@ import { readFileRangeAsync } from "./file-range.js";
 
 const REVERSE_CHUNK_BYTES = 64 * 1024;
 
-/**
- * Returns an empty async iterator if the file does not exist, is empty, or is
- * not a regular file.
- */
-export async function* streamSessionTranscriptLines(filePath: string): AsyncGenerator<string> {
+export async function* streamSessionTranscriptLines(
+  filePath: string,
+  lineLimit?: { bytes: number; error: () => Error },
+): AsyncGenerator<string> {
   const stat = await statIfExists(filePath);
   if (!stat || !stat.isFile() || stat.size <= 0) {
     return;
   }
   const stream = filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
     ? openSessionArchiveDecodedStream(filePath)
-    : fs.createReadStream(filePath, { encoding: "utf-8" });
+    : fs.createReadStream(filePath);
+  if (lineLimit) {
+    try {
+      let parts: Buffer[] = [];
+      let lineBytes = 0;
+      const append = (part: Buffer) => {
+        if (!part.length) {
+          return;
+        }
+        lineBytes += part.length;
+        if (lineBytes > lineLimit.bytes) {
+          throw lineLimit.error();
+        }
+        parts.push(part);
+      };
+      const takeLine = () => {
+        const line = (parts.length === 1 ? parts[0] : Buffer.concat(parts, lineBytes))
+          ?.toString("utf8")
+          .trim();
+        parts = [];
+        lineBytes = 0;
+        return line;
+      };
+      for await (const chunk of stream) {
+        if (!Buffer.isBuffer(chunk)) {
+          throw new Error("Expected transcript bytes");
+        }
+        let start = 0;
+        let lf = chunk.indexOf(10);
+        let cr = chunk.indexOf(13);
+        while (lf >= 0 || cr >= 0) {
+          const end = cr < 0 || (lf >= 0 && lf < cr) ? lf : cr;
+          append(chunk.subarray(start, end));
+          const line = takeLine();
+          if (line) {
+            yield line;
+          }
+          start = end + 1;
+          if (lf === end) {
+            lf = chunk.indexOf(10, start);
+          } else {
+            cr = chunk.indexOf(13, start);
+          }
+        }
+        append(chunk.subarray(start));
+      }
+      const line = takeLine();
+      if (line) {
+        yield line;
+      }
+    } finally {
+      stream.destroy();
+    }
+    return;
+  }
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of rl) {
@@ -37,11 +90,6 @@ export async function* streamSessionTranscriptLines(filePath: string): AsyncGene
   }
 }
 
-/**
- * Returns an empty async iterator if the file does not exist, is empty, or is
- * not a regular file. The implementation splits on newline bytes before UTF-8
- * decoding so multibyte characters survive arbitrary chunk boundaries.
- */
 export async function* streamSessionTranscriptLinesReverse(
   filePath: string,
 ): AsyncGenerator<string> {
@@ -63,8 +111,6 @@ export async function* streamSessionTranscriptLinesReverse(
       const chunk = await readFileRangeAsync(fileHandle, position, readLength);
       const combined = carry.length > 0 ? Buffer.concat([chunk, carry]) : chunk;
       let lineEnd = combined.length;
-      // Split on newline bytes before decoding so UTF-8 characters crossing chunk boundaries stay
-      // intact inside `carry`.
       for (let index = combined.length - 1; index >= 0; index -= 1) {
         if (combined[index] !== 0x0a) {
           continue;

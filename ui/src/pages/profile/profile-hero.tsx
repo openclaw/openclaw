@@ -21,7 +21,6 @@ export function ProfileHero(props: {
     avatar: resolveAgentAvatarUrl(props.row, props.identity),
     textAvatar: resolveAgentTextAvatar(props.row, props.identity),
   });
-  // An absent live name is authoritative; the editor's fetched profile may be stale.
   const name = () =>
     props.user
       ? props.user.name?.trim() || props.user.email || t("nav.owner")

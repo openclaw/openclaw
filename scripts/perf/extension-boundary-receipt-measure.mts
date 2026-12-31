@@ -1,10 +1,3 @@
-/**
- * Measure recording real compiler receipts after a full package-boundary check.
- * Run with node --import ./scripts/tsx.mjs scripts/perf/extension-boundary-receipt-measure.mts
- * [baseline-ref|-]. Alternate revisions in fresh processes; compare record digests
- * and use external time for total CPU and peak RSS. This does not measure compilation.
- * Add --count-relative-paths for separate work counts, not timing qualification.
- */
 import childProcess, { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

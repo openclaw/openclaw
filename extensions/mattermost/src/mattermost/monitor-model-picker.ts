@@ -20,31 +20,34 @@ import {
   authorizeMattermostCommandInvocation,
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
 } from "./monitor-auth.js";
-import { buildMattermostEventPlan } from "./monitor-event-plan.js";
+import { buildMattermostEventPlan, type MattermostEventPlan } from "./monitor-event-plan.js";
 import { dispatchMattermostInteractionReply } from "./monitor-interaction-dispatch.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { buildPreparedModelsProviderData } from "./runtime-api.js";
 
-export type MattermostModelPickerInteractionHandler = (params: {
-  payload: {
-    channel_id: string;
-    post_id: string;
-    team_id?: string;
-    user_id: string;
-    trigger_id?: string;
-  };
-  userName: string;
-  context: Record<string, unknown>;
-  post: MattermostPost;
-}) => Promise<MattermostInteractionResponse | null>;
+export type MattermostModelPickerInteractionHandler = (
+  params: {
+    payload: {
+      channel_id: string;
+      post_id: string;
+      team_id?: string;
+      user_id: string;
+      trigger_id?: string;
+    };
+    userName: string;
+    context: Record<string, unknown>;
+    post: MattermostPost;
+  },
+  admittedPlan?: MattermostEventPlan | null,
+) => Promise<MattermostInteractionResponse | null>;
 
 export function createMattermostModelPickerInteractionHandler(
   monitor: MattermostMonitorContext,
 ): MattermostModelPickerInteractionHandler {
   const { account, cfg, core, pairing, resources, runtime } = monitor;
-  const { resolveChannelInfo, updateModelPickerPost } = resources;
+  const { updateModelPickerPost } = resources;
 
-  return async (params) => {
+  return async (params, admittedPlan) => {
     const pickerState = parseMattermostModelPickerContext(params.context);
     if (!pickerState) {
       return null;
@@ -52,13 +55,34 @@ export function createMattermostModelPickerInteractionHandler(
     if (pickerState.ownerUserId !== params.payload.user_id) {
       return { ephemeral_text: "Only the person who opened this picker can use it." };
     }
-    const channelInfo = await resolveChannelInfo(params.payload.channel_id);
+    const eventPlan =
+      admittedPlan === undefined
+        ? await buildMattermostEventPlan(monitor, {
+            channelId: params.payload.channel_id,
+            senderId: params.payload.user_id,
+            postId: params.post.id || params.payload.post_id,
+            threadRootId: params.post.root_id,
+            dropLabel: "model picker event",
+          })
+        : admittedPlan;
+    if (!eventPlan) {
+      return {
+        ephemeral_text: "Temporary error: unable to determine channel type. Please try again.",
+      };
+    }
     const pickerCommandText =
       pickerState.action === "select"
         ? `/model ${pickerState.provider}/${pickerState.model}`
         : pickerState.action === "list"
           ? `/models ${pickerState.provider}`
           : "/models";
+    const interactionId =
+      params.payload.trigger_id ??
+      `${params.payload.post_id}:${params.payload.user_id}:${pickerCommandText}:${"page" in pickerState ? pickerState.page : 1}`;
+    const messageSid =
+      pickerState.action === "select"
+        ? `interaction:${params.payload.post_id}:select:${normalizeLowercaseStringOrEmpty(pickerState.provider)}/${normalizeLowercaseStringOrEmpty(pickerState.model)}`
+        : interactionId;
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
       cfg,
       surface: "mattermost",
@@ -69,10 +93,11 @@ export function createMattermostModelPickerInteractionHandler(
       senderId: params.payload.user_id,
       senderName: params.userName,
       channelId: params.payload.channel_id,
-      channelInfo,
+      channelInfo: eventPlan.channelInfo,
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands,
       hasControlCommand: core.channel.text.hasControlCommand(pickerCommandText, cfg),
+      turn: eventPlan.turn(messageSid),
     });
     if (!auth.ok) {
       if (auth.denyReason === "dm-pairing") {
@@ -102,24 +127,6 @@ export function createMattermostModelPickerInteractionHandler(
                 : "Unauthorized.";
       return { ephemeral_text: denyText };
     }
-
-    const teamId = auth.channelInfo.team_id ?? params.payload.team_id ?? undefined;
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId: params.payload.channel_id,
-      senderId: params.payload.user_id,
-      postId: params.post.id || params.payload.post_id,
-      threadRootId: params.post.root_id,
-      channelInfo: auth.channelInfo,
-      teamId,
-      channelName: auth.channelName,
-      channelDisplay: auth.channelDisplay,
-      dropLabel: "model picker event",
-    });
-    if (!eventPlan) {
-      return {
-        ephemeral_text: "Temporary error: unable to determine channel type. Please try again.",
-      };
-    }
     const modelSessionRoute = {
       agentId: eventPlan.route.agentId,
       sessionKey: eventPlan.thread.sessionKey,
@@ -130,16 +137,9 @@ export function createMattermostModelPickerInteractionHandler(
       sessionKey: modelSessionRoute.sessionKey,
       readConsistency: "latest",
     });
-    const data = await buildPreparedModelsProviderData(cfg, eventPlan.route.agentId, {
+    const data = await buildPreparedModelsProviderData(eventPlan.cfg, eventPlan.route.agentId, {
       sessionEntry,
     });
-    const interactionId =
-      params.payload.trigger_id ??
-      `${params.payload.post_id}:${params.payload.user_id}:${pickerCommandText}:${"page" in pickerState ? pickerState.page : 1}`;
-    const messageSid =
-      pickerState.action === "select"
-        ? `interaction:${params.payload.post_id}:select:${normalizeLowercaseStringOrEmpty(pickerState.provider)}/${normalizeLowercaseStringOrEmpty(pickerState.model)}`
-        : interactionId;
     const commandId =
       pickerState.action === "select"
         ? scopeCommandTranscriptId(messageSid, {
@@ -160,7 +160,7 @@ export function createMattermostModelPickerInteractionHandler(
         buttons,
       });
       await recordDeliveredCommandExchange({
-        config: cfg,
+        config: eventPlan.cfg,
         ...modelSessionRoute,
         expectedSessionId: sessionEntry?.sessionId,
         commandText: pickerCommandText,
@@ -179,7 +179,7 @@ export function createMattermostModelPickerInteractionHandler(
 
     if (pickerState.action !== "select") {
       const currentModel = await resolveMattermostModelPickerCurrentModel({
-        cfg,
+        cfg: eventPlan.cfg,
         route: modelSessionRoute,
         data,
         sessionEntry,
@@ -208,29 +208,16 @@ export function createMattermostModelPickerInteractionHandler(
       return { ephemeral_text: `That model is no longer available: ${targetModelRef}` };
     }
 
-    // The HTTP response returns before the command finishes. Reserve a new root
-    // while the request is still admitted so session dispatch survives that ack.
     void runDetachedWebhookWork(async () => {
       const commandText = `/model ${targetModelRef}`;
       const sourcePostId = params.post.id || params.payload.post_id;
-      const { channelDisplay, kind, roomLabel } = eventPlan;
-      const fromLabel =
-        kind === "direct"
-          ? `Mattermost DM from ${params.userName}`
-          : `Mattermost message in ${roomLabel} from ${params.userName}`;
-      const ctxPayload = eventPlan.finalizeContext({
-        Body: commandText,
-        BodyForAgent: commandText,
-        RawBody: commandText,
-        CommandBody: commandText,
-        ConversationLabel: fromLabel,
-        GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-        SenderName: params.userName,
-        MessageSid: messageSid,
-        Timestamp: Date.now(),
-        WasMentioned: true,
-        CommandAuthorized: auth.commandAuthorized,
-        CommandSource: "native" as const,
+      const ctxPayload = eventPlan.buildContext({
+        channelIngress: auth.channelIngress,
+        messageId: messageSid,
+        sender: { name: params.userName },
+        message: { rawBody: commandText },
+        commandAuthorized: auth.commandAuthorized,
+        extra: { CommandSource: "native" },
       });
       await dispatchMattermostInteractionReply(monitor, eventPlan, {
         ctxPayload,
@@ -239,7 +226,7 @@ export function createMattermostModelPickerInteractionHandler(
         kind: "model picker",
       });
       const currentModel = await resolveMattermostModelPickerCurrentModel({
-        cfg,
+        cfg: eventPlan.cfg,
         route: modelSessionRoute,
         data,
         sessionEntry: await getSessionEntryAsync({

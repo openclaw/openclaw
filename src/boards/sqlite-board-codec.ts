@@ -161,8 +161,6 @@ export function parseManifest(value: string): ParsedBoardManifest {
     };
   } catch (error) {
     if (error instanceof BoardValidationError) {
-      // Unsafe manifests persisted before declaration validation lose their
-      // entire authority; retaining a partial old grant would widen access.
       return { ...ownership, declarationInvalid: true };
     }
     throw error;
@@ -198,8 +196,6 @@ export function serializeManifest(
 
 export function createBoardWidgetContentFields(
   params: BoardWidgetMaterializedPutParams,
-  // Effective frame options come from the materialized widget, not the raw put
-  // params: re-pins that omit them must keep the inherited persisted values.
   frame: Pick<BoardWidget, "presentation" | "heightMode">,
   revision: number,
   grantState: BoardWidget["grantState"],
@@ -300,16 +296,12 @@ function effectiveGrantState(
       ? storedGrantState
       : "none";
   if (manifest.declarationInvalid || (!manifest.declared && manifest.mcpAppInteractive !== true)) {
-    // Losing an invalid legacy declaration removes authority, never an
-    // operator's explicit rejection of the widget document itself.
     return grantState === "rejected" ? "rejected" : "none";
   }
   if (
     grantState === "granted" &&
     manifest.grantSemanticsVersion !== BOARD_GRANT_SEMANTICS_VERSION
   ) {
-    // Older stores rebound granted_sha after byte changes. Their hashes cannot
-    // prove operator approval under the byte-frozen capability contract.
     return "pending";
   }
   return grantState;
@@ -452,7 +444,6 @@ export function rowToHtmlViewMetadata(
     sha256: row.sha256,
     viewGeneration,
     grantState: effectiveGrantState(row.grant_state, manifest),
-    // View metadata and the mutable widget snapshot have independent consumers.
     ...(declared ? { declared: structuredClone(declared) } : {}),
   };
 }

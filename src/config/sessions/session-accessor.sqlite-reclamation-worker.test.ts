@@ -148,10 +148,10 @@ function maintenanceFixture(state: OpenClawTestState) {
   return { active, victim, databaseOptions, input, request };
 }
 
-async function logTo(state: OpenClawTestState, name: string, level: "info" | "debug" = "info") {
+async function logTo(state: OpenClawTestState, name: string) {
   const file = state.path(name);
   await fs.writeFile(file, "");
-  setLoggerOverride({ level, consoleLevel: "silent", file });
+  setLoggerOverride({ level: "info", consoleLevel: "silent", file });
   vi.spyOn(performance, "now").mockReturnValue(0);
   return file;
 }
@@ -194,7 +194,6 @@ test("samples retained Worker buffers and retires it by the requester's symlinke
     const link = path.join(state.root, "state-link");
     const stateDir = expectDefined(state.env.OPENCLAW_STATE_DIR, "test state directory");
     await fs.symlink(stateDir, link, process.platform === "win32" ? "junction" : "dir");
-    // The Worker runs at the physical path; cleanup selects the lexical path the caller used.
     const options = { agentId: "main", env: { ...state.env, OPENCLAW_STATE_DIR: link } };
     const databaseOptions = reclamation.resolveSessionReclamationDatabaseOptions(options);
     const { plan } = createEntryFixture(state, "linked", databaseOptions, options.env);
@@ -229,7 +228,6 @@ test.each(["established", "first-created"] as const)(
         "synthetic-late-lease",
         databaseFor(state, env),
       );
-      // Exercise lease publication during preparation, before deletion is admitted.
       await closeOpenClawAgentDatabasesAsync(state.stateDir);
       const sharedPath = resolveOpenClawStateSqlitePath(databaseOptions.env);
       const admission = stateCache.captureOpenClawStateDatabaseReadAdmission(sharedPath);
@@ -237,7 +235,6 @@ test.each(["established", "first-created"] as const)(
       let revoked = false;
       const workers = observeWorkers((message) => {
         if (message.type === "lease") {
-          // Native acquisition already committed, but its notification has not reached the owner.
           expect(message.receipt).toMatchObject({
             sharedStateIdentity: readDatabasePathIdentitySync(sharedPath).key,
             sharedStatePath: sharedPath,
@@ -342,7 +339,6 @@ test.each(["active key", "provider"] as const)(
           if (raced || !armed) {
             return;
           }
-          // Change live protection after native selection, before writer admission.
           raced = true;
           runOpenClawAgentWriteTransaction((owner) => {
             writeSessionEntry(owner, unrelated.sessionKey, {

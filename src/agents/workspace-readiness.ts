@@ -21,7 +21,6 @@ export function runWithAgentWorkspaceReadiness<T>(
   return workspaceReadiness.run(readiness, run);
 }
 
-/** Capture the session owner before handing tools to another async context. */
 export function captureAgentWorkspaceReadiness(
   sessionKey?: string,
 ): AgentWorkspaceReadiness | undefined {

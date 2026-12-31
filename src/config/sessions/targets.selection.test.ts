@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
+  resolveAgentSessionStoreTargets as selectAgentStores,
   resolveConfiguredAgentDatabaseCandidatePaths as databaseCandidates,
   resolveConfiguredAgentDatabaseTargets as databaseTargets,
   resolveSessionStoreTargets as selectStores,
@@ -84,4 +85,66 @@ it.each([
   ["store", "   "],
 ] as const)("rejects blank --%s (%j) instead of defaulting", (option, value) => {
   expect(() => selectStores({}, { [option]: value })).toThrow(`--${option} must not be blank`);
+});
+
+it.each(["客服", "---", "🚀", "work 中文"] as const)(
+  "rejects unrepresentable or partially rewritten --agent (%j) instead of targeting a different agent",
+  (invalidAgent) => {
+    const root = tempDirs.make("unrepresentable-agent-");
+    const env = { OPENCLAW_STATE_DIR: root };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {}, work: {} } },
+    };
+    const mainStore = path.join(root, "agents", "main", "sessions", "sessions.json");
+    fs.mkdirSync(path.dirname(mainStore), { recursive: true });
+    fs.writeFileSync(mainStore, "{}");
+
+    expect(selectAgentStores(cfg, "main", { env })).toEqual([
+      { agentId: "main", storePath: mainStore },
+    ]);
+    expect(databaseTargets(cfg, { env, registeredDatabases: [], agentId: "main" })).toEqual([
+      {
+        agentId: "main",
+        path: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+      },
+    ]);
+
+    expect(() => selectStores(cfg, { agent: invalidAgent }, { env })).toThrow(
+      `Unknown agent id "${invalidAgent}"`,
+    );
+    expect(() => selectStores(cfg, { agent: invalidAgent, store: mainStore }, { env })).toThrow(
+      `Unknown agent id "${invalidAgent}"`,
+    );
+    expect(selectAgentStores(cfg, invalidAgent, { env })).toEqual([]);
+    expect(databaseTargets(cfg, { env, registeredDatabases: [], agentId: invalidAgent })).toEqual(
+      [],
+    );
+  },
+);
+
+it("does not alias unrepresentable on-disk agent directories to main during discovery", () => {
+  const root = tempDirs.make("unrepresentable-disk-dir-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const cfg: OpenClawConfig = {
+    agents: { entries: { work: {} } },
+  };
+  const invalidDirStore = path.join(root, "agents", "---", "sessions", "sessions.json");
+  fs.mkdirSync(path.dirname(invalidDirStore), { recursive: true });
+  fs.writeFileSync(invalidDirStore, "{}");
+
+  expect(selectAgentStores(cfg, "main", { env })).toEqual([]);
+});
+
+it("still normalizes valid mixed-case ASCII --agent ids", () => {
+  const root = tempDirs.make("mixed-case-agent-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const cfg: OpenClawConfig = {
+    agents: { entries: { main: {}, work: {} } },
+  };
+  expect(selectStores(cfg, { agent: "WORK" }, { env })).toEqual([
+    {
+      agentId: "work",
+      storePath: path.join(root, "agents", "work", "sessions", "sessions.json"),
+    },
+  ]);
 });

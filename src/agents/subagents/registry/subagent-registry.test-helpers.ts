@@ -4,15 +4,17 @@ export {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
   getLatestSubagentRunByChildSessionKey,
-  getSubagentSessionRuntimeMs,
-  getSubagentSessionStartedAt,
   isSubagentRunLive,
   isSubagentSessionRunActive,
   listSubagentRunsForRequester,
   resolveRequesterForChildSession,
-  resolveSubagentSessionStatus,
   shouldIgnorePostCompletionAnnounceForSession,
 } from "./subagent-registry-read.js";
+export {
+  getSubagentSessionRuntimeMs,
+  getSubagentSessionStartedAt,
+  resolveSubagentSessionStatus,
+} from "./subagent-session-metrics.js";
 
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -85,7 +87,6 @@ export async function addSubagentRunForTests(entry: SubagentRunRecordOverrides) 
   }));
 }
 
-/** Read-only fixtures install canonical immutable rows without durable write admission. */
 export function seedSubagentRunForReadTest(entry: SubagentRunRecordOverrides): void {
   const canonical = immutableSubagentRun(structuredClone(createRegistryRunFixture(entry)));
   subagentRuns.set(canonical.runId, canonical);

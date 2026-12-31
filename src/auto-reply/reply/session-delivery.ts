@@ -4,7 +4,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions.js";
-import { buildAgentMainSessionKey } from "../../routing/session-key.js";
+import type { SessionDeliveryState } from "../../config/sessions/types.js";
+import { buildAgentMainSessionKey, classifySessionKeyShape } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
@@ -99,8 +100,6 @@ export function resolveSessionDeliveryRoute(params: {
       ? sessionKeyChannelHint
       : undefined;
 
-  // Webchat can own a direct/main session only before an external route exists;
-  // otherwise dashboard turns would redirect subsequent channel replies.
   if (
     originatingChannel === INTERNAL_MESSAGE_CHANNEL &&
     !establishedExternalChannel &&
@@ -112,27 +111,50 @@ export function resolveSessionDeliveryRoute(params: {
     };
   }
 
-  // Preserve channel and destination together so inter-session/internal turns
-  // cannot redirect an established external conversation to the dashboard.
   const preserveExternalRoute = Boolean(
     establishedExternalChannel &&
     (params.isInterSession || !isExternalRoutingChannel(originatingChannel)),
   );
-  return {
-    channel: preserveExternalRoute
-      ? params.isInterSession
-        ? (persistedChannel ?? establishedExternalChannel)
-        : establishedExternalChannel
-      : params.originatingChannelRaw || params.persistedLastChannel,
-    to:
-      (preserveExternalRoute && params.persistedLastTo) ||
-      params.originatingToRaw ||
-      params.toRaw ||
-      params.persistedLastTo,
-  };
+  const turnOwnsTarget =
+    !preserveExternalRoute ||
+    !(params.isInterSession || originatingChannel === INTERNAL_MESSAGE_CHANNEL);
+  const channel = preserveExternalRoute
+    ? params.isInterSession
+      ? (persistedChannel ?? establishedExternalChannel)
+      : establishedExternalChannel
+    : params.originatingChannelRaw || params.persistedLastChannel;
+  const to =
+    (preserveExternalRoute && params.persistedLastTo) ||
+    (turnOwnsTarget ? params.originatingToRaw || params.toRaw : undefined) ||
+    params.persistedLastTo;
+  return { channel, to };
 }
 
-/** Internal turns cannot retire a canonical external delivery route. */
+function isSessionKeyExternalTarget(channel?: string, to?: string): boolean {
+  return (
+    isExternalRoutingChannel(normalizeMessageChannel(channel)) &&
+    classifySessionKeyShape(to) === "agent"
+  );
+}
+
+export function dropSessionKeyDeliveryTarget(
+  delivery?: SessionDeliveryState,
+): SessionDeliveryState | undefined {
+  if (delivery?.kind !== "external") {
+    return delivery;
+  }
+  const { context, origin } = delivery;
+  const badContext = isSessionKeyExternalTarget(context.channel, context.to);
+  const badOrigin = isSessionKeyExternalTarget(origin.provider, origin.to);
+  return badContext || badOrigin
+    ? normalizeSessionDeliveryState({
+        route: badContext ? undefined : delivery.route,
+        context: badContext ? { ...context, to: undefined, threadId: undefined } : context,
+        origin: badOrigin ? { ...origin, to: undefined, threadId: undefined } : origin,
+      })
+    : delivery;
+}
+
 export function resolveSessionInputDeliveryKey(ctx: MsgContext): string | undefined {
   const delivery = normalizeSessionDeliveryState({
     context: {

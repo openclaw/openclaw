@@ -1,4 +1,3 @@
-// Media-understanding attachment facade tests cover automatic-understanding exclusions.
 import { describe, expect, it } from "vitest";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeMediaAttachments } from "./runner.attachments.js";

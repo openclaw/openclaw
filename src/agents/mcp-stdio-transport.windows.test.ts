@@ -48,7 +48,6 @@ describe.runIf(process.platform === "win32")("OpenClawStdioClientTransport on Wi
       await expect(transport.forceClose()).resolves.toBeUndefined();
     } finally {
       try {
-        // Assert cleanup above on success; do not replace a primary startup/capture failure.
         await transport?.forceClose().catch(() => undefined);
       } finally {
         if (previousTemp === undefined) {

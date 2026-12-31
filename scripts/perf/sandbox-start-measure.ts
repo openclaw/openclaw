@@ -1,31 +1,3 @@
-/**
- * Warm sandbox provisioning owner CPU/allocation benchmark, with real mount
- * preparation, registry storage and subprocess execution against a synthetic
- * shell container engine (no daemon or credentials). Forty read-only resource
- * mounts model a populated sandbox. This excludes real daemon latency and
- * child-process CPU; pair with the Gateway/native Docker proof for those costs.
- *
- * Run already-built baseline/candidate owners in counterbalanced order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-start-measure.ts \
- *   --owner <dist/docker-*.mjs exporting ensureSandboxContainer> --iterations 2000
- * Built owners are preferred; source owners also work through the tsx loader:
- *   --owner src/agents/sandbox/backend.ts --backend --engine podman --iterations 2000
- * Record the source revision/diff for source runs; the owner hash covers its entry.
- * Add --allocations for a separate collected-object sampling pass. Setup, warmup
- * and forced GC are outside measurement. Each invocation owns and removes its
- * fixture under .local; never points at a running Gateway or real container engine.
- * Timing/GC values from the sampled pass are diagnostic only. Both revisions
- * use the same current-source sandbox config factory, whose hash is reported.
- * --cold-create makes the synthetic engine report each container absent, measuring
- * image admission/create/start work without real daemon latency or image pulls.
- * --backend selects an owner exporting createSandboxBackend instead, including
- * backend dispatch, daemon identity, filesystem-bridge setup and registry publication.
- * --engine docker|podman selects the synthetic engine (default: docker); Podman
- * models a local rootless engine, including its native target-resolution probes.
- * --call-latency-ms injects per-call delay after warmup; --pause-cycle measures
- * quiesce/resume with real registry custody. --workspace-fixture uses an existing
- * synthetic scale workspace (read-only to the benchmark; never production data).
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -36,6 +8,7 @@ import { constants, PerformanceObserver, type PerformanceNodeEntry } from "node:
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -260,7 +233,6 @@ try {
   for (let index = 0; index < 10; index++) {
     await invoke();
   }
-  // Inject only after warmup: the delay models queue/CLI latency, not host CPU.
   if (callLatencyMs) {
     process.env.SANDBOX_MEASURE_LATENCY = String(callLatencyMs / 1000);
   }
@@ -272,12 +244,7 @@ try {
   const postWarmBarrierElapsedMs = performance.now() - barrierStarted;
   gc.observe({ entryTypes: ["gc"] });
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const loadBefore = loadavg();
   const memoryBefore = process.memoryUsage();

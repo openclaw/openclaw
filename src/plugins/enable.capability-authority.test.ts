@@ -55,7 +55,6 @@ it.each([false, true])("rechecks the caller after pending storage reads (revoked
       let held = false;
       let current = true;
       const readRecords = records.loadInstalledPluginIndexInstallRecords;
-      // Pause a real storage read after the early check; leave persistence and its guard real.
       vi.spyOn(records, "loadInstalledPluginIndexInstallRecords").mockImplementation(
         async (options) => {
           const loaded = await readRecords(options);

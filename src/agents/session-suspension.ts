@@ -14,14 +14,13 @@ import type { FailoverReason } from "./failover/signal.js";
 
 const log = createSubsystemLogger("session-suspension");
 
-const DEFAULT_QUOTA_SUSPENSION_RESUME_MS = 30 * 60 * 1000; // 30 min
+const DEFAULT_QUOTA_SUSPENSION_RESUME_MS = 30 * 60 * 1000;
 
 type SessionSuspensionRuntimeState = {
   suspensionWriteChain: Promise<void>;
   cleanupActive: boolean;
 };
 
-/** Bundled Gateway chunks share serialization and shutdown admission. */
 const suspensionState = resolveGlobalSingleton<SessionSuspensionRuntimeState>(
   Symbol.for("openclaw.sessionSuspensionRuntimeState"),
   () => ({
@@ -72,8 +71,6 @@ export function captureSessionSuspension(): (params: SessionSuspensionParams) =>
       void suspendSession(params);
     };
   }
-  // One candidate callback may launch nested direct embedded runs. Only its
-  // first embedded run inherits the outer fallback's remaining-candidate fact.
   scope.claimed = true;
   return (params) => scope.onDeferred?.(params);
 }
@@ -96,7 +93,6 @@ export async function suspendSession(params: SessionSuspensionParams) {
         error: err instanceof Error ? err.message : String(err),
       });
     });
-  // Complete each accepted marker write before the next one begins.
   state.suspensionWriteChain = run;
   await run;
 }
@@ -106,8 +102,6 @@ async function suspendSessionQueued(params: SessionSuspensionParams) {
     return;
   }
 
-  // agentDir is <state>/agents/<id>/agent, so basename(agentDir) is always the
-  // literal "agent" — only the registry lookup recovers the real owner id.
   const agentIdFromDir = params.agentDir
     ? resolveRegisteredAgentIdForDir(params.agentDir)
     : undefined;
@@ -128,7 +122,6 @@ async function suspendSessionQueued(params: SessionSuspensionParams) {
   if (state.cleanupActive) {
     return;
   }
-  // A committed diagnostic marker may survive a crossing restart; its TTL owns recovery.
   await patchSessionEntryCore(
     { storePath, sessionKey },
     () => {

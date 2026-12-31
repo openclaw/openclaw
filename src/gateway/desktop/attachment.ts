@@ -4,7 +4,6 @@ export type RfbAttachment =
   | { kind: "unix-socket"; socketPath: string }
   | { kind: "tcp"; host: "127.0.0.1"; port: number };
 
-/** One already-connected RFB transport published by a remote desktop source. */
 type RfbStreamAttachment = { kind: "stream"; streamId: string };
 
 export type DesktopRfbAttachment = RfbAttachment | RfbStreamAttachment;

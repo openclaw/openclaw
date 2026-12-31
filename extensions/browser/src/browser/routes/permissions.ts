@@ -103,7 +103,7 @@ export function registerBrowserPermissionRoutes(
                 const page = await pw.getPageForTargetId({
                   cdpUrl: profileCtx.profile.cdpUrl,
                   targetId,
-                  ssrfPolicy: cdpPolicy,
+                  cdpPolicy,
                 });
                 if (assertCurrent) {
                   await assertInteractionCurrent({ assertCurrent });
@@ -122,8 +122,6 @@ export function registerBrowserPermissionRoutes(
                   throw error;
                 }
                 signal.throwIfAborted();
-                // Fall back to the raw CDP browser command below. Some routes call this
-                // before a page exists, while attached browser profiles need Playwright.
               }
             }
           }

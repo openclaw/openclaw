@@ -37,7 +37,6 @@ import { PluginSettingsReadStatus } from "./settings-read-status.tsx";
 
 registerPluginManagementEnglish();
 export type PluginSettingsField = ConfigLeafField & {
-  /** Inspected host grants supply effective state without becoming configured defaults. */
   effectiveValue?: unknown;
 };
 
@@ -410,6 +409,7 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
             {(onConnect) => (
               <EditorSection title={t("pluginsPage.auth.accounts")}>
                 <SettingsRow
+                  info
                   title={t("routeTitles.modelProviders")}
                   control={
                     <button
@@ -443,8 +443,13 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
               (!props.model.configValue && props.model.configBusy)
             }
             rows={2}
+            hideWriteErrors
             renderError={(error, retry) => (
-              <InlineAlert tone="danger" role="alert">
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                title={t("pluginsPage.settingsUnavailableTitle")}
+              >
                 {error}
                 <button class="btn btn--sm" onClick={() => retry()}>
                   {t("common.retry")}

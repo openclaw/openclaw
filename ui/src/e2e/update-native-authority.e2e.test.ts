@@ -81,7 +81,6 @@ suite.define(() => {
         const confirm = (name: string) => copy.getByRole("button", { name, exact: true });
         const nativeConfirm = confirm("Update Mac app and restart");
         const gatewayConfirm = confirm("Update and restart");
-        // Wait for the initial async freshness check and confirmation before changing its owner.
         await (revokeAt === "initial-native" ? nativeConfirm : gatewayConfirm).waitFor();
         if (revokeAt === "before-restoration") {
           await setScopes(page, gateway, ["operator.read"]);
@@ -127,7 +126,6 @@ suite.define(() => {
           const decline = () =>
             evaluateControlUiContext(page, (context) => {
               window.dispatchEvent(new CustomEvent("openclaw:native-update-declined"));
-              // Admission publishes synchronously before draining configuration writes.
               return context.overlays.snapshot.updateRunning;
             });
           const postNativeUpdate = async () => {
@@ -179,7 +177,6 @@ suite.define(() => {
           if (changedOwner === "authority") {
             await setScopes(page, gateway, ["operator.admin"]);
           }
-          // The declined intent is consumed even if authority later returns.
           expect(await decline()).toBe(false);
           expect(await gateway.getRequests("update.run")).toHaveLength(0);
           await postNativeUpdate();

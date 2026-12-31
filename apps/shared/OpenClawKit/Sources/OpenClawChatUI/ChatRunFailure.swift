@@ -1,0 +1,121 @@
+#if os(iOS)
+import OpenClawKit
+import SwiftUI
+
+struct ChatRunFailure: Hashable {
+    struct Attempt: Hashable {
+        let runID: String
+        let summary: String
+        let provider: String?
+        let reason: String?
+
+        init?(_ message: OpenClawChatMessage) {
+            guard message.role == "custom", message.customType == "run-failed-before-reply",
+                  let notice = message.runFailureNotice?.dictionaryValue,
+                  let runID = ChatPayloadDecoding.trimmedNonEmptyString(notice["runId"]?.stringValue),
+                  let summary = ChatPayloadDecoding.trimmedNonEmptyString(notice["summary"]?.stringValue)
+            else { return nil }
+            self.runID = runID
+            self.summary = summary
+            let cause = notice["cause"]?.dictionaryValue
+            self.provider = ChatPayloadDecoding.trimmedNonEmptyString(cause?["provider"]?.stringValue)
+            self.reason = self.provider == nil ? nil : cause?["failoverReason"]?.stringValue
+        }
+    }
+
+    static let stripID = "reply-failure"
+    static let receiptStripID = "reply-failure-receipt"
+    let latest: Attempt
+    let summaries: [String]
+
+    init?(_ messages: [OpenClawChatMessage]) {
+        guard let last = messages.last, let latest = Attempt(last) else { return nil }
+        self.latest = latest
+        var seen: Set = [latest.runID]
+        var summaries = [latest.summary]
+        for message in messages.dropLast().reversed() {
+            guard let previous = Attempt(message) else { break }
+            if seen.insert(previous.runID).inserted {
+                summaries.append(previous.summary)
+            }
+        }
+        self.summaries = summaries.reversed()
+    }
+
+    var needsSignIn: Bool {
+        self.latest.reason == "auth" || self.latest.reason == "auth_permanent"
+    }
+
+    var title: String {
+        if self.needsSignIn, let provider = self.latest.provider {
+            return String(
+                format: String(localized: "%@ sign-in failed"),
+                ChatModelPickerStore.providerDisplayName(provider))
+        }
+        switch self.latest.reason {
+        case "rate_limit": return String(localized: "Rate limit reached")
+        case "billing": return String(localized: "Provider billing problem")
+        default:
+            if self.summaries.count > 1 {
+                return String(format: String(localized: "%lld replies failed"), self.summaries.count)
+            }
+            return String(localized: "Couldn’t finish this reply")
+        }
+    }
+}
+
+extension OpenClawChatViewModel {
+    var replyFailure: ChatRunFailure? {
+        guard let failure = ChatRunFailure(self.messages), failure.latest.runID != self.resolvedFailureRunID
+        else { return nil }
+        return failure
+    }
+
+    func resolveSignInFailure(provider: String) {
+        guard let failure = self.replyFailure, failure.needsSignIn, failure.latest.provider == provider else { return }
+        self.resolvedFailureRunID = failure.latest.runID
+    }
+
+    func showFailedReply(runID: String) {
+        if let previous = self.messages.last.flatMap(ChatRunFailure.Attempt.init) {
+            guard previous.runID != runID else { return }
+            self.resolvedFailureRunID = previous.runID
+        }
+        self.statusStrip.clear(ChatRunFailure.receiptStripID)
+        self.statusStrip.post(OpenClawChatStatus(
+            id: ChatRunFailure.stripID,
+            priority: OpenClawChatStatusPriority.runBlocked - 1,
+            text: String(localized: "Couldn’t finish this reply"),
+            tone: .error,
+            clearing: .onSend))
+    }
+}
+
+struct ChatRunFailureDetails: View {
+    let failure: ChatRunFailure
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let text = self.failure.summaries.joined(separator: "\n\n")
+        NavigationStack {
+            ScrollView {
+                ChatSection(self.failure.summaries.count == 1 ? "Error" : "Errors") {
+                    ChatCopyButton(text: text, label: "Copy error", symbolSize: 15).padding(.trailing, -14)
+                } content: {
+                    Text(verbatim: text)
+                        .textSelection(.enabled)
+                        .chatReadingText()
+                        .chatSectionSurface()
+                }
+                .padding(20)
+            }
+            .navigationTitle(Text(verbatim: self.failure.title))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { OpenClawSheetCloseItem(identifier: "chat-run-failure-close") { self.dismiss() } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+    }
+}
+#endif
